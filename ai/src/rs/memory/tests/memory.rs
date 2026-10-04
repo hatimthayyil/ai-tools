@@ -1,20 +1,24 @@
 use std::{
-    collections::BTreeMap,
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::LazyLock,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
+    time::Duration,
 };
 
-use ai_memory::{Cli, Knob, LOG_REC, Location, Store, TREE_REC, pending, pending_count};
+use ai_memory::{
+    Backend, Block, Cli, Compactor, Conversation, Coord, Kind, Mem, Message, NODE, Options,
+    PLACEHOLDER, Runtime, Store, VIEW, zoom,
+};
+use anyhow::{Result, bail};
 use clap::Parser;
 use regex::Regex;
 use tempfile::TempDir;
-
-const N: u64 = 2000;
-const CAP_CHARS: usize = 30000;
-const CAP_LINES: usize = 2000;
 
 struct Out {
     code: u8,
@@ -22,7 +26,19 @@ struct Out {
     stderr: String,
 }
 
-fn run(dir: &Path, args: &[&str]) -> Out {
+fn runtime(backend: Arc<dyn Backend>) -> Runtime {
+    Runtime {
+        backend: Box::new(move || Ok(backend.clone())),
+        opts: Options {
+            retry: Duration::from_millis(20),
+            ..Options::default()
+        },
+        nap_on_note: false,
+        before_release: Box::new(|| {}),
+    }
+}
+
+fn run_rt(dir: &Path, rt: &Runtime, args: &[&str]) -> Out {
     let cli = match Cli::try_parse_from(std::iter::once("memory").chain(args.iter().copied())) {
         Ok(cli) => cli,
         Err(e) => {
@@ -34,13 +50,7 @@ fn run(dir: &Path, args: &[&str]) -> Out {
         }
     };
     let mut buf = Vec::new();
-    let result = cli.run(
-        &Location {
-            dir: dir.to_path_buf(),
-            repo: None,
-        },
-        &mut buf,
-    );
+    let result = cli.run_with(dir, &mut buf, rt);
     let stdout = String::from_utf8(buf).unwrap();
     match result {
         Ok(c) => Out {
@@ -51,675 +61,700 @@ fn run(dir: &Path, args: &[&str]) -> Out {
         Err(e) => Out {
             code: 1,
             stdout,
-            stderr: e.to_string(),
+            stderr: format!("{e:#}"),
         },
     }
 }
 
-fn nap_id(out: &str) -> Option<String> {
-    static RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"ai memory nap (\d+)-(\d+)").unwrap());
-    RE.captures(out).map(|c| format!("{}-{}", &c[1], &c[2]))
-}
-
-fn offered(out: &str) -> Vec<&str> {
-    out.lines()
-        .filter(|l| l.contains("ai memory nap ") || l.contains("ai memory wake "))
-        .collect()
-}
-
-fn complete(t: u64) -> Vec<(u64, u64)> {
-    let (mut out, mut size) = (Vec::new(), 2);
-    while size <= t {
-        out.extend((0..t / size).map(|i| (i * size, (i + 1) * size)));
-        size *= 2;
-    }
-    out
-}
-
-fn settle(dir: &Path, text: &str) -> usize {
-    let mut n = 0;
-    while let Some(id) = nap_id(&run(dir, &["nap"]).stdout) {
-        assert_eq!(run(dir, &["nap", &id, text]).code, 0, "nap {id} rejected");
-        n += 1;
-    }
-    n
+fn run(dir: &Path, args: &[&str]) -> Out {
+    run_rt(
+        dir,
+        &runtime(Arc::new(Model(Arc::new(Fake::summaries())))),
+        args,
+    )
 }
 
 fn store() -> (TempDir, PathBuf) {
     let tmp = TempDir::new().unwrap();
     let d = tmp.path().join("memory");
     assert_eq!(run(&d, &["init"]).code, 0);
-    fs::remove_file(d.join("config")).unwrap();
     (tmp, d)
 }
 
-fn treesize(d: &Path) -> u64 {
-    fs::read_dir(d.join("TREE"))
-        .unwrap()
-        .map(|e| e.unwrap().metadata().unwrap().len())
-        .sum()
+fn msg(kind: Kind, text: impl Into<String>) -> Message {
+    Message::new(kind, &text.into())
 }
 
-fn log_size(d: &Path) -> u64 {
-    fs::metadata(d.join("LOG.txt")).unwrap().len()
+fn long(i: u64) -> String {
+    format!("message {i} {}", "x".repeat(600))
 }
 
-fn fingerprint(d: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    let mut stack = vec![d.to_path_buf()];
-    while let Some(p) = stack.pop() {
-        for e in fs::read_dir(p).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.file_name().unwrap() != ".lock" {
-                out.insert(
-                    p.strip_prefix(d).unwrap().to_path_buf(),
-                    fs::read(&p).unwrap(),
-                );
-            }
+/// A model that answers each call with `reply(step block, attempt)`.
+type Reply = dyn Fn(&str, usize) -> Result<String> + Send + Sync;
+
+struct Fake {
+    reply: Box<Reply>,
+    calls: AtomicUsize,
+    says: AtomicUsize,
+    running: AtomicUsize,
+    peak: AtomicUsize,
+    log: Mutex<Vec<String>>,
+}
+
+impl Fake {
+    fn new(reply: impl Fn(&str, usize) -> Result<String> + Send + Sync + 'static) -> Fake {
+        Fake {
+            reply: Box::new(reply),
+            calls: AtomicUsize::new(0),
+            says: AtomicUsize::new(0),
+            running: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            log: Mutex::default(),
         }
     }
-    out
+
+    /// A deterministic summary of 300 bytes naming what it summarized: two never merge free.
+    fn summaries() -> Fake {
+        Fake::new(|step, _| Ok(format!("{:.<300}", tag(step))))
+    }
 }
 
-fn halves(d: &Path, id: &str) -> Vec<(u64, u64)> {
-    let r = run(d, &["zoom", id]);
-    assert_eq!(r.code, 0, "zoom {id} failed: {}", r.stderr);
-    let re = Regex::new(r"^#(\d+)(?:-(\d+))? ").unwrap();
-    r.stdout
-        .lines()
-        .map(|l| {
-            let c = re
-                .captures(l)
-                .unwrap_or_else(|| panic!("zoom printed a line with no id: {l:?}"));
-            let a: u64 = c[1].parse().unwrap();
-            (
-                a,
-                c.get(2)
-                    .map_or(a + 1, |m| m.as_str().parse::<u64>().unwrap() + 1),
-            )
-        })
-        .collect()
+/// What a step summarizes: `m<i>` for message i, `join` otherwise.
+fn tag(step: &str) -> String {
+    let re = Regex::new(r"\n\w+: message (\d+) ").unwrap();
+    match re.captures(step) {
+        Some(c) if step.contains("Compress this message") => format!("m{}", &c[1]),
+        _ => "join".into(),
+    }
+}
+
+struct FakeConv {
+    fake: Arc<Fake>,
+    step: String,
+    attempt: usize,
+}
+
+struct Model(Arc<Fake>);
+
+impl Backend for Model {
+    fn model(&self) -> &str {
+        "fake"
+    }
+
+    fn open(&self, system: &str) -> Result<Box<dyn Conversation>> {
+        assert!(system.starts_with("You write the memory of MyAI"));
+        self.0.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(FakeConv {
+            fake: self.0.clone(),
+            step: String::new(),
+            attempt: 0,
+        }))
+    }
+}
+
+impl Conversation for FakeConv {
+    fn say(&mut self, message: &[Block]) -> Result<String> {
+        let f = &self.fake;
+        f.says.fetch_add(1, Ordering::SeqCst);
+        if self.attempt == 0 {
+            let (step, chat) = message.split_last().unwrap();
+            assert!(!step.cache && chat.iter().all(|b| b.cache));
+            let chat: String = chat.iter().map(|b| b.text.as_str()).collect();
+            assert!(chat.starts_with("<chat>\n") && chat.ends_with("</chat>"));
+            let ids = Regex::new(r"(?m)^\d+\+\d+\|").unwrap();
+            assert!(
+                !ids.is_match(&chat) && !chat.contains(PLACEHOLDER),
+                "{chat}"
+            );
+            self.step = step.text.clone();
+            f.log.lock().unwrap().push(tag(&self.step));
+        } else {
+            assert_eq!(message.len(), 1);
+            assert!(message[0].text.ends_with("| ← LIMIT"));
+        }
+        self.attempt += 1;
+        let now = f.running.fetch_add(1, Ordering::SeqCst) + 1;
+        f.peak.fetch_max(now, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(2));
+        f.running.fetch_sub(1, Ordering::SeqCst);
+        (f.reply)(&self.step, self.attempt)
+    }
+}
+
+fn compactor<'s>(s: &'s Store, fake: &Arc<Fake>, opts: Options) -> Compactor<'s> {
+    Compactor::new(s, Arc::new(Model(fake.clone())), opts)
+        .unwrap()
+        .expect("the lock is free")
+}
+
+fn opts(budget: u64, jobs: usize) -> Options {
+    Options {
+        jobs,
+        retry: Duration::from_millis(20),
+        budget,
+    }
+}
+
+/// Every view part in order: tiles `[0, t)`.
+fn check_tiles(m: &Mem) {
+    let mut at = 0;
+    for c in m.view() {
+        assert_eq!(c.id(), at, "gap or overlap at {at}");
+        at = c.end();
+    }
+    assert_eq!(at, m.t());
+}
+
+fn mergeable(m: &Mem) -> bool {
+    m.view().windows(2).any(|w| {
+        let (a, b) = (w[0], w[1]);
+        a.l == b.l && a.i % 2 == 0 && b.i == a.i + 1 && m.built(a.parent())
+    })
 }
 
 #[test]
-fn a_synthetic_life() {
+fn the_view_folds_incrementally() {
+    let mut m = Mem::new(6000);
+    let mut seed = 12345u64;
+    let mut rand = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        seed >> 33
+    };
+    let mut prev = BTreeSet::new();
+    let mut merges = 0;
+    for i in 0..1200u64 {
+        m.add_message();
+        let short = rand() % 10 < 3;
+        loop {
+            let due = m.due(|_| false, usize::MAX);
+            if due.is_empty() {
+                break;
+            }
+            for c in due {
+                let n = if c.l == 0 && short {
+                    40
+                } else {
+                    150 + (rand() % 60) as usize
+                };
+                m.add_node(c, "y".repeat(n));
+            }
+        }
+        check_tiles(&m);
+        assert!(m.all_built(), "after {i}");
+        let size: u64 = m
+            .view()
+            .iter()
+            .map(|&c| m.text(c).unwrap().len() as u64)
+            .sum();
+        assert_eq!(size, m.size());
+        assert!(
+            size <= m.budget() || !mergeable(&m),
+            "over budget with a mergeable pair"
+        );
+        let bounds: BTreeSet<u64> = m.view().iter().map(|c| c.id()).collect();
+        let split = bounds.iter().any(|b| *b < i && !prev.contains(b));
+        assert!(!split, "a part was split after message {i}");
+        if bounds.len() < prev.len() + 1 {
+            merges += 1;
+        }
+        prev = bounds;
+        if i % 100 == 99 {
+            let mut copy = m.clone();
+            copy.refold();
+            assert_eq!(copy.view(), m.view(), "refold differs after {i}");
+        }
+    }
+    assert!(merges > 100, "{merges} merges");
+    assert!(m.view().len() < 80, "{} lines", m.view().len());
+    assert!(
+        m.size() > 6000 - 400,
+        "the view stays near its budget: {}",
+        m.size()
+    );
+}
+
+#[test]
+fn rule_three_orders_the_work() {
+    let mut m = Mem::new(VIEW);
+    for _ in 0..6 {
+        m.add_message();
+    }
+    assert_eq!(m.first(), 0);
+    assert_eq!(m.due(|_| false, 10), [Coord::leaf(0)]);
+    m.add_node(Coord::leaf(0), "a".into());
+    m.add_node(Coord::leaf(1), "b".into());
+    assert_eq!(m.first(), 2);
+    assert_eq!(m.due(|_| false, 10), [Coord::leaf(2), Coord::new(1, 0)]);
+    assert_eq!(m.due(|c| c.l == 0, 10), [Coord::new(1, 0)]);
+    assert_eq!(m.due(|_| false, 1), [Coord::leaf(2)]);
+    m.add_node(Coord::leaf(3), "d".into());
+    assert_eq!(m.due(|_| false, 10), [Coord::leaf(2), Coord::new(1, 0)]);
+    assert_eq!(m.context(2).unwrap(), ["a", "b"]);
+    assert!(
+        m.context(4).is_err(),
+        "an unbuilt line before the limit is loud"
+    );
+    assert_eq!(
+        m.lines()[2..4],
+        [format!("2+1|{PLACEHOLDER}"), "3+1|d".into()]
+    );
+    assert!(m.render().starts_with("<chat>\n0+1|a\n1+1|b\n") && m.render().ends_with("\n</chat>"));
+}
+
+#[test]
+fn short_messages_are_their_own_nodes() {
+    let (_tmp, d) = store();
+    let s = Store::open(&d).unwrap();
+    let (first, built, snap) = s
+        .append(
+            "t",
+            &[
+                msg(Kind::User, "hi\nthere"),
+                msg(Kind::Talk, "hello"),
+                msg(Kind::Echo, long(2)),
+            ],
+        )
+        .unwrap();
+    assert_eq!(first, 0);
+    let names: Vec<_> = built.iter().map(|(c, t)| format!("{c}={t}")).collect();
+    assert_eq!(
+        names,
+        [
+            "0+1=user: hi there",
+            "1+1=talk: hello",
+            "0+2=user: hi there talk: hello"
+        ]
+    );
+    assert_eq!(snap.node(Coord::new(1, 0)).unwrap().unwrap().model, "-");
+    assert!(snap.node(Coord::leaf(2)).unwrap().is_none());
+    let exact = "x".repeat(NODE - "note: ".len());
+    let (_, built, snap) = s.append("t", &[msg(Kind::Note, exact.clone())]).unwrap();
+    assert_eq!(
+        built.len(),
+        1,
+        "the merge of a long line and a full one is not free"
+    );
+    assert_eq!(
+        snap.node(Coord::leaf(3)).unwrap().unwrap().text,
+        format!("note: {exact}")
+    );
+    let (built, snap) = s.put_node(Coord::leaf(2), "fake", "echo: long").unwrap();
+    assert_eq!(built.len(), 1);
+    assert!(snap.node(Coord::new(1, 1)).unwrap().is_none());
+    let (again, _) = s.put_node(Coord::leaf(2), "fake", "other").unwrap();
+    assert!(again.is_empty(), "built nodes never change");
+    assert!(s.put_node(Coord::new(3, 0), "fake", "x").is_err());
+    let m = Mem::load(&s.snapshot().unwrap(), VIEW).unwrap();
+    assert_eq!(m.t(), 4);
+    assert!(m.all_built());
+}
+
+#[test]
+fn zoom_opens_one_level() {
+    let (_tmp, d) = store();
+    let s = Store::open(&d).unwrap();
+    let items: Vec<_> = (0..5)
+        .map(|i| msg(Kind::User, format!("word {i}\nmore")))
+        .collect();
+    s.append("t", &items).unwrap();
+    s.append("t", &[msg(Kind::Echo, long(5))]).unwrap();
+    let snap = s.snapshot().unwrap();
+    let z = |id, n| zoom(&snap, id, n).unwrap();
+    assert_eq!(z(1, 1).unwrap(), "1+0|user: word 1\nmore");
+    assert_eq!(z(5, 1).unwrap(), format!("5+0|echo: {}", long(5)));
+    assert_eq!(
+        z(0, 4).unwrap(),
+        "0+2|user: word 0 more user: word 1 more\n2+2|user: word 2 more user: word 3 more"
+    );
+    assert_eq!(
+        z(0, 2).unwrap(),
+        "0+1|user: word 0 more\n1+1|user: word 1 more"
+    );
+    assert_eq!(z(4, 2), None, "4+2 is not built: message 5 has no line yet");
+    assert_eq!(z(3, 2), None);
+    assert_eq!(z(0, 8), None);
+    assert_eq!(z(6, 1), None);
+    assert_eq!(z(0, 3), None);
+}
+
+#[test]
+fn the_compactor_builds_in_order_and_settles() {
+    let (_tmp, d) = store();
+    let s = Store::open(&d).unwrap();
+    let items: Vec<_> = (0..12).map(|i| msg(Kind::User, long(i))).collect();
+    s.append("t", &items).unwrap();
+    let fake = Arc::new(Fake::summaries());
+    let mut c = compactor(&s, &fake, opts(VIEW, 3));
+    assert_eq!(c.mem().first(), 0);
+    c.settle().unwrap();
+    assert!(c.mem().all_built());
+    c.run(|_| Ok(())).unwrap();
+    let log = fake.log.lock().unwrap().clone();
+    let leaves: Vec<_> = log.iter().filter(|t| t.starts_with('m')).cloned().collect();
+    assert_eq!(
+        leaves,
+        (0..12).map(|i| format!("m{i}")).collect::<Vec<_>>(),
+        "messages in order"
+    );
+    assert_eq!(log.len(), 12 + 6 + 3 + 1);
+    let peak = fake.peak.load(Ordering::SeqCst);
+    assert!((2..=3).contains(&peak), "peak {peak}");
+    assert_eq!(c.built(), 22);
+    let snap = s.snapshot().unwrap();
+    assert!(snap.node(Coord::new(3, 0)).unwrap().is_some());
+    assert!(snap.node(Coord::new(4, 0)).unwrap().is_none());
+    assert_eq!(snap.node(Coord::leaf(0)).unwrap().unwrap().model, "fake");
+    let loaded = Mem::load(&snap, VIEW).unwrap();
+    for l in 0..4 {
+        for i in 0..12 >> l {
+            let k = Coord::new(l, i);
+            assert_eq!(loaded.text(k), c.mem().text(k), "{k}");
+        }
+    }
+    assert!(
+        Compactor::new(&s, Arc::new(Model(fake.clone())), Options::default())
+            .unwrap()
+            .is_none()
+    );
+    drop(c);
+    assert!(
+        Compactor::new(&s, Arc::new(Model(fake.clone())), Options::default())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn the_compactor_folds_the_view_under_its_budget() {
+    let (_tmp, d) = store();
+    let s = Store::open(&d).unwrap();
+    let fake = Arc::new(Fake::summaries());
+    let mut c = compactor(&s, &fake, opts(3000, 8));
+    for i in 0..100 {
+        c.log(&[msg(Kind::Echo, long(i))]).unwrap();
+        c.settle().unwrap();
+        check_tiles(c.mem());
+        assert!(c.mem().size() <= 3000 || !mergeable(c.mem()));
+    }
+    assert!(c.mem().view().len() < 30);
+    assert_eq!(
+        fake.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| t.starts_with('m'))
+            .count(),
+        100
+    );
+}
+
+#[test]
+fn notes_from_elsewhere_are_picked_up() {
+    let (_tmp, d) = store();
+    let s = Store::open(&d).unwrap();
+    s.append("t", &[msg(Kind::User, long(0))]).unwrap();
+    let fake = Arc::new(Fake::summaries());
+    let mut c = compactor(&s, &fake, opts(VIEW, 8));
+    let other = Store::open(&d).unwrap();
+    other.append("t", &[msg(Kind::Note, long(1))]).unwrap();
+    c.run(|_| Ok(())).unwrap();
+    assert_eq!(c.mem().t(), 2);
+    assert!(c.mem().built(Coord::new(1, 0)));
+}
+
+#[test]
+fn overshoots_are_retried_in_the_same_conversation() {
+    let (_tmp, d) = store();
+    let s = Store::open(&d).unwrap();
+    s.append("t", &[msg(Kind::User, long(0))]).unwrap();
+    let fake = Arc::new(Fake::new(|_, attempt| {
+        Ok(format!("  {}  ", "z".repeat(600 - 40 * attempt)))
+    }));
+    let mut c = compactor(&s, &fake, opts(VIEW, 8));
+    c.run(|_| Ok(())).unwrap();
+    assert_eq!(
+        (
+            fake.calls.load(Ordering::SeqCst),
+            fake.says.load(Ordering::SeqCst)
+        ),
+        (1, 3)
+    );
+    assert_eq!(c.mem().text(Coord::leaf(0)).unwrap().len(), 480);
+
+    s.append("t", &[msg(Kind::User, long(1))]).unwrap();
+    let stubborn = Arc::new(Fake::new(|_, attempt| Ok("w".repeat(700 - attempt))));
+    drop(c);
+    let mut c = compactor(&s, &stubborn, opts(VIEW, 8));
+    c.run(|_| Ok(())).unwrap();
+    assert_eq!(
+        stubborn.calls.load(Ordering::SeqCst),
+        2,
+        "message 1, then 0+2"
+    );
+    assert_eq!(stubborn.says.load(Ordering::SeqCst), 10, "TRIES each");
+    assert_eq!(
+        c.mem().text(Coord::leaf(1)).unwrap().len(),
+        695,
+        "the shortest try"
+    );
+}
+
+#[test]
+fn failures_are_retried_and_reported_once() {
+    let (_tmp, d) = store();
+    let s = Store::open(&d).unwrap();
+    s.append("t", &[msg(Kind::User, long(0))]).unwrap();
+    let left = Arc::new(Mutex::new(3));
+    let l2 = left.clone();
+    let fake = Arc::new(Fake::new(move |_, _| {
+        let mut n = l2.lock().unwrap();
+        if *n > 0 {
+            *n -= 1;
+            bail!("overloaded");
+        }
+        Ok("a summary".into())
+    }));
+    let mut c = compactor(&s, &fake, opts(VIEW, 8));
+    let mut reports = Vec::new();
+    c.run(|c| {
+        reports.extend(c.take_reports());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(reports, ["0+1: overloaded"]);
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(c.mem().text(Coord::leaf(0)), Some("a summary"));
+    let blanks = AtomicUsize::new(0);
+    let empty = Arc::new(Fake::new(move |_, _| {
+        let n = blanks.fetch_add(1, Ordering::SeqCst);
+        Ok(if n < 2 { "  ".into() } else { "x".into() })
+    }));
+    s.append("t", &[msg(Kind::User, long(1))]).unwrap();
+    drop(c);
+    let mut c = compactor(&s, &empty, opts(VIEW, 8));
+    c.run(|_| Ok(())).unwrap();
+    assert_eq!(c.take_reports(), ["1+1: empty reply"]);
+}
+
+#[test]
+fn a_life_through_the_cli() {
     let (tmp, d) = store();
     let d = d.as_path();
-    let wake_lines = Knob::WakeLines.default() as usize;
-
-    let r = run(d, &["note", &"x".repeat(281)]);
-    assert!(
-        r.code == 1 && r.stderr.contains("Too long"),
-        "over-long note accepted"
-    );
+    let r = run(d, &["note", &"x".repeat(507)]);
+    assert!(r.code == 1 && r.stderr.contains("Too long"), "{}", r.stderr);
     let r = run(d, &["note", "two\nlines"]);
-    assert!(
-        r.code == 1 && r.stderr.contains("one line"),
-        "multi-line note accepted"
-    );
-    assert_eq!(run(d, &["note", "   "]).code, 1, "empty note accepted");
+    assert!(r.code == 1 && r.stderr.contains("one line"));
+    assert_eq!(run(d, &["note", "   "]).code, 1);
     let r = run(d, &["wake"]);
-    assert!(r.stdout.contains("No memories yet"));
-    assert!(r.stdout.trim_end().ends_with("You are awake."));
+    assert!(r.stdout.contains("No memories yet") && r.stdout.ends_with("You are awake.\n"));
+    assert_eq!(run(d, &["nap"]).stdout, "Nothing to build.\n");
 
     let seed = tmp.path().join("seed.txt");
-    let day = jiff::civil::date(2020, 1, 1);
-    let lines: String = (0..N)
-        .map(|i| {
-            format!(
-                "{} memory number {i}, a thing that happened, was weighed against the rest of the \
-                 week, turned out to matter more than anyone guessed at the time, and left a mark \
-                 on every plan that followed it\n",
-                day.checked_add(jiff::Span::new().days((i / 5) as i64))
-                    .unwrap()
-            )
-        })
+    let lines: String = (0..40)
+        .map(|i| format!("2020-01-{:02} message {i} {}\n", 1 + i / 2, "n".repeat(300)))
         .collect();
     fs::write(&seed, lines).unwrap();
     let r = run(d, &["import", seed.to_str().unwrap()]);
-    assert!(
-        r.stdout.contains(&format!("Imported {N}")),
-        "import failed: {}{}",
-        r.stdout,
+    assert_eq!(
+        r.stdout, "Imported 40 notes, 0+1 to 39+1.\n",
+        "{}",
         r.stderr
     );
-    assert!(
-        !d.join("config").exists(),
-        "a store wrote its own config file"
-    );
+    let r = run(d, &["note", "a short one"]);
+    assert_eq!(r.stdout, "Saved as 40+1.\n");
+    let r = run(d, &["note", &format!("big {}", "b".repeat(500))]);
+    assert_eq!(r.stdout, "Saved as 41+1.\n");
 
-    let r = run(d, &["wake"]);
+    let wake = run(d, &["wake"]).stdout;
     assert!(
-        r.code == 1 && r.stdout.contains("Cannot wake"),
-        "wake must refuse while work is pending"
+        wake.starts_with("<chat>\n0+1|note: message 0 nnn"),
+        "{wake}"
     );
-    assert!(r.stdout.contains("wake again"));
+    assert!(wake.contains("\n40+1|note: a short one\n"));
+    assert!(wake.ends_with("</chat>\nYou are awake.\n"));
 
-    let mut naps = 0;
-    let mut r = run(d, &["nap"]);
-    assert!(r.stdout.contains("Compress memories #"));
-    while !r.stdout.contains("Nothing left to compress") {
-        let line = offered(&r.stdout);
-        assert!(
-            !line.is_empty(),
-            "no command offered:\n{}{}",
-            r.stdout,
-            r.stderr
-        );
-        assert!(
-            line[0].starts_with("Run: "),
-            "offered as a label: {:?}",
-            line[0]
-        );
-        let id = nap_id(&r.stdout).unwrap();
-        let body: Vec<_> = r
-            .stdout
-            .lines()
-            .filter(|l| l.starts_with("  #"))
-            .map(str::trim)
-            .collect();
-        let joined: String = body.join(" ").chars().take(280).collect();
-        let text = match joined.trim() {
-            "" => "empty",
-            t => t,
-        };
-        r = run(d, &["nap", &id, text]);
-        assert_eq!(r.code, 0, "nap rejected a valid merge: {}", r.stderr);
-        naps += 1;
-    }
+    let rt = runtime(Arc::new(Model(Arc::new(Fake::summaries()))));
+    let r = run_rt(d, &rt, &["nap"]);
     assert!(
-        !r.stdout.contains("You are awake"),
-        "nap must never claim the agent is awake"
-    );
-    assert_eq!(naps, complete(N).len());
-    assert_eq!(
-        run(d, &["wake"]).code,
-        0,
-        "wake still refuses after a full nap chain"
-    );
-
-    let mut parts = Vec::new();
-    for k in 1.. {
-        let r = run(d, &["wake", &k.to_string()]);
-        if r.code != 0 {
-            break;
-        }
-        assert!(
-            r.stdout.len() < CAP_CHARS,
-            "part {k} is {} chars",
-            r.stdout.len()
-        );
-        assert!(
-            r.stdout.lines().count() < CAP_LINES,
-            "part {k} is over {CAP_LINES} lines"
-        );
-        parts.push(
-            r.stdout
-                .lines()
-                .filter(|l| l.starts_with('#'))
-                .map(String::from)
-                .collect::<Vec<_>>(),
-        );
-    }
-    assert!(
-        parts.len() > 1,
-        "a {wake_lines}-line memory should need more than one part"
-    );
-    let lines: Vec<_> = parts.concat();
-    assert_eq!(lines.len(), wake_lines);
-    assert!(
-        lines[lines.len() - 1].starts_with(&format!("#{} ", N - 1)),
-        "newest memory not last / not raw"
-    );
-    assert!(
-        lines[0].starts_with("#0-"),
-        "oldest line should be a summary block"
-    );
-    assert!(
-        Regex::new(r"Run: ai memory wake 2")
+        Regex::new(r"^Built \d+ summaries\.\n$")
             .unwrap()
-            .is_match(&run(d, &["wake"]).stdout)
-    );
-    assert!(
-        run(d, &["wake", &parts.len().to_string()])
-            .stdout
-            .contains("You are awake.")
-    );
-    assert_eq!(run(d, &["wake", &(parts.len() + 1).to_string()]).code, 1);
-
-    let logsz = log_size(d);
-    run(d, &["note", "one more thing happened today"]);
-    assert!(log_size(d) > logsz, "note did not append");
-    assert_eq!(logsz % LOG_REC, 0);
-    for e in fs::read_dir(d.join("TREE")).unwrap() {
-        assert_eq!(e.unwrap().metadata().unwrap().len() % TREE_REC, 0);
-    }
-
-    let r = run(d, &["nap", "0-1", "attempted overwrite"]);
-    assert!(r.code == 0 && r.stdout.contains("Nothing left to compress"));
-
-    let r = run(d, &["recall", "memory number 7,"]);
-    assert!(
-        r.code == 0 && r.stdout.contains("#7 "),
-        "recall missed a memory"
-    );
-    assert!(r.stdout.contains("1 match."), "{}", r.stdout);
-    assert!(
-        run(d, &["recall", "^#7 "])
-            .stdout
-            .contains("memory number 7,")
-    );
-    let r = run(d, &["recall", "2020-01-02"]);
-    assert!(
-        r.stdout.contains("#7 ") && r.stdout.contains("5 matches."),
-        "{}",
-        r.stdout
-    );
-
-    let (target, mut lo, mut hi, mut calls) = (777, 0, 1024, 0);
-    while hi - lo > 1 {
-        let mid = (lo + hi) / 2;
-        let kids = halves(d, &format!("{lo}-{}", hi - 1));
-        assert_eq!(kids, vec![(lo, mid), (mid, hi)]);
-        (lo, hi) = kids[usize::from(target >= mid)];
-        calls += 1;
-    }
-    assert!(
-        lo == target && calls == 10,
-        "halving took {calls} calls and landed on #{lo}"
-    );
-    assert!(
-        run(d, &["zoom", "776-777"])
-            .stdout
-            .contains(&format!("memory number {target},"))
-    );
-
-    let r = run(d, &["zoom", "1024-2047"]);
-    assert!(
-        r.stdout.contains("#1536-2047 not compressed yet"),
-        "{}",
-        r.stdout
-    );
-    let r = run(d, &["zoom", &format!("{N}-{}", N + 1)]);
-    assert!(
-        r.stdout.matches('\n').count() == 1 && r.stdout.contains(&format!("#{N} ")),
-        "{}",
-        r.stdout
-    );
-
-    assert_eq!(
-        run(d, &["zoom", "3-9"]).code,
-        1,
-        "zoom accepted a non-block"
-    );
-    assert_eq!(
-        run(d, &["zoom", "9-3"]).code,
-        1,
-        "zoom accepted a backwards range"
-    );
-    assert_ne!(run(d, &["zoom"]).code, 0, "zoom with no id must show usage");
-    let r = run(d, &["zoom", "1048576-2097151"]);
-    assert!(
-        r.code == 1
-            && r.stderr.contains("beyond the memory")
-            && r.stderr.contains("ai memory wake")
-    );
-
-    let (before, logsize) = (treesize(d), log_size(d));
-    let r = run(d, &["forget", "16-31"]);
-    assert!(r.stdout.contains("16-31"), "{}{}", r.stdout, r.stderr);
-    assert!(treesize(d) < before, "forget did not shrink the tree");
-    assert_eq!(log_size(d), logsize, "forget touched the log");
-    assert_eq!(
-        run(d, &["wake"]).code,
-        1,
-        "wake should refuse after a forget"
-    );
-    let mid = treesize(d);
-    let r = run(d, &["nap", "0-1", "attempted overwrite"]);
-    assert!(
-        r.code == 0 && r.stdout.contains("already settled"),
-        "{}",
-        r.stderr
-    );
-    assert_eq!(
-        treesize(d),
-        mid,
-        "resubmitting a settled block wrote something"
-    );
-    let r = run(d, &["nap", "0-31", "out of order"]);
-    assert!(r.code == 1 && r.stderr.contains("Wrong block"));
-    assert!(
-        settle(d, "rebuilt after forget") > 0,
-        "forget created no work"
-    );
-    assert_eq!(run(d, &["wake"]).code, 0);
-    assert_eq!(
-        treesize(d),
-        before,
-        "tree did not return to its original size"
-    );
-    assert_eq!(run(d, &["forget", "17-32"]).code, 1);
-    run(d, &["forget", "16-31"]);
-    let z = run(d, &["zoom", "0-31"]).stdout;
-    assert!(z.contains("#16-31 not compressed yet"), "{z}");
-    settle(d, "rebuilt after forget");
-    assert_eq!(treesize(d), before);
-    assert_eq!(run(d, &["forget", "1048576-1048577"]).code, 1);
-
-    run(
-        d,
-        &[
-            "note",
-            "reunião com João em São Paulo: ação aprovada, coração tranquilo",
-        ],
-    );
-    run(
-        d,
-        &["note", "a plain ascii memory right after the accented one"],
-    );
-    assert!(run(d, &["recall", "coração"]).stdout.contains("João"));
-    assert!(
-        run(d, &["recall", "plain ascii memory right after"])
-            .stdout
-            .contains(&format!("#{} ", N + 2))
-    );
-    let r = run(d, &["note", &"ã".repeat(150)]);
-    assert!(
-        r.code == 1 && r.stderr.contains("300 bytes"),
-        "{}",
-        r.stderr
-    );
-
-    settle(d, "settled");
-    assert_eq!(run(d, &["wake"]).code, 0);
-
-    let t0 = log_size(d) / LOG_REC;
-    let before = run(d, &["wake", "1", &t0.to_string()]);
-    assert_eq!(before.code, 0, "{}{}", before.stdout, before.stderr);
-    run(d, &["note", "a note that lands between two wake calls"]);
-    assert_eq!(
-        run(d, &["wake", "1", &t0.to_string()]).stdout,
-        before.stdout
-    );
-    assert_eq!(run(d, &["wake", "1", &(t0 + 99).to_string()]).code, 1);
-
-    settle(d, "settled mid-wake");
-    let r = run(d, &["wake", "1", &t0.to_string()]);
-    assert!(
-        r.code == 0 && r.stdout == before.stdout,
+            .is_match(&r.stdout),
         "{}{}",
         r.stdout,
         r.stderr
     );
     let s = Store::open(d).unwrap();
-    for t in (1..40).chain([t0 - 1, t0, t0 + 1]) {
-        assert_eq!(
-            pending_count(&s, t).unwrap(),
-            pending(&s, t, None).unwrap().len() as u64,
-            "pending_count disagrees with pending at T={t}"
+    let snap = s.snapshot().unwrap();
+    for l in 0..6 {
+        for i in 0..42u64 >> l {
+            assert!(
+                snap.node(Coord::new(l, i)).unwrap().is_some(),
+                "{}",
+                Coord::new(l, i)
+            );
+        }
+    }
+    assert_eq!(run(d, &["nap"]).stdout, "Nothing to build.\n");
+
+    assert_eq!(run(d, &["config", "PART_CHARS=600"]).code, 0);
+    let first = run(d, &["wake"]).stdout;
+    assert!(first.starts_with("Your memory, part 1 of "), "{first}");
+    let pin = Regex::new(r"Not awake yet\. Run: ai memory wake 2 ([0-9a-f]{40})\n$")
+        .unwrap()
+        .captures(&first)
+        .unwrap_or_else(|| panic!("{first}"))[1]
+        .to_string();
+    run(d, &["note", "lands between two parts"]);
+    let mut all = Vec::new();
+    for k in 1.. {
+        let r = run(d, &["wake", &k.to_string(), &pin]);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        all.extend(
+            r.stdout
+                .lines()
+                .filter(|l| l.contains('|'))
+                .map(String::from),
         );
+        if r.stdout.ends_with("You are awake.\n") {
+            break;
+        }
     }
-
-    let r = run(d, &["recall", "memory number"]);
-    assert!(r.stdout.len() < CAP_CHARS);
-    assert!(r.stdout.contains("Narrow the regex"));
-
-    let r = run(d, &["config", "WAKE_LINES=12"]);
+    assert!(!all.iter().any(|l| l.contains("lands between")));
+    assert!(all.last().unwrap().starts_with("41+1|"));
     assert!(
-        r.stdout.contains("12") && r.stdout.contains("default 96"),
-        "{}",
-        r.stdout
+        run(d, &["wake", "1", "deadbeef"])
+            .stderr
+            .contains("not a commit")
     );
-    assert!(
-        run(d, &["wake"]).stdout.lines().count() <= 13,
-        "wake ignored the new size"
-    );
-    let r = run(d, &["config", "WAKE_LINES="]);
-    assert!(!r.stdout.contains("default"));
-    assert!(
-        run(d, &["wake"]).stdout.lines().count() > 13,
-        "the default did not come back"
-    );
-    for bad in [
-        "WAKE_LINES=0",
-        "WAKE_LINES=x",
-        "ENTRY_CHARS=999",
-        "NOPE=1",
-        "WAKE_LINES",
-    ] {
-        assert_eq!(run(d, &["config", bad]).code, 1, "config accepted {bad}");
-    }
+    assert_eq!(run(d, &["config", "PART_CHARS="]).code, 0);
 
-    let mut cfg = fs::read_to_string(d.join("config")).unwrap();
-    cfg += "WAKE_LINES=12\n";
-    fs::write(d.join("config"), cfg).unwrap();
-    let before = fingerprint(d);
-    assert!(before.len() > 3 && !before[Path::new("LOG.txt")].is_empty());
-    for _ in 0..3 {
-        let r = run(d, &["init"]);
-        assert!(r.code == 0 && r.stdout.contains("Found"));
-    }
-    assert_eq!(fingerprint(d), before, "init modified an existing memory");
+    let z = run(d, &["zoom", "0+32"]).stdout;
+    assert_eq!(z.lines().count(), 2);
+    assert!(z.starts_with("0+16|") && z.contains("\n16+16|"));
     assert!(
-        run(d, &["wake"])
+        run(d, &["zoom", "3"])
             .stdout
-            .trim_end()
-            .ends_with("You are awake.")
+            .starts_with("3+0|note: message 3 n")
+    );
+    assert_eq!(run(d, &["zoom", "0+64"]).stderr, "No line 0+64.");
+    assert_eq!(run(d, &["zoom", "1+2"]).stderr, "No line 1+2.");
+    assert!(run(d, &["zoom", "x"]).stderr.contains("not an id+n"));
+
+    let show = run(d, &["show", "40+1"]).stdout;
+    assert!(show.starts_with("40+1\nts      "));
+    assert!(show.contains("\nkind    note\n") && show.contains("\ntext    a short one\n"));
+    let show = run(d, &["show", "0+2"]).stdout;
+    assert!(show.contains("\nmodel   fake\n") && show.contains("\ntext    join."));
+
+    let g = run(d, &["grep", "message 3\\b"]).stdout;
+    assert!(
+        g.starts_with("3+1 2020-01-02 00:00 - note: message 3 nnn"),
+        "{g}"
+    );
+    assert!(g.ends_with("\n1 match.\n"));
+    let g = run(d, &["grep", "^join", "-t", "-c"]).stdout;
+    assert!(
+        Regex::new(r"^\d+ matches\.\n$").unwrap().is_match(&g),
+        "{g}"
+    );
+    assert_eq!(
+        run(d, &["grep", "join", "-t", "--kind", "note"]).stdout,
+        "No match.\n"
+    );
+    let g = run(d, &["grep", "message", "-m", "5"]).stdout;
+    let footer = g.lines().last().unwrap();
+    assert_eq!(
+        footer,
+        "Newest 5 of 40. Older: ai memory grep 'message' -m 5 --before 35+1"
+    );
+    let g = run(d, &["grep", "big"]).stdout;
+    assert!(g.contains("note: big bbb") && g.contains('…'));
+    assert_eq!(run(d, &["grep", "^"]).code, 0);
+
+    let bad = tmp.path().join("bad.txt");
+    fs::write(&bad, "2019-01-01 too old\n").unwrap();
+    assert!(
+        run(d, &["import", bad.to_str().unwrap()])
+            .stderr
+            .contains("precedes")
+    );
+    fs::write(&bad, "2021-02-30 no such day\n").unwrap();
+    assert!(
+        run(d, &["import", bad.to_str().unwrap()])
+            .stderr
+            .contains("not a real date")
+    );
+}
+
+#[test]
+fn init_prints_the_block_and_is_idempotent() {
+    let (_tmp, d) = store();
+    let r = run(&d, &["init"]);
+    assert!(r.stdout.starts_with("Found "));
+    assert!(
+        r.stdout
+            .contains("ai memory note \"<1 line, max 506 bytes>\"")
+    );
+    assert!(r.stdout.contains("ai memory zoom <id+n>"));
+    assert!(!r.stdout.contains("nap"));
+}
+
+#[test]
+fn a_bad_knob_names_its_key() {
+    let (_tmp, d) = store();
+    fs::write(
+        d.join("config"),
+        fs::read_to_string(d.join("config")).unwrap() + "[ai \"memory\"]\n\tpartChars = lots\n",
+    )
+    .unwrap();
+    let r = run(&d, &["wake"]);
+    assert!(
+        r.stderr
+            .contains("ai.memory.partChars must be a positive whole number"),
+        "{}",
+        r.stderr
     );
 }
 
 #[test]
 fn a_missing_dir_is_reported_not_created() {
     let tmp = TempDir::new().unwrap();
-    let ghost = tmp.path().join("typo");
-    let r = run(&ghost, &["wake"]);
-    assert!(
-        r.code == 1 && r.stderr.contains("No memory at") && r.stderr.contains("ai memory init")
-    );
-    assert!(!ghost.exists());
-}
-
-#[test]
-fn init_prints_the_block_and_is_idempotent() {
-    let tmp = TempDir::new().unwrap();
-    let d = tmp.path().join("m");
-    let r = run(&d, &["init"]);
-    assert!(r.code == 0 && r.stdout.contains("## Memory") && r.stdout.contains("You are a"));
-    assert!(r.stdout.contains("Don't run ai memory.`"));
-    assert!(r.stdout.contains("this repository's memory."));
-    assert!(!r.stdout.contains("OptMem") && !r.stdout.contains("machine"));
-    assert!(
-        !fs::read_to_string(d.join("config"))
-            .unwrap()
-            .contains("OptMem")
-    );
-    assert!(d.join("config").exists());
-    assert!(run(&d, &["init"]).stdout.contains("Found"));
-    assert!(run(&d, &["wake"]).stdout.contains("You are awake."));
-}
-
-#[test]
-fn a_bad_config_names_its_line() {
-    let (_tmp, d) = store();
-    fs::write(d.join("config"), "WAKE_LNES = 100\n").unwrap();
-    for c in ["wake", "config"] {
-        let r = run(&d, &[c]);
-        assert!(
-            r.code == 1 && r.stderr.contains("config line 1") && r.stderr.contains("WAKE_LNES"),
-            "{}",
-            r.stderr
-        );
-    }
-}
-
-#[test]
-fn filesystem_errors_speak_plainly() {
-    let tmp = TempDir::new().unwrap();
-    let file = tmp.path().join("file");
-    fs::write(&file, "").unwrap();
-    let r = run(&file, &["init"]);
-    assert!(
-        r.code == 1 && r.stderr.contains("Not a directory"),
-        "{}",
-        r.stderr
-    );
-}
-
-#[test]
-fn parallel_notes_get_distinct_ids() {
-    let (_tmp, d) = store();
-    let p = 16;
-    thread::scope(|sc| {
-        for i in 0..p {
-            let d = &d;
-            sc.spawn(move || run(d, &["note", &format!("parallel note {i}")]));
-        }
-    });
-    let log = fs::read(d.join("LOG.txt")).unwrap();
-    let mut ids: Vec<_> = log
-        .chunks(LOG_REC as usize)
-        .map(|r| {
-            String::from_utf8_lossy(r)
-                .split(' ')
-                .next()
-                .unwrap()
-                .to_string()
-        })
-        .collect();
-    ids.sort();
-    let mut want: Vec<_> = (0..p).map(|i| format!("#{i}")).collect();
-    want.sort();
-    assert_eq!(ids, want);
-
-    let mut f = fs::OpenOptions::new()
-        .append(true)
-        .open(d.join("LOG.txt"))
-        .unwrap();
-    std::io::Write::write_all(
-        &mut f,
-        b"#99 2026-01-01 a half-written record killed by a power cut",
-    )
-    .unwrap();
-    let r = run(&d, &["note", "the memory right after a torn write"]);
-    assert_eq!(r.code, 0, "{}", r.stderr);
-    assert_eq!(log_size(&d) % LOG_REC, 0);
-    assert!(r.stdout.contains(&format!("Saved as #{p}")));
-    assert!(
-        run(&d, &["recall", "right after a torn write"])
-            .stdout
-            .contains(&format!("#{p} "))
-    );
-
-    settle(&d, "settled");
-    assert!(
-        run(&d, &["wake"])
-            .stdout
-            .trim_end()
-            .ends_with("You are awake.")
-    );
-}
-
-#[test]
-fn a_blank_summary_points_at_forget() {
-    let (tmp, d) = store();
-    for i in 0..4 {
-        run(&d, &["note", &format!("corrupt store memory {i}")]);
-    }
-    for (id, s) in [("0-1", "one"), ("2-3", "two"), ("0-3", "all")] {
-        run(&d, &["nap", id, s]);
-    }
-    fs::write(d.join("config"), "WAKE_LINES = 2\n").unwrap();
-    let blank = [vec![b' '; 287], vec![b'\n']].concat();
-    let tree2 = d.join("TREE/2");
-    let mut rec = fs::read(&tree2).unwrap();
-    rec[..288].copy_from_slice(&blank);
-    fs::write(&tree2, &rec).unwrap();
+    let d = tmp.path().join("nope");
     let r = run(&d, &["wake"]);
-    assert!(
-        r.code == 1 && r.stderr.contains("forget 0-1"),
-        "{}{}",
-        r.stdout,
-        r.stderr
-    );
-
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&tree2, fs::Permissions::from_mode(0o000)).unwrap();
-    if fs::read(&tree2).is_err() {
-        let r = run(&d, &["wake"]);
-        assert!(
-            r.code == 1
-                && r.stderr.contains("Permission denied")
-                && !r.stdout.contains("not compressed")
-        );
-    }
-    fs::set_permissions(&tree2, fs::Permissions::from_mode(0o644)).unwrap();
-
-    let bad = tmp.path().join("bad.txt");
-    fs::write(&bad, "2027-99-99 an impossible date\n").unwrap();
-    let r = run(&d, &["import", bad.to_str().unwrap()]);
-    assert!(
-        r.code == 1 && r.stderr.contains("not a real date"),
-        "{}",
-        r.stderr
-    );
+    assert!(r.code == 1 && r.stderr.contains("No memory at"));
+    assert!(!d.exists());
 }
 
 #[test]
-fn a_blank_half_points_at_forget() {
+fn a_note_whose_nap_finds_the_lock_taken_still_gets_built() {
     let (_tmp, d) = store();
-    for i in 0..32 {
-        run(&d, &["note", &format!("half probe memory {i}")]);
-    }
-    loop {
-        let r = run(&d, &["nap"]);
-        if r.stdout.contains("Compress memories #0-31 ") {
-            break;
+    let s = Store::open(&d).unwrap();
+    s.append("t", &[msg(Kind::User, long(0))]).unwrap();
+    let model: Arc<dyn Backend> = Arc::new(Model(Arc::new(Fake::summaries())));
+    let late = Arc::new(Mutex::new(None::<String>));
+    let (dir, seen, m2) = (d.clone(), late.clone(), model.clone());
+    let mut rt = runtime(model);
+    rt.before_release = Box::new(move || {
+        let mut seen = seen.lock().unwrap();
+        if seen.is_some() {
+            return;
         }
-        run(&d, &["nap", &nap_id(&r.stdout).unwrap(), "settled"]);
-    }
-    let tree16 = d.join("TREE/16");
-    let mut rec = fs::read(&tree16).unwrap();
-    rec[..287].fill(b' ');
-    fs::write(&tree16, &rec).unwrap();
-    let r = run(&d, &["nap"]);
-    assert!(
-        r.code == 1 && r.stderr.contains("forget 0-15"),
-        "{}{}",
-        r.stdout,
-        r.stderr
+        Store::open(&dir)
+            .unwrap()
+            .append("note", &[msg(Kind::Note, long(1))])
+            .unwrap();
+        *seen = Some(run_rt(&dir, &runtime(m2.clone()), &["nap"]).stdout);
+    });
+    let r = run_rt(&d, &rt, &["nap"]);
+    assert_eq!(
+        late.lock().unwrap().as_deref(),
+        Some("A compactor is already running; it will build these too.\n"),
+        "the late nap must find the lock taken"
     );
-}
-
-#[test]
-fn utf8_is_enforced() {
-    let (tmp, d) = store();
-    run(&d, &["note", "an arrow \u{2192} survives any locale"]);
-    assert!(run(&d, &["wake"]).stdout.contains('\u{2192}'));
-
-    let latin1 = tmp.path().join("latin1.txt");
-    fs::write(&latin1, b"2027-01-01 caf\xe9 in latin-1\n").unwrap();
-    let r = run(&d, &["import", latin1.to_str().unwrap()]);
-    assert!(
-        r.code == 1 && r.stderr.contains("not UTF-8"),
-        "{}",
-        r.stderr
-    );
-
-    run(&d, &["note", "utf8 probe second memory"]);
-    run(&d, &["nap", "0-1", "both utf8 probes"]);
-    let tree2 = d.join("TREE/2");
-    let mut rec = fs::read(&tree2).unwrap();
-    rec[..16].copy_from_slice(b"\xff\xfe corrupt bytes");
-    fs::write(&tree2, &rec).unwrap();
-    let r = run(&d, &["zoom", "0-3"]);
-    assert!(
-        r.code == 1 && r.stderr.contains("forget 0-1"),
-        "{}{}",
-        r.stdout,
-        r.stderr
-    );
+    assert_eq!(r.stdout, "Built 3 summaries.\n", "{}", r.stderr);
+    let m = Mem::load(&s.snapshot().unwrap(), VIEW).unwrap();
+    assert!(m.built(Coord::leaf(1)) && m.built(Coord::new(1, 0)));
+    assert_eq!(run(&d, &["nap"]).stdout, "Nothing to build.\n");
 }

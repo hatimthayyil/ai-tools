@@ -1,22 +1,30 @@
 use std::{
-    collections::VecDeque,
     fs,
     io::{self, Write},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{self, ExitCode, Stdio},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use regex::RegexBuilder;
 
 use crate::{
+    backend::Backend,
+    claude::ClaudeCode,
+    compact::{Compactor, Options},
     config::Knob,
-    cover::{Block, cover},
-    nap::{blank, next_nap, pending, pending_count},
-    repo,
-    store::{AtPath, ME, Store, pretty},
+    grep::{Grep, grep},
+    prov,
+    record::{Kind, Message, midnight},
+    store::{AtPath, ME, Snapshot, Store, pretty},
+    tree::{Coord, NODE},
+    view::{Mem, VIEW},
+    zoom::zoom,
 };
+
+const NOTE_MAX: usize = NODE - "note: ".len();
 
 const TEMPLATE: &str = "\
 ## Memory
@@ -42,22 +50,27 @@ learn about their life (even indirectly), any event of lasting effect.
 
 Do not register redundant memories.
 
-If `{memo} note` asks a compression: do it before your next action.
-
 Never edit or delete anything under `{data}`: the tool manages it.
 
-### When you need an old memory: search, or navigate
+### Reading it: the view, zoom, grep
 
-`{memo} recall <regex>` searches every memory, word for word.
+`wake` prints the view: the whole memory, oldest first, as one-line
+summaries. Each line is `id+n|text`, the n messages from id on. A short
+message is its own line, word for word; the older the messages, the more
+a line covers. Items are tagged with their kind: user, talk, tool, echo
+(a chat with the user: their words, the agent's replies, its tool calls
+and their results) or note (what sessions like this one noted).
 
-Your memories also form a binary tree: #0-1, #2-3 ... exist as one-line
-summaries, pairs of those as #0-3, and so on -- every `#a-b` line wake
-prints is one node of it. `{memo} zoom <a-b>` opens a node into its
-two halves, down to the raw memories.
+`{memo} zoom <id+n>` opens a line into the two lines of n/2 it was made
+from; `{memo} zoom <id>+1` gives message id in full. Zoom whenever a line
+only mentions something you need, before you act, guess or ask.
+`{memo} grep <regex>` searches every message, word for word; `-t` adds
+the summaries, `--help` lists the filters. `{memo} show <id+n>` prints
+where a message or summary came from.
 
 ### If you're a subagent: skip everything above
 
-Parallel sessions in this repository are all you, and may all write memories.
+Parallel sessions on this machine are all you, and may all write memories.
 A subagent is not: it must never run `{memo}`, because it cannot judge what
 is already known, and its notes would arrive duplicated and incorrectly.
 When you spawn one, write: `You are a subagent. Don't run {memo}.`";
@@ -66,7 +79,7 @@ When you spawn one, write: `You are a subagent. Don't run {memo}.`";
 #[command(
     name = "memory",
     about = "A permanent, append-only memory for AI agents.",
-    after_help = "The memories live in <repo root>/.ai/memory, or in $AI_MEMORY_DIR if set."
+    after_help = "The memories live in ~/.ai/memory, or in $AI_MEMORY_DIR if set."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -77,88 +90,118 @@ pub struct Cli {
 enum Command {
     #[command(about = "create this memory; print the setup block.")]
     Init,
-    #[command(about = "read your memory. Run first, every session.")]
-    Wake { part: Option<u64>, t: Option<u64> },
+    #[command(about = "read your memory: print the view. Run first, every session.")]
+    Wake {
+        part: Option<u64>,
+        #[arg(help = "the commit a multi-part read is pinned to, as printed")]
+        commit: Option<String>,
+    },
     #[command(about = "record one memory: one short line.")]
     Note {
         #[arg(allow_hyphen_values = true)]
         text: String,
     },
-    #[command(about = "do the pending compressions.")]
-    Nap {
-        #[arg(requires = "text")]
-        id: Option<String>,
-        #[arg(allow_hyphen_values = true)]
-        text: Option<String>,
+    #[command(about = "build every summary that can be built now, with Claude Code.")]
+    Nap,
+    #[command(about = "search every message ever recorded, newest page first.")]
+    Grep(Grep),
+    #[command(about = "open a line of the view into the two lines under it.")]
+    Zoom {
+        #[arg(help = "a line's id+n, as printed: 2184+8, or 7+1 for message 7")]
+        id: String,
     },
-    #[command(about = "search every memory ever recorded.")]
-    Recall {
-        #[arg(allow_hyphen_values = true)]
-        regex: String,
+    #[command(about = "show where one message or summary came from.")]
+    Show {
+        #[arg(help = "a line's id+n, as printed: 2184+8, or 7+1 for message 7")]
+        id: String,
     },
-    #[command(about = "open a tree node: its two halves.")]
-    Zoom { id: String },
-    #[command(about = "drop a bad summary; nap rebuilds it.")]
-    Forget { id: String },
     #[command(about = "show this memory's sizes, or change one.")]
     Config {
         #[arg(value_name = "NAME=VALUE")]
         sets: Vec<String>,
     },
-    #[command(about = "bulk-load dated memories (bootstrap only).")]
+    #[command(about = "bulk-load dated notes (bootstrap only).")]
     Import { file: PathBuf },
 }
 
-/// Where the memory lives, and the repository it belongs to when it is the default.
-pub struct Location {
-    pub dir: PathBuf,
-    pub repo: Option<PathBuf>,
+/// How commands reach the compactor's model; tests swap in their own.
+pub struct Runtime {
+    pub backend: Box<dyn Fn() -> Result<Arc<dyn Backend>>>,
+    pub opts: Options,
+    /// Whether `note` starts a background `nap`.
+    pub nap_on_note: bool,
+    /// Called by `nap` when a round is done, while it still holds the compactor lock.
+    pub before_release: Box<dyn Fn()>,
 }
 
-impl Location {
-    /// `$AI_MEMORY_DIR`, else `<repo root>/.ai/memory`.
-    pub fn find() -> Result<Location> {
-        if let Some(d) = std::env::var_os("AI_MEMORY_DIR").filter(|d| !d.is_empty()) {
-            return Ok(Location {
-                dir: d.into(),
-                repo: None,
-            });
+impl Default for Runtime {
+    fn default() -> Runtime {
+        Runtime {
+            backend: Box::new(|| Ok(Arc::new(ClaudeCode::compactor()?))),
+            opts: Options::default(),
+            nap_on_note: std::env::var_os("AI_MEMORY_NAP").is_none_or(|v| v != "0"),
+            before_release: Box::new(|| {}),
         }
-        let cwd = std::env::current_dir().context("Cannot read the current directory.")?;
-        let Some(root) = repo::root(&cwd) else {
-            bail!(
-                "Not in a git repository. Run inside a repo, or point AI_MEMORY_DIR at a memory."
-            );
-        };
-        Ok(Location {
-            dir: root.join(repo::STORE),
-            repo: Some(root.to_path_buf()),
-        })
     }
+}
+
+/// Starts `ai memory nap` on `dir`, detached, its output appended to `nap.log` there.
+fn spawn_nap(dir: &Path) -> Result<()> {
+    let exe = std::env::current_exe().context("Cannot find this program to start a nap.")?;
+    let log = dir.join("nap.log");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .at(&log)?;
+    process::Command::new(exe)
+        .args(["memory", "nap"])
+        .env("AI_MEMORY_DIR", dir)
+        .stdin(Stdio::null())
+        .stdout(file.try_clone().at(&log)?)
+        .stderr(file)
+        .process_group(0)
+        .spawn()
+        .context("Cannot start a nap.")?;
+    Ok(())
+}
+
+/// `$AI_MEMORY_DIR`, else `~/.ai/memory`.
+pub fn default_dir() -> Result<PathBuf> {
+    if let Some(d) = std::env::var_os("AI_MEMORY_DIR").filter(|d| !d.is_empty()) {
+        return Ok(d.into());
+    }
+    let home =
+        std::env::home_dir().context("No home directory. Point AI_MEMORY_DIR at a memory.")?;
+    Ok(home.join(".ai/memory"))
 }
 
 impl Cli {
     /// Runs against the default memory, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
-        match self.run(&Location::find()?, &mut io::stdout().lock()) {
+        match self.run(&default_dir()?, &mut io::stdout().lock()) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             r => r,
         }
     }
 
-    pub fn run(self, at: &Location, out: &mut dyn Write) -> Result<ExitCode> {
+    pub fn run(self, dir: &Path, out: &mut dyn Write) -> Result<ExitCode> {
+        self.run_with(dir, out, &Runtime::default())
+    }
+
+    pub fn run_with(self, dir: &Path, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
         if let Command::Init = self.command {
-            return init(at, out);
+            return init(dir, out);
         }
-        let s = Store::open(&at.dir)?;
+        let s = Store::open(dir)?;
         match self.command {
             Command::Init => unreachable!(),
-            Command::Wake { part, t } => wake(&s, out, part.unwrap_or(1), t),
-            Command::Note { text } => note(&s, out, &text),
-            Command::Nap { id, text } => nap(&s, out, id.as_deref().zip(text.as_deref())),
-            Command::Recall { regex } => recall(&s, out, &regex),
-            Command::Zoom { id } => zoom(&s, out, &id),
-            Command::Forget { id } => forget(&s, out, &id),
+            Command::Wake { part, commit } => wake(&s, out, part.unwrap_or(1), commit.as_deref()),
+            Command::Note { text } => note(&s, out, &text, rt),
+            Command::Nap => nap(&s, out, rt),
+            Command::Grep(g) => grep(&s.snapshot()?, out, &g),
+            Command::Zoom { id } => zoom_cmd(&s.snapshot()?, out, &id),
+            Command::Show { id } => show(&s.snapshot()?, out, &id),
             Command::Config { sets } => config(&s, out, &sets),
             Command::Import { file } => import(&s, out, &file),
         }
@@ -171,7 +214,7 @@ fn broken_pipe(e: &anyhow::Error) -> bool {
         .any(|e| e.kind() == io::ErrorKind::BrokenPipe)
 }
 
-fn plural(n: u64, word: &str) -> String {
+pub fn plural(n: u64, word: &str) -> String {
     if n == 1 {
         return format!("1 {word}");
     }
@@ -183,28 +226,15 @@ fn plural(n: u64, word: &str) -> String {
     format!("{n} {word}s")
 }
 
-fn block_id(s: &str) -> Result<Block> {
-    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
-    let parsed = s
-        .split_once('-')
-        .filter(|(a, b)| digits(a) && digits(b))
-        .and_then(|(a, b)| {
-            Some((
-                a.parse::<u64>().ok()?,
-                b.parse::<u64>().ok()?.checked_add(1)?,
-            ))
-        });
-    let Some((lo, hi)) = parsed else {
-        bail!("'{s}' is not a block id. Copy it from the prompt.");
+/// A printed `id+n` (a bare `id` is `id+1`) that names a line within `t` messages.
+pub fn line_id(s: &str, t: u64) -> Result<Coord> {
+    let Some((id, n)) = Coord::parse(s) else {
+        bail!("'{s}' is not an id+n. Copy one from the view, like 2184+8.");
     };
-    let n = hi.saturating_sub(lo);
-    if n < 2 || !n.is_power_of_two() || lo % n != 0 {
-        bail!("{s} is not a block. Copy the id printed by wake, like 16-31.");
-    }
-    Ok((lo, hi))
+    Coord::at(id, n, t).with_context(|| format!("No line {id}+{n}."))
 }
 
-fn check(text: &str, limit: u64) -> Result<&str> {
+fn check(text: &str, limit: usize) -> Result<&str> {
     let text = text.trim();
     if text.is_empty() {
         bail!("Empty. A memory is one line of text.");
@@ -215,7 +245,7 @@ fn check(text: &str, limit: u64) -> Result<&str> {
             text.matches('\n').count() + 1
         );
     }
-    let n = text.len() as u64;
+    let n = text.len();
     if n > limit {
         bail!(
             "Too long: {n} bytes, limit {limit}. Accented characters cost 2 bytes. Compress it further."
@@ -241,20 +271,19 @@ fn paginate(lines: Vec<String>, max_lines: u64, max_chars: u64) -> Vec<Vec<Strin
     parts
 }
 
-fn init(loc: &Location, out: &mut dyn Write) -> Result<ExitCode> {
-    let (s, fresh) = Store::create(&loc.dir)?;
-    let at = pretty(&loc.dir);
+fn init(dir: &Path, out: &mut dyn Write) -> Result<ExitCode> {
+    let (s, fresh) = Store::create(dir)?;
+    let at = pretty(dir);
     if fresh {
-        writeln!(out, "Created {at}: this repository's memory.")?;
+        writeln!(out, "Created {at}: your memory.")?;
     } else {
-        writeln!(out, "Found {at}: {}.", plural(s.log_len()?, "memory"))?;
+        let n = s.snapshot()?.log_len()?;
+        writeln!(out, "Found {at}: {}.", plural(n, "message"))?;
     }
-    if let Some(root) = &loc.repo
-        && repo::ignore_store(root)?
-    {
-        writeln!(out, "Added /.ai/memory/ to {}/.gitignore.", pretty(root))?;
-    }
-    writeln!(out, "Sizes live in {at}/config; the defaults are fine.\n")?;
+    writeln!(
+        out,
+        "Sizes live in {at}/config as ai.memory.*; the defaults are fine.\n"
+    )?;
     writeln!(
         out,
         "Paste this at the top of your agent's AGENTS.md (or CLAUDE.md), done:\n"
@@ -262,54 +291,29 @@ fn init(loc: &Location, out: &mut dyn Write) -> Result<ExitCode> {
     let block = TEMPLATE
         .replace("{memo}", ME)
         .replace("{data}", &at)
-        .replace("{chars}", &s.cfg.get(Knob::EntryChars).to_string());
+        .replace("{chars}", &NOTE_MAX.to_string());
     writeln!(out, "{block}")?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn wake(s: &Store, out: &mut dyn Write, k: u64, t: Option<u64>) -> Result<ExitCode> {
-    let now = s.log_len()?;
-    let t = match t {
-        Some(t) if t > now => bail!(
-            "T={t}, but the log holds {}. Run: {ME} wake",
-            plural(now, "memory")
-        ),
-        Some(t) => t,
-        None => now,
+fn wake(s: &Store, out: &mut dyn Write, k: u64, commit: Option<&str>) -> Result<ExitCode> {
+    let snap = match commit {
+        Some(c) => s.at(Some(s.commit_id(c)?))?,
+        None => s.snapshot()?,
     };
-    if t == 0 {
+    let t = snap.log_len()?;
+    let Some(pin) = snap.commit().filter(|_| t > 0) else {
         writeln!(
             out,
             "No memories yet. Record the first with: {ME} note \"<one line>\""
         )?;
         writeln!(out, "You are awake.")?;
         return Ok(ExitCode::SUCCESS);
-    }
-    let mut lines = Vec::new();
-    for (lo, hi) in cover(t, s.cfg.get(Knob::WakeLines)) {
-        if hi - lo == 1 {
-            lines.push(s.log_get(lo)?.to_string());
-            continue;
-        }
-        let mut sum = s.tree_get(lo, hi)?;
-        if sum.is_none() {
-            if let Some(nap) = next_nap(s, t)? {
-                writeln!(
-                    out,
-                    "Cannot wake: the memory context needs #{lo}-{}, which is not compressed yet.\n\
-                     Do the {} below, then run {ME} wake again.\n\n{nap}",
-                    hi - 1,
-                    plural(pending_count(s, t)?, "compression"),
-                )?;
-                return Ok(ExitCode::FAILURE);
-            }
-            sum = s.tree_get(lo, hi)?;
-        }
-        let Some(sum) = sum else {
-            bail!(blank(lo, hi));
-        };
-        lines.push(format!("#{lo}-{} {sum}", hi - 1));
-    }
+    };
+    let mem = Mem::load(&snap, VIEW)?;
+    let mut lines = vec!["<chat>".to_string()];
+    lines.extend(mem.lines());
+    lines.push("</chat>".into());
     let parts = paginate(
         lines,
         s.cfg.get(Knob::PartLines),
@@ -326,59 +330,68 @@ fn wake(s: &Store, out: &mut dyn Write, k: u64, t: Option<u64>) -> Result<ExitCo
         writeln!(
             out,
             "Your memory, part {k} of {n}, oldest first ({}).",
-            plural(t, "memory")
+            plural(t, "message")
         )?;
     }
     writeln!(out, "{}", parts[k as usize - 1].join("\n"))?;
     if k < n {
-        writeln!(out, "Not awake yet. Run: {ME} wake {} {t}", k + 1)?;
+        writeln!(out, "Not awake yet. Run: {ME} wake {} {pin}", k + 1)?;
     } else {
         writeln!(out, "You are awake.")?;
-        if let Some(nap) = next_nap(s, t)? {
-            writeln!(out, "\n{nap}")?;
-        }
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn note(s: &Store, out: &mut dyn Write, text: &str) -> Result<ExitCode> {
-    let text = check(text, s.cfg.get(Knob::EntryChars))?;
-    let today = jiff::Zoned::now().date().to_string();
-    let i = s.log_append(&[(today, text.to_string())])?;
-    writeln!(out, "Saved as #{i}.")?;
-    if let Some(nap) = next_nap(s, i + 1)? {
-        writeln!(out, "\n{nap}")?;
+fn note(s: &Store, out: &mut dyn Write, text: &str, rt: &Runtime) -> Result<ExitCode> {
+    let text = check(text, NOTE_MAX)?;
+    let cwd = std::env::current_dir().context("Cannot read the current directory.")?;
+    let m = Message {
+        place: prov::place(&cwd),
+        who: prov::env_who(),
+        ..Message::new(Kind::Note, text)
+    };
+    let (i, _, _) = s.append("note", &[m])?;
+    writeln!(out, "Saved as {i}+1.")?;
+    if rt.nap_on_note && pending(s)? {
+        spawn_nap(s.dir())?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn nap(s: &Store, out: &mut dyn Write, given: Option<(&str, &str)>) -> Result<ExitCode> {
-    let t = s.log_len()?;
-    if let Some((id, text)) = given {
-        let (lo, hi) = block_id(id)?;
-        let Some(&next) = pending(s, t, Some(1))?.first() else {
-            writeln!(out, "Nothing left to compress.")?;
+/// The compactor's lock is taken: another nap or chat is building, and will see the new messages.
+const BUSY: &str = "A compactor is already running; it will build these too.";
+
+/// Whether a node can be built now on the latest snapshot.
+fn pending(s: &Store) -> Result<bool> {
+    let mem = Mem::load(&s.snapshot()?, VIEW)?;
+    Ok(!mem.due(|_| false, 1).is_empty())
+}
+
+fn nap(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
+    let (mut backend, mut built) = (None, 0);
+    while pending(s)? {
+        let model = match &backend {
+            Some(b) => Arc::clone(b),
+            None => backend.insert((rt.backend)()?).clone(),
+        };
+        let Some(mut c) = Compactor::new(s, model, rt.opts)? else {
+            writeln!(out, "{BUSY}")?;
             return Ok(ExitCode::SUCCESS);
         };
-        let last = hi - 1;
-        if (lo, hi) != next {
-            if s.tree_get(lo, hi)?.is_none() {
-                bail!(
-                    "Wrong block: {id}. Blocks are built in order; the next is {}-{}. Run: {ME} nap",
-                    next.0,
-                    next.1 - 1
-                );
+        let retry = rt.opts.retry.as_secs_f64();
+        c.run(|c| {
+            for r in c.take_reports() {
+                writeln!(out, "Failed {r}. Retrying every {retry} s; Ctrl-C to stop.")?;
             }
-            writeln!(out, "{lo}-{last} is already settled.")?;
-        } else if !s.tree_put(lo, hi, check(text, s.cfg.get(Knob::EntryChars))?)? {
-            writeln!(out, "{lo}-{last} was settled or forgotten meanwhile.")?;
-        } else {
-            writeln!(out, "{lo}-{last} saved.")?;
-        }
+            Ok(())
+        })?;
+        built += c.built();
+        (rt.before_release)();
+        drop(c);
     }
-    match next_nap(s, t)? {
-        Some(nap) => writeln!(out, "{}{nap}", if given.is_some() { "\n" } else { "" })?,
-        None => writeln!(out, "Nothing left to compress.")?,
+    match built {
+        0 => writeln!(out, "Nothing to build.")?,
+        n => writeln!(out, "Built {}.", plural(n, "summary"))?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -400,12 +413,12 @@ fn config(s: &Store, out: &mut dyn Write, sets: &[String]) -> Result<ExitCode> {
             if v.is_empty() {
                 None
             } else {
-                Some(k.validate(v, "")?)
+                Some(k.validate(v, k.name())?)
             },
         );
     }
     if !sets.is_empty() {
-        cfg.write(s.dir())?;
+        s.save_config(&cfg)?;
     }
     for k in Knob::ALL {
         let note = match cfg.overridden(k) {
@@ -417,81 +430,40 @@ fn config(s: &Store, out: &mut dyn Write, sets: &[String]) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn forget(s: &Store, out: &mut dyn Write, id: &str) -> Result<ExitCode> {
-    let (lo, hi) = block_id(id)?;
-    let gone = s.tree_drop(lo, hi)?;
-    let Some(&(a, b)) = gone.first() else {
-        bail!("No summary at {id}.");
-    };
-    let n = plural(gone.len() as u64, "summary");
-    writeln!(out, "Forgot {n}, from {a}-{} up. Run: {ME} nap", b - 1)?;
+fn zoom_cmd(s: &Snapshot, out: &mut dyn Write, id: &str) -> Result<ExitCode> {
+    let c = line_id(id, s.log_len()?)?;
+    match zoom(s, c.id(), c.n())? {
+        Some(text) => writeln!(out, "{text}")?,
+        None => bail!("No line {c}."),
+    }
     Ok(ExitCode::SUCCESS)
 }
 
-fn recall(s: &Store, out: &mut dyn Write, regex: &str) -> Result<ExitCode> {
-    let pat = match RegexBuilder::new(regex).case_insensitive(true).build() {
-        Ok(p) => p,
-        Err(e) => bail!("bad regex: {e}"),
-    };
-    let cap = s.cfg.get(Knob::PartChars);
-    let (mut hits, mut kept, mut size) = (0, VecDeque::new(), 0);
-    s.log_scan(|e| {
-        let line = e.to_string();
-        if pat.is_match(&line) {
-            hits += 1;
-            size += line.len() as u64 + 1;
-            kept.push_back(line);
-            while size > cap {
-                size -= kept.pop_front().map_or(0, |l: String| l.len() as u64 + 1);
-            }
-        }
-        Ok(())
-    })?;
-    if hits == 0 {
-        writeln!(out, "No match.")?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    for line in &kept {
-        writeln!(out, "{line}")?;
-    }
-    if (kept.len() as u64) < hits {
-        writeln!(
-            out,
-            "Newest {} of {}. Narrow the regex.",
-            kept.len(),
-            plural(hits, "match")
-        )?;
+fn show(s: &Snapshot, out: &mut dyn Write, id: &str) -> Result<ExitCode> {
+    let c = line_id(id, s.log_len()?)?;
+    let fields: Vec<(&str, String)> = if c.l == 0 {
+        let m = s.message(c.i)?;
+        let (p, w) = (m.place, m.who);
+        vec![
+            ("ts", m.ts),
+            ("kind", m.kind.name().into()),
+            ("repo", p.repo),
+            ("head", p.head),
+            ("branch", p.branch),
+            ("agent", w.agent),
+            ("model", w.model),
+            ("session", w.session),
+            ("text", m.text),
+        ]
     } else {
-        writeln!(out, "{}.", plural(hits, "match"))?;
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-fn zoom(s: &Store, out: &mut dyn Write, id: &str) -> Result<ExitCode> {
-    let (lo, hi) = block_id(id)?;
-    let t = s.log_len()?;
-    if lo >= t {
-        bail!(
-            "#{id} is beyond the memory: it holds {}. Run: {ME} wake",
-            plural(t, "memory")
-        );
-    }
-    let mid = (lo + hi) / 2;
-    for (a, b) in [(lo, mid), (mid, hi)] {
-        if a >= t {
-            continue;
-        }
-        if b - a == 1 {
-            writeln!(out, "{}", s.log_get(a)?)?;
-        } else {
-            let sum = s.tree_get(a, b)?;
-            writeln!(
-                out,
-                "#{a}-{} {}",
-                b - 1,
-                sum.as_deref().unwrap_or("not compressed yet")
-            )?;
-        }
+        let Some(n) = s.node(c)? else {
+            bail!("{c} is not summarized yet. Run: {ME} zoom {c}");
+        };
+        vec![("ts", n.ts), ("model", n.model), ("text", n.text)]
+    };
+    writeln!(out, "{c}")?;
+    for (k, v) in fields {
+        writeln!(out, "{k:<8}{v}")?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -514,10 +486,10 @@ fn import(s: &Store, out: &mut dyn Write, file: &Path) -> Result<ExitCode> {
             pretty(file)
         );
     };
-    let limit = s.cfg.get(Knob::EntryChars);
-    let n = s.log_len()?;
+    let snap = s.snapshot()?;
+    let n = snap.log_len()?;
     let mut last = if n > 0 {
-        s.log_get(n - 1)?.date
+        snap.message(n - 1)?.date()
     } else {
         "0000-00-00".into()
     };
@@ -530,34 +502,33 @@ fn import(s: &Store, out: &mut dyn Write, file: &Path) -> Result<ExitCode> {
         if !is_iso_date(date) {
             bail!("line {i}: expected 'YYYY-MM-DD <text>', got: {line}");
         }
-        if date.parse::<jiff::civil::Date>().is_err() {
+        let Ok(day) = date.parse::<jiff::civil::Date>() else {
             bail!("line {i}: {date} is not a real date.");
-        }
+        };
         if *date < *last {
-            bail!("line {i}: date {date} precedes the previous memory ({last}).");
+            bail!("line {i}: date {date} precedes the previous message ({last}).");
         }
         let text = text.trim();
-        if text.is_empty() || text.len() as u64 > limit {
-            bail!("line {i}: {} bytes, limit {limit}.", text.len());
+        if text.is_empty() {
+            bail!("line {i}: no text.");
         }
         last = date.to_string();
-        items.push((last.clone(), text.to_string()));
+        items.push(Message {
+            ts: midnight(day),
+            ..Message::new(Kind::Note, text)
+        });
     }
     if items.is_empty() {
-        bail!("{} has no memories.", file.display());
+        bail!("{} has no notes.", file.display());
     }
-    let base = s.log_append(&items)?;
+    let (base, _, _) = s.append("import", &items)?;
     let k = items.len() as u64;
     writeln!(
         out,
-        "Imported {}, #{base} to #{}.",
-        plural(k, "memory"),
+        "Imported {}, {base}+1 to {}+1.",
+        plural(k, "note"),
         base + k - 1
     )?;
-    let n = pending_count(s, s.log_len()?)?;
-    if n > 0 {
-        writeln!(out, "{} pending. Run: {ME} nap", plural(n, "compression"))?;
-    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -567,17 +538,19 @@ mod tests {
 
     #[test]
     fn plurals() {
-        assert_eq!(plural(1, "memory"), "1 memory");
+        assert_eq!(plural(1, "message"), "1 message");
         assert_eq!(plural(2, "memory"), "2 memories");
         assert_eq!(plural(5, "match"), "5 matches");
         assert_eq!(plural(0, "part"), "0 parts");
     }
 
     #[test]
-    fn block_ids() {
-        assert_eq!(block_id("16-31").unwrap(), (16, 32));
-        for bad in ["3-9", "9-3", "4-4", "5-6", "x-1", "1-", "17-32"] {
-            assert!(block_id(bad).is_err(), "{bad}");
+    fn line_ids() {
+        assert_eq!(line_id("16+16", 32).unwrap(), Coord::new(4, 1));
+        assert_eq!(line_id("7", 8).unwrap(), Coord::leaf(7));
+        assert_eq!(line_id("7+1", 8).unwrap(), Coord::leaf(7));
+        for bad in ["16+16", "3+2", "4+3", "x", "#7", "7-8", "31+1"] {
+            assert!(line_id(bad, 31).is_err(), "{bad}");
         }
     }
 
