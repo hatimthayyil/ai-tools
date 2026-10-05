@@ -10,8 +10,10 @@ use std::{
 use ai::memory::{Coord, Message, REF, Store};
 use tempfile::TempDir;
 
-const ISOLATE: [&str; 17] = [
+const ISOLATE: [&str; 19] = [
     "AI_MEMORY_DIR",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
     "AI_AGENT",
     "AI_MODEL",
     "AI_SESSION",
@@ -191,6 +193,33 @@ fn parallel_processes_lose_nothing() {
 }
 
 #[test]
+fn the_model_comes_from_the_session_transcript() {
+    let s = Sandbox::new();
+    assert!(s.ai(&["init"]).status.success());
+    let dir = s.path().join("home/.claude/projects/-started-elsewhere");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("sess-9.jsonl"),
+        concat!(
+            r#"{"type":"assistant","message":{"model":"claude-opus-5-5","role":"assistant"}}"#,
+            "\n",
+            r#"{"type":"user","message":{"content":"run it"}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let r = s
+        .cmd(s.path(), Some(&s.store()))
+        .args(["note", "the model is found"])
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_SESSION_ID", "sess-9")
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", text(&r.stderr));
+    assert_eq!(s.memories()[0].who.model, "claude-opus-5-5");
+}
+
+#[test]
 fn provenance_comes_from_the_cwd_and_env() {
     let s = Sandbox::new();
     assert!(s.ai(&["init"]).status.success());
@@ -270,6 +299,7 @@ fn provenance_comes_from_the_cwd_and_env() {
     let show = text(&s.ai(&["show", "0+1"]).stdout);
     for f in [
         "kind    note\n".into(),
+        format!("origin  {}\n", a.origin),
         "repo    acme/widget\n".into(),
         format!("head    {head}\n"),
         "branch  trunk\n".into(),
@@ -290,12 +320,13 @@ fn provenance_comes_from_the_cwd_and_env() {
     assert_eq!(
         first,
         format!(
-            "0+1 {}-{}-{} {}:{} acme/widget note: noted inside a repo",
+            "0+1 {}-{}-{} {}:{} {} acme/widget note: noted inside a repo",
             &date[..4],
             &date[4..6],
             &date[6..],
             &time[..2],
-            &time[2..]
+            &time[2..],
+            a.origin
         )
     );
     let heads = |args: &[&str]| -> Vec<String> {
@@ -308,6 +339,8 @@ fn provenance_comes_from_the_cwd_and_env() {
     assert_eq!(heads(&["--repo", "work"]), ["2+1", "1"]);
     assert_eq!(heads(&["--agent", "pi"]), ["1+1", "1"]);
     assert_eq!(heads(&["--session", "SESS-1"]), ["0+1", "1"]);
+    assert_eq!(heads(&["--origin", &a.origin]), ["0+1", "1+1", "2+1", "3"]);
+    assert_eq!(grep(&["--origin", "NOPE"]), "No match.\n");
     assert_eq!(heads(&["--kind", "note"]), ["0+1", "1+1", "2+1", "3"]);
     assert_eq!(
         heads(&["--since", "2000-01-01", "--agent", "claude-code"]),
@@ -435,7 +468,7 @@ fn a_closed_pipe_is_quiet() {
 /// A fake `claude`: answers every stream-json message with a fixed result.
 const FAKE_CLAUDE: &str = "#!/bin/sh
 while read -r line; do
-  printf '%s\\n' '{\"type\":\"result\",\"is_error\":false,\"result\":\"a fake summary\",\"stop_reason\":\"end_turn\"}'
+  printf '%s\\n' '{\"type\":\"result\",\"is_error\":false,\"result\":\"a fake summary\",\"stop_reason\":\"end_turn\",\"session_id\":\"fake-sess\"}'
 done
 ";
 
@@ -465,8 +498,20 @@ fn a_note_naps_in_the_background() {
         let st = Store::open(&s.store()).unwrap();
         if let Some(n) = st.snapshot().unwrap().node(Coord::new(1, 0)).unwrap() {
             assert_eq!(
-                (n.text.as_str(), n.model.as_str()),
-                ("a fake summary", "sonnet")
+                (
+                    n.text.as_str(),
+                    n.who.agent.as_str(),
+                    n.who.model.as_str(),
+                    n.who.session.as_str(),
+                    n.origin.as_str()
+                ),
+                (
+                    "a fake summary",
+                    "claude-code",
+                    "sonnet",
+                    "fake-sess",
+                    st.origin()
+                )
             );
             break;
         }
