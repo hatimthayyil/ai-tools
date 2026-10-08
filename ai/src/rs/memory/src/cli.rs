@@ -5,22 +5,25 @@ use std::{
     path::{Path, PathBuf},
     process::{self, ExitCode, Stdio},
     sync::Arc,
+    time::Instant,
 };
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use tracing::{error, info, info_span};
 
 use crate::{
     backend::Backend,
-    claude::ClaudeCode,
-    compact::{Compactor, Options},
+    claude::{self, ClaudeCode},
+    compact::{Compactor, GaveUp, Options},
     config::Knob,
     grep::{Grep, grep},
-    prov,
+    log, prov,
     record::{Kind, Message, midnight},
+    cover::cover,
     store::{AtPath, ME, Snapshot, Store, pretty},
     tree::Coord,
-    view::{Mem, VIEW},
+    view::{Mem, PLACEHOLDER, VIEW},
     zoom::{page, zoom},
 };
 
@@ -56,12 +59,12 @@ Never edit or delete anything under `{data}`: the tool manages it.
 
 ### Reading it: the view, zoom, grep
 
-`wake` prints the view: the whole memory, oldest first, as one-line
-summaries. Each line is `id+n|text`, the n messages from id on. A short
-message is its own line, word for word; the older the messages, the more
-a line covers. Items are tagged with their kind: user, talk, tool, echo
-(a chat with the user: their words, the agent's replies, its tool calls
-and their results) or note (what sessions like this one noted).
+`wake` prints the view: the whole memory in a fixed number of one-line
+summaries, oldest first. Each line is `id+n|text`, the n messages from
+id on. A short message is its own line, word for word; the older the
+messages, the more a line covers. Items are tagged with their kind:
+note (what sessions like this one noted), or user and ai (a chat with
+the user).
 
 `{memo} zoom <id+n>` opens a line into the two lines of n/2 it was made
 from; `{memo} zoom <id>+1` gives message id in full. Zoom whenever a line
@@ -149,21 +152,15 @@ impl Default for Runtime {
     }
 }
 
-/// Starts `ai memory nap` on `dir`, detached, its output appended to `nap.log` there.
+/// Starts `ai memory nap` on `dir`, detached; it logs to `nap.log` there, its stderr too.
 fn spawn_nap(dir: &Path) -> Result<()> {
     let exe = std::env::current_exe().context("Cannot find this program to start a nap.")?;
-    let log = dir.join("nap.log");
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log)
-        .at(&log)?;
     process::Command::new(exe)
         .args(["memory", "nap"])
         .env("AI_MEMORY_DIR", dir)
         .stdin(Stdio::null())
-        .stdout(file.try_clone().at(&log)?)
-        .stderr(file)
+        .stdout(Stdio::null())
+        .stderr(log::open(dir)?)
         .process_group(0)
         .spawn()
         .context("Cannot start a nap.")?;
@@ -314,10 +311,10 @@ fn wake(s: &Store, out: &mut dyn Write, k: u64, commit: Option<&str>) -> Result<
         writeln!(out, "You are awake.")?;
         return Ok(ExitCode::SUCCESS);
     };
-    let mem = Mem::load(&snap, VIEW)?;
-    let mut lines = vec!["<chat>".to_string()];
-    lines.extend(mem.lines());
-    lines.push("</chat>".into());
+    let mut lines = Vec::new();
+    for c in cover(t, s.cfg.get(Knob::WakeLines)) {
+        wake_lines(&snap, c, &mut lines)?;
+    }
     let parts = paginate(
         lines,
         s.cfg.get(Knob::PartLines),
@@ -346,6 +343,21 @@ fn wake(s: &Store, out: &mut dyn Write, k: u64, commit: Option<&str>) -> Result<
     Ok(ExitCode::SUCCESS)
 }
 
+/// Line `c`, or its halves' lines while its summary is not built; tool calls have none.
+fn wake_lines(snap: &Snapshot, c: Coord, out: &mut Vec<String>) -> Result<()> {
+    match snap.node(c)? {
+        Some(n) if n.text.is_empty() => {}
+        Some(n) => out.push(format!("{c}|{}", n.text)),
+        None if c.l == 0 => out.push(format!("{c}|{PLACEHOLDER}")),
+        None => {
+            for k in c.children() {
+                wake_lines(snap, k, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn note(s: &Store, out: &mut dyn Write, text: &str, rt: &Runtime) -> Result<ExitCode> {
     let text = check(text, s.cfg.get(Knob::EntryChars))?;
     let cwd = std::env::current_dir().context("Cannot read the current directory.")?;
@@ -372,16 +384,51 @@ fn pending(s: &Store) -> Result<bool> {
 }
 
 fn nap(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
+    let _log = log::init(s.dir())?;
+    let _nap = info_span!(
+        "nap",
+        pid = process::id(),
+        model = %claude::model(),
+        dir = ?pretty(s.dir())
+    )
+    .entered();
+    let start = Instant::now();
+    info!("start");
+    let e = match rounds(s, out, rt) {
+        Ok(built) => {
+            info!(built, secs = log::secs(start.elapsed()), "end");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Err(e) => e,
+    };
+    let Some(g) = e.downcast_ref::<GaveUp>() else {
+        error!(error = format!("{e:#}"), "failed");
+        return Err(e);
+    };
+    error!(node = %g.node, tries = g.tries, error = g.error, "gave up");
+    writeln!(
+        out,
+        "{g}. It stays pending; the nap after the next note tries again."
+    )?;
+    Ok(ExitCode::FAILURE)
+}
+
+/// Compactor rounds until nothing is due or another compactor holds the lock; the nodes built.
+fn rounds(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<u64> {
     let mut built = 0;
     while pending(s)? {
         let Some(mut c) = Compactor::new(s, (rt.backend)()?, rt.opts)? else {
             writeln!(out, "{BUSY}")?;
-            return Ok(ExitCode::SUCCESS);
+            info!("busy: another compactor holds the lock; exiting");
+            return Ok(built);
         };
-        let retry = rt.opts.retry.as_secs_f64();
+        let retries = rt.opts.retries;
         c.run(|c| {
             for r in c.take_reports() {
-                writeln!(out, "Failed {r}. Retrying every {retry} s; Ctrl-C to stop.")?;
+                writeln!(
+                    out,
+                    "Failed {r}. Retrying up to {retries} times, waiting longer each time."
+                )?;
             }
             Ok(())
         })?;
@@ -393,7 +440,7 @@ fn nap(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
         0 => writeln!(out, "Nothing to build.")?,
         n => writeln!(out, "Built {}.", plural(n, "summary"))?,
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(built)
 }
 
 fn config(s: &Store, out: &mut dyn Write, sets: &[String]) -> Result<ExitCode> {

@@ -1,5 +1,6 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
+    fmt,
     fs::{File, TryLockError},
     sync::{
         Arc,
@@ -10,9 +11,12 @@ use std::{
 };
 
 use anyhow::{Result, bail};
+use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
+use tracing::{Span, debug, dispatcher, info, warn};
 
 use crate::{
     backend::{Backend, Block},
+    log,
     record::{Message, Who, flat},
     store::{AtPath, Store},
     tree::{Coord, NODE},
@@ -24,6 +28,8 @@ pub const SCALE: &str = include_str!("../prompts/scale.txt");
 pub const JOBS: usize = 8;
 pub const TRIES: usize = 5;
 pub const RETRY: Duration = Duration::from_secs(10);
+pub const RETRY_MAX: Duration = Duration::from_secs(300);
+pub const RETRIES: usize = 8;
 pub const MARKS: [usize; 3] = [50_000, 80_000, 100_000];
 const LOCK: &str = "compact.lock";
 
@@ -39,7 +45,6 @@ pub enum Step {
 #[derive(Clone, Debug)]
 pub struct Job {
     pub node: Coord,
-    pub context: Vec<String>,
     pub step: Step,
 }
 
@@ -63,7 +68,8 @@ pub fn cut_blocks(s: &str, marks: &[usize]) -> Vec<String> {
 }
 
 fn step_text(step: &Step) -> String {
-    let scale = format!("For scale, this line is exactly {NODE} bytes:\n{SCALE}\n\n");
+    let scale =
+        format!("For scale only, this meaningless filler is exactly {NODE} bytes:\n{SCALE}\n\n");
     match step {
         Step::Compress(m) => {
             format!("{scale}Compress this message into one line, in at most {NODE} bytes:\n{m}")
@@ -76,33 +82,16 @@ fn step_text(step: &Step) -> String {
     }
 }
 
-/// The user message of a call: the bare context lines in `<chat>`, cut at [`MARKS`] and
-/// each piece cached, then the step. No ids anywhere: the model would copy them.
+/// The user message of a call: the step alone, with no ids (the model would copy them).
 pub fn message(job: &Job) -> Vec<Block> {
-    let mut chat = String::from("<chat>\n");
-    for l in &job.context {
-        chat += &flat(l);
-        chat.push('\n');
-    }
-    chat += "</chat>";
-    let mut blocks: Vec<_> = cut_blocks(&chat, &MARKS)
-        .into_iter()
-        .map(|t| Block::new(t, true))
-        .collect();
-    blocks.push(Block::new(step_text(&job.step), false));
-    blocks
-}
-
-/// `line` cut to its first [`NODE`] bytes, never inside a character.
-pub fn cut(line: &str) -> &str {
-    &line[..line.floor_char_boundary(NODE)]
+    vec![Block::new(step_text(&job.step), false)]
 }
 
 pub fn retry_text(line: &str) -> String {
     format!(
-        "That line is {} bytes; the limit is {NODE}. It must end where it is cut here:\n{}| ← LIMIT",
+        "That line is {} bytes, {} over the limit of {NODE}. Rewrite it whole, as one complete line of at most {NODE} bytes: shorten the minor items, never cut it off.",
         line.len(),
-        cut(line)
+        line.len() - NODE
     )
 }
 
@@ -114,16 +103,18 @@ pub fn summarize(backend: &dyn Backend, job: &Job) -> Result<(Who, String)> {
     let mut tries: Vec<String> = Vec::new();
     loop {
         let line = flat(reply.trim());
+        if line.len() > NODE {
+            warn!(node = %job.node, bytes = line.len(), attempt = tries.len() + 1, "over limit");
+        }
         if line.is_empty() {
             bail!("empty reply");
         }
-        let done = line.len() <= NODE || tries.len() + 1 >= TRIES;
-        let retry = retry_text(&line);
-        tries.push(line);
-        if done {
+        if line.len() <= NODE || tries.len() + 1 >= TRIES {
+            tries.push(line);
             break;
         }
-        reply = conv.say(&[Block::new(retry, false)])?;
+        reply = conv.say(&[Block::new(retry_text(&line), false)])?;
+        tries.push(line);
     }
     let who = Who {
         agent: backend.agent().into(),
@@ -140,7 +131,10 @@ pub fn summarize(backend: &dyn Backend, job: &Job) -> Result<(Who, String)> {
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub jobs: usize,
+    /// The first wait after a node fails; each next one doubles, up to [`RETRY_MAX`], plus jitter.
     pub retry: Duration,
+    /// Retries of a node failing in a row before the compactor gives up ([`GaveUp`]).
+    pub retries: usize,
     pub budget: u64,
 }
 
@@ -149,12 +143,44 @@ impl Default for Options {
         Options {
             jobs: JOBS,
             retry: RETRY,
+            retries: RETRIES,
             budget: VIEW,
         }
     }
 }
 
-type Done = (Coord, Result<(Who, String)>);
+impl Options {
+    fn backoff(&self) -> ExponentialBackoff {
+        ExponentialBuilder::new()
+            .with_min_delay(self.retry)
+            .with_max_delay(RETRY_MAX)
+            .with_max_times(self.retries)
+            .with_jitter()
+            .build()
+    }
+}
+
+/// A node failed `tries` times in a row: the compactor stops; the node stays unbuilt.
+#[derive(Debug)]
+pub struct GaveUp {
+    pub node: Coord,
+    pub tries: usize,
+    pub error: String,
+}
+
+impl fmt::Display for GaveUp {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let GaveUp { node, tries, error } = self;
+        write!(
+            f,
+            "Gave up on {node} after {tries} failures in a row: {error}"
+        )
+    }
+}
+
+impl std::error::Error for GaveUp {}
+
+type Done = (Coord, Duration, Result<(Who, String)>);
 type Notify = Arc<dyn Fn() + Send + Sync>;
 
 /// The pump: builds every node whose sources exist and whose context is all summaries,
@@ -165,7 +191,7 @@ pub struct Compactor<'s> {
     opts: Options,
     mem: Mem,
     busy: HashSet<Coord>,
-    failed: HashSet<Coord>,
+    failed: HashMap<Coord, ExponentialBackoff>,
     waits: Vec<(Instant, Coord)>,
     reports: Vec<String>,
     built: u64,
@@ -193,7 +219,7 @@ impl<'s> Compactor<'s> {
             opts,
             mem,
             busy: HashSet::new(),
-            failed: HashSet::new(),
+            failed: HashMap::new(),
             waits: Vec::new(),
             reports: Vec::new(),
             built: 0,
@@ -247,23 +273,16 @@ impl<'s> Compactor<'s> {
     }
 
     fn job(&self, c: Coord) -> Result<Job> {
-        Ok(match c.l {
-            0 => Job {
-                node: c,
-                context: self.mem.context(c.i)?,
-                step: Step::Compress(self.store.snapshot()?.message(c.i)?.label()),
-            },
+        let step = match c.l {
+            0 => Step::Compress(self.store.snapshot()?.message(c.i)?.label()),
             _ => {
                 let [a, b] = c
                     .children()
                     .map(|k| self.mem.text(k).unwrap_or_default().to_string());
-                Job {
-                    node: c,
-                    context: self.mem.context(c.end())?,
-                    step: Step::Merge(a, b),
-                }
+                Step::Merge(a, b)
             }
-        })
+        };
+        Ok(Job { node: c, step })
     }
 
     /// Starts every node that is due, up to `jobs` running.
@@ -274,9 +293,13 @@ impl<'s> Compactor<'s> {
             self.busy.insert(c);
             let (backend, tx) = (self.backend.clone(), self.tx.clone());
             let notify = self.notify.clone();
+            let (span, dispatch) = (Span::current(), dispatcher::get_default(Clone::clone));
             thread::spawn(move || {
+                let _d = dispatcher::set_default(&dispatch);
+                let _s = span.enter();
+                let start = Instant::now();
                 let r = summarize(&*backend, &job);
-                let _ = tx.send((job.node, r));
+                let _ = tx.send((job.node, start.elapsed(), r));
                 if let Some(f) = notify {
                     f();
                 }
@@ -285,9 +308,10 @@ impl<'s> Compactor<'s> {
         Ok(())
     }
 
-    fn finish(&mut self, (c, r): Done) -> Result<()> {
+    fn finish(&mut self, (c, took, r): Done) -> Result<()> {
         match r {
             Ok((who, text)) => {
+                info!(node = %c, bytes = text.len(), secs = log::secs(took), "built");
                 let (built, snap) = self.store.put_node(c, &who, &text)?;
                 for (k, t) in built {
                     self.mem.set(k, t);
@@ -299,10 +323,26 @@ impl<'s> Compactor<'s> {
                 self.built += 1;
             }
             Err(e) => {
-                if self.failed.insert(c) {
-                    self.reports.push(format!("{c}: {e:#}"));
+                let error = format!("{e:#}");
+                let first = !self.failed.contains_key(&c);
+                let backoff = self.failed.entry(c).or_insert_with(|| self.opts.backoff());
+                let Some(wait) = backoff.next() else {
+                    let tries = self.opts.retries + 1;
+                    return Err(GaveUp {
+                        node: c,
+                        tries,
+                        error,
+                    }
+                    .into());
+                };
+                let (secs, wait_secs) = (log::secs(took), log::secs(wait));
+                if first {
+                    warn!(node = %c, error, secs, wait = wait_secs, "failed");
+                    self.reports.push(format!("{c}: {error}"));
+                } else {
+                    debug!(node = %c, error, secs, wait = wait_secs, "failed again");
                 }
-                self.waits.push((Instant::now() + self.opts.retry, c));
+                self.waits.push((Instant::now() + wait, c));
             }
         }
         Ok(())
@@ -374,8 +414,8 @@ mod tests {
     #[test]
     fn prompts_are_the_spec_s() {
         assert_eq!(SCALE.len(), NODE);
-        assert!(!SCALE.contains('\n'));
-        assert!(COMPACT.starts_with("You write the memory of MyAI, an AI agent"));
+        assert!(SCALE.starts_with("Lorem ipsum") && SCALE.is_ascii() && !SCALE.contains('\n'));
+        assert!(COMPACT.starts_with("You write the memory of MyAI: AI agents"));
         assert!(!COMPACT.contains("OptChat"));
         assert!(
             COMPACT
@@ -393,40 +433,32 @@ mod tests {
     }
 
     #[test]
-    fn steps_carry_no_ids() {
+    fn steps_carry_no_ids_and_no_context() {
         let job = Job {
             node: Coord::new(1, 0),
-            context: vec!["user: hi\nthere".into(), "talk: hello".into()],
-            step: Step::Merge("user: hi".into(), "talk: a\nb".into()),
+            step: Step::Merge("user: hi".into(), "ai: a\nb".into()),
         };
         let m = message(&job);
-        assert_eq!(m.len(), 2);
-        assert_eq!(
-            m[0],
-            Block::new("<chat>\nuser: hi there\ntalk: hello\n</chat>", true)
-        );
-        assert!(!m[1].cache);
-        assert!(m[1].text.starts_with(&format!(
-            "For scale, this line is exactly 512 bytes:\n{SCALE}\n\n"
+        assert_eq!(m.len(), 1, "the step alone: no context");
+        assert!(!m[0].cache);
+        assert!(m[0].text.starts_with(&format!(
+            "For scale only, this meaningless filler is exactly 512 bytes:\n{SCALE}\n\n"
         )));
-        assert!(m[1].text.ends_with(
-            "Merge these two lines into one, in at most 512 bytes:\nuser: hi\ntalk: a b"
-        ));
-        let c = step_text(&Step::Compress("echo: x\ny".into()));
         assert!(
-            c.ends_with("Compress this message into one line, in at most 512 bytes:\necho: x\ny")
+            m[0].text.ends_with(
+                "Merge these two lines into one, in at most 512 bytes:\nuser: hi\nai: a b"
+            )
+        );
+        let c = step_text(&Step::Compress("tool: x\ny".into()));
+        assert!(
+            c.ends_with("Compress this message into one line, in at most 512 bytes:\ntool: x\ny")
         );
     }
 
     #[test]
-    fn retries_show_the_cut() {
-        let line = format!("{}ééé", "x".repeat(NODE - 1));
-        assert_eq!(cut(&line).len(), NODE - 1);
-        let r = retry_text(&line);
-        assert!(r.starts_with(&format!(
-            "That line is {} bytes; the limit is 512.",
-            line.len()
-        )));
-        assert!(r.ends_with(&format!("{}| ← LIMIT", "x".repeat(NODE - 1))));
+    fn retries_ask_for_a_shorter_rewrite() {
+        let r = retry_text(&format!("{}ééé", "x".repeat(NODE - 1)));
+        assert!(r.starts_with("That line is 517 bytes, 5 over the limit of 512. Rewrite it whole"));
+        assert!(r.ends_with("never cut it off."));
     }
 }
