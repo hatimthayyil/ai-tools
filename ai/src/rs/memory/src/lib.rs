@@ -5,11 +5,15 @@ mod compact;
 mod config;
 mod cover;
 mod grep;
+mod hook;
 mod log;
+mod meta;
 pub mod prov;
 mod record;
+mod stats;
 mod store;
 mod tree;
+mod usage;
 mod view;
 mod zoom;
 
@@ -22,6 +26,8 @@ pub use compact::{
 };
 pub use config::{Config, Knob};
 pub use cover::cover;
+pub use hook::{LONG_PROMPT, REMIND_EVERY, REMINDER};
+pub use meta::{Field, Meta};
 pub use record::{Kind, Message, Node, Place, Who, flat, now};
 pub use store::{Built, Changes, LOG, ME, REF, Snapshot, Store, fan_path, level_dir};
 pub use tree::{Coord, NODE};

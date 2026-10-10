@@ -17,12 +17,17 @@ use crate::{
     claude::{self, ClaudeCode},
     compact::{Compactor, GaveUp, Options},
     config::Knob,
-    grep::{Grep, grep},
-    log, prov,
-    record::{Kind, Message, midnight},
     cover::cover,
+    grep::{Grep, grep},
+    hook::{REMINDED, hook},
+    log,
+    meta::Meta,
+    prov,
+    record::{Kind, Message, Place, Who, midnight},
+    stats::{Stats, stats},
     store::{AtPath, ME, Snapshot, Store, pretty},
     tree::Coord,
+    usage::{self, Tally, Use},
     view::{Mem, PLACEHOLDER, VIEW},
     zoom::{page, zoom},
 };
@@ -60,18 +65,21 @@ Never edit or delete anything under `{data}`: the tool manages it.
 ### Reading it: the view, zoom, grep
 
 `wake` prints the view: the whole memory in a fixed number of one-line
-summaries, oldest first. Each line is `id+n|text`, the n messages from
-id on. A short message is its own line, word for word; the older the
-messages, the more a line covers. Items are tagged with their kind:
-note (what sessions like this one noted), or user and ai (a chat with
-the user).
+summaries, oldest first. Each line is `id+n|dates|text`: the n messages
+from id on, and the UTC days they span (`2026-10-04..10-05`). A short
+message is its own line, word for word; the older the messages, the
+more a line covers. Notes (what sessions like this one noted) are bare
+text; a chat with the user is tagged by speaker, `user:` and `ai:`.
 
-`{memo} zoom <id+n>` opens a line into the two lines of n/2 it was made
-from; `{memo} zoom <id>+1` gives message id in full. Zoom whenever a line
+`{memo} zoom <id+n>` opens a line two levels down: the four lines of n/4
+it was made from, or its messages when n is 2 or 4; `{memo} zoom <id>+1`
+gives message id in full. Zoom whenever a line
 only mentions something you need, before you act, guess or ask.
 `{memo} grep <regex>` searches every message, word for word; `-t` adds
-the summaries, `--help` lists the filters. `{memo} show <id+n>` prints
-where a message or summary came from.
+the summaries, `--help` lists the filters. `wake`, `zoom` and `grep`
+take `--time` for the time of day and `-o repo,branch,...` for more
+fields. `{memo} show <id+n>` prints where a message or summary came
+from.
 
 ### If you're a subagent: skip everything above
 
@@ -100,6 +108,8 @@ enum Command {
         part: Option<u64>,
         #[arg(help = "the commit a multi-part read is pinned to, as printed")]
         commit: Option<String>,
+        #[command(flatten)]
+        meta: Meta,
     },
     #[command(about = "record one memory: one short line.")]
     Note {
@@ -110,12 +120,14 @@ enum Command {
     Nap,
     #[command(about = "search every message ever recorded, newest page first.")]
     Grep(Grep),
-    #[command(about = "open a line of the view into the two lines under it.")]
+    #[command(about = "open a line of the view into the four lines two levels under it.")]
     Zoom {
         #[arg(help = "a line's id+n, as printed: 2184+8, or 7+1 for message 7")]
         id: String,
         #[arg(help = "the part of a long message to show, as printed")]
         part: Option<u64>,
+        #[command(flatten)]
+        meta: Meta,
     },
     #[command(about = "show where one message or summary came from.")]
     Show {
@@ -129,9 +141,50 @@ enum Command {
     },
     #[command(about = "bulk-load dated notes (bootstrap only).")]
     Import { file: PathBuf },
+    #[command(about = "count how often agents wake, note, zoom, grep and show.")]
+    Stats(Stats),
+    #[command(about = "the prompt hook for agent harnesses: a memory reminder on long prompts and every few short ones.")]
+    Hook,
 }
 
-/// How commands reach the compactor's model; tests swap in their own.
+impl Command {
+    /// Its name and arguments, as typed; a note's text is in the store.
+    fn typed(&self) -> (&'static str, Vec<String>) {
+        let part = |p: &Option<u64>| p.map(|p| p.to_string());
+        match self {
+            Command::Init => ("init", Vec::new()),
+            Command::Wake {
+                part: p,
+                commit,
+                meta,
+            } => (
+                "wake",
+                part(p)
+                    .into_iter()
+                    .chain(commit.clone())
+                    .chain(meta.args())
+                    .collect(),
+            ),
+            Command::Note { .. } => ("note", Vec::new()),
+            Command::Nap => ("nap", Vec::new()),
+            Command::Grep(g) => ("grep", g.typed()),
+            Command::Zoom { id, part: p, meta } => (
+                "zoom",
+                std::iter::once(id.clone())
+                    .chain(part(p))
+                    .chain(meta.args())
+                    .collect(),
+            ),
+            Command::Show { id } => ("show", vec![id.clone()]),
+            Command::Config { sets } => ("config", sets.clone()),
+            Command::Import { file } => ("import", vec![file.display().to_string()]),
+            Command::Stats(st) => ("stats", st.args()),
+            Command::Hook => ("hook", Vec::new()),
+        }
+    }
+}
+
+/// How commands reach the compactor's model and stdin; tests swap in their own.
 pub struct Runtime {
     pub backend: Box<dyn Fn() -> Result<Arc<dyn Backend>>>,
     pub opts: Options,
@@ -139,6 +192,7 @@ pub struct Runtime {
     pub nap_on_note: bool,
     /// Called by `nap` when a round is done, while it still holds the compactor lock.
     pub before_release: Box<dyn Fn()>,
+    pub stdin: Box<dyn Fn() -> io::Result<String>>,
 }
 
 impl Default for Runtime {
@@ -148,6 +202,7 @@ impl Default for Runtime {
             opts: Options::default(),
             nap_on_note: std::env::var_os("AI_MEMORY_NAP").is_none_or(|v| v != "0"),
             before_release: Box::new(|| {}),
+            stdin: Box::new(|| io::read_to_string(io::stdin())),
         }
     }
 }
@@ -195,16 +250,54 @@ impl Cli {
             return init(dir, out);
         }
         let s = Store::open(dir)?;
-        match self.command {
-            Command::Init => unreachable!(),
-            Command::Wake { part, commit } => wake(&s, out, part.unwrap_or(1), commit.as_deref()),
-            Command::Note { text } => note(&s, out, &text, rt),
-            Command::Nap => nap(&s, out, rt),
+        let place = std::env::current_dir()
+            .map(|cwd| prov::place(&cwd))
+            .unwrap_or_default();
+        let mut who = prov::env_who();
+        let (cmd, mut args) = self.command.typed();
+        let mut out = Tally::new(out);
+        let quiet = matches!(self.command, Command::Hook);
+        let r = match self.command {
+            Command::Hook => hook(&mut out, (rt.stdin)(), dir, &mut who).map(|rule| {
+                args.extend(rule.into_iter().flat_map(|r| [REMINDED.into(), r.into()]));
+                ExitCode::SUCCESS
+            }),
+            c => c.run(&s, &mut out, rt, &place, &who),
+        };
+        let error = match &r {
+            Ok(c) if *c == ExitCode::SUCCESS => None,
+            Ok(_) => Some("exit 1".into()),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        let _ = usage::record(dir, &Use::new(cmd, args, &place, &who, &out, error));
+        if quiet { Ok(ExitCode::SUCCESS) } else { r }
+    }
+}
+
+impl Command {
+    fn run(
+        self,
+        s: &Store,
+        out: &mut dyn Write,
+        rt: &Runtime,
+        place: &Place,
+        who: &Who,
+    ) -> Result<ExitCode> {
+        match self {
+            Command::Init | Command::Hook => unreachable!(),
+            Command::Wake { part, commit, meta } => {
+                wake(s, out, part.unwrap_or(1), commit.as_deref(), &meta)
+            }
+            Command::Note { text } => note(s, out, &text, rt, place, who),
+            Command::Nap => nap(s, out, rt),
             Command::Grep(g) => grep(&s.snapshot()?, out, &g),
-            Command::Zoom { id, part } => zoom_cmd(&s.snapshot()?, out, &id, part.unwrap_or(1)),
+            Command::Zoom { id, part, meta } => {
+                zoom_cmd(&s.snapshot()?, out, &id, part.unwrap_or(1), &meta)
+            }
             Command::Show { id } => show(&s.snapshot()?, out, &id),
-            Command::Config { sets } => config(&s, out, &sets),
-            Command::Import { file } => import(&s, out, &file),
+            Command::Config { sets } => config(s, out, &sets),
+            Command::Import { file } => import(s, out, &file),
+            Command::Stats(st) => stats(&s.snapshot()?, s.dir(), out, &st),
         }
     }
 }
@@ -297,7 +390,13 @@ fn init(dir: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn wake(s: &Store, out: &mut dyn Write, k: u64, commit: Option<&str>) -> Result<ExitCode> {
+fn wake(
+    s: &Store,
+    out: &mut dyn Write,
+    k: u64,
+    commit: Option<&str>,
+    meta: &Meta,
+) -> Result<ExitCode> {
     let snap = match commit {
         Some(c) => s.at(Some(s.commit_id(c)?))?,
         None => s.snapshot()?,
@@ -313,7 +412,7 @@ fn wake(s: &Store, out: &mut dyn Write, k: u64, commit: Option<&str>) -> Result<
     };
     let mut lines = Vec::new();
     for c in cover(t, s.cfg.get(Knob::WakeLines)) {
-        wake_lines(&snap, c, &mut lines)?;
+        wake_lines(&snap, c, meta, &mut lines)?;
     }
     let parts = paginate(
         lines,
@@ -336,7 +435,12 @@ fn wake(s: &Store, out: &mut dyn Write, k: u64, commit: Option<&str>) -> Result<
     }
     writeln!(out, "{}", parts[k as usize - 1].join("\n"))?;
     if k < n {
-        writeln!(out, "Not awake yet. Run: {ME} wake {} {pin}", k + 1)?;
+        writeln!(
+            out,
+            "Not awake yet. Run: {ME} wake {} {pin}{}",
+            k + 1,
+            meta.flags()
+        )?;
     } else {
         writeln!(out, "You are awake.")?;
     }
@@ -344,26 +448,34 @@ fn wake(s: &Store, out: &mut dyn Write, k: u64, commit: Option<&str>) -> Result<
 }
 
 /// Line `c`, or its halves' lines while its summary is not built; tool calls have none.
-fn wake_lines(snap: &Snapshot, c: Coord, out: &mut Vec<String>) -> Result<()> {
-    match snap.node(c)? {
-        Some(n) if n.text.is_empty() => {}
-        Some(n) => out.push(format!("{c}|{}", n.text)),
-        None if c.l == 0 => out.push(format!("{c}|{PLACEHOLDER}")),
+fn wake_lines(snap: &Snapshot, c: Coord, meta: &Meta, out: &mut Vec<String>) -> Result<()> {
+    let text = match snap.node(c)? {
+        Some(n) if n.text.is_empty() => return Ok(()),
+        Some(n) => n.text,
+        None if c.l == 0 => PLACEHOLDER.into(),
         None => {
             for k in c.children() {
-                wake_lines(snap, k, out)?;
+                wake_lines(snap, k, meta, out)?;
             }
+            return Ok(());
         }
-    }
+    };
+    out.push(format!("{c}|{}{text}", meta.head_at(snap, c)?));
     Ok(())
 }
 
-fn note(s: &Store, out: &mut dyn Write, text: &str, rt: &Runtime) -> Result<ExitCode> {
+fn note(
+    s: &Store,
+    out: &mut dyn Write,
+    text: &str,
+    rt: &Runtime,
+    place: &Place,
+    who: &Who,
+) -> Result<ExitCode> {
     let text = check(text, s.cfg.get(Knob::EntryChars))?;
-    let cwd = std::env::current_dir().context("Cannot read the current directory.")?;
     let m = Message {
-        place: prov::place(&cwd),
-        who: prov::env_who(),
+        place: place.clone(),
+        who: who.clone(),
         ..Message::new(Kind::Note, text)
     };
     let (i, _, _) = s.append("note", &[m])?;
@@ -477,15 +589,26 @@ fn config(s: &Store, out: &mut dyn Write, sets: &[String]) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn zoom_cmd(s: &Snapshot, out: &mut dyn Write, id: &str, part: u64) -> Result<ExitCode> {
+fn zoom_cmd(
+    s: &Snapshot,
+    out: &mut dyn Write,
+    id: &str,
+    part: u64,
+    meta: &Meta,
+) -> Result<ExitCode> {
     let c = line_id(id, s.log_len()?)?;
-    let Some(text) = zoom(s, c.id(), c.n())? else {
+    let Some(text) = zoom(s, c.id(), c.n(), Some(meta))? else {
         bail!("No line {c}.");
     };
     let (text, n) = page(&text, s.cfg().get(Knob::PartChars), part)?;
     writeln!(out, "{}", text.strip_suffix('\n').unwrap_or(text))?;
     if part < n {
-        writeln!(out, "Part {part} of {n}. Next: {ME} zoom {c} {}", part + 1)?;
+        writeln!(
+            out,
+            "Part {part} of {n}. Next: {ME} zoom {c} {}{}",
+            part + 1,
+            meta.flags()
+        )?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -545,13 +668,7 @@ fn import(s: &Store, out: &mut dyn Write, file: &Path) -> Result<ExitCode> {
             pretty(file)
         );
     };
-    let snap = s.snapshot()?;
-    let n = snap.log_len()?;
-    let mut last = if n > 0 {
-        snap.message(n - 1)?.date()
-    } else {
-        "0000-00-00".into()
-    };
+    let mut last = String::new();
     let mut items = Vec::new();
     for (i, line) in (1..).zip(src.lines()) {
         if line.trim().is_empty() {
@@ -565,7 +682,7 @@ fn import(s: &Store, out: &mut dyn Write, file: &Path) -> Result<ExitCode> {
             bail!("line {i}: {date} is not a real date.");
         };
         if *date < *last {
-            bail!("line {i}: date {date} precedes the previous message ({last}).");
+            bail!("line {i}: date {date} precedes the previous line's ({last}).");
         }
         let text = text.trim();
         if text.is_empty() {

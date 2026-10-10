@@ -12,8 +12,9 @@ use std::{
 };
 
 use ai_memory::{
-    Backend, Block, Cli, Compactor, Conversation, Coord, GaveUp, HIDDEN, Kind, Mem, Message, NODE,
-    Options, PLACEHOLDER, Place, Runtime, Store, VIEW, Who, zoom,
+    Backend, Block, Cli, Compactor, Conversation, Coord, Field, GaveUp, HIDDEN, Kind, LONG_PROMPT,
+    Mem, Message, Meta, NODE, Options, PLACEHOLDER, Place, REMIND_EVERY, REMINDER, Runtime, Store,
+    VIEW, Who, zoom,
 };
 use anyhow::{Result, bail};
 use clap::Parser;
@@ -32,6 +33,7 @@ fn runtime(backend: Arc<dyn Backend>) -> Runtime {
         opts: opts(VIEW, 8),
         nap_on_note: false,
         before_release: Box::new(|| {}),
+        stdin: Box::new(|| Ok(String::new())),
     }
 }
 
@@ -69,6 +71,15 @@ fn run(dir: &Path, args: &[&str]) -> Out {
         &runtime(Arc::new(Model(Arc::new(Fake::summaries())))),
         args,
     )
+}
+
+fn hook(dir: &Path, input: &str) -> Out {
+    let input = input.to_string();
+    let rt = Runtime {
+        stdin: Box::new(move || Ok(input.clone())),
+        ..runtime(Arc::new(Model(Arc::new(Fake::summaries()))))
+    };
+    run_rt(dir, &rt, &["hook"])
 }
 
 fn store() -> (TempDir, PathBuf) {
@@ -351,8 +362,8 @@ fn short_messages_are_their_own_nodes() {
         }
     );
     assert_eq!(free.origin, s.origin());
-    let exact = "x".repeat(NODE - "note: ".len());
-    let line = format!("note: {exact}");
+    let exact = "x".repeat(NODE);
+    let line = exact.clone();
     let (_, built, snap) = s.append("t", &[msg(Kind::Note, exact.clone())]).unwrap();
     let names: Vec<_> = built.iter().map(|(c, t)| format!("{c}={t}")).collect();
     assert_eq!(
@@ -365,13 +376,18 @@ fn short_messages_are_their_own_nodes() {
         "the merge of a long line and a full one is not free"
     );
     assert_eq!(
-        zoom(&snap, 2, 2).unwrap().unwrap(),
+        zoom(&snap, 2, 2, None).unwrap().unwrap(),
         format!("2+1|{HIDDEN}\n3+1|{line}")
     );
     let (built, _) = s.put_node(Coord::new(2, 0), &fake_who(), "merged").unwrap();
     assert_eq!(built.len(), 1);
     let (again, _) = s.put_node(Coord::new(2, 0), &fake_who(), "other").unwrap();
     assert!(again.is_empty(), "built nodes never change");
+    assert_eq!(
+        zoom(&s.snapshot().unwrap(), 0, 4, None).unwrap().unwrap(),
+        format!("0+1|user: hi there\n1+1|ai: hello\n2+1|{HIDDEN}\n3+1|{line}"),
+        "a line over a free half and a merged half opens into all four messages"
+    );
     assert!(s.put_node(Coord::new(3, 0), &fake_who(), "x").is_err());
     let m = Mem::load(&s.snapshot().unwrap(), VIEW).unwrap();
     assert_eq!(m.t(), 4);
@@ -381,31 +397,74 @@ fn short_messages_are_their_own_nodes() {
 }
 
 #[test]
-fn zoom_opens_one_level() {
+fn zoom_opens_two_levels() {
     let (_tmp, d) = store();
     let s = Store::open(&d).unwrap();
-    let items: Vec<_> = (0..5)
-        .map(|i| msg(Kind::User, format!("word {i}\nmore")))
+    let items: Vec<_> = (0..16)
+        .map(|i| msg(Kind::User, format!("w{i}\nm")))
         .collect();
     s.append("t", &items).unwrap();
-    s.append("t", &[msg(Kind::Ai, long(5))]).unwrap();
+    s.append("t", &[msg(Kind::Ai, long(16))]).unwrap();
     let snap = s.snapshot().unwrap();
-    let z = |id, n| zoom(&snap, id, n).unwrap();
-    assert_eq!(z(1, 1).unwrap(), "1+0|user: word 1\nmore");
-    assert_eq!(z(5, 1).unwrap(), format!("5+0|ai: {}", long(5)));
+    let z = |id, n| zoom(&snap, id, n, None).unwrap();
+    let pair = |i: u64| format!("user: w{i} m user: w{} m", i + 1);
+    let four = |i: u64| format!("{} {}", pair(i), pair(i + 2));
+    assert_eq!(z(1, 1).unwrap(), "1+0|user: w1\nm");
+    assert_eq!(z(16, 1).unwrap(), format!("16+0|ai: {}", long(16)));
     assert_eq!(
-        z(0, 4).unwrap(),
-        "0+2|user: word 0 more user: word 1 more\n2+2|user: word 2 more user: word 3 more"
+        z(0, 16).unwrap(),
+        format!(
+            "0+4|{}\n4+4|{}\n8+4|{}\n12+4|{}",
+            four(0),
+            four(4),
+            four(8),
+            four(12)
+        ),
+        "a deep line opens into its four grandchildren"
+    );
+    assert_eq!(
+        z(8, 8).unwrap(),
+        format!(
+            "8+2|{}\n10+2|{}\n12+2|{}\n14+2|{}",
+            pair(8),
+            pair(10),
+            pair(12),
+            pair(14)
+        )
+    );
+    assert_eq!(
+        z(4, 4).unwrap(),
+        "4+1|user: w4 m\n5+1|user: w5 m\n6+1|user: w6 m\n7+1|user: w7 m",
+        "+4 opens into its messages"
     );
     assert_eq!(
         z(0, 2).unwrap(),
-        "0+1|user: word 0 more\n1+1|user: word 1 more"
+        "0+1|user: w0 m\n1+1|user: w1 m",
+        "+2 opens into its two messages"
     );
-    assert_eq!(z(4, 2), None, "4+2 is not built: message 5 has no line yet");
+    assert_eq!(
+        z(16, 2),
+        None,
+        "16+2 is not built: message 17 has no line yet"
+    );
     assert_eq!(z(3, 2), None);
-    assert_eq!(z(0, 8), None);
-    assert_eq!(z(6, 1), None);
-    assert_eq!(z(0, 3), None);
+    assert_eq!(z(0, 32), None);
+    assert_eq!(z(17, 1), None);
+    assert_eq!(z(0, 3), None, "+3 is not a line");
+    let meta = Meta {
+        time: false,
+        fields: vec![Field::Kind, Field::Agent],
+    };
+    let ts = snap.message(0).unwrap().ts;
+    let day = format!("{}-{}-{}", &ts[..4], &ts[4..6], &ts[6..8]);
+    assert_eq!(
+        zoom(&snap, 0, 2, Some(&meta)).unwrap().unwrap(),
+        format!("0+1|{day}|user|-|user: w0 m\n1+1|{day}|user|-|user: w1 m")
+    );
+    assert_eq!(
+        zoom(&snap, 16, 1, Some(&Meta::default())).unwrap().unwrap(),
+        format!("16+0|{day}|ai: {}", long(16))
+    );
 }
 
 #[test]
@@ -663,11 +722,16 @@ fn a_life_through_the_cli() {
     assert_eq!(r.stdout, "Saved as 41+1.\n");
 
     let wake = run(d, &["wake"]).stdout;
-    assert!(
-        wake.starts_with("0+1|note: message 0 nnn"),
-        "{wake}"
+    let ts = Store::open(d).unwrap().snapshot().unwrap().message(40).unwrap().ts;
+    let (today, now) = (
+        format!("{}-{}-{}", &ts[..4], &ts[4..6], &ts[6..8]),
+        format!("{}:{}", &ts[9..11], &ts[11..13]),
     );
-    assert!(wake.contains("\n40+1|note: a short one\n"));
+    assert!(wake.starts_with("0+1|2020-01-01|message 0 nnn"), "{wake}");
+    assert!(wake.contains(&format!("\n40+1|{today}|a short one\n")), "{wake}");
+    let wake = run(d, &["wake", "--time", "-o", "kind,repo"]).stdout;
+    assert!(wake.starts_with("0+1|2020-01-01 00:00|note|-|message 0 nnn"), "{wake}");
+    assert!(wake.contains(&format!("\n40+1|{today} {now}|note|")), "{wake}");
     assert!(wake.ends_with("\nYou are awake.\n"));
 
     let rt = runtime(Arc::new(Model(Arc::new(Fake::summaries()))));
@@ -738,13 +802,20 @@ fn a_life_through_the_cli() {
     assert_eq!(run(d, &["config", "PART_CHARS="]).code, 0);
 
     let z = run(d, &["zoom", "0+32"]).stdout;
-    assert_eq!(z.lines().count(), 2);
-    assert!(z.starts_with("0+16|") && z.contains("\n16+16|"));
+    assert_eq!(z.lines().count(), 4, "{z}");
+    assert!(
+        z.starts_with("0+8|2020-01-01..01-04|") && z.contains("\n24+8|2020-01-13..01-16|"),
+        "{z}"
+    );
     assert!(
         run(d, &["zoom", "3"])
             .stdout
-            .starts_with("3+0|note: message 3 n")
+            .starts_with("3+0|2020-01-02|message 3 n")
     );
+    let z = run(d, &["zoom", "32+8", "-o", "repo"]).stdout;
+    assert_eq!(z.lines().count(), 4, "{z}");
+    assert!(z.starts_with("32+2|2020-01-17|-|"), "{z}");
+    assert!(z.contains("\n38+2|2020-01-20|-|"), "{z}");
     assert_eq!(run(d, &["zoom", "0+64"]).stderr, "No line 0+64.");
     assert_eq!(run(d, &["zoom", "1+2"]).stderr, "No line 1+2.");
     assert!(run(d, &["zoom", "x"]).stderr.contains("not an id+n"));
@@ -784,10 +855,10 @@ fn a_life_through_the_cli() {
         "{show}"
     );
 
-    let g = run(d, &["grep", "message 3\\b"]).stdout;
+    let g = run(d, &["grep", "message 3\\b", "--time", "-o", "origin,repo"]).stdout;
     assert!(
         g.starts_with(&format!(
-            "3+1 2020-01-02 00:00 {origin} - note: message 3 nnn"
+            "3+1|2020-01-02 00:00|{origin}|-|message 3 nnn"
         )),
         "{g}"
     );
@@ -836,8 +907,13 @@ fn a_life_through_the_cli() {
         footer,
         "Newest 5 of 40. Older: ai memory grep 'message' -m 5 --before 35+1"
     );
+    let g = run(d, &["grep", "message", "-m", "1", "--time", "-o", "repo,kind"]).stdout;
+    assert_eq!(
+        g.lines().last().unwrap(),
+        "Newest 1 of 40. Older: ai memory grep 'message' -m 1 --time -o repo,kind --before 39+1"
+    );
     let g = run(d, &["grep", "big"]).stdout;
-    assert!(g.contains("note: big bbb"));
+    assert!(g.starts_with(&format!("41+1|{today}|big bbb")), "{g}");
     assert_eq!(run(d, &["grep", "^"]).code, 0);
 
     let bad = tmp.path().join("bad.txt");
@@ -845,7 +921,13 @@ fn a_life_through_the_cli() {
     assert!(
         run(d, &["import", bad.to_str().unwrap()])
             .stderr
-            .contains("precedes")
+            .contains("the log is in time order")
+    );
+    fs::write(&bad, "2099-01-02 later\n2099-01-01 back\n").unwrap();
+    assert!(
+        run(d, &["import", bad.to_str().unwrap()])
+            .stderr
+            .contains("line 2: date 2099-01-01 precedes")
     );
     fs::write(&bad, "2021-02-30 no such day\n").unwrap();
     assert!(
@@ -912,6 +994,33 @@ fn every_store_has_one_origin_stamped_on_what_it_writes() {
 }
 
 #[test]
+fn the_log_is_in_time_order() {
+    let (_tmp, d) = store();
+    let s = Store::open(&d).unwrap();
+    let at = |ts: &str| Message {
+        ts: ts.into(),
+        ..msg(Kind::Note, "dated")
+    };
+    assert!(msg(Kind::Note, "x").ts.is_empty(), "stamped by the store");
+    s.append("t", &[msg(Kind::Note, "now")]).unwrap();
+    let now = s.snapshot().unwrap().message(0).unwrap().ts;
+    assert_eq!(now.len(), 16);
+    let Err(e) = s.append("t", &[at("20200101T000000Z")]) else {
+        panic!("an earlier ts was appended");
+    };
+    assert!(e.to_string().contains("2020-01-01 00:00 cannot follow"), "{e}");
+    s.append("t", &[at("29990101T000000Z"), msg(Kind::Note, "late")])
+        .unwrap();
+    let snap = s.snapshot().unwrap();
+    assert_eq!(snap.log_len().unwrap(), 3);
+    assert_eq!(
+        snap.message(2).unwrap().ts,
+        "29990101T000000Z",
+        "never stamped before the last message"
+    );
+}
+
+#[test]
 fn the_note_limit_is_a_knob_up_to_one_node() {
     let (_tmp, d) = store();
     assert_eq!(run(&d, &["config", "ENTRY_CHARS=10"]).code, 0);
@@ -923,9 +1032,9 @@ fn the_note_limit_is_a_knob_up_to_one_node() {
     assert_eq!(run(&d, &["note", "ten chars!"]).code, 0);
     assert!(run(&d, &["init"]).stdout.contains("max 10 bytes"));
     assert!(
-        run(&d, &["config", "ENTRY_CHARS=507"])
+        run(&d, &["config", "ENTRY_CHARS=513"])
             .stderr
-            .contains("at most 506")
+            .contains("at most 512")
     );
 }
 
@@ -1036,4 +1145,229 @@ fn a_note_whose_nap_finds_the_lock_taken_still_gets_built() {
     let m = Mem::load(&s.snapshot().unwrap(), VIEW).unwrap();
     assert!(m.built(Coord::leaf(1)) && m.built(Coord::new(1, 0)));
     assert_eq!(run(&d, &["nap"]).stdout, "Nothing to build.\n");
+}
+
+#[test]
+fn stats_count_notes_from_the_store_and_reads_from_the_usage_log() {
+    let (_tmp, d) = store();
+    let r = run(&d, &["stats"]);
+    assert!(
+        Regex::new(r"^Since \d{4}-\d\d-\d\d, UTC\.\nNo calls\.\n$")
+            .unwrap()
+            .is_match(&r.stdout),
+        "{}{}",
+        r.stdout,
+        r.stderr
+    );
+    let s = Store::open(&d).unwrap();
+    let note = |ts: &str, agent: &str, repo: &str, session: &str| Message {
+        ts: ts.into(),
+        place: Place {
+            repo: repo.into(),
+            ..Place::default()
+        },
+        who: Who {
+            agent: agent.into(),
+            model: "m".into(),
+            session: session.into(),
+        },
+        ..msg(Kind::Note, "noted")
+    };
+    s.append(
+        "t",
+        &[
+            note("20200228T100000Z", "claude-code", "acme/a", "s0"),
+            note("20200301T090000Z", "claude-code", "acme/a", "s1"),
+            note("20200301T091000Z", "claude-code", "acme/a", "s1"),
+            note("20200302T100000Z", "codex", "acme/b", "s2"),
+            note("20200302T110000Z", "", "", ""),
+        ],
+    )
+    .unwrap();
+    let call = |ts: &str, cmd: &str, ok: bool, agent: &str, repo: &str, session: &str| {
+        format!(
+            r#"{{"ts":"{ts}","cmd":"{cmd}","args":[],"ok":{ok},"lines":1,"bytes":9,"agent":"{agent}","model":"m","session":"{session}","repo":"{repo}","branch":"main"}}"#
+        )
+    };
+    let (a, b) = (("claude-code", "acme/a"), ("codex", "acme/b"));
+    let log = [
+        call("20200228T090000Z", "wake", true, a.0, a.1, "s0"),
+        call("20200301T085900Z", "wake", true, a.0, a.1, "s1"),
+        call("20200301T092000Z", "zoom", true, a.0, a.1, "s1"),
+        call("20200301T092100Z", "zoom", true, a.0, a.1, "s1"),
+        call("20200301T092200Z", "grep", false, a.0, a.1, "s1"),
+        call("20200301T092300Z", "hook", true, a.0, a.1, "s1"),
+        call("20200301T092400Z", "hook", true, a.0, a.1, "s1")
+            .replace(r#""args":[]"#, r#""args":["reminded","periodic"]"#),
+        call("20200301T092500Z", "hook", false, a.0, a.1, "s1"),
+        "torn".into(),
+        call("20200302T095900Z", "wake", true, b.0, b.1, "s2"),
+        call("20200302T100500Z", "show", true, b.0, b.1, "s2"),
+        call("20200302T120000Z", "wake", true, b.0, b.1, "s3"),
+        call("20200302T120100Z", "note", false, b.0, b.1, "s3"),
+        call("20200302T120200Z", "note", true, b.0, b.1, "s3"),
+        call("20200302T130000Z", "nap", true, b.0, b.1, "s3"),
+    ];
+    fs::write(d.join("usage.jsonl"), log.join("\n") + "\n").unwrap();
+
+    let sessions = "\n\
+         3 sessions, 3 woke.\n\
+         Per woken session: 1.0 notes, 0.7 zooms, 0.0 greps, 0.3 shows.\n\
+         Of these, 67% noted, 33% zoomed, 0% grepped, 33% showed.\n\
+         2 prompts hooked, 1 reminded (1 periodic).\n\
+         Failed: 1 note, 1 grep.\n";
+    let r = run(&d, &["stats", "--since", "2020-03-01"]);
+    assert_eq!(
+        r.stdout,
+        "Since 2020-03-01, UTC.\n\
+         day         wake  note  zoom  grep  show\n\
+         2020-03-01     1     2     2     0     0\n\
+         2020-03-02     2     2     0     0     1\n\
+         all            3     4     2     0     1\n"
+            .to_string()
+            + sessions,
+        "{}",
+        r.stderr
+    );
+    let r = run(&d, &["stats", "--since", "2020-03-01", "--by", "repo"]);
+    assert_eq!(
+        r.stdout,
+        "Since 2020-03-01, UTC.\n\
+         repo    wake  note  zoom  grep  show\n\
+         acme/a     1     2     2     0     0\n\
+         acme/b     2     1     0     0     1\n\
+         -          0     1     0     0     0\n\
+         all        3     4     2     0     1\n"
+            .to_string()
+            + sessions
+    );
+    let r = run(&d, &["stats", "--since", "2020-02-01", "--by", "session"]);
+    assert!(
+        r.stdout
+            .contains("\ns0          1     1     0     0     0\n")
+            && r.stdout.contains("\n4 sessions, 4 woke.\n"),
+        "{}",
+        r.stdout
+    );
+    let r = run(&d, &["stats", "--since", "2020-03-02", "--by", "agent"]);
+    assert!(
+        r.stdout.contains(
+            "\ncodex     2     1     0     0     1\n-         0     1     0     0     0\n"
+        ),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn the_hook_reminds_on_long_prompts_only_and_never_fails() {
+    let (_tmp, d) = store();
+    let long = "é".repeat(LONG_PROMPT);
+    let short = &long[..long.len() - 2];
+    let input = |prompt: &str| {
+        serde_json::json!({
+            "session_id": "s",
+            "cwd": "/",
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt,
+        })
+        .to_string()
+    };
+    let r = hook(&d, &input(short));
+    assert_eq!((r.code, r.stdout.as_str()), (0, ""), "{}", r.stderr);
+    let r = hook(&d, &input(&long));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(
+        r.stdout,
+        "{\"hookSpecificOutput\":{\"additionalContext\":\"Memory: zoom/grep to recall, note to remember.\",\"hookEventName\":\"UserPromptSubmit\"}}\n"
+    );
+    assert_eq!(REMINDER, "Memory: zoom/grep to recall, note to remember.");
+    let r = hook(&d, &serde_json::json!({ "prompt": long }).to_string());
+    assert_eq!(r.code, 0);
+    assert!(r.stdout.contains(REMINDER), "{}", r.stdout);
+    for bad in ["", "not json", r#"{"session_id":"s"}"#, r#"{"prompt":7}"#] {
+        let r = hook(&d, bad);
+        assert_eq!(
+            (r.code, r.stdout.as_str(), r.stderr.as_str()),
+            (0, "", ""),
+            "{bad}"
+        );
+    }
+    let log: Vec<serde_json::Value> = fs::read_to_string(d.join("usage.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let seen: Vec<_> = log
+        .iter()
+        .map(|u| {
+            (
+                u["cmd"].as_str().unwrap(),
+                u["args"].clone(),
+                u["ok"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    let hook = |args: serde_json::Value, ok| ("hook", args, ok);
+    assert_eq!(
+        seen,
+        [
+            hook(serde_json::json!([]), true),
+            hook(serde_json::json!(["reminded", "long"]), true),
+            hook(serde_json::json!(["reminded", "long"]), true),
+            hook(serde_json::json!([]), false),
+            hook(serde_json::json!([]), false),
+            hook(serde_json::json!([]), false),
+            hook(serde_json::json!([]), false),
+        ]
+    );
+    assert_eq!(
+        log[3]["error"],
+        "Not a hook input with a prompt.: EOF while parsing a value at line 1 column 0"
+    );
+    assert_eq!(log[1]["lines"], 1);
+    let r = run(&d, &["stats"]);
+    assert!(r.stdout.ends_with("No calls.\n"), "{}", r.stdout);
+}
+
+#[test]
+fn the_hook_reminds_every_few_short_prompts_per_session() {
+    let (_tmp, d) = store();
+    let say = |d: &Path, session: &str, prompt: &str| {
+        let r = hook(
+            d,
+            &serde_json::json!({ "session_id": session, "prompt": prompt }).to_string(),
+        );
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        r.stdout.contains(REMINDER)
+    };
+    let long = "x".repeat(LONG_PROMPT);
+    let shorts = |d: &Path, session: &str, n: usize| -> Vec<bool> {
+        (0..n).map(|_| say(d, session, "hi")).collect()
+    };
+    let every = REMIND_EVERY;
+    let mut due = vec![false; every - 1];
+    due.push(true);
+    assert_eq!(shorts(&d, "a", every), due);
+    assert_eq!(shorts(&d, "a", every), due);
+    assert!(say(&d, "a", &long));
+    assert_eq!(shorts(&d, "b", 2), [false, false]);
+    assert_eq!(shorts(&d, "a", every), due);
+    assert_eq!(shorts(&d, "b", every - 2), due[2..]);
+    let args: Vec<serde_json::Value> = fs::read_to_string(d.join("usage.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["args"].clone())
+        .filter(|a| a.as_array().is_some_and(|a| !a.is_empty()))
+        .collect();
+    let (p, l) = (
+        serde_json::json!(["reminded", "periodic"]),
+        serde_json::json!(["reminded", "long"]),
+    );
+    assert_eq!(args, [p.clone(), p.clone(), l, p.clone(), p]);
+
+    let (_tmp, d) = store();
+    fs::create_dir(d.join("usage.jsonl")).unwrap();
+    assert_eq!(shorts(&d, "a", 2 * every), vec![false; 2 * every]);
+    assert!(say(&d, "a", &long));
 }
