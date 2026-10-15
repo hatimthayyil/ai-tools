@@ -14,14 +14,15 @@ use gix::ObjectId;
 use crate::{
     chat::{
         claude,
+        id::Id,
         record::Binding,
         store::{Chat, Snapshot, Thread, check_name},
         summarise::{build, dry_run, rebuild, summarise},
         sync::Synced,
-        view::{Branch, Id, zoom},
+        view::Branch,
     },
     file,
-    memory::{broken_pipe, page, plural},
+    memory::{Pattern, broken_pipe, page, plural, quote, word},
 };
 
 /// The exit code of plumbing for a session attached to no thread; it prints nothing.
@@ -86,16 +87,31 @@ enum Command {
         #[command(flatten)]
         session: Session,
     },
-    #[command(
-        about = "open a line of the view: a-b into the lines it was made from, n for item n."
-    )]
+    #[command(about = "open a line of the view, or any turn, item or range of them.")]
     Zoom {
         #[command(flatten)]
         target: Target,
-        #[arg(help = "a line's id, as printed: 120-245, or 7 for item 7")]
+        #[arg(help = "an id: 12 for turn 12, 8+4 for turns 8 to 11, 12.3 for item 3 of turn 12")]
         id: String,
         #[arg(help = "the part of a long output to show, as printed")]
         part: Option<u64>,
+        #[arg(long, help = "show tool output")]
+        tool_output: bool,
+    },
+    #[command(about = "search a thread: messages, replies, tool calls and summary lines.")]
+    Grep {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        pat: Pattern,
+        #[arg(long, help = "also search tool output")]
+        tool_output: bool,
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "only matches before this id: the next page"
+        )]
+        before: Option<String>,
     },
     #[command(about = "write a thread's summary lines that are ready.")]
     Summarise {
@@ -221,9 +237,18 @@ impl Cli {
             }
             Command::Attach { name, session } => attach(cwd, out, &name, session),
             Command::Detach { session } => detach(cwd, out, session),
-            Command::Zoom { target, id, part } => {
-                zoom_cmd(cwd, out, target, &id, part.unwrap_or(1))
-            }
+            Command::Zoom {
+                target,
+                id,
+                part,
+                tool_output,
+            } => zoom(cwd, out, target, &id, part.unwrap_or(1), tool_output),
+            Command::Grep {
+                target,
+                pat,
+                tool_output,
+                before,
+            } => grep(cwd, out, target, &pat, tool_output, before.as_deref()),
             Command::Summarise {
                 target,
                 rebuild,
@@ -275,37 +300,35 @@ fn pick(cwd: &Path, t: Target) -> Result<(Chat, Thread, Option<Current>)> {
     }
 }
 
-/// The end of `c`'s branch in `s`: its newest item, else its graft.
-fn session_tip(s: &Snapshot, c: &Current) -> Result<Option<u64>> {
-    Ok(s.binding(&c.harness, &c.session)?
-        .and_then(|b| b.tip.or(b.graft)))
-}
-
-/// The view of the branch `tip` picks in snapshot `s`; `None` while that branch holds no item.
-fn view_in(
-    t: &Thread,
-    s: &Snapshot,
-    tip: impl Fn(&Snapshot) -> Result<Option<u64>>,
-) -> Result<Option<String>> {
-    match tip(s)? {
-        Some(tip) => Ok(Some(Branch::load(s, Some(tip))?.view(t.name()))),
-        None => Ok(None),
+/// The branch a command reads in `s`: session `c`'s (to its newest item, else its graft), else
+/// the thread's newest; `None` while it holds no item.
+fn read_branch(s: &Snapshot, c: Option<&Current>) -> Result<Option<Branch>> {
+    match c {
+        Some(c) => match s.binding(&c.harness, &c.session)? {
+            Some(b) if b.tip.or(b.graft).is_some() => Ok(Some(Branch::session(s, &b)?)),
+            _ => Ok(None),
+        },
+        None => match s.tips()?.last() {
+            Some(&tip) => Ok(Some(Branch::load(s, Some(tip))?)),
+            None => Ok(None),
+        },
     }
 }
 
-/// The view of the branch `tip` picks in the thread's latest snapshot, once the lines it needs
+/// The view of the branch `c` reads in snapshot `s`; `None` while that branch holds no item.
+fn view_in(t: &Thread, s: &Snapshot, c: Option<&Current>) -> Result<Option<String>> {
+    Ok(read_branch(s, c)?.map(|b| b.view(t.name())))
+}
+
+/// The view of the branch `c` reads in the thread's latest snapshot, once the lines it needs
 /// are written: built within [`WAIT`], waiting first for a running summariser. With the commit
 /// it was read from; `None` while that branch holds no item.
-fn fresh_view(
-    chat: &Chat,
-    t: &Thread,
-    tip: impl Fn(&Snapshot) -> Result<Option<u64>>,
-) -> Result<Option<(String, ObjectId)>> {
+fn fresh_view(chat: &Chat, t: &Thread, c: Option<&Current>) -> Result<Option<(String, ObjectId)>> {
     let snap = t.snapshot()?;
-    let Some(end) = tip(&snap)? else {
+    let Some(branch) = read_branch(&snap, c)? else {
         return Ok(None);
     };
-    let keys = Branch::load(&snap, Some(end))?.needed(t.name());
+    let keys = branch.needed();
     let snap = match keys.is_empty() {
         true => snap,
         false => {
@@ -314,7 +337,7 @@ fn fresh_view(
         }
     };
     let commit = snap.commit().context("A thread with items has a commit.")?;
-    Ok(view_in(t, &snap, tip)?.map(|v| (v, commit)))
+    Ok(view_in(t, &snap, c)?.map(|v| (v, commit)))
 }
 
 /// Starts the thread's background summariser, unless `ai.chat.summarise` is false.
@@ -405,7 +428,7 @@ fn resume(cwd: &Path, name: &str, args: &[String]) -> Result<ExitCode> {
     launch(cwd, name, args)
 }
 
-/// Every thread: its exchanges, newest activity and branches; under it, its sessions.
+/// Every thread: its turns, newest activity and branches; under it, its sessions.
 fn list(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     let threads = find(cwd)?.list()?;
     if threads.is_empty() {
@@ -427,7 +450,7 @@ fn list(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
             out,
             "{}  {}  {last}{branches}",
             t.name,
-            plural(t.exchanges as u64, "turn")
+            plural(t.turns as u64, "turn")
         )?;
         let wh = t.sessions.iter().map(|(b, _)| b.harness.len()).max();
         let ws = t.sessions.iter().map(|(b, _)| b.session.len()).max();
@@ -510,7 +533,7 @@ fn compact_session(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCo
     let Some((t, _)) = chat.attached(&c.harness, &c.session)? else {
         return not_attached();
     };
-    if let Some((view, _)) = fresh_view(&chat, &t, |s| session_tip(s, &c))? {
+    if let Some((view, _)) = fresh_view(&chat, &t, Some(&c))? {
         write!(out, "{view}")?;
     }
     Ok(ExitCode::SUCCESS)
@@ -527,22 +550,18 @@ fn view(
     at: Option<&str>,
 ) -> Result<ExitCode> {
     let (chat, t, session) = pick(cwd, target)?;
-    let tip = |s: &Snapshot| match &session {
-        Some(c) => session_tip(s, c),
-        None => Ok(s.tips()?.last().copied()),
-    };
     let shown = match at {
         Some(at) => {
             let id = ObjectId::from_hex(at.as_bytes())
                 .ok()
                 .with_context(|| format!("'{at}' is not a commit id. Copy it as printed."))?;
-            view_in(&t, &t.snapshot_at(id)?, tip)?.map(|v| (v, id))
+            view_in(&t, &t.snapshot_at(id)?, session.as_ref())?.map(|v| (v, id))
         }
         None => {
             if let Some(c) = &session {
                 chat.sync(&c.harness, &c.session, c.transcript.as_deref())?;
             }
-            fresh_view(&chat, &t, tip)?
+            fresh_view(&chat, &t, session.as_ref())?
         }
     };
     let Some((text, commit)) = shown else {
@@ -564,30 +583,101 @@ fn view(
     Ok(ExitCode::SUCCESS)
 }
 
-fn zoom_cmd(
+/// What `id` holds on the picked thread's branch (the session's, else the newest), in parts.
+fn zoom(
     cwd: &Path,
     out: &mut dyn Write,
     target: Target,
     id: &str,
     part: u64,
+    tool_output: bool,
 ) -> Result<ExitCode> {
-    let (_, t, _) = pick(cwd, target)?;
+    let (_, t, session) = pick(cwd, target)?;
     let Some(parsed) = Id::parse(id) else {
-        bail!("'{id}' is not a line id. Copy one from the view, like 120-245 or 7.");
+        bail!(
+            "'{id}' is not an id. Ids look like 12 (a turn), 8+4 (turns 8 to 11) or 12.3 (an item)."
+        );
     };
-    let Some(text) = zoom(&t.snapshot()?, parsed)? else {
-        bail!("No line {id}.");
+    let snap = t.snapshot()?;
+    let branch = read_branch(&snap, session.as_ref())?;
+    let Some(text) = branch.and_then(|b| b.zoom(parsed, tool_output)) else {
+        bail!("This branch has no {parsed}.");
     };
     let (text, n) = page(&text, PART, part)?;
     writeln!(out, "{}", text.strip_suffix('\n').unwrap_or(text))?;
     if part < n {
+        let flag = if tool_output { " --tool-output" } else { "" };
         writeln!(
             out,
-            "Part {part} of {n}. Next: ai chat zoom -t {} {parsed} {}",
+            "Part {part} of {n}. Next: ai chat zoom -t {} {parsed} {}{flag}",
             t.name(),
             part + 1
         )?;
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The matches of `pat` on the picked thread's branch (the session's, else the newest), oldest
+/// first: the newest that fit in [`PART`] bytes, then how to get the older ones.
+fn grep(
+    cwd: &Path,
+    out: &mut dyn Write,
+    target: Target,
+    pat: &Pattern,
+    tool_output: bool,
+    before: Option<&str>,
+) -> Result<ExitCode> {
+    let (_, t, session) = pick(cwd, target)?;
+    let re = pat.regex()?;
+    let before = match before {
+        Some(v) => {
+            Some(Id::parse(v).with_context(|| format!("'{v}' is not an id. Copy it as printed."))?)
+        }
+        None => None,
+    };
+    let snap = t.snapshot()?;
+    let hits = match read_branch(&snap, session.as_ref())? {
+        Some(b) => b.grep(&re, tool_output, before),
+        None => before.is_none().then(Vec::new),
+    };
+    let Some(hits) = hits else {
+        bail!(
+            "This branch has no {}.",
+            before.expect("only a bad --before")
+        );
+    };
+    if hits.is_empty() {
+        writeln!(out, "No match.")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut from = hits.len();
+    let mut size = 0;
+    while from > 0 && (from == hits.len() || size + hits[from - 1].line.len() < PART as usize) {
+        from -= 1;
+        size += hits[from].line.len() + 1;
+    }
+    for h in &hits[from..] {
+        writeln!(out, "{}", h.line)?;
+    }
+    if from == 0 {
+        writeln!(out, "{}.", plural(hits.len() as u64, "match"))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let a = pat.args();
+    let mut cmd = format!("ai chat grep -t {} {}", t.name(), quote(&a[0]));
+    for v in &a[1..] {
+        cmd += &format!(" {}", word(v));
+    }
+    if tool_output {
+        cmd += " --tool-output";
+    }
+    writeln!(
+        out,
+        "Newest {} of {}. Older: {cmd} --before {}",
+        hits.len() - from,
+        hits.len(),
+        hits[from].id
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -606,11 +696,10 @@ fn summarise_cmd(
     let built = match (dry, again) {
         (true, _) => {
             let d = dry_run(&t, backend, again)?;
+            let tree = t.snapshot()?.tree()?;
             for l in &d.lines {
-                let id = Id {
-                    first: l.first,
-                    last: l.key.last,
-                };
+                let place = |seq: u64| tree.place(seq as usize);
+                let id = Id::line(l.key.level, place(l.first), place(l.key.last));
                 writeln!(out, "{id}|{}", l.text)?;
                 if let Some(was) = &l.was {
                     writeln!(out, "  was: {was}")?;

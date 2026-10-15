@@ -5,7 +5,7 @@ use std::{
 };
 
 use ai_tools::{
-    chat::{Chat, Key, LineKind, NOT_ATTACHED, Tree, VIEW, claude, exchanges},
+    chat::{Chat, FOLD_LINES, Key, LineKind, NOT_ATTACHED, Tree, claude, turns},
     memory::Who,
 };
 use serde_json::{Value, json};
@@ -178,7 +178,7 @@ impl Sandbox {
     fn line(&self, name: &str, level: u32, last: u64, text: &str) {
         let kind = match level {
             0 => LineKind::Chunk,
-            1 => LineKind::Exchange,
+            1 => LineKind::Turn,
             _ => LineKind::Node,
         };
         let t = self.chat().thread(name).unwrap();
@@ -224,7 +224,7 @@ fn fixture(name: &str) -> String {
     fs::read_to_string(p.join(name)).unwrap()
 }
 
-/// A transcript of `n` exchanges: the user's `ask(k)` and a reply.
+/// A transcript of `n` turns: the user's `ask(k)` and a reply.
 fn talk(n: usize, ask: impl Fn(usize) -> String) -> String {
     let mut out = String::new();
     let mut parent = Value::Null;
@@ -258,13 +258,13 @@ fn ran_in(text: &str, dir: &Path) -> String {
         .collect()
 }
 
-/// The sequence number of the last item of each exchange on the newest branch of `name`.
-fn exchange_ends(s: &Sandbox, name: &str) -> Vec<u64> {
+/// The sequence number of the last item of each turn on the newest branch of `name`.
+fn turn_ends(s: &Sandbox, name: &str) -> Vec<u64> {
     let t = s.chat().thread(name).unwrap();
     let tree: Tree = t.snapshot().unwrap().tree().unwrap();
     let tip = *tree.tips().last().unwrap();
     let branch = tree.branch(tip);
-    exchanges(&tree.path(tip))
+    turns(&tree.path(tip))
         .iter()
         .map(|x| branch[x.span.end - 1] as u64)
         .collect()
@@ -295,7 +295,12 @@ fn porcelain_without_a_thread_says_what_to_do() {
     let s = Sandbox::new();
     let attach = "This session is not attached to a thread. Attach it with `ai chat attach <name>`, or name a thread with -t.\n";
     let name = "Name a thread with -t: this is not a harness session. List them: ai chat list\n";
-    for cmd in [&["view"][..], &["zoom", "0"], &["summarise"]] {
+    for cmd in [
+        &["view"][..],
+        &["zoom", "0"],
+        &["grep", "x"],
+        &["summarise"],
+    ] {
         fails(s.ai_in("s-1", cmd), attach);
         fails(s.ai(cmd), name);
     }
@@ -396,35 +401,37 @@ fn compact_session_syncs_and_prints_the_view() {
         "Attached to dev, a new thread.\n",
     );
     s.transcript("s-1", &all);
-    let ends = exchange_ends(&s, "dev");
+    let ends = turn_ends(&s, "dev");
     s.line("dev", 1, ends[0], "user asked to run the tests; two failed");
     let o = s.ai(&["compact-session", "--harness", "claude", "--session", "s-1"]);
     assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
     let view = stdout(&o);
-    assert!(view.starts_with("# Thread `dev`\n\nThis is your memory of the thread `dev`"));
-    assert!(view.contains("`ai chat zoom a-b`"));
-    let ends = exchange_ends(&s, "dev");
+    assert!(view.starts_with("# Thread `dev`\n\nThis is the thread `dev`"));
+    assert!(view.contains("`ai chat zoom 8+4`"));
+    let ends = turn_ends(&s, "dev");
     assert_eq!(
         ends.len(),
         4,
         "compact-session synced the rest of the transcript"
     );
-    let fold = section(&view, "Earlier exchanges, summarized");
+    let fold = section(&view, "Earlier turns, summarized");
     assert_eq!(fold.len(), 3);
-    assert!(fold[0].ends_with("|user asked to run the tests; two failed"));
+    assert_eq!(fold[0], "0|user asked to run the tests; two failed");
     assert!(
-        fold[1].starts_with("4-10|4|user: Skip the network tests. 5|ai: "),
-        "compact-session built the short exchange as its own line: {fold:#?}"
+        fold[1].starts_with(
+            "1|user: Skip the network tests. ai: Skipping the network tests. tool Bash: "
+        ),
+        "compact-session built the short turn as its own line, without ids: {fold:#?}"
     );
-    assert!(fold[2].starts_with("11-13|11|user: Don't commit yet."));
+    assert!(fold[2].starts_with("2|user: Don't commit yet. tool Bash: "));
     let rail = section(&view, "The user's latest messages");
     assert!(
         rail.iter()
-            .any(|l| l.ends_with("|user: Skip the network tests."))
+            .any(|l| l == &"1.0|user: Skip the network tests.")
     );
-    let open = section(&view, "The exchange in progress");
-    assert!(open[0].starts_with(&format!("{}|user: ", ends[2] + 1)));
-    assert!(view.len() <= VIEW);
+    let open = section(&view, "The turn in progress");
+    assert!(open[0].starts_with("3.0|user: "));
+    assert!(section(&view, "Earlier turns, summarized").len() <= FOLD_LINES);
 }
 
 #[test]
@@ -477,15 +484,25 @@ fn list_shows_this_repositorys_threads_and_their_sessions() {
 #[test]
 fn view_prints_a_thread_in_parts_from_one_commit() {
     let s = Sandbox::new();
-    s.transcript("s-2", &talk(100, |k| format!("question {k}")));
+    let ask = |k| {
+        format!(
+            "question {k} {}",
+            "q".repeat(if k == 99 { 4_000 } else { 200 })
+        )
+    };
+    s.transcript("s-2", &talk(100, ask));
     ok(
         s.ai_in("s-2", &["attach", "long-one"]),
         "Attached to long-one, a new thread.\n",
     );
-    let ends = exchange_ends(&s, "long-one");
+    let ends = turn_ends(&s, "long-one");
     let text = |k: usize| format!("{k} {}", "w".repeat(500));
-    for (k, &end) in ends.iter().enumerate().filter(|e| e.0 != 60) {
+    for (k, &end) in ends.iter().enumerate() {
         s.line("long-one", 1, end, &text(k));
+    }
+    // 99 closed turns fold to 64 lines: the 35 oldest pairs as nodes.
+    for i in (0..35).filter(|&i| i != 30) {
+        s.line("long-one", 2, ends[2 * i + 1], &text(i));
     }
     let o = s.ai(&["compact-session", "--session", "s-2"]);
     let view = stdout(&o);
@@ -504,7 +521,7 @@ fn view_prints_a_thread_in_parts_from_one_commit() {
     let next = footer.strip_prefix("Part 1 of 3. Next: ai chat ").unwrap();
     assert!(next.starts_with("view -t long-one --part 2 --at "));
     let mut parts = body.to_string() + "\n";
-    s.line("long-one", 1, ends[60], &text(60));
+    s.line("long-one", 2, ends[61], &text(30));
     let args: Vec<&str> = next.split(' ').collect();
     let second = stdout(&s.ai(&args));
     let (body, footer) = second.trim_end().rsplit_once('\n').unwrap();
@@ -542,19 +559,21 @@ fn view_syncs_its_session_and_writes_the_lines_it_needs() {
 
     let outside = stdout(&s.ai(&["view", "-t", "dev"]));
     assert!(
-        section(&outside, "The exchange in progress")[0].ends_with("|user: question 1"),
+        section(&outside, "The turn in progress")[0].ends_with("|user: question 1"),
         "outside the session, nothing is synced: {outside}"
     );
-    assert_eq!(lines(&s), 1, "the closed exchange's line is written");
-    assert!(section(&outside, "Earlier exchanges, summarized")[0].starts_with("0-1|0|user: "));
+    assert_eq!(lines(&s), 1, "the closed turn's line is written");
+    assert!(
+        section(&outside, "Earlier turns, summarized")[0].starts_with("0|user: question 0 ai: ")
+    );
 
     let inside = stdout(&s.ai_in("s-1", &["view"]));
     assert!(
-        section(&inside, "The exchange in progress")[0].ends_with("|user: question 3"),
+        section(&inside, "The turn in progress")[0].ends_with("|user: question 3"),
         "the session's view syncs it first: {inside}"
     );
     assert_eq!(lines(&s), 3);
-    assert_eq!(section(&inside, "Earlier exchanges, summarized").len(), 3);
+    assert_eq!(section(&inside, "Earlier turns, summarized").len(), 3);
     assert!(!inside.contains("not summarized yet"), "{inside}");
 }
 
@@ -576,36 +595,104 @@ fn zoom_opens_lines_and_items() {
     s.line("dev", 1, 1, "first");
     s.line("dev", 1, 3, "second");
     s.line("dev", 2, 3, "first two");
-    ok(s.ai_in("s-1", &["zoom", "0-3"]), "0-1|first\n2-3|second\n");
+    ok(s.ai_in("s-1", &["zoom", "0+2"]), "0|first\n1|second\n");
+    ok(s.ai(&["zoom", "-t", "dev", "0+2"]), "0|first\n1|second\n");
     ok(
-        s.ai(&["zoom", "-t", "dev", "0-3"]),
-        "0-1|first\n2-3|second\n",
+        s.ai_in("s-1", &["zoom", "0+4"]),
+        "0|first\n1|second\n2|(not summarized yet)\n3|(not summarized yet)\n",
     );
     ok(
-        s.ai_in("s-1", &["zoom", "0-7"]),
-        "0-3|first two\n4-7|(not summarized yet: zoom 4-7)\n",
+        s.ai_in("s-1", &["zoom", "1+3"]),
+        "1|second\n2+2|(not summarized yet)\n",
     );
     ok(
-        s.ai_in("s-1", &["zoom", "4-5"]),
-        "4|user: question 2\n5|ai: reply 2\n",
+        s.ai_in("s-1", &["zoom", "2"]),
+        "2.0|user: question 2\n2.1|ai: reply 2\n",
     );
-    ok(s.ai_in("s-1", &["zoom", "5"]), "5|ai: reply 2\n");
-    let o = s.ai_in("s-1", &["zoom", "8"]);
+    ok(
+        s.ai_in("s-1", &["zoom", "2", "--tool-output"]),
+        "2.0|user: question 2\n2.1|ai: reply 2\n",
+    );
+    ok(s.ai_in("s-1", &["zoom", "2.1"]), "2.1|ai: reply 2\n");
+    let o = s.ai_in("s-1", &["zoom", "4.0"]);
     let out = stdout(&o);
-    assert!(out.ends_with("\nPart 1 of 2. Next: ai chat zoom -t dev 8 2\n"));
-    let rest = stdout(&s.ai(&["zoom", "-t", "dev", "8", "2"]));
+    assert!(out.ends_with("\nPart 1 of 2. Next: ai chat zoom -t dev 4.0 2\n"));
+    let rest = stdout(&s.ai(&["zoom", "-t", "dev", "4.0", "2"]));
     let whole = out.rsplit_once("\nPart 1").unwrap().0.to_string() + &rest;
-    assert_eq!(whole, format!("8|user: {}\n", "paste ".repeat(5_000)));
+    assert_eq!(
+        whole,
+        format!("4.0|user: {}\n", "paste ".repeat(5_000).trim_end())
+    );
+    let o = s.ai_in("s-1", &["zoom", "4", "--tool-output"]);
+    assert!(stdout(&o).ends_with("\nPart 1 of 2. Next: ai chat zoom -t dev 4 2 --tool-output\n"));
     for (id, err) in [
         (
             "x",
-            "'x' is not a line id. Copy one from the view, like 120-245 or 7.\n",
+            "'x' is not an id. Ids look like 12 (a turn), 8+4 (turns 8 to 11) or 12.3 (an item).\n",
         ),
-        ("0-5", "No line 0-5.\n"),
-        ("9", "No line 9.\n"),
+        ("0+8", "This branch has no 0+8.\n"),
+        ("5", "This branch has no 5.\n"),
+        ("2.2", "This branch has no 2.2.\n"),
     ] {
         fails(s.ai_in("s-1", &["zoom", id]), err);
     }
+}
+
+#[test]
+fn grep_pages_the_newest_matches_first() {
+    let s = Sandbox::new();
+    s.transcript(
+        "s-1",
+        &talk(300, |k| format!("question {k} {}", "w".repeat(100))),
+    );
+    ok(
+        s.ai_in("s-1", &["attach", "dev"]),
+        "Attached to dev, a new thread.\n",
+    );
+    ok(
+        s.ai_in("s-1", &["grep", "reply 7$"]),
+        "7.1|ai: reply 7\n1 match.\n",
+    );
+    ok(
+        s.ai(&["grep", "-t", "dev", "reply 7$"]),
+        "7.1|ai: reply 7\n1 match.\n",
+    );
+    ok(s.ai_in("s-1", &["grep", "nothing"]), "No match.\n");
+    let mut seen = Vec::new();
+    let mut args = vec!["grep".to_string(), "Question".into(), "-i".into()];
+    loop {
+        let out = stdout(&s.ai_in("s-1", &args.iter().map(String::as_str).collect::<Vec<_>>()));
+        let (body, footer) = out.trim_end().rsplit_once('\n').unwrap();
+        let page: Vec<&str> = body.lines().collect();
+        assert!(body.len() < 20_000);
+        seen.splice(
+            0..0,
+            page.iter()
+                .map(|l| l.split('|').next().unwrap().to_string()),
+        );
+        match footer.split_once(" Older: ai chat ") {
+            Some((_, next)) => {
+                assert!(
+                    next.starts_with("grep -t dev 'Question' -i --before "),
+                    "{next}"
+                );
+                args = next
+                    .split(' ')
+                    .map(|a| a.trim_matches('\'').to_string())
+                    .collect();
+            }
+            None => {
+                assert_eq!(footer, format!("{} matches.", page.len()));
+                break;
+            }
+        }
+    }
+    let want: Vec<String> = (0..300).map(|k| format!("{k}.0")).collect();
+    assert_eq!(seen, want, "every match once, oldest first");
+    fails(
+        s.ai_in("s-1", &["grep", "x", "--before", "9.9"]),
+        "This branch has no 9.9.\n",
+    );
 }
 
 #[test]
@@ -655,11 +742,12 @@ fn start_binds_a_new_session_and_starts_claude() {
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     assert!(seed.starts_with("# Thread `dev`"), "{seed}");
     assert!(
-        section(&seed, "The exchange in progress")
+        section(&seed, "The previous session's last turn")
             .last()
-            .is_some_and(|l| l.starts_with("3|")),
+            .is_some_and(|l| l.starts_with("1.1|")),
         "a new session's view ends at its graft: {seed}"
     );
+    assert!(section(&seed, "The turn in progress").is_empty());
 
     let o = s.ai(&["start", "a b"]);
     assert_eq!(code(&o), 1);
@@ -757,16 +845,16 @@ fn threads_resolve_in_the_current_repository_only() {
     let list = |dir: &Path| stdout(&s.cmd(dir).arg("list").output().unwrap());
     assert!(list(&s.repo()).contains("  s-1  ") && !list(&s.repo()).contains("s-2"));
     assert!(list(&other).contains("  s-2  ") && !list(&other).contains("s-1"));
-    let here = stdout(&s.ai(&["zoom", "-t", "dev", "0"]));
+    let here = stdout(&s.ai(&["zoom", "-t", "dev", "0.0"]));
     let there = stdout(
         &s.cmd(&other)
-            .args(["zoom", "-t", "dev", "0"])
+            .args(["zoom", "-t", "dev", "0.0"])
             .output()
             .unwrap(),
     );
     assert_eq!(
         (here.as_str(), there.as_str()),
-        ("0|user: here 0\n", "0|user: there 0\n")
+        ("0.0|user: here 0\n", "0.0|user: there 0\n")
     );
     let o = s.cmd(&other).args(["resume", "dev"]).output().unwrap();
     assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
@@ -783,7 +871,7 @@ fn summarise_writes_rewrites_and_dry_runs_the_lines() {
         "Attached to dev, a new thread.\n",
     );
     s.line("dev", 1, 1, "first, by hand");
-    let fresh = "0-1|0|user: question 0 1|ai: reply 0\n";
+    let fresh = "0|user: question 0 ai: reply 0\n";
     let o = s.ai_in("s-1", &["summarise", "--dry-run", "--model", "opus"]);
     let dry = stdout(&o);
     assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
@@ -829,5 +917,5 @@ fn summarise_writes_rewrites_and_dry_runs_the_lines() {
         .line(Key { level: 1, last: 1 })
         .unwrap()
         .unwrap();
-    assert_eq!(format!("0-1|{}\n", line.text), fresh);
+    assert_eq!(format!("0|{}\n", line.text), fresh);
 }

@@ -2,7 +2,8 @@ use std::{collections::BTreeMap, ops::Range};
 
 use crate::{
     chat::{
-        model::{Exchange, Item, Kind, Tree, exchanges},
+        id::Id,
+        model::{Item, Kind, Place, Tree, Turn, turns},
         record::{Key, LineKind},
         render::{Cut, clip, item_line},
     },
@@ -11,7 +12,7 @@ use crate::{
 
 /// The system prompt of every roll-up call.
 pub const PROMPT: &str = include_str!("prompts/compact.txt");
-/// The most one call reads of an exchange, in bytes; a longer exchange is cut into chunks.
+/// The most one call reads of a turn, in bytes; a longer turn is cut into chunks.
 pub const INPUT: usize = 48 * 1024;
 /// The most a call reads of one tool call's input or one tool output: its head and tail.
 pub const CLIP: usize = 4 * 1024;
@@ -19,12 +20,19 @@ pub const CLIP: usize = 4 * 1024;
 /// fills a chunk; tool inputs and outputs in [`CLIP`].
 const CUT: Cut = Cut {
     words: INPUT / 2,
-    tool: CLIP,
+    input: CLIP,
+    output: Some(CLIP),
 };
 
-/// Item `seq` as a call reads it: its line, cut by [`CUT`], and a newline.
-pub fn render(seq: u64, item: &Item) -> String {
-    item_line(seq, item, Some(CUT)) + "\n"
+/// The item at `place` as a call reads it: its line, cut by [`CUT`], and a newline.
+pub fn render(place: Place, item: &Item) -> String {
+    item_line(Id::item(place), item, CUT) + "\n"
+}
+
+/// An item as a call reads it, without its id or the indent of its continued lines.
+fn bare(rendered: &str) -> String {
+    let text = rendered.split_once('|').map_or(rendered, |(_, t)| t);
+    text.replace("\n  ", "\n")
 }
 
 /// Cuts `steps`, consecutive ranges of positions, into chunks of at most `budget` bytes,
@@ -90,14 +98,14 @@ impl Pack {
 /// What a line is made from. Items are sequence numbers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// Consecutive items of an exchange over [`INPUT`], read with the message it answers.
+    /// Consecutive items of a turn over [`INPUT`], read with the message it answers.
     Chunk {
         message: Option<u64>,
         items: Vec<u64>,
     },
-    /// A whole exchange.
-    Exchange(Vec<u64>),
-    /// An exchange over [`INPUT`]: its message, then its chunk lines.
+    /// A whole turn.
+    Turn(Vec<u64>),
+    /// A turn over [`INPUT`]: its message, then its chunk lines.
     Chunked {
         message: Option<u64>,
         chunks: Vec<Key>,
@@ -110,7 +118,7 @@ impl Source {
     pub fn kind(&self) -> LineKind {
         match self {
             Source::Chunk { .. } => LineKind::Chunk,
-            Source::Exchange(_) | Source::Chunked { .. } => LineKind::Exchange,
+            Source::Turn(_) | Source::Chunked { .. } => LineKind::Turn,
             Source::Node(_) => LineKind::Node,
         }
     }
@@ -120,29 +128,29 @@ impl Source {
         match self {
             Source::Chunked { chunks, .. } => chunks,
             Source::Node(pair) => pair,
-            Source::Chunk { .. } | Source::Exchange(_) => &[],
+            Source::Chunk { .. } | Source::Turn(_) => &[],
         }
     }
 }
 
-/// One exchange of a branch, with its chunks.
+/// One turn of a branch, with its chunks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
-    pub exchange: Exchange,
-    /// Positions on the path, when the exchange is over [`INPUT`].
+    pub turn: Turn,
+    /// Positions on the path, when the turn is over [`INPUT`].
     pub chunks: Vec<Range<usize>>,
 }
 
 impl Part {
-    /// The chunks that no longer change, so have lines: all once the exchange is closed, else
+    /// The chunks that no longer change, so have lines: all once the turn is closed, else
     /// all but the last, which may still grow.
     pub fn done(&self) -> &[Range<usize>] {
-        let open = !self.exchange.closed && !self.chunks.is_empty();
+        let open = !self.turn.closed && !self.chunks.is_empty();
         &self.chunks[..self.chunks.len() - usize::from(open)]
     }
 }
 
-/// The exchanges of one branch.
+/// The turns of one branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Branch {
     /// The sequence number of each position on the path, root first.
@@ -164,13 +172,13 @@ impl Branch {
         p.done().iter().map(|c| self.key(0, c.end - 1)).collect()
     }
 
-    /// The exchange line of `p`, once it is closed.
+    /// The turn line of `p`, once it is closed.
     pub fn line(&self, p: &Part) -> Option<Key> {
-        let x = &p.exchange;
+        let x = &p.turn;
         x.closed.then(|| self.key(1, x.span.end - 1))
     }
 
-    /// The exchange lines of the closed exchanges, in order.
+    /// The turn lines of the closed turns, in order.
     pub fn lines(&self) -> Vec<Key> {
         self.parts.iter().filter_map(|p| self.line(p)).collect()
     }
@@ -199,10 +207,10 @@ pub fn nodes(lines: &[Key]) -> Vec<(Key, [Key; 2])> {
     out
 }
 
-const EXCHANGE: &str = "Compress this exchange";
-const CHUNK: &str = "Compress this part of a long exchange";
+const TURN: &str = "Compress this turn";
+const CHUNK: &str = "Compress this part of a long turn";
 const CHUNKED: &str =
-    "Compress this long exchange, given as its message and the lines of its parts in order,";
+    "Compress this long turn, given as its message and the lines of its parts in order,";
 const MERGE: &str = "Merge these two adjacent lines, the earlier first,";
 
 /// A call's message: the size of a line, what to do, the context and the input.
@@ -214,23 +222,23 @@ fn task(what: &str, context: Option<&str>, input: &str) -> String {
     )
 }
 
-/// The exchanges from the root down to `tip` alone, with their chunks.
+/// The turns from the root down to `tip` alone, with their chunks.
 pub fn branch(tree: &Tree, tip: usize) -> Branch {
     let seqs = tree.branch(tip);
     let mut size = vec![0; tree.items().len()];
     for &s in &seqs {
-        size[s] = render(s as u64, &tree.items()[s]).len();
+        size[s] = render(tree.place(s), &tree.items()[s]).len();
     }
     cut(tree, seqs, |s| size[s])
 }
 
-/// The exchanges of the path `seqs`, with their chunks; `size` gives an item's rendered bytes by
+/// The turns of the path `seqs`, with their chunks; `size` gives an item's rendered bytes by
 /// sequence number.
 fn cut(tree: &Tree, seqs: Vec<usize>, size: impl Fn(usize) -> usize) -> Branch {
     let path: Vec<&Item> = seqs.iter().map(|&i| &tree.items()[i]).collect();
     let size = |p: usize| size(seqs[p]);
     let call = |p: usize| matches!(path[p].kind, Kind::ToolCall { .. });
-    let parts = exchanges(&path)
+    let parts = turns(&path)
         .into_iter()
         .map(|x| {
             let over = x.span.clone().map(size).sum::<usize>() > INPUT;
@@ -238,10 +246,7 @@ fn cut(tree: &Tree, seqs: Vec<usize>, size: impl Fn(usize) -> usize) -> Branch {
                 true => chunk(&x.steps, INPUT, size, call),
                 false => Vec::new(),
             };
-            Part {
-                exchange: x,
-                chunks,
-            }
+            Part { turn: x, chunks }
         })
         .collect();
     Branch { seqs, parts }
@@ -250,17 +255,21 @@ fn cut(tree: &Tree, seqs: Vec<usize>, size: impl Fn(usize) -> usize) -> Branch {
 /// The roll-up of a thread's main tree: every line of every branch, with what it is made from.
 pub struct Rollup {
     texts: Vec<String>,
+    places: Vec<Place>,
     lines: BTreeMap<Key, Source>,
 }
 
 impl Rollup {
     pub fn new(tree: &Tree) -> Rollup {
-        let texts = (0..)
+        let places: Vec<Place> = (0..tree.items().len()).map(|i| tree.place(i)).collect();
+        let texts = places
+            .iter()
             .zip(tree.items())
-            .map(|(seq, item)| render(seq, item))
+            .map(|(&p, item)| render(p, item))
             .collect();
         let mut r = Rollup {
             texts,
+            places,
             lines: BTreeMap::new(),
         };
         for tip in tree.tips() {
@@ -270,7 +279,7 @@ impl Rollup {
         r
     }
 
-    /// The exchanges from the root down to `tip`, with their chunks.
+    /// The turns from the root down to `tip`, with their chunks.
     pub fn branch(&self, tree: &Tree, tip: usize) -> Branch {
         cut(tree, tree.branch(tip), |s| self.texts[s].len())
     }
@@ -278,9 +287,8 @@ impl Rollup {
     fn add(&mut self, tree: &Tree, b: &Branch) {
         let seqs = |r: &Range<usize>| r.clone().map(|p| b.seqs[p] as u64).collect::<Vec<_>>();
         for p in &b.parts {
-            let first = b.seqs[p.exchange.span.start];
-            let message = matches!(tree.items()[first].kind, Kind::User(_) | Kind::Work { .. })
-                .then_some(first as u64);
+            let first = b.seqs[p.turn.span.start];
+            let message = tree.items()[first].kind.opens().then_some(first as u64);
             let keys = b.chunk_keys(p);
             for (c, &k) in p.done().iter().zip(&keys) {
                 self.lines.entry(k).or_insert_with(|| Source::Chunk {
@@ -292,7 +300,7 @@ impl Rollup {
                 self.lines
                     .entry(k)
                     .or_insert_with(|| match keys.is_empty() {
-                        true => Source::Exchange(seqs(&p.exchange.span)),
+                        true => Source::Turn(seqs(&p.turn.span)),
                         false => Source::Chunked {
                             message,
                             chunks: keys.clone(),
@@ -319,11 +327,15 @@ impl Rollup {
         &self.texts[seq as usize]
     }
 
+    fn place(&self, seq: u64) -> Place {
+        self.places[seq as usize]
+    }
+
     /// What line `key` is made from, as a call reads it; `None` until every line it is made
     /// from is `built`.
     fn input<'a>(&self, key: Key, built: impl Fn(Key) -> Option<&'a str>) -> Option<String> {
         Some(match self.lines.get(&key)? {
-            Source::Chunk { items, .. } | Source::Exchange(items) => {
+            Source::Chunk { items, .. } | Source::Turn(items) => {
                 items.iter().map(|&s| self.text(s)).collect()
             }
             Source::Chunked { message, chunks } => {
@@ -333,7 +345,8 @@ impl Rollup {
                         Some(Source::Chunk { items, .. }) => items[0],
                         _ => k.last,
                     };
-                    s += &format!("part #{first}-#{}: {}\n", k.last, built(k)?);
+                    let id = Id::line(0, self.place(first), self.place(k.last));
+                    s += &format!("{id}|{}\n", built(k)?);
                 }
                 s
             }
@@ -344,13 +357,23 @@ impl Rollup {
     /// The text of line `key` when what it is made from fits a line, so it needs no call;
     /// `None` when it needs one, or until every line it is made from is `built`.
     pub fn free<'a>(&self, key: Key, built: impl Fn(Key) -> Option<&'a str>) -> Option<String> {
-        if let Source::Chunk { items, .. } | Source::Exchange(items) = self.lines.get(&key)?
-            && items.iter().map(|&s| self.text(s).len()).sum::<usize>() > NODE
-        {
-            return None;
-        }
-        let input = self.input(key, built)?;
-        (input.len() <= NODE).then(|| flat(input.trim_end()))
+        let text = match self.lines.get(&key)? {
+            Source::Chunk { items, .. } | Source::Turn(items) => {
+                if items.iter().map(|&s| self.text(s).len()).sum::<usize>() > NODE {
+                    return None;
+                }
+                items.iter().map(|&s| bare(self.text(s))).collect()
+            }
+            Source::Chunked { message, chunks } => {
+                let mut s = message.map_or(String::new(), |m| bare(self.text(m)));
+                for &k in chunks {
+                    s += &format!("{}\n", built(k)?);
+                }
+                s
+            }
+            Source::Node(_) => self.input(key, built)?,
+        };
+        (text.len() <= NODE).then(|| flat(text.trim_end()))
     }
 
     /// The message of the call that writes line `key`; `None` until every line it is made
@@ -361,12 +384,10 @@ impl Rollup {
         Some(match source {
             Source::Chunk { message, .. } => task(
                 CHUNK,
-                message
-                    .map(|m| clip(self.text(m), Some(CLIP), m))
-                    .as_deref(),
+                message.map(|m| clip(self.text(m), CLIP)).as_deref(),
                 &input,
             ),
-            Source::Exchange(_) => task(EXCHANGE, None, &input),
+            Source::Turn(_) => task(TURN, None, &input),
             Source::Chunked { .. } => task(CHUNKED, None, &input),
             Source::Node(_) => task(MERGE, None, &input),
         })
@@ -395,14 +416,14 @@ mod tests {
 
     #[test]
     fn a_call_reads_items_cut_to_their_share() {
-        let r = |k| render(7, &item(k));
-        assert_eq!(r(Kind::User("fix it".into())), "7|user: fix it\n");
+        let r = |k| render(Place { turn: 2, item: 7 }, &item(k));
+        assert_eq!(r(Kind::User("fix it".into())), "2.7|user: fix it\n");
         let result = r(Kind::ToolResult {
             id: "t1".into(),
             output: "o".repeat(3 * CLIP),
             is_error: false,
         });
-        assert!(result.len() < CLIP + 100 && result.contains("bytes cut: zoom 7"));
+        assert!(result.len() < CLIP + 100 && result.contains("bytes cut ...]"));
         let reply = r(Kind::Text("t".repeat(INPUT)));
         assert!(reply.len() < INPUT / 2 + 100 && reply.len() > INPUT / 2);
     }
