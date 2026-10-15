@@ -2,6 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 const NOT_ATTACHED = 3
 const LONG_MS = 600_000
+const FLUSH_MS = 1_100
 const USAGE = 'Usage: /ai compress | /ai attach <name> | /ai detach'
 
 const transcript = { plugin: 'ai', key: 'transcript' } as const
@@ -22,6 +23,20 @@ function sessionArgs(id: string, path: string | undefined): string[] {
 
 async function session($: EngineInterface): Promise<string[]> {
   return sessionArgs(await $.session.id(), (await $.state.get(transcript)).value)
+}
+
+async function view($: EngineInterface, args: string[], fallback: string): Promise<string | undefined> {
+  const ran = await chat($, ['compact', ...args], LONG_MS)
+  if (ran.exitCode === 0 && ran.stdout !== '') return ran.stdout
+  if (ran.exitCode !== 0 && ran.exitCode !== NOT_ATTACHED) {
+    $.ui.log(`ai chat compact failed; ${fallback}. ${ran.stderr.trim()}`)
+  }
+  return undefined
+}
+
+async function sync($: EngineInterface, args: string[]): Promise<void> {
+  const ran = await chat($, ['sync', ...args])
+  if (ran.exitCode !== 0 && ran.exitCode !== NOT_ATTACHED) $.ui.log(`ai chat sync failed: ${ran.stderr.trim()}`)
 }
 
 function reply(ran: Ran): string {
@@ -52,22 +67,31 @@ export const register: Register = on => {
 
   on('classic.SessionStart', async ($, e, next) => {
     await $.state.set(transcript, e.transcript_path)
-    return next(e)
+    const started = await next(e)
+    if (e.source !== 'startup') return started
+    const seed = await view($, sessionArgs(e.session_id, e.transcript_path), 'starting without the thread')
+    if (seed === undefined) return started
+    return { ...started, additionalContext: [...(started.additionalContext ?? []), seed] }
   })
 
   on('session.compact', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
-    const ran = await chat($, ['compact', ...(await session($))], LONG_MS)
-    if (ran.exitCode === 0) return { messages: [{ role: 'user', text: ran.stdout, toolUses: [] }] }
-    if (ran.exitCode !== NOT_ATTACHED) $.ui.log(`ai chat compact failed; compacting natively. ${ran.stderr.trim()}`)
-    return next(e)
+    await $.clock.sleep(FLUSH_MS)
+    const text = await view($, await session($), 'compacting natively')
+    if (text === undefined) return next(e)
+    return { messages: [{ role: 'user', text, toolUses: [] }] }
   })
 
   on('classic.Stop', async ($, e, next) => {
-    void chat($, ['sync', ...sessionArgs(e.session_id, e.transcript_path)]).then(ran => {
-      if (ran.exitCode !== 0 && ran.exitCode !== NOT_ATTACHED) $.ui.log(`ai chat sync failed: ${ran.stderr.trim()}`)
-    })
+    const args = sessionArgs(e.session_id, e.transcript_path)
+    $.clock.after(FLUSH_MS, () => sync($, args))
     return next(e)
+  })
+
+  on('session.end', async ($, e, next) => {
+    const ended = await next(e)
+    await sync($, sessionArgs(e.sessionId, (await $.state.get(transcript)).value))
+    return ended
   })
 
   on('command.run', { command: 'ai' }, async ($, e) => {

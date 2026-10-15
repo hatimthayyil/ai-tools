@@ -488,6 +488,7 @@ fn the_launcher_binds_a_new_session_and_starts_claude() {
     let want = s.project(&s.repo()).join(format!("{id}.jsonl"));
     assert_eq!(b.transcript, Some(want.clone()));
     assert_eq!((b.graft, b.tip), (None, None));
+    ok(s.ai(&["compact", "--session", id]), "");
 
     fs::create_dir_all(want.parent().unwrap()).unwrap();
     fs::write(&want, fixture("plain.jsonl")).unwrap();
@@ -506,6 +507,16 @@ fn the_launcher_binds_a_new_session_and_starts_claude() {
         b.graft,
         Some(3),
         "a new session hangs on the thread's newest item"
+    );
+    let o = s.ai(&["compact", "--session", second]);
+    let seed = stdout(&o);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert!(seed.starts_with("# Thread `dev`"), "{seed}");
+    assert!(
+        section(&seed, "The exchange in progress")
+            .last()
+            .is_some_and(|l| l.starts_with("3|")),
+        "a new session's view ends at its graft: {seed}"
     );
 
     let o = s.ai(&["claude", "a b"]);
@@ -530,8 +541,8 @@ fn resume_continues_the_newest_session_or_starts_one() {
     ok(s.ai_in("s-2", &["attach", "dev"]), "Attached to dev.\n");
     ok(s.ai_in("s-2", &["detach"]), "Detached from dev.\n");
 
-    ok(s.ai(&["resume", "dev"]), "");
-    assert_eq!(s.argv(), ["--resume", "s-2"]);
+    ok(s.ai(&["resume", "dev", "--", "--model", "haiku"]), "");
+    assert_eq!(s.argv(), ["--resume", "s-2", "--model", "haiku"]);
     let t = s.chat().thread("dev").unwrap();
     let b = t
         .snapshot()
@@ -552,13 +563,14 @@ fn resume_continues_the_newest_session_or_starts_one() {
     assert_eq!(s.argv()[0], "--session-id");
 
     fs::remove_file(newest).unwrap();
-    let o = s.ai(&["resume", "dev"]);
+    let o = s.ai(&["resume", "dev", "--", "--model", "haiku"]);
     assert_eq!(
         stderr(&o),
         "Cannot resume dev here: the transcript of session s-2 is gone. Starting a new session.\n"
     );
     let argv = s.argv();
     assert_eq!(argv[0], "--session-id");
+    assert_eq!(argv[2..], ["--model", "haiku"]);
     let b = t
         .snapshot()
         .unwrap()
