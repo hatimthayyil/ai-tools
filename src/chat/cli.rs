@@ -16,8 +16,9 @@ use crate::{
         claude,
         id::Id,
         record::Binding,
+        rollup::Rollup,
         store::{Chat, Snapshot, Thread, check_name},
-        summarise::{build, dry_run, rebuild, summarise},
+        summarise::{build, dry_run, first, rebuild, rewrite, summarise},
         sync::Synced,
         view::Branch,
     },
@@ -37,7 +38,7 @@ pub const WAIT: Duration = Duration::from_secs(60);
 #[derive(Parser, Debug)]
 #[command(
     name = "chat",
-    about = "Named, repo-local conversations that outlive harness sessions.",
+    about = "Named conversations that span agent sessions, kept in this repository.",
     after_help = "Threads live in the repository's git, under refs/ai/chat/."
 )]
 pub struct Cli {
@@ -58,6 +59,7 @@ enum Command {
     },
     #[command(about = "continue the thread's newest Claude Code session.")]
     Resume {
+        #[arg(help = "the thread")]
         name: String,
         #[arg(last = true, help = "arguments for claude, after --")]
         args: Vec<String>,
@@ -82,20 +84,22 @@ enum Command {
         #[command(flatten)]
         session: Session,
     },
-    #[command(about = "stop tracking this session; /compact is native again.")]
+    #[command(
+        about = "detach this session from its thread; /compact goes back to Claude Code's own."
+    )]
     Detach {
         #[command(flatten)]
         session: Session,
     },
-    #[command(about = "open a line of the view, or any turn, item or range of them.")]
+    #[command(about = "open a line of the view, or any turn, item or range.")]
     Zoom {
         #[command(flatten)]
         target: Target,
-        #[arg(help = "an id: 12 for turn 12, 8+4 for turns 8 to 11, 12.3 for item 3 of turn 12")]
+        #[arg(help = "an id: 12 (turn 12), 8+4 (turns 8 to 11), 12.3 (item 3 of turn 12)")]
         id: String,
         #[arg(help = "the part of a long output to show, as printed")]
         part: Option<u64>,
-        #[arg(long, help = "show tool output")]
+        #[arg(long, help = "include tool output")]
         tool_output: bool,
     },
     #[command(about = "search a thread: messages, replies, tool calls and summary lines.")]
@@ -109,17 +113,19 @@ enum Command {
         #[arg(
             long,
             value_name = "ID",
-            help = "only matches before this id: the next page"
+            help = "only matches before this id, for the next page"
         )]
         before: Option<String>,
     },
-    #[command(about = "write a thread's summary lines that are ready.")]
+    #[command(about = "write a thread's summary lines that are ready, or one line.")]
     Summarise {
         #[command(flatten)]
         target: Target,
+        #[arg(help = "one line: 12 (a turn), 8+4 (a node), 12.3+7 (a chunk)")]
+        id: Option<String>,
         #[arg(
             long,
-            help = "rewrite the lines already written, and the lines above them"
+            help = "rewrite lines already written, all or the one named, and drop the lines above them"
         )]
         rebuild: bool,
         #[arg(
@@ -251,10 +257,19 @@ impl Cli {
             } => grep(cwd, out, target, &pat, tool_output, before.as_deref()),
             Command::Summarise {
                 target,
+                id,
                 rebuild,
                 model,
                 dry_run,
-            } => summarise_cmd(cwd, out, target, rebuild, model.as_deref(), dry_run),
+            } => summarise_cmd(
+                cwd,
+                out,
+                target,
+                id.as_deref(),
+                rebuild,
+                model.as_deref(),
+                dry_run,
+            ),
             Command::SyncSession { session } => sync_session(cwd, session),
             Command::CompactSession { session } => compact_session(cwd, out, session),
         }
@@ -267,7 +282,8 @@ fn not_attached() -> Result<ExitCode> {
 
 /// The threads of the repository at `cwd`.
 fn find(cwd: &Path) -> Result<Chat> {
-    Chat::find(cwd)?.context("Not in a git repository: ai chat keeps its threads in one.")
+    Chat::find(cwd)?
+        .context("Not in a git repository. Run this inside the repository that holds the thread.")
 }
 
 /// The thread `-t` names, else the one the session is attached to; with the session when it is
@@ -283,7 +299,7 @@ fn pick(cwd: &Path, t: Target) -> Result<(Chat, Thread, Option<Current>)> {
         Some(name) => {
             let thread = chat.thread(&name)?;
             if !thread.exists()? {
-                bail!("No thread {name} in this repository. List them: ai chat list");
+                bail!("No thread {name} in this repository. List the threads: ai chat list");
             }
             let current = current.filter(|_| attached.is_some_and(|a| a.name() == name));
             Ok((chat, thread, current))
@@ -294,7 +310,7 @@ fn pick(cwd: &Path, t: Target) -> Result<(Chat, Thread, Option<Current>)> {
                 "This session is not attached to a thread. Attach it with `ai chat attach <name>`, or name a thread with -t."
             ),
             None => bail!(
-                "Name a thread with -t: this is not a harness session. List them: ai chat list"
+                "Name a thread with -t; this shell is outside an agent session. List the threads: ai chat list"
             ),
         },
     }
@@ -478,7 +494,7 @@ fn list(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
 
 fn attach(cwd: &Path, out: &mut dyn Write, name: &str, s: Session) -> Result<ExitCode> {
     let Some(c) = s.current() else {
-        bail!("No session: run this inside a harness session, or pass --session.");
+        bail!("No session: run this inside an agent session, or pass --session.");
     };
     let a = find(cwd)?.attach(name, &c.harness, &c.session, c.transcript(cwd).as_deref())?;
     let mut msg = format!("Attached to {}", a.thread);
@@ -497,7 +513,7 @@ fn attach(cwd: &Path, out: &mut dyn Write, name: &str, s: Session) -> Result<Exi
 
 fn detach(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     let Some(c) = s.current() else {
-        bail!("No session: run this inside a harness session, or pass --session.");
+        bail!("No session: run this inside an agent session, or pass --session.");
     };
     match find(cwd)?.detach(&c.harness, &c.session)? {
         Some(t) => writeln!(out, "Detached from {t}.")?,
@@ -578,7 +594,7 @@ fn view(
             t.name()
         )?;
     } else if n > 1 {
-        writeln!(out, "Part {part} of {n}, the last.")?;
+        writeln!(out, "Part {part} of {n}.")?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -681,21 +697,75 @@ fn grep(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Writes the thread's ready lines, or with `again` rewrites them all; with `dry`, prints
-/// what it would write and stores nothing.
+/// Writes the thread's ready lines, or with `again` rewrites them all; with `id`, that one
+/// line. With `dry`, prints what it would write and stores nothing.
 fn summarise_cmd(
     cwd: &Path,
     out: &mut dyn Write,
     target: Target,
+    id: Option<&str>,
     again: bool,
     model: Option<&str>,
     dry: bool,
 ) -> Result<ExitCode> {
-    let (chat, t, _) = pick(cwd, target)?;
+    let (chat, t, session) = pick(cwd, target)?;
+    let line = match id {
+        Some(v) => {
+            let id = Id::parse(v).with_context(|| {
+                format!("'{v}' is not an id. Ids look like 12 (a turn), 8+4 (turns 8 to 11) or 12.3+7 (a chunk).")
+            })?;
+            let key = read_branch(&t.snapshot()?, session.as_ref())?
+                .and_then(|b| b.line_key(id))
+                .with_context(|| {
+                    format!("{id} is not a line on this branch. Lines are closed turns (12), aligned nodes over closed turns (8+4) and chunks (12.3+7).")
+                })?;
+            Some((id, key))
+        }
+        None => None,
+    };
     let backend = chat.backend(model)?;
-    let built = match (dry, again) {
-        (true, _) => {
-            let d = dry_run(&t, backend, again)?;
+    let built = match (dry, again, line) {
+        (false, true, Some((id, key))) => {
+            let Some(r) = rewrite(&t, backend, key, Instant::now() + WAIT)? else {
+                bail!(
+                    "A summariser is still running on {}. Try again when it ends.",
+                    t.name()
+                );
+            };
+            writeln!(
+                out,
+                "Dropped {}; wrote {}, {} by the model.",
+                plural(r.dropped as u64, "line"),
+                r.built.lines,
+                r.built.calls
+            )?;
+            if r.above > 0 {
+                writeln!(
+                    out,
+                    "The next ai chat summarise -t {} writes the {} above {id} again.",
+                    t.name(),
+                    plural(r.above as u64, "line")
+                )?;
+            }
+            r.built
+        }
+        (false, false, Some((id, key))) => {
+            let b = build(&t, backend, &[key], Instant::now() + WAIT)?;
+            match b.lines {
+                0 if b.failed.is_empty() => {
+                    writeln!(out, "{id} is written already. Rewrite it with --rebuild.")?
+                }
+                n => writeln!(
+                    out,
+                    "Wrote {}, {} by the model.",
+                    plural(n, "line"),
+                    b.calls
+                )?,
+            }
+            b
+        }
+        (true, _, line) => {
+            let d = dry_run(&t, backend, again, line.map(|l| l.1))?;
             let tree = t.snapshot()?.tree()?;
             for l in &d.lines {
                 let place = |seq: u64| tree.place(seq as usize);
@@ -713,7 +783,7 @@ fn summarise_cmd(
             )?;
             d.built
         }
-        (false, true) => {
+        (false, true, None) => {
             let Some((dropped, b)) = rebuild(&t, backend, Instant::now() + WAIT)? else {
                 bail!(
                     "A summariser is still running on {}. Try again when it ends.",
@@ -729,7 +799,7 @@ fn summarise_cmd(
             )?;
             b
         }
-        (false, false) => {
+        (false, false, None) => {
             let Some(b) = summarise(&t, backend)? else {
                 writeln!(
                     out,
@@ -750,8 +820,14 @@ fn summarise_cmd(
             b
         }
     };
-    for (k, e) in &built.failed {
-        writeln!(out, "Failed {k}: {e}")?;
+    if !built.failed.is_empty() {
+        let tree = t.snapshot()?.tree()?;
+        let roll = Rollup::new(&tree);
+        let place = |seq: u64| tree.place(seq as usize);
+        for (k, e) in &built.failed {
+            let id = Id::line(k.level, place(first(&roll, *k)), place(k.last));
+            writeln!(out, "Failed {id}: {e}")?;
+        }
     }
     Ok(match built.failed.is_empty() {
         true => ExitCode::SUCCESS,
