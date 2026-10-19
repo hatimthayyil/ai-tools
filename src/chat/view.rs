@@ -8,8 +8,8 @@ use crate::{
         id::Id,
         model::{Item, Kind, Tree, Turn},
         record::{Binding, Key},
-        render::{Cut, WHOLE, item_line, searched},
-        rollup,
+        render::{Cut, WHOLE, item_line, item_text, searched},
+        rollup::{self, chunk_last},
         store::Snapshot,
     },
     memory::{Coord, excerpt, flat},
@@ -48,9 +48,10 @@ An item's text continues on lines indented by two spaces. Summaries cite the ite
 detail, as [12.3].
 
 Zoom a line to see what it was made from: `ai chat zoom 8+4`. You can zoom any turn, item or \
-range. Zoom lists tool calls without their output; add `--tool-output` to include it. \
-`ai chat grep <regex>` searches the thread and takes the same flag. Long output comes in parts; \
-each part ends with the command for the next.
+range. Before you act, guess or ask, find the latest mention of what you need and zoom until \
+you have it whole. Zoom lists tool calls without their output; add `--tool-output` to include \
+it. `ai chat grep <regex>` searches the thread and takes the same flag. Long output comes in \
+parts; each part ends with the command for the next.
 
 Summaries keep little tool output, so state in your replies what you learned that you will \
 need later.
@@ -218,7 +219,7 @@ impl Branch {
                 };
                 let mut out = Vec::new();
                 for c in nodes {
-                    self.push(c, &mut out);
+                    self.push(c, false, &mut out);
                 }
                 out
             }
@@ -297,7 +298,7 @@ impl Branch {
                 let open = turn == self.closed() && at + 1 == cuts.len();
                 (!open).then(|| Key {
                     level: 0,
-                    last: self.path[r.end - 1] as u64,
+                    last: self.path[chunk_last(&self.xs[turn as usize], &r)] as u64,
                 })
             }
         }
@@ -320,8 +321,9 @@ impl Branch {
         }
     }
 
+    /// How many turns are closed: all but an open newest one.
     fn closed(&self) -> u64 {
-        self.xs.len().saturating_sub(1) as u64
+        self.xs.iter().take_while(|x| x.closed).count() as u64
     }
 
     fn item(&self, p: usize) -> &Item {
@@ -346,7 +348,7 @@ impl Branch {
     fn key(&self, c: Coord) -> Key {
         Key {
             level: 1 + c.l,
-            last: self.path[self.span(c).end - 1] as u64,
+            last: self.path[self.xs[c.end() as usize - 1].last] as u64,
         }
     }
 
@@ -372,7 +374,7 @@ impl Branch {
             .map_while(|r| {
                 let key = Key {
                     level: 0,
-                    last: self.path[r.end - 1] as u64,
+                    last: self.path[chunk_last(&self.xs[e], r)] as u64,
                 };
                 Some((r.clone(), self.lines.get(&key)?.as_str()))
             })
@@ -393,20 +395,32 @@ impl Branch {
         format!("{id}|(not summarised yet)")
     }
 
+    /// The placeholder of line `c`; with `messages`, a turn's carries its message cut to
+    /// [`LINE`].
+    fn missing(&self, c: Coord, messages: bool) -> String {
+        let id = Id::node(c);
+        let first = self.item(self.span(c).start);
+        match messages && c.l == 0 && first.kind.opens() {
+            true => format!("{id}|(not summarised yet) {}", item_text(first, cut(LINE))),
+            false => Branch::placeholder(id),
+        }
+    }
+
     /// The lines the fold wants: at most [`FOLD_LINES`].
     fn plan(&self) -> Vec<Coord> {
         fold(self.closed(), FOLD_LINES, |_| 1)
     }
 
-    /// The fold's lines: each built line of the plan, else what is built under it; the oldest
-    /// of those fallbacks become placeholders while over [`FOLD_LINES`].
+    /// The fold's lines: each built line of the plan, else what is built under it, else its
+    /// placeholder with a turn's message; the oldest of the fallbacks become placeholders while
+    /// over [`FOLD_LINES`].
     fn render(&self) -> Vec<String> {
         let plan = self.plan();
         let mut parts: Vec<Vec<String>> = plan
             .iter()
             .map(|&c| {
                 let mut out = Vec::new();
-                self.push(c, &mut out);
+                self.push(c, true, &mut out);
                 out
             })
             .collect();
@@ -417,20 +431,21 @@ impl Branch {
             }
             if part.len() > 1 {
                 n = n + 1 - part.len();
-                *part = vec![Branch::placeholder(Id::node(c))];
+                *part = vec![self.missing(c, true)];
             }
         }
         parts.concat()
     }
 
-    /// Line `c`, else the lines built under it, else a placeholder naming it.
-    fn push(&self, c: Coord, out: &mut Vec<String>) {
+    /// Line `c`, else the lines built under it, else its placeholder: with `messages`, a turn's
+    /// carries its message.
+    fn push(&self, c: Coord, messages: bool, out: &mut Vec<String>) {
         match self.text(c) {
             Some(t) => out.push(Branch::line(Id::node(c), t)),
-            None if !self.built_under(c) => out.push(Branch::placeholder(Id::node(c))),
+            None if !self.built_under(c) => out.push(self.missing(c, messages)),
             None if c.l > 0 => {
                 for k in c.children() {
-                    self.push(k, out);
+                    self.push(k, messages, out);
                 }
             }
             None => {
@@ -484,12 +499,13 @@ impl Branch {
     }
 
     /// The open turn: its message, then its chunk lines and the steps after them, the
-    /// newest that fit in [`OPEN`] bytes; the newest item always.
+    /// newest that fit in [`OPEN`] bytes; the newest item always. Nothing when every turn is
+    /// closed.
     fn current(&self) -> Vec<String> {
-        let Some(e) = self.xs.len().checked_sub(1) else {
+        let e = self.closed() as usize;
+        let Some(x) = self.xs.get(e) else {
             return Vec::new();
         };
-        let x = &self.xs[e];
         let body = self.body(e);
         let mut out: Vec<String> = (x.span.start..body)
             .map(|p| self.item_line(p, cut(WORDS)))
@@ -630,6 +646,7 @@ mod tests {
                     },
                     _ => Kind::Marker(Marker::Interrupt),
                 },
+                ends_turn: false,
             })
             .collect()
     }
@@ -703,7 +720,7 @@ mod tests {
         assert_eq!(b.closed(), 7);
         let all = b.render();
         assert_eq!(all.len(), 7);
-        assert_eq!(all[0], "0|(not summarised yet)");
+        assert_eq!(all[0], "0|(not summarised yet) user: m0");
         let b = branch(
             chain("utututututututut", short),
             &[(1, 1, "first"), (1, 3, "second"), (1, 7, "fourth")],
@@ -713,11 +730,11 @@ mod tests {
             [
                 "0|first",
                 "1|second",
-                "2|(not summarised yet)",
+                "2|(not summarised yet) user: m4",
                 "3|fourth",
-                "4|(not summarised yet)",
-                "5|(not summarised yet)",
-                "6|(not summarised yet)",
+                "4|(not summarised yet) user: m8",
+                "5|(not summarised yet) user: m10",
+                "6|(not summarised yet) user: m12",
             ],
         );
         let key = |last| Key { level: 1, last };
@@ -742,9 +759,9 @@ mod tests {
             [
                 "0+2|first two",
                 "2+2|(not summarised yet)",
-                "4|(not summarised yet)"
+                "4|(not summarised yet) user: m8"
             ],
-            "2+2 would fall back to two lines, one too many: it stays one"
+            "2+2 would fall back to two lines, one too many: it stays one; a turn keeps its message"
         );
         assert_eq!(fold.last().unwrap(), "65|newest");
         let key = |level, last| Key { level, last };
@@ -781,7 +798,7 @@ mod tests {
         );
         assert_eq!(
             render(&[(0, 9, "ran the tests")]),
-            ["0|(not summarised yet)"],
+            ["0|(not summarised yet) user: m0"],
             "chunk lines count from the first"
         );
     }
