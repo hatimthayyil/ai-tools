@@ -1,7 +1,12 @@
 use std::{
-    fs,
+    fs::{self, File},
+    io::{self, Read, Write},
+    mem::MaybeUninit,
+    os::fd::{AsRawFd, FromRawFd},
     path::{Path, PathBuf},
     process::{Command, Output},
+    ptr, thread,
+    time::{Duration, Instant},
 };
 
 use ai_tools::{
@@ -61,7 +66,7 @@ impl Sandbox {
             .unwrap();
         assert!(root.success());
         let off = Command::new("git")
-            .args(["config", "ai.chat.summarise", "false"])
+            .args(["config", "ai.chat.background", "false"])
             .current_dir(dir)
             .status()
             .unwrap();
@@ -275,6 +280,55 @@ done
         t.put_line(Key { level, last }, kind, &Who::default(), text)
             .unwrap();
     }
+
+    /// `ai chat args` in the repository on a terminal, `keys` typed once it reads a key: its
+    /// exit code and everything the terminal showed.
+    fn on_terminal(&self, args: &[&str], keys: &[u8]) -> (i32, String) {
+        let (mut master, slave) = pty();
+        let mut c = self.cmd(&self.repo());
+        c.args(args)
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave.try_clone().unwrap());
+        let mut child = c.spawn().unwrap();
+        drop(c);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while canonical(&slave) {
+            assert!(child.try_wait().unwrap().is_none(), "it ended unasked");
+            assert!(Instant::now() < deadline, "it never read a key");
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(slave);
+        master.write_all(keys).unwrap();
+        let mut shown = Vec::new();
+        let _ = master.read_to_end(&mut shown);
+        let code = child.wait().unwrap().code().unwrap();
+        (code, String::from_utf8_lossy(&shown).into())
+    }
+}
+
+/// A pseudo-terminal of 24 rows by 80 columns: its master and slave ends.
+fn pty() -> (File, File) {
+    let (mut master, mut slave) = (0, 0);
+    let size = libc::winsize {
+        ws_row: 24,
+        ws_col: 80,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let r = unsafe { libc::openpty(&mut master, &mut slave, ptr::null_mut(), ptr::null(), &size) };
+    assert_eq!(r, 0, "openpty: {}", io::Error::last_os_error());
+    unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
+}
+
+/// Whether terminal `t` reads lines, not keys: the picker has not asked yet.
+fn canonical(t: &File) -> bool {
+    let mut tio = MaybeUninit::<libc::termios>::uninit();
+    assert_eq!(
+        unsafe { libc::tcgetattr(t.as_raw_fd(), tio.as_mut_ptr()) },
+        0
+    );
+    unsafe { tio.assume_init() }.c_lflag & libc::ICANON != 0
 }
 
 fn stdout(o: &Output) -> String {
@@ -383,28 +437,82 @@ fn plumbing_for_an_unattached_session_exits_3_silently() {
 #[test]
 fn porcelain_without_a_thread_says_what_to_do() {
     let s = Sandbox::new();
-    let attach = "This session is not attached to a thread. Attach it with `ai chat attach <name>`, or name a thread with -t.\n";
-    let name = "Name a thread with -t; this shell is outside an agent session. List the threads: ai chat list\n";
-    for cmd in [
-        &["view"][..],
-        &["zoom", "0"],
-        &["grep", "x"],
-        &["summarise"],
-    ] {
+    let attach = "This session is not attached to a thread, and this repository has none. Attach it to a new one: ai chat attach <name>\n";
+    let start = "No threads in this repository. Start one: ai chat start <name>\n";
+    for cmd in [&["view"][..], &["zoom", "0"], &["grep", "x"], &["build"]] {
         fails(s.ai_in("s-1", cmd), attach);
-        fails(s.ai(cmd), name);
+        fails(s.ai(cmd), start);
     }
     fails(
         s.ai_in("s-1", &["detach"]),
         "This session is not attached to a thread.\n",
     );
     fails(
-        s.ai(&["view", "-t", "dev"]),
+        s.ai(&["view", "dev"]),
         "No thread dev in this repository. List the threads: ai chat list\n",
     );
     fails(
-        s.outside(&["view", "-t", "dev"]),
+        s.outside(&["view", "dev"]),
         "Not in a git repository. Run this inside the repository that holds the thread.\n",
+    );
+}
+
+#[test]
+fn a_thread_is_named_else_attached_else_the_only_one_else_listed() {
+    let s = Sandbox::new();
+    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
+    ok(
+        s.ai_in("s-1", &["attach", "dev"]),
+        "Attached to dev, a new thread.\n",
+    );
+    let dev = stdout(&s.ai(&["view", "dev"]));
+    assert!(dev.starts_with("# Thread `dev`\n"), "{dev}");
+    ok(s.ai(&["view"]), &dev);
+    ok(s.ai_in("s-2", &["view"]), &dev);
+    let zoom = stdout(&s.ai(&["zoom", "-t", "dev", "0"]));
+    ok(s.ai_in("s-2", &["zoom", "0"]), &zoom);
+
+    s.transcript("s-3", &talk(3, |k| format!("other {k}")));
+    ok(
+        s.ai_in("s-3", &["attach", "other"]),
+        "Attached to other, a new thread.\n",
+    );
+    let rows = "This repository's threads, newest first:\n  other  3 turns  2026-10-14 10:00\n  dev  2 turns  2026-10-14 10:00\n";
+    fails(
+        s.ai(&["view"]),
+        &format!("Name a thread: ai chat view <name>. {rows}"),
+    );
+    fails(
+        s.ai_in("s-2", &["zoom", "0"]),
+        &format!(
+            "This session is not attached to a thread. Attach it with `ai chat attach <name>`, or name one: ai chat zoom -t <name> <id>. {rows}"
+        ),
+    );
+    ok(s.ai_in("s-1", &["view"]), &dev);
+    ok(s.ai_in("s-1", &["zoom", "0"]), &zoom);
+    ok(
+        s.ai_in("s-1", &["view", "other"]),
+        &stdout(&s.ai(&["view", "other"])),
+    );
+}
+
+#[test]
+fn on_a_terminal_a_picker_chooses_the_thread() {
+    let s = Sandbox::new();
+    for (session, name, n) in [("s-1", "dev", 2), ("s-2", "other", 3)] {
+        s.transcript(session, &talk(n, |k| format!("{name} {k}")));
+        assert_eq!(code(&s.ai_in(session, &["attach", name])), 0);
+    }
+    let (code, shown) = s.on_terminal(&["view"], b"\x1b");
+    assert_eq!(code, 1, "{shown}");
+    assert!(shown.contains("No thread chosen."), "{shown}");
+    assert!(!shown.contains("# Thread"), "{shown}");
+
+    let (code, shown) = s.on_terminal(&["view"], b"\r");
+    assert_eq!(code, 0, "{shown}");
+    assert!(
+        shown.contains("# Thread `other`"),
+        "Enter takes the newest, listed first: {shown}"
     );
 }
 
@@ -413,19 +521,22 @@ fn plumbing_is_hidden_from_help() {
     let s = Sandbox::new();
     let help = stdout(&s.ai(&["--help"]));
     for cmd in [
-        "start",
-        "resume",
-        "list",
-        "view",
-        "attach",
-        "detach",
-        "zoom",
-        "summarise",
+        "start", "resume", "list", "view", "attach", "detach", "zoom", "build",
     ] {
         assert!(help.contains(&format!("\n  {cmd} ")), "{cmd}: {help}");
     }
     for cmd in ["sync-session", "compact-session", "nap", "claude"] {
         assert!(!help.contains(cmd), "{cmd}: {help}");
+    }
+    for cmd in ["list", "view", "attach", "detach", "zoom", "grep", "build"] {
+        let help = stdout(&s.ai(&[cmd, "--help"]));
+        for flag in ["--harness", "--session", "--transcript", "--part", "--at"] {
+            assert!(!help.contains(flag), "{cmd} {flag}: {help}");
+        }
+    }
+    let help = stdout(&s.top(None, &["view", "--help"]));
+    for flag in ["--harness", "--session", "--transcript"] {
+        assert!(!help.contains(flag), "ai view {flag}: {help}");
     }
 }
 
@@ -547,7 +658,7 @@ fn compact_session_fails_with_its_reason() {
 }
 
 #[test]
-fn list_shows_this_repositorys_threads_and_their_sessions() {
+fn list_shows_this_repositorys_threads_newest_first_and_their_sessions() {
     let s = Sandbox::new();
     ok(
         s.ai(&["list"]),
@@ -568,11 +679,11 @@ fn list_shows_this_repositorys_threads_and_their_sessions() {
     ok(s.ai_in("s-10", &["detach"]), "Detached from dev.\n");
     ok(
         s.ai_in("s-2", &["list"]),
-        "dev  3 turns  2026-10-14 10:00  2 branches\n\
+        "long-one  100 turns  2026-10-14 10:01\n\
+         \x20 claude  s-2  attached  2026-10-14 10:01  this session\n\
+         dev  3 turns  2026-10-14 10:00  2 branches\n\
          \x20 claude  s-1   attached  2026-10-14 13:02\n\
-         \x20 claude  s-10  detached  2026-10-14 10:00\n\
-         long-one  100 turns  2026-10-14 10:01\n\
-         \x20 claude  s-2  attached  2026-10-14 10:01  this session\n",
+         \x20 claude  s-10  detached  2026-10-14 10:00\n",
     );
 }
 
@@ -613,12 +724,12 @@ fn view_prints_a_thread_in_parts_from_one_state() {
     let first = stdout(&s.ai_in("s-2", &["view"]));
     assert_eq!(
         first,
-        stdout(&s.ai(&["view", "-t", "long-one"])),
+        stdout(&s.ai(&["view", "long-one"])),
         "outside the session: the thread's newest branch, here the same"
     );
     let (body, footer) = first.trim_end().rsplit_once('\n').unwrap();
     let next = footer.strip_prefix("Part 1 of 3. Next: ai chat ").unwrap();
-    assert!(next.starts_with("view -t long-one --part 2 --at "));
+    assert!(next.starts_with("view long-one --part 2 --at "));
     let mut parts = body.to_string() + "\n";
     s.transcript("s-2", &talk(101, ask));
     ok(s.ai_in("s-2", &["sync-session"]), "");
@@ -648,6 +759,19 @@ fn view_prints_a_thread_in_parts_from_one_state() {
 }
 
 #[test]
+fn chat_alone_prints_the_view() {
+    let s = Sandbox::new();
+    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
+    ok(
+        s.ai_in("s-1", &["attach", "dev"]),
+        "Attached to dev, a new thread.\n",
+    );
+    let view = stdout(&s.ai_in("s-1", &["view"]));
+    assert!(view.contains("question 1"), "{view}");
+    ok(s.ai_in("s-1", &[]), &view);
+}
+
+#[test]
 fn view_syncs_its_session_and_writes_no_line() {
     let s = Sandbox::new();
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
@@ -661,7 +785,7 @@ fn view_syncs_its_session_and_writes_no_line() {
     };
     s.transcript("s-1", &talk(4, |k| format!("question {k}")));
 
-    let outside = stdout(&s.ai(&["view", "-t", "dev"]));
+    let outside = stdout(&s.ai(&["view", "dev"]));
     assert!(
         section(&outside, "The turn in progress")[0].ends_with("|user: question 1"),
         "outside the session, nothing is synced: {outside}"
@@ -697,7 +821,7 @@ fn view_syncs_its_session_and_writes_no_line() {
 }
 
 #[test]
-fn ai_view_prints_the_whole_memory_then_the_sessions_thread() {
+fn ai_view_prints_the_whole_memory_then_a_thread() {
     let s = Sandbox::new();
     let memory = |args: &[&str]| s.top(None, &[&["memory"][..], args].concat());
     assert_eq!(code(&memory(&["init"])), 0);
@@ -705,12 +829,7 @@ fn ai_view_prints_the_whole_memory_then_the_sessions_thread() {
         assert_eq!(code(&memory(&["note", &format!("note {k}")])), 0);
     }
     assert_eq!(code(&memory(&["config", "PART_CHARS=200"])), 0);
-    assert!(stdout(&memory(&["wake"])).starts_with("Your memory comes in parts"));
-    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
-    ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
-    );
+    assert!(stdout(&memory(&["view"])).starts_with("Your memory comes in parts"));
 
     let alone = s.top(None, &["view"]);
     assert_eq!((code(&alone), stderr(&alone).as_str()), (0, ""));
@@ -722,22 +841,48 @@ fn ai_view_prints_the_whole_memory_then_the_sessions_thread() {
         alone.ends_with(
             "\nYou are awake. Zoom the marked lines that touch your task before you act.\n"
         ),
-        "outside a session, only the memory: {alone}"
+        "with no thread, only the memory: {alone}"
     );
 
+    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
+    ok(
+        s.ai_in("s-1", &["attach", "dev"]),
+        "Attached to dev, a new thread.\n",
+    );
     let both = stdout(&s.top(Some("s-1"), &["view"]));
     let (mem, thread) = both.split_once("\n# Thread `dev`\n").expect(&both);
     assert_eq!(mem, alone);
     assert!(thread.contains("|user: question 1"), "{thread}");
+    assert_eq!(
+        stdout(&s.top(None, &["view"])),
+        both,
+        "outside a session, the repository's only thread"
+    );
+    assert_eq!(
+        stdout(&s.top(Some("s-2"), &["view"])),
+        alone,
+        "a session attached to none reads no thread unless named"
+    );
+    assert_eq!(stdout(&s.top(Some("s-2"), &["view", "dev"])), both);
+
+    s.transcript("s-3", &talk(3, |k| format!("other {k}")));
+    ok(
+        s.ai_in("s-3", &["attach", "other"]),
+        "Attached to other, a new thread.\n",
+    );
+    fails(
+        s.top(None, &["view"]),
+        "Name a thread: ai view <name>. This repository's threads, newest first:\n  other  3 turns  2026-10-14 10:00\n  dev  2 turns  2026-10-14 10:00\n",
+    );
 
     let usage = fs::read_to_string(s.root.join("home/.ai/memory/usage.jsonl")).unwrap();
     assert_eq!(
         usage
             .lines()
-            .filter(|l| l.contains(r#""cmd":"wake","args":["--whole"]"#))
+            .filter(|l| l.contains(r#""cmd":"view","args":["--whole"]"#))
             .count(),
-        2,
-        "each view is a wake: {usage}"
+        5,
+        "each ai view reads the memory once, after its thread is known: {usage}"
     );
 }
 
@@ -1028,7 +1173,7 @@ fn threads_resolve_in_the_current_repository_only() {
 }
 
 #[test]
-fn summarise_writes_rewrites_and_dry_runs_the_lines() {
+fn build_writes_rewrites_and_dry_runs_the_lines() {
     let s = Sandbox::new();
     s.transcript("s-1", &talk(3, |k| format!("question {k}")));
     ok(
@@ -1037,7 +1182,7 @@ fn summarise_writes_rewrites_and_dry_runs_the_lines() {
     );
     s.line("dev", 1, 1, "first, by hand");
     let fresh = "0|user: question 0 ai: reply 0\n";
-    let o = s.ai_in("s-1", &["summarise", "--dry-run", "--model", "opus"]);
+    let o = s.ai_in("s-1", &["build", "--dry-run", "--model", "opus"]);
     let dry = stdout(&o);
     assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
     assert!(
@@ -1060,11 +1205,11 @@ fn summarise_writes_rewrites_and_dry_runs_the_lines() {
     );
 
     ok(
-        s.ai_in("s-1", &["summarise"]),
+        s.ai_in("s-1", &["build"]),
         "Wrote 2 lines, 0 by the model.\n",
     );
-    ok(s.ai(&["summarise", "-t", "dev"]), "Nothing to write.\n");
-    let o = s.ai_in("s-1", &["summarise", "--rebuild", "--dry-run"]);
+    ok(s.ai(&["build", "-t", "dev"]), "Nothing to write.\n");
+    let o = s.ai_in("s-1", &["build", "--rebuild", "--dry-run"]);
     let dry = stdout(&o);
     assert!(
         dry.starts_with(&format!("{fresh}  was: first, by hand\n")),
@@ -1072,7 +1217,7 @@ fn summarise_writes_rewrites_and_dry_runs_the_lines() {
     );
     assert!(dry.ends_with("Dry run: 3 lines, 0 by the model; nothing stored.\n"));
     ok(
-        s.ai_in("s-1", &["summarise", "--rebuild"]),
+        s.ai_in("s-1", &["build", "--rebuild"]),
         "Dropped 3 lines; wrote 3, 0 by the model.\n",
     );
     let t = s.chat().thread("dev").unwrap();
@@ -1086,7 +1231,7 @@ fn summarise_writes_rewrites_and_dry_runs_the_lines() {
 }
 
 #[test]
-fn summarise_writes_or_rewrites_one_line() {
+fn build_writes_or_rewrites_one_line() {
     let s = Sandbox::new();
     s.transcript("s-1", &talk(5, |k| format!("question {k}")));
     ok(
@@ -1096,19 +1241,19 @@ fn summarise_writes_or_rewrites_one_line() {
     let ends = turn_ends(&s, "dev");
     s.line("dev", 1, ends[0], "by hand");
     ok(
-        s.ai_in("s-1", &["summarise", "0+2"]),
+        s.ai_in("s-1", &["build", "0+2"]),
         "Wrote 2 lines, 0 by the model.\n",
     );
     ok(
-        s.ai_in("s-1", &["summarise", "0"]),
+        s.ai_in("s-1", &["build", "0"]),
         "0 is written already. Rewrite it with --rebuild.\n",
     );
     ok(
-        s.ai_in("s-1", &["summarise", "0", "--rebuild", "--dry-run"]),
+        s.ai_in("s-1", &["build", "0", "--rebuild", "--dry-run"]),
         "0|user: question 0 ai: reply 0\n  was: by hand\n\
          Dry run: 1 line, 0 by the model; nothing stored.\n",
     );
-    let dry = stdout(&s.ai(&["summarise", "-t", "dev", "2+2", "--dry-run"]));
+    let dry = stdout(&s.ai(&["build", "-t", "dev", "2+2", "--dry-run"]));
     let ids: Vec<&str> = dry.lines().map(|l| l.split('|').next().unwrap()).collect();
     assert_eq!(
         ids,
@@ -1121,13 +1266,13 @@ fn summarise_writes_or_rewrites_one_line() {
         "{dry}"
     );
     ok(
-        s.ai_in("s-1", &["summarise"]),
+        s.ai_in("s-1", &["build"]),
         "Wrote 4 lines, 0 by the model.\n",
     );
     ok(
-        s.ai_in("s-1", &["summarise", "0", "--rebuild"]),
+        s.ai_in("s-1", &["build", "0", "--rebuild"]),
         "Dropped 3 lines; wrote 1, 0 by the model.\n\
-         The next ai chat summarise -t dev writes the 2 lines above 0 again.\n",
+         The next ai chat build -t dev writes the 2 lines above 0 again.\n",
     );
     let t = s.chat().thread("dev").unwrap();
     let snap = t.snapshot().unwrap();
@@ -1139,19 +1284,19 @@ fn summarise_writes_or_rewrites_one_line() {
     assert!(line(2, ends[1]).is_none() && line(3, ends[3]).is_none());
     assert!(line(2, ends[3]).is_some(), "2+2 is not above 0");
     ok(
-        s.ai_in("s-1", &["summarise"]),
+        s.ai_in("s-1", &["build"]),
         "Wrote 2 lines, 0 by the model.\n",
     );
     fails(
-        s.ai_in("s-1", &["summarise", "4"]),
+        s.ai_in("s-1", &["build", "4"]),
         "4 is not a line on this branch. Lines are closed turns (12), aligned nodes over closed turns (8+4) and chunks (12.3+7).\n",
     );
     fails(
-        s.ai_in("s-1", &["summarise", "1+3"]),
+        s.ai_in("s-1", &["build", "1+3"]),
         "1+3 is not a line on this branch. Lines are closed turns (12), aligned nodes over closed turns (8+4) and chunks (12.3+7).\n",
     );
     fails(
-        s.ai_in("s-1", &["summarise", "x"]),
+        s.ai_in("s-1", &["build", "x"]),
         "'x' is not an id. Ids look like 12 (a turn), 8+4 (turns 8 to 11) or 12.3+7 (a chunk).\n",
     );
 }
@@ -1180,10 +1325,10 @@ fn built(s: &Sandbox, ends: &[u64], n: usize) -> Vec<bool> {
 }
 
 #[test]
-fn summarise_stops_at_the_first_line_that_fails() {
+fn build_stops_at_the_first_line_that_fails() {
     let s = Sandbox::new();
     let ends = failing(&s, 10);
-    let o = s.ai_in("s-1", &["summarise"]);
+    let o = s.ai_in("s-1", &["build"]);
     assert_eq!(code(&o), 1, "{}", stderr(&o));
     assert!(
         stdout(&o).ends_with("Failed 0: claude: overloaded\n"),
@@ -1203,18 +1348,18 @@ fn summarise_stops_at_the_first_line_that_fails() {
 fn the_background_summariser_builds_past_a_failed_line() {
     let s = Sandbox::new();
     let ends = failing(&s, 10);
-    let o = s.ai(&["summarise", "-t", "dev", "--background"]);
+    let o = s.ai(&["build", "-t", "dev", "--background"]);
     assert_eq!(code(&o), 1, "{}", stderr(&o));
     assert_eq!(
         built(&s, &ends, 10),
         [false, true, true, true, true, true, true, true, true, true]
     );
-    let o = s.ai(&["summarise", "-t", "dev", "--background", "--rebuild"]);
+    let o = s.ai(&["build", "-t", "dev", "--background", "--rebuild"]);
     assert_eq!(code(&o), 2, "only for the background run");
 }
 
 #[test]
-fn summarise_off_a_terminal_shows_no_progress() {
+fn build_off_a_terminal_shows_no_progress() {
     let s = Sandbox::new();
     s.fake_compactor("0.2");
     s.transcript("s-1", &talk(3, |k| long("ok", k)));
@@ -1223,7 +1368,7 @@ fn summarise_off_a_terminal_shows_no_progress() {
         "Attached to dev, a new thread.\n",
     );
     ok(
-        s.ai_in("s-1", &["summarise"]),
+        s.ai_in("s-1", &["build"]),
         "Wrote 3 lines, 2 by the model.\n",
     );
 }
@@ -1238,7 +1383,7 @@ fn a_line_still_over_the_limit_fails_and_is_not_stored() {
         "Attached to dev, a new thread.\n",
     );
     let ends = turn_ends(&s, "dev");
-    let o = s.ai_in("s-1", &["summarise"]);
+    let o = s.ai_in("s-1", &["build"]);
     assert_eq!(code(&o), 1, "{}", stderr(&o));
     assert!(
         stdout(&o).ends_with("Failed 0: 600 bytes after 5 tries; a line holds at most 512\n"),
@@ -1254,7 +1399,7 @@ fn a_failed_line_stops_compaction_and_start() {
     failing(&s, 3);
     let failed = "Cannot build the view of thread dev: 1 line failed.\n\
                   Failed 0: claude: overloaded\n\
-                  Write them, then try again: ai chat summarise -t dev\n";
+                  Write them, then try again: ai chat build -t dev\n";
     fails(s.ai(&["compact-session", "--session", "s-1"]), failed);
     fails(s.ai(&["start", "dev"]), failed);
     assert!(
