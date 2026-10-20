@@ -449,7 +449,7 @@ fn nothing_is_written_outside_the_store_but_the_root_cache() {
         vec!["note", "first"],
         vec!["note", "second"],
         vec!["view"],
-        vec!["config", "PART_LINES=4"],
+        vec!["config", "WAKE_LINES=4"],
         vec!["grep", "first", "-t"],
         vec!["zoom", "0+2"],
         vec!["show", "0+2"],
@@ -529,7 +529,7 @@ fn every_command_logs_one_usage_line() {
         (&["note", "two\nlines"], "s1"),
         (&["zoom", "0", "--time", "-o", "repo"], "s1"),
         (&["zoom", "9"], "s1"),
-        (&["grep", "it's", "-t", "-m", "3", "--before", "0"], "s1"),
+        (&["grep", "it's", "-t", "-m", "3", "--part", "1"], "s1"),
         (&["show", "0"], "s2"),
     ] {
         by(args, session);
@@ -555,7 +555,7 @@ fn every_command_logs_one_usage_line() {
             "[]",
             r#"["0","--time","-o","repo"]"#,
             r#"["9"]"#,
-            r#"["it's","-t","-m","3","--before","0"]"#,
+            r#"["it's","-t","-m","3","--part","1"]"#,
             r#"["0"]"#
         ]
     );
