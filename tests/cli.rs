@@ -75,6 +75,13 @@ impl Sandbox {
         c
     }
 
+    /// Writes `text` as the user's `ai.toml`.
+    fn user_toml(&self, text: &str) {
+        let d = self.path().join("home/.ai");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("ai.toml"), text).unwrap();
+    }
+
     fn ai(&self, args: &[&str]) -> Output {
         self.ai_at(&self.store(), args)
     }
@@ -259,6 +266,12 @@ fn provenance_comes_from_the_cwd_and_env() {
         &["remote", "add", "origin", "git@github.com:acme/widget.git"],
     );
     let head = s.git(&work, &["rev-parse", "--short=12", "HEAD"]);
+    let project = "project_01h455vb4pex5vsknk084sn02q";
+    fs::write(
+        work.join("ai.toml"),
+        format!("[project]\nid = \"{project}\"\n"),
+    )
+    .unwrap();
 
     let r = s
         .cmd(&sub, Some(&s.store()))
@@ -313,15 +326,9 @@ fn provenance_comes_from_the_cwd_and_env() {
         ),
         ("pi", "", "s2")
     );
-    let root = s.git(&work, &["rev-list", "--max-parents=0", "HEAD"]);
     assert_eq!(
-        (a.place.root.as_str(), b.place.root.as_str()),
-        (root.as_str(), "")
-    );
-    assert_eq!(
-        s.git(&work, &["config", "ai.root"]),
-        root,
-        "cached per clone"
+        (a.place.project.as_str(), b.place.project.as_str()),
+        (project, "")
     );
     assert!(a.ts.len() == 16 && a.ts.ends_with('Z') && a.ts <= b.ts);
 
@@ -337,7 +344,7 @@ fn provenance_comes_from_the_cwd_and_env() {
         "kind    note\n".into(),
         format!("origin  {}\n", a.origin),
         "repo    acme/widget\n".into(),
-        format!("root    {root}\n"),
+        format!("project {project}\n"),
         format!("head    {head}\n"),
         "branch  trunk\n".into(),
         "agent   claude-code\n".into(),
@@ -433,12 +440,17 @@ fn listing(root: &Path, skip: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
 }
 
 #[test]
-fn nothing_is_written_outside_the_store_but_the_root_cache() {
+fn nothing_is_written_outside_the_store() {
     let s = Sandbox::new();
     let work = s.path().join("work");
     fs::create_dir(&work).unwrap();
     s.git(&work, &["init", "-q"]);
     s.git(&work, &["commit", "-q", "--allow-empty", "-m", "c"]);
+    fs::write(
+        work.join("ai.toml"),
+        "[project]\nid = \"project_01h455vb4pex5vsknk084sn02q\"\n",
+    )
+    .unwrap();
     let seed = s.path().join("seed.txt");
     fs::write(&seed, "2020-01-01 an imported memory\n").unwrap();
     let before = listing(s.path(), &s.store());
@@ -449,7 +461,7 @@ fn nothing_is_written_outside_the_store_but_the_root_cache() {
         vec!["note", "first"],
         vec!["note", "second"],
         vec!["view"],
-        vec!["config", "VIEW_LINES=4"],
+        vec!["config"],
         vec!["grep", "first", "-t"],
         vec!["zoom", "0+2"],
         vec!["show", "0+2"],
@@ -461,18 +473,7 @@ fn nothing_is_written_outside_the_store_but_the_root_cache() {
             text(&r.stderr)
         );
     }
-    let cached = [work.join(".git"), work.join(".git/config")];
-    let outside = |mut l: BTreeMap<PathBuf, _>| {
-        l.retain(|p, _| !cached.contains(p));
-        l
-    };
-    assert_eq!(outside(listing(s.path(), &d)), outside(before));
-    let root = s.git(&work, &["rev-list", "--max-parents=0", "HEAD"]);
-    assert_eq!(
-        s.git(&work, &["config", "ai.root"]),
-        root,
-        "a note caches its repo's root"
-    );
+    assert_eq!(listing(s.path(), &d), before);
     let mut top: Vec<_> = fs::read_dir(&d)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -487,10 +488,45 @@ fn nothing_is_written_outside_the_store_but_the_root_cache() {
             "hooks",
             "info",
             "objects",
+            "origin",
             "refs",
             "usage.jsonl"
         ]
     );
+}
+
+#[test]
+fn a_projects_ai_toml_overrides_the_users_key_by_key() {
+    let s = Sandbox::new();
+    assert!(s.ai(&["init"]).status.success());
+    s.user_toml("[memory]\nview-lines = 50\nentry-chars = 100\n");
+    let work = s.path().join("work");
+    let sub = work.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(work.join("ai.toml"), "[memory]\nentry-chars = 10\n").unwrap();
+    let config = |cwd: &Path| s.cmd(cwd, Some(&s.store())).arg("config").output().unwrap();
+    assert_eq!(
+        text(&config(&sub).stdout),
+        "view-lines   50      how many lines view prints (96 is about 8k tokens) (default 96)\n\
+         entry-chars  10      the longest one note may be, in bytes (default 280)\n"
+    );
+    assert!(text(&config(s.path()).stdout).contains("entry-chars  100 "));
+
+    fs::write(work.join("ai.toml"), "[memory]\nentry-chars = 513\n").unwrap();
+    let r = s
+        .cmd(&sub, Some(&s.store()))
+        .args(["note", "x"])
+        .output()
+        .unwrap();
+    let err = text(&r.stderr);
+    assert!(!r.status.success(), "{err}");
+    assert!(
+        err.contains(&format!("{}: ", work.join("ai.toml").display()))
+            && err.contains("entry-chars = 513")
+            && err.contains("is at most 512"),
+        "{err}"
+    );
+    assert_eq!(s.memories().len(), 0);
 }
 
 fn usage(s: &Sandbox) -> Vec<serde_json::Value> {
@@ -798,6 +834,9 @@ fn a_format_1_store_upgrades_once_and_reads_as_before() {
     assert_eq!(s.store_git(&["show", &format!("{REF}:format")]), "2");
 
     for (args, want) in &golden[1..] {
+        if args[0] == "config" {
+            s.user_toml("[memory]\nview-lines = 3\n");
+        }
         let r = s.ai(args);
         assert!(
             r.status.success() && text(&r.stderr).is_empty(),
@@ -909,28 +948,6 @@ fn a_newer_format_is_refused_before_any_write() {
         );
     }
     assert_eq!(s.store_git(&["rev-parse", REF]), commit);
-}
-
-#[test]
-fn the_root_is_the_default_branchs_first_commit() {
-    let s = Sandbox::new();
-    assert!(s.ai(&["init"]).status.success());
-    let work = s.path().join("work");
-    fs::create_dir(&work).unwrap();
-    s.git(&work, &["init", "-q", "-b", "main"]);
-    s.git(&work, &["commit", "-q", "--allow-empty", "-m", "first"]);
-    let root = s.git(&work, &["rev-parse", "HEAD"]);
-    s.git(&work, &["commit", "-q", "--allow-empty", "-m", "second"]);
-    s.git(&work, &["checkout", "-q", "--orphan", "side"]);
-    s.git(&work, &["commit", "-q", "--allow-empty", "-m", "unrelated"]);
-    let r = s
-        .cmd(&work, Some(&s.store()))
-        .args(["note", "on a side branch"])
-        .output()
-        .unwrap();
-    assert!(r.status.success(), "{}", text(&r.stderr));
-    assert_eq!(s.memories()[0].place.root, root);
-    assert_eq!(s.memories()[0].place.branch, "side");
 }
 
 /// A fake `claude` writing summaries: a scope line, a blank line, a gist.
