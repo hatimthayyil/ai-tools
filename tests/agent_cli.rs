@@ -319,8 +319,8 @@ fn stdout(o: &Output) -> String {
     String::from_utf8(o.stdout.clone()).unwrap()
 }
 
-/// `git args` in `dir`, which must succeed.
-fn git(dir: &Path, args: &[&str]) {
+/// `git args` in `dir`, which must succeed: its stdout.
+fn git(dir: &Path, args: &[&str]) -> String {
     let o = Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -333,6 +333,7 @@ fn git(dir: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", stderr(&o));
+    stdout(&o)
 }
 
 fn stderr(o: &Output) -> String {
@@ -529,7 +530,13 @@ fn plumbing_is_hidden_from_help() {
     ] {
         assert!(help.contains(&format!("\n  {cmd} ")), "{cmd}: {help}");
     }
-    for cmd in ["sync-session", "compact-session", "nap", "claude"] {
+    for cmd in [
+        "sync-session",
+        "compact-session",
+        "end-session",
+        "nap",
+        "claude",
+    ] {
         assert!(!help.contains(cmd), "{cmd}: {help}");
     }
     for cmd in ["list", "view", "attach", "detach", "zoom", "grep", "build"] {
@@ -1813,4 +1820,205 @@ fn an_ai_toml_without_an_id_has_no_threads() {
             bare.display()
         )
     );
+}
+
+#[test]
+fn the_store_is_a_git_repository_committed_on_events() {
+    let s = Sandbox::new();
+    let store = s.repo().join(".ai/local");
+    ok(
+        s.ai(&["list"]),
+        "No agents in this project. Create one: ai agent new <name>\n",
+    );
+    assert!(!store.join(".git").exists(), "a read makes no repository");
+    ok(
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent resume dev\n",
+    );
+    assert_eq!(
+        fs::read_to_string(store.join(".gitignore")).unwrap(),
+        "*.lock\n*.log\n"
+    );
+    let log = || git(&store, &["log", "--format=%an: %s"]);
+    assert_eq!(log(), "ai: ai agent new dev\n");
+
+    s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    assert_eq!(
+        log(),
+        "ai: ai agent attach dev\nai: ai agent new dev\n",
+        "a write that changes nothing makes no commit"
+    );
+    let files = git(&store, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(files.contains("agents/threads/dev/items.jsonl"), "{files}");
+    assert!(store.join("agents/dev.write.lock").is_file());
+    assert!(!files.contains(".lock"), "{files}");
+    assert_eq!(git(&store, &["status", "--porcelain"]), "");
+
+    fs::write(store.join(".git/HEAD"), "not a ref\n").unwrap();
+    let o = s.ai(&["new", "other"]);
+    assert_eq!(code(&o), 1);
+    assert!(
+        stderr(&o).starts_with(&format!("Cannot commit {}: ", store.display())),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn a_turns_sync_waits_for_the_next_event_to_be_committed() {
+    let s = Sandbox::new();
+    s.fake_compactor("0");
+    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    let store = s.repo().join(".ai/local");
+    let log = || git(&store, &["log", "--format=%s"]);
+    let clean = || git(&store, &["status", "--porcelain"]).is_empty();
+    let turns = |n| s.transcript("s-1", &talk(n, |k| long("ok", k)));
+    ok(
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent resume dev\n",
+    );
+    turns(1);
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    let events = log();
+
+    turns(3);
+    ok(s.ai_in("s-1", &["sync-session"]), "");
+    turns(4);
+    assert!(s.ai_in("s-1", &["view"]).status.success());
+    turns(5);
+    assert!(s.top(Some("s-1"), &["view", "--whole"]).status.success());
+    assert!(
+        s.ai(&["build", "-a", "dev", "--background"])
+            .status
+            .success()
+    );
+    assert!(s.has_line("dev", 1, turn_ends(&s, "dev")[0]));
+    assert_eq!(
+        log(),
+        events,
+        "a turn's sync, a view and the background summariser commit nothing"
+    );
+    assert!(!clean(), "what they wrote waits on disk");
+    ok(s.ai_in("s-1", &["end-session"]), "");
+    assert_eq!(log(), format!("ai agent end-session\n{events}"));
+    assert!(clean(), "the next event commits it");
+
+    let top = || log().lines().next().unwrap().to_string();
+    for (n, args, msg) in [
+        (6, &["compact-session"][..], "ai agent compact-session"),
+        (7, &["build"], "ai agent build"),
+        (8, &["detach"], "ai agent detach"),
+    ] {
+        turns(n);
+        ok(s.ai_in("s-1", &["sync-session"]), "");
+        let o = s.ai_in("s-1", args);
+        assert!(o.status.success(), "{msg}: {}", stderr(&o));
+        assert_eq!(top(), msg);
+        assert!(clean(), "{msg} commits the turn synced before it");
+    }
+    s.ai(&["resume", "dev"]);
+    assert_eq!(top(), "ai agent resume dev");
+}
+
+#[test]
+fn a_linked_worktree_commits_to_the_main_checkouts_store() {
+    let s = Sandbox::new();
+    git(&s.repo(), &["init", "-q"]);
+    git(&s.repo(), &["add", "."]);
+    git(&s.repo(), &["commit", "-qm", "init"]);
+    let wt = s.root.join("wt");
+    git(&s.repo(), &["worktree", "add", "-q", wt.to_str().unwrap()]);
+    ok(
+        s.cmd(&wt).args(["new", "dev"]).output().unwrap(),
+        "Created agent dev. Start it: ai agent resume dev\n",
+    );
+    assert!(!wt.join(".ai").exists());
+    let store = s.repo().join(".ai/local");
+    assert_eq!(git(&store, &["log", "--format=%s"]), "ai agent new dev\n");
+    assert_eq!(git(&s.repo(), &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_format_3_store_converts_on_a_terminal_once_asked() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created agent dev. Start it: ai agent resume dev\n",
+    );
+    let agents = s.repo().join(".ai/local/agents");
+    fs::write(agents.join("format"), "3\n").unwrap();
+    fs::write(agents.join("threads/dev/items.jsonl"), "").unwrap();
+    fails(
+        s.ai(&["list"]),
+        "This project's agents are stored in format 3. Run an ai agent command on a terminal to convert them to format 4.\n",
+    );
+
+    let (code, shown) = s.on_terminal(&["list"], b"n");
+    assert_eq!(code, 1, "{shown}");
+    assert!(
+        shown.contains("to format 4, splitting their growing files into 1 MiB segments?"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Conversion cancelled; this project's agents are unchanged."),
+        "{shown}"
+    );
+    assert_eq!(fs::read_to_string(agents.join("format")).unwrap(), "3\n");
+
+    let (code, shown) = s.on_terminal(&["list"], b"y");
+    assert_eq!(code, 0, "{shown}");
+    assert!(
+        shown.contains("Converted this project's agents to format 4."),
+        "{shown}"
+    );
+    assert!(shown.contains("dev  0 turns"), "{shown}");
+    assert_eq!(fs::read_to_string(agents.join("format")).unwrap(), "4\n");
+    assert!(
+        agents
+            .join("threads/dev/items.jsonl/000000.jsonl")
+            .is_file()
+    );
+    let log = git(&s.repo().join(".ai/local"), &["log", "--format=%s"]);
+    assert_eq!(log, "ai agent: convert to format 4\nai agent new dev\n");
+}
+
+#[test]
+fn a_commit_after_a_small_append_stores_only_the_open_segments() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created agent dev. Start it: ai agent resume dev\n",
+    );
+    let big = "x".repeat(200_000);
+    let ask = |k: usize| match k {
+        6 => "small".to_string(),
+        _ => format!("{k} {big}"),
+    };
+    s.transcript("s-1", &talk(6, ask));
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    let thread = s.repo().join(".ai/local/agents/threads/dev");
+    for log in ["items.jsonl", "sources/claude/s-1/s-1.jsonl"] {
+        let n = fs::read_dir(thread.join(log)).unwrap().count();
+        assert!(n > 1, "{log} holds {n} segments");
+    }
+
+    s.transcript("s-1", &talk(7, ask));
+    ok(s.ai_in("s-1", &["end-session"]), "");
+    let store = s.repo().join(".ai/local");
+    let changed = git(&store, &["diff", "--name-only", "HEAD~1", "HEAD"]);
+    assert!(
+        changed.contains("/sources/claude/s-1/s-1.jsonl/"),
+        "{changed}"
+    );
+    for path in changed.lines() {
+        let p = store.join(path);
+        let newest = fs::read_dir(p.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .max()
+            .unwrap();
+        assert_eq!(p.file_name().unwrap(), newest, "{path} is a closed segment");
+    }
 }

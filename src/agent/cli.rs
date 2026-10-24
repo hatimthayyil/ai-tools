@@ -2,7 +2,7 @@ use std::{
     cmp::Reverse,
     env, fs,
     io::{self, IsTerminal, Write},
-    os::unix::process::CommandExt,
+    os::{fd::AsRawFd, unix::process::CommandExt},
     path::{Path, PathBuf},
     process::{self, ExitCode},
     time::{Duration, Instant},
@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
-use dialoguer::Select;
+use dialoguer::{Confirm, Select};
 use indicatif::ProgressBar;
 use jiff::Timestamp;
 
@@ -23,12 +23,14 @@ use crate::{
         store::{Mark, Snapshot, Store, Thread, ThreadInfo},
         summarise::{OnFail, build, dry_run, first, rebuild, rewrite, summarise},
         sync::Synced,
+        upgrade,
         view::Branch,
     },
     config::FILE,
     file::{self, AtPath},
     memory::{Pattern, broken_pipe, claude::uuid, plural, quote, word},
     page, progress,
+    project::committing,
 };
 
 /// The exit code of plumbing for a session attached to no thread; it prints nothing.
@@ -41,7 +43,7 @@ pub const WAIT: Duration = Duration::from_secs(60);
 #[command(
     name = "agent",
     about = "Agents: named threads that span harness sessions, kept in this project.",
-    after_help = "Each agent's thread lives in .ai/agents in the project's main checkout."
+    after_help = "Each agent's thread lives in .ai/local/agents in the project's main checkout."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -126,6 +128,14 @@ enum Command {
         #[command(flatten)]
         session: Session,
     },
+    #[command(
+        hide = true,
+        about = "plumbing: copy the ended session's last entries into its thread, then commit the store."
+    )]
+    EndSession {
+        #[command(flatten)]
+        session: Session,
+    },
 }
 
 /// What `build` writes, and how.
@@ -201,7 +211,14 @@ impl Resume {
     /// Runs in the current directory.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
-        resume(&cwd, &self.name, &self.args)
+        offer_upgrade(&cwd)?;
+        self.run(&cwd)
+    }
+
+    /// Runs in `cwd`, committing the store before the harness starts, or after a failure.
+    fn run(&self, cwd: &Path) -> Result<ExitCode> {
+        let msg = format!("ai agent resume {}", self.name);
+        committing(cwd, &msg, || resume(cwd, &self.name, &self.args))
     }
 }
 
@@ -302,10 +319,37 @@ fn claude_config() -> Option<PathBuf> {
     claude::config_dir(|k| env::var(k).ok())
 }
 
+/// On a terminal, offers to convert the agent store at or above `cwd` if it awaits that.
+fn offer_upgrade(cwd: &Path) -> Result<()> {
+    if !asks() {
+        return Ok(());
+    }
+    upgrade::offer(cwd, |q| {
+        Ok(Confirm::new().with_prompt(q).default(false).interact()?)
+    })
+}
+
+/// Whether a question can be put on the terminal: stdin and stderr are one, and reading it will
+/// not stop this process as a background job of it.
+fn asks() -> bool {
+    let stdin = io::stdin();
+    if !(stdin.is_terminal() && io::stderr().is_terminal()) {
+        return false;
+    }
+    let group = unsafe { libc::tcgetpgrp(stdin.as_raw_fd()) };
+    group < 0 || group == unsafe { libc::getpgrp() }
+}
+
 impl Cli {
     /// Runs in the current directory, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
+        if !matches!(
+            self.command,
+            Some(Command::SyncSession { .. } | Command::CompactSession { .. })
+        ) {
+            offer_upgrade(&cwd)?;
+        }
         let terminal = io::stdout().is_terminal();
         match self.run(&cwd, &mut io::stdout().lock(), terminal) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
@@ -314,15 +358,45 @@ impl Cli {
     }
 
     /// Runs in `cwd`, printing to `out`; views, zooms and searches print whole on a `terminal`.
+    /// Events commit the store: creating an agent, attaching, detaching, resuming, a build but
+    /// the background summariser's, a compaction and a session's end. A turn's sync and a view
+    /// leave what they wrote for the next event's commit.
     pub fn run(self, cwd: &Path, out: &mut dyn Write, terminal: bool) -> Result<ExitCode> {
         let command = self.command.unwrap_or(Command::View {
             agent: None,
             session: Session::default(),
             parts: Parts::default(),
         });
-        match command {
+        let msg = match &command {
+            Command::New { name } => format!("ai agent new {name}"),
+            Command::Attach { name, .. } => format!("ai agent attach {name}"),
+            Command::Detach { .. } => "ai agent detach".into(),
+            Command::Build(b) if !b.background => match &b.target.agent {
+                Some(name) => format!("ai agent build {name}"),
+                None => "ai agent build".into(),
+            },
+            Command::CompactSession { .. } => "ai agent compact-session".into(),
+            Command::EndSession { .. } => "ai agent end-session".into(),
+            Command::Resume(_)
+            | Command::List { .. }
+            | Command::View { .. }
+            | Command::Zoom { .. }
+            | Command::Grep { .. }
+            | Command::Build(_)
+            | Command::SyncSession { .. } => {
+                return command.dispatch(cwd, out, terminal);
+            }
+        };
+        committing(cwd, &msg, || command.dispatch(cwd, out, terminal))
+    }
+}
+
+impl Command {
+    /// Runs in `cwd`, printing to `out`.
+    fn dispatch(self, cwd: &Path, out: &mut dyn Write, terminal: bool) -> Result<ExitCode> {
+        match self {
             Command::New { name } => new(cwd, out, &name),
-            Command::Resume(r) => resume(cwd, &r.name, &r.args),
+            Command::Resume(r) => r.run(cwd),
             Command::List { session } => list(cwd, out, session),
             Command::View {
                 agent,
@@ -344,7 +418,9 @@ impl Cli {
                 parts,
             } => grep(cwd, out, targets, &pat, tool_output, &parts, terminal),
             Command::Build(a) => build_cmd(cwd, out, a),
-            Command::SyncSession { session } => sync_session(cwd, session),
+            Command::SyncSession { session } | Command::EndSession { session } => {
+                sync_session(cwd, session)
+            }
             Command::CompactSession { session } => compact_session(cwd, out, session),
         }
     }
@@ -531,8 +607,10 @@ fn start_summariser(cwd: &Path, thread: &str) -> Result<()> {
     Ok(())
 }
 
-/// Runs `claude args` in `dir`, in place of this process.
-fn exec_claude(dir: &Path, args: &[&str]) -> Result<ExitCode> {
+/// Commits the store as resuming agent `name`, then runs `claude args` in `dir`, in place of
+/// this process.
+fn exec_claude(store: &Store, name: &str, dir: &Path, args: &[&str]) -> Result<ExitCode> {
+    store.project().commit(&format!("ai agent resume {name}"))?;
     let e = process::Command::new("claude")
         .args(args)
         .current_dir(dir)
@@ -633,6 +711,8 @@ fn launch(cwd: &Path, name: &str, args: &[String]) -> Result<ExitCode> {
         .join(format!("{session}.jsonl"));
     store.attach(name, claude::HARNESS, &session, Some(&path))?;
     exec_claude(
+        &store,
+        name,
         &dir,
         &claude_args(["--session-id", &session], &instructions, args),
     )
@@ -657,6 +737,8 @@ fn resume(cwd: &Path, name: &str, args: &[String]) -> Result<ExitCode> {
                     let instructions = instructions(&store, name)?;
                     store.attach(name, claude::HARNESS, &b.session, Some(p))?;
                     return exec_claude(
+                        &store,
+                        name,
                         &dir,
                         &claude_args(["--resume", &b.session], &instructions, args),
                     );
