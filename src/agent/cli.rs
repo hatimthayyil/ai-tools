@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    env,
+    env, fs,
     io::{self, IsTerminal, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -8,24 +8,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use dialoguer::Select;
 use indicatif::ProgressBar;
 use jiff::Timestamp;
 
 use crate::{
-    chat::{
+    agent::{
         claude,
         id::Id,
         record::{Binding, Key},
         rollup::Rollup,
-        store::{Chat, Mark, Snapshot, Thread, ThreadInfo, check_name},
+        store::{Mark, Snapshot, Store, Thread, ThreadInfo},
         summarise::{OnFail, build, dry_run, first, rebuild, rewrite, summarise},
         sync::Synced,
         view::Branch,
     },
-    file,
+    config::FILE,
+    file::{self, AtPath},
     memory::{Pattern, broken_pipe, claude::uuid, plural, quote, word},
     page, progress,
 };
@@ -38,9 +39,9 @@ pub const WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "chat",
-    about = "Named conversations that span agent sessions, kept in this project.",
-    after_help = "Threads live in ~/.ai/chat/<project id>, or under $AI_CHAT_DIR if set."
+    name = "agent",
+    about = "Agents: named threads that span harness sessions, kept in this project.",
+    after_help = "Each agent's thread lives in ~/.ai/chat/<project id>, or under $AI_CHAT_DIR if set."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -49,40 +50,52 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    #[command(about = "create an agent: an empty thread that sessions attach to.")]
+    New {
+        #[arg(help = "the agent: letters, digits, '-' and '_'")]
+        name: String,
+    },
     #[command(
-        about = "start Claude Code in a new session attached to a thread, creating it if new.",
-        after_help = "It first writes the summary lines the session's view needs; if one fails, Claude Code does not start."
+        about = "start Claude Code in a new session attached to an agent.",
+        after_help = "It runs in the agent's worktree, with its instructions, when ai.toml's [agents.<name>] names them. It first writes the summary lines the session's view needs; if one fails, Claude Code does not start."
     )]
     Start {
-        #[arg(help = "the thread: letters, digits, '-' and '_'")]
+        #[arg(help = "the agent")]
         name: String,
+        #[arg(long, default_value = claude::HARNESS, value_parser = [claude::HARNESS], help = "the harness to run it in")]
+        harness: String,
         #[arg(last = true, help = "arguments for claude, after --")]
         args: Vec<String>,
     },
-    #[command(about = "continue the thread's newest Claude Code session.")]
+    #[command(
+        about = "continue the agent's newest Claude Code session.",
+        after_help = "It runs where that session ran, with the agent's instructions from ai.toml's [agents.<name>]."
+    )]
     Resume {
-        #[arg(help = "the thread")]
+        #[arg(help = "the agent")]
         name: String,
+        #[arg(long, default_value = claude::HARNESS, value_parser = [claude::HARNESS], help = "the harness to run it in")]
+        harness: String,
         #[arg(last = true, help = "arguments for claude, after --")]
         args: Vec<String>,
     },
-    #[command(about = "list this project's threads and their sessions.")]
+    #[command(about = "list this project's agents and their sessions.")]
     List {
         #[command(flatten)]
         session: Session,
     },
     #[command(about = "print a thread's view, from the summaries written so far (the default).")]
     View {
-        #[arg(help = THREAD_HELP)]
-        thread: Option<String>,
+        #[arg(help = AGENT_HELP)]
+        agent: Option<String>,
         #[command(flatten)]
         session: Session,
         #[command(flatten)]
         parts: Parts,
     },
-    #[command(about = "attach this session to a thread, creating it if new.")]
+    #[command(about = "attach this session to an agent's thread.")]
     Attach {
-        #[arg(help = "the thread: letters, digits, '-' and '_'")]
+        #[arg(help = "the agent")]
         name: String,
         #[command(flatten)]
         session: Session,
@@ -108,7 +121,7 @@ enum Command {
     )]
     Grep {
         #[command(flatten)]
-        target: Target,
+        targets: Targets,
         #[command(flatten)]
         pat: Pattern,
         #[arg(long, help = "also search tool output")]
@@ -211,19 +224,34 @@ pub struct Session {
     transcript: Option<PathBuf>,
 }
 
-/// What a thread argument defaults to: [`pick`]'s order.
-pub const THREAD_HELP: &str = "the thread [default: the one this session is attached to, else the project's only thread, else one you pick on a terminal]";
+/// What an agent argument defaults to: [`pick`]'s order.
+pub const AGENT_HELP: &str = "the agent [default: the one this session is attached to, else the project's only agent, else one you pick on a terminal]";
 
-/// The thread a command reads, by `-t`, as [`pick`] resolves it.
+/// The thread a command reads, by `-a`, as [`pick`] resolves it.
 #[derive(Args, Debug)]
 struct Target {
-    #[arg(short = 't', long = "thread", value_name = "NAME", help = THREAD_HELP)]
-    thread: Option<String>,
+    #[arg(short = 'a', long = "agent", value_name = "NAME", help = AGENT_HELP)]
+    agent: Option<String>,
+    #[command(flatten)]
+    session: Session,
+}
+
+/// The threads a search reads: each `-a` once, in order, else [`pick`]'s one.
+#[derive(Args, Debug)]
+struct Targets {
+    #[arg(
+        short = 'a',
+        long = "agent",
+        value_name = "NAME",
+        help = "an agent to search; repeat it to search several [default: the one this session is attached to, else the project's only agent, else one you pick on a terminal]"
+    )]
+    agents: Vec<String>,
     #[command(flatten)]
     session: Session,
 }
 
 /// A session a command names.
+#[derive(Clone)]
 struct Current {
     harness: String,
     session: String,
@@ -288,19 +316,20 @@ impl Cli {
     /// Runs in `cwd`, printing to `out`; views, zooms and searches print whole on a `terminal`.
     pub fn run(self, cwd: &Path, out: &mut dyn Write, terminal: bool) -> Result<ExitCode> {
         let command = self.command.unwrap_or(Command::View {
-            thread: None,
+            agent: None,
             session: Session::default(),
             parts: Parts::default(),
         });
         match command {
-            Command::Start { name, args } => launch(cwd, &name, &args),
-            Command::Resume { name, args } => resume(cwd, &name, &args),
+            Command::New { name } => new(cwd, out, &name),
+            Command::Start { name, args, .. } => launch(cwd, &name, &args),
+            Command::Resume { name, args, .. } => resume(cwd, &name, &args),
             Command::List { session } => list(cwd, out, session),
             Command::View {
-                thread,
+                agent,
                 session,
                 parts,
-            } => view(cwd, out, thread, session, &parts, terminal),
+            } => view(cwd, out, agent, session, &parts, terminal),
             Command::Attach { name, session } => attach(cwd, out, &name, session),
             Command::Detach { session } => detach(cwd, out, session),
             Command::Zoom {
@@ -310,11 +339,11 @@ impl Cli {
                 tool_output,
             } => zoom(cwd, out, target, &id, &parts, terminal, tool_output),
             Command::Grep {
-                target,
+                targets,
                 pat,
                 tool_output,
                 parts,
-            } => grep(cwd, out, target, &pat, tool_output, &parts, terminal),
+            } => grep(cwd, out, targets, &pat, tool_output, &parts, terminal),
             Command::Build(a) => build_cmd(cwd, out, a),
             Command::SyncSession { session } => sync_session(cwd, session),
             Command::CompactSession { session } => compact_session(cwd, out, session),
@@ -333,25 +362,22 @@ fn pick(
     name: Option<String>,
     c: Option<Current>,
     usage: &str,
-) -> Result<(Chat, Thread, Option<Current>)> {
-    let chat = Chat::open(cwd)?;
+) -> Result<(Store, Thread, Option<Current>)> {
+    let store = Store::open(cwd)?;
     let attached = match &c {
-        Some(c) => chat.attached(&c.harness, &c.session)?.map(|(a, _)| a),
+        Some(c) => store.attached(&c.harness, &c.session)?.map(|(a, _)| a),
         None => None,
     };
     match (name, attached) {
         (Some(name), attached) => {
-            let thread = chat.thread(&name)?;
-            if !thread.exists()? {
-                bail!("No thread {name} in this project. List the threads: ai chat list");
-            }
+            let thread = store.existing(&name)?;
             let c = c.filter(|_| attached.is_some_and(|a| a.name() == name));
-            Ok((chat, thread, c))
+            Ok((store, thread, c))
         }
-        (None, Some(thread)) => Ok((chat, thread, c)),
+        (None, Some(thread)) => Ok((store, thread, c)),
         (None, None) => {
-            let thread = choose(&chat, c.is_some(), usage)?;
-            Ok((chat, thread, None))
+            let thread = choose(&store, c.is_some(), usage)?;
+            Ok((store, thread, None))
         }
     }
 }
@@ -359,37 +385,37 @@ fn pick(
 /// The project's only thread, else one picked on a terminal, newest first (Esc cancels);
 /// else an error listing them, newest first. `session`: the caller is an agent session
 /// attached to none.
-fn choose(chat: &Chat, session: bool, usage: &str) -> Result<Thread> {
-    let mut threads = chat.threads()?;
+fn choose(store: &Store, session: bool, usage: &str) -> Result<Thread> {
+    let mut threads = store.threads()?;
     match threads.len() {
         0 if session => bail!(
-            "This session is not attached to a thread, and this project has none. Attach it to a new one: ai chat attach <name>"
+            "This session is not attached to an agent, and this project has none. Create one, then attach this session: ai agent new <name>; ai agent attach <name>"
         ),
-        0 => bail!("No threads in this project. Start one: ai chat start <name>"),
+        0 => bail!("No agents in this project. Create one: ai agent new <name>"),
         1 => return Ok(threads.remove(0)),
         _ => {}
     }
-    let mut infos = chat.list()?;
+    let mut infos = store.list()?;
     infos.sort_by_key(|t| Reverse(t.newest.as_ref().map(|h| h.ts)));
     let rows: Vec<String> = infos.iter().map(row).collect();
     if io::stdin().is_terminal() && io::stderr().is_terminal() {
         let picked = Select::new()
-            .with_prompt("Which thread?")
+            .with_prompt("Which agent?")
             .items(&rows)
             .default(0)
             .interact_opt()?;
         let Some(i) = picked else {
-            bail!("No thread chosen.");
+            bail!("No agent chosen.");
         };
-        return chat.thread(&infos[i].name);
+        return store.thread(&infos[i].name);
     }
     let mut msg = match session {
         true => format!(
-            "This session is not attached to a thread. Attach it with `ai chat attach <name>`, or name one: {usage}."
+            "This session is not attached to an agent. Attach it with `ai agent attach <name>`, or name one: {usage}."
         ),
-        false => format!("Name a thread: {usage}."),
+        false => format!("Name an agent: {usage}."),
     };
-    msg += " This project's threads, newest first:";
+    msg += " This project's agents, newest first:";
     for r in rows {
         msg += &format!("\n  {r}");
     }
@@ -440,7 +466,7 @@ fn view_in(t: &Thread, s: &Snapshot, c: Option<&Current>) -> Result<Option<Strin
 /// written: built within [`WAIT`], waiting first for a running summariser, stopping at the
 /// first line that fails. Else an error naming each failed line, or how many lines are missing.
 fn ready(
-    chat: &Chat,
+    store: &Store,
     t: &Thread,
     branch: impl Fn(&Snapshot) -> Result<Option<Branch>>,
 ) -> Result<Snapshot> {
@@ -451,7 +477,7 @@ fn ready(
     }
     let built = build(
         t,
-        chat.backend(t, None)?,
+        store.backend(t, None)?,
         &keys,
         Instant::now() + WAIT,
         &ProgressBar::hidden(),
@@ -476,7 +502,7 @@ fn ready(
     for f in failures(&snap, &built.failed)? {
         msg += &format!("\n{f}");
     }
-    bail!("{msg}\nWrite them, then try again: ai chat build -t {name}")
+    bail!("{msg}\nWrite them, then try again: ai agent build -a {name}")
 }
 
 /// Each failed line as `Failed <id>: <error>`, by its id in `snap`.
@@ -495,8 +521,8 @@ fn failures(snap: &Snapshot, failed: &[(Key, String)]) -> Result<Vec<String>> {
 
 /// Starts the thread's background summariser, unless `ai.toml` sets `chat.background` false.
 fn start_summariser(cwd: &Path, thread: &str) -> Result<()> {
-    let chat = Chat::open(cwd)?;
-    chat.spawn_summariser(&chat.thread(thread)?)?;
+    let store = Store::open(cwd)?;
+    store.spawn_summariser(&store.thread(thread)?)?;
     Ok(())
 }
 
@@ -509,37 +535,101 @@ fn exec_claude(dir: &Path, args: &[&str]) -> Result<ExitCode> {
     Err(e).context("Cannot start claude.")
 }
 
-/// A new Claude Code session attached to `name`, bound with its future transcript, once the
-/// lines its view needs are written.
-fn launch(cwd: &Path, name: &str, args: &[String]) -> Result<ExitCode> {
-    let chat = Chat::open(cwd)?;
-    check_name(name)?;
-    let t = chat.thread(name)?;
-    if t.exists()? {
-        ready(&chat, &t, |s| {
-            s.graft()?.map(|g| Branch::load(s, Some(g))).transpose()
-        })?;
+/// Creates agent `name`.
+fn new(cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
+    Store::open(cwd)?.create(name)?;
+    writeln!(out, "Created agent {name}. Start it: ai agent start {name}")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Agent `name`'s `[agents.<name>]` instructions, read now and joined by blank lines in the
+/// settings' order; `None` when they name none.
+fn instructions(store: &Store, name: &str) -> Result<Option<String>> {
+    let settings = store.settings()?;
+    let paths = settings.agent(name).map_or(&[][..], |a| &a.instructions);
+    if paths.is_empty() {
+        return Ok(None);
     }
+    paths
+        .iter()
+        .map(|p| {
+            fs::read_to_string(p)
+                .at(p)
+                .map_err(|e| anyhow!("Cannot read agent {name}'s instructions: {e}"))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|texts| Some(texts.join("\n\n")))
+}
+
+/// Where agent `name` starts: its `[agents.<name>]` worktree, canonical as the harness sees it,
+/// else `cwd`. A worktree must exist and lie in this project, so the session's hooks find this
+/// store.
+fn worktree(store: &Store, cwd: &Path, name: &str) -> Result<PathBuf> {
+    let settings = store.settings()?;
+    let Some(dir) = settings.agent(name).and_then(|a| a.worktree.as_deref()) else {
+        return Ok(cwd.to_path_buf());
+    };
+    if !dir.is_dir() {
+        bail!(
+            "Agent {name}'s worktree {} does not exist. Create it: git worktree add {}",
+            file::pretty(dir),
+            dir.display()
+        );
+    }
+    let dir = fs::canonicalize(dir).at(dir)?;
+    if !store.holds(&dir) {
+        bail!(
+            "Agent {name}'s worktree {} is not in this project: its {FILE} must hold the id {}.",
+            file::pretty(&dir),
+            store.project().id
+        );
+    }
+    Ok(dir)
+}
+
+/// `claude`'s arguments: `first`, the agent's `instructions` as an added system prompt, then
+/// the launcher's `args`.
+fn claude_args<'a>(
+    first: [&'a str; 2],
+    instructions: &'a Option<String>,
+    args: &'a [String],
+) -> Vec<&'a str> {
+    let mut argv = first.to_vec();
+    if let Some(text) = instructions {
+        argv.extend(["--append-system-prompt", text]);
+    }
+    argv.extend(args.iter().map(String::as_str));
+    argv
+}
+
+/// A new Claude Code session attached to agent `name`, in its worktree with its instructions,
+/// bound with its future transcript, once the lines its view needs are written.
+fn launch(cwd: &Path, name: &str, args: &[String]) -> Result<ExitCode> {
+    let store = Store::open(cwd)?;
+    let t = store.existing(name)?;
+    let dir = worktree(&store, cwd, name)?;
+    let instructions = instructions(&store, name)?;
+    ready(&store, &t, |s| {
+        s.graft()?.map(|g| Branch::load(s, Some(g))).transpose()
+    })?;
     let session = uuid()?;
     let config = claude_config().context("No home directory: set CLAUDE_CONFIG_DIR.")?;
     let path = config
         .join("projects")
-        .join(claude::project_dir(cwd))
+        .join(claude::project_dir(&dir))
         .join(format!("{session}.jsonl"));
-    chat.attach(name, claude::HARNESS, &session, Some(&path))?;
-    let mut argv = vec!["--session-id", &session];
-    argv.extend(args.iter().map(String::as_str));
-    exec_claude(cwd, &argv)
+    store.attach(name, claude::HARNESS, &session, Some(&path))?;
+    exec_claude(
+        &dir,
+        &claude_args(["--session-id", &session], &instructions, args),
+    )
 }
 
 /// The thread's newest Claude Code session, resumed attached in the directory it ran in when
-/// it can be; else a new one.
+/// it can be, with the agent's instructions; else a new one.
 fn resume(cwd: &Path, name: &str, args: &[String]) -> Result<ExitCode> {
-    let chat = Chat::open(cwd)?;
-    let t = chat.thread(name)?;
-    if !t.exists()? {
-        bail!("No thread {name} in this project. Start one: ai chat start {name}");
-    }
+    let store = Store::open(cwd)?;
+    let t = store.existing(name)?;
     let newest = t
         .snapshot()?
         .bindings()?
@@ -550,11 +640,13 @@ fn resume(cwd: &Path, name: &str, args: &[String]) -> Result<ExitCode> {
         None => "it has no Claude Code session".to_string(),
         Some(b) => match &b.transcript {
             Some(p) if p.is_file() => match claude::session_dir(p) {
-                Some(dir) if chat.holds(&dir) => {
-                    chat.attach(name, claude::HARNESS, &b.session, Some(p))?;
-                    let mut argv = vec!["--resume", &b.session];
-                    argv.extend(args.iter().map(String::as_str));
-                    return exec_claude(&dir, &argv);
+                Some(dir) if store.holds(&dir) => {
+                    let instructions = instructions(&store, name)?;
+                    store.attach(name, claude::HARNESS, &b.session, Some(p))?;
+                    return exec_claude(
+                        &dir,
+                        &claude_args(["--resume", &b.session], &instructions, args),
+                    );
                 }
                 Some(dir) => format!(
                     "session {} ran in {}, outside this project",
@@ -573,11 +665,11 @@ fn resume(cwd: &Path, name: &str, args: &[String]) -> Result<ExitCode> {
 
 /// Every thread: its turns, newest activity and branches; under it, its sessions.
 fn list(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
-    let threads = Chat::open(cwd)?.list()?;
+    let threads = Store::open(cwd)?.list()?;
     if threads.is_empty() {
         writeln!(
             out,
-            "No threads in this project. Start one: ai chat start <name>"
+            "No agents in this project. Create one: ai agent new <name>"
         )?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -612,12 +704,8 @@ fn attach(cwd: &Path, out: &mut dyn Write, name: &str, s: Session) -> Result<Exi
     let Some(c) = s.current() else {
         bail!("No session: run this inside an agent session, or pass --session.");
     };
-    let a = Chat::open(cwd)?.attach(name, &c.harness, &c.session, c.transcript(cwd).as_deref())?;
-    let mut msg = format!("Attached to {}", a.thread);
-    if a.created {
-        msg += ", a new thread";
-    }
-    writeln!(out, "{msg}.")?;
+    let a = Store::open(cwd)?.attach(name, &c.harness, &c.session, c.transcript(cwd).as_deref())?;
+    writeln!(out, "Attached to {}.", a.thread)?;
     if !a.added.is_empty() {
         start_summariser(cwd, &a.thread)?;
     }
@@ -628,9 +716,9 @@ fn detach(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     let Some(c) = s.current() else {
         bail!("No session: run this inside an agent session, or pass --session.");
     };
-    match Chat::open(cwd)?.detach(&c.harness, &c.session)? {
+    match Store::open(cwd)?.detach(&c.harness, &c.session)? {
         Some(t) => writeln!(out, "Detached from {t}.")?,
-        None => bail!("This session is not attached to a thread."),
+        None => bail!("This session is not attached to an agent."),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -652,25 +740,25 @@ fn sync_session(cwd: &Path, s: Session) -> Result<ExitCode> {
 
 /// Session `s`, synced, with its threads and the thread it is attached to; `None` outside an
 /// agent session or a project, or for an unattached session.
-fn synced(cwd: &Path, s: Session) -> Result<Option<(Chat, Thread, Current)>> {
-    let (Some(c), Some(chat)) = (s.current(), Chat::find(cwd)?) else {
+fn synced(cwd: &Path, s: Session) -> Result<Option<(Store, Thread, Current)>> {
+    let (Some(c), Some(store)) = (s.current(), Store::find(cwd)?) else {
         return Ok(None);
     };
-    if chat.sync(&c.harness, &c.session, c.transcript.as_deref())? == Synced::NotAttached {
+    if store.sync(&c.harness, &c.session, c.transcript.as_deref())? == Synced::NotAttached {
         return Ok(None);
     }
-    Ok(chat
+    Ok(store
         .attached(&c.harness, &c.session)?
-        .map(|(t, _)| (chat, t, c)))
+        .map(|(t, _)| (store, t, c)))
 }
 
 /// Sync, the lines the view needs built within [`WAIT`], then the view; nothing for a session
 /// whose branch holds no item yet. An error, and no view, if a line it needs is not written.
 fn compact_session(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
-    let Some((chat, t, c)) = synced(cwd, s)? else {
+    let Some((store, t, c)) = synced(cwd, s)? else {
         return not_attached();
     };
-    let snap = ready(&chat, &t, |s| read_branch(s, Some(&c)))?;
+    let snap = ready(&store, &t, |s| read_branch(s, Some(&c)))?;
     if let Some(view) = view_in(&t, &snap, Some(&c))? {
         write!(out, "{view}")?;
     }
@@ -678,9 +766,9 @@ fn compact_session(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCo
 }
 
 /// The thread's latest snapshot, session `c` synced into it first when given.
-fn latest(chat: &Chat, t: &Thread, c: Option<&Current>) -> Result<Snapshot> {
+fn latest(store: &Store, t: &Thread, c: Option<&Current>) -> Result<Snapshot> {
     if let Some(c) = c {
-        chat.sync(&c.harness, &c.session, c.transcript.as_deref())?;
+        store.sync(&c.harness, &c.session, c.transcript.as_deref())?;
     }
     t.snapshot()
 }
@@ -698,21 +786,21 @@ pub fn thread_view(
 ) -> Result<Option<(String, String, Mark)>> {
     let c = s.current();
     if name.is_none() {
-        let Some(chat) = Chat::find(cwd)? else {
+        let Some(store) = Store::find(cwd)? else {
             return Ok(None);
         };
         let none = match &c {
-            Some(c) => chat.attached(&c.harness, &c.session)?.is_none(),
-            None => chat.threads()?.is_empty(),
+            Some(c) => store.attached(&c.harness, &c.session)?.is_none(),
+            None => store.threads()?.is_empty(),
         };
         if none {
             return Ok(None);
         }
     }
-    let (chat, t, c) = pick(cwd, name, c, "ai view <name>")?;
+    let (store, t, c) = pick(cwd, name, c, "ai view <name>")?;
     let snap = match at {
         Some(at) => t.snapshot_at(at)?,
-        None => latest(&chat, &t, c.as_ref())?,
+        None => latest(&store, &t, c.as_ref())?,
     };
     let view = view_in(&t, &snap, c.as_ref())?;
     Ok(view.map(|v| (v, t.name().to_string(), snap.mark())))
@@ -730,10 +818,10 @@ fn view(
     parts: &Parts,
     terminal: bool,
 ) -> Result<ExitCode> {
-    let (chat, t, session) = pick(cwd, name, s.current(), "ai chat view <name>")?;
+    let (store, t, session) = pick(cwd, name, s.current(), "ai agent view <name>")?;
     let snap = match &parts.at {
         Some(_) => parts.snapshot(&t)?,
-        None => latest(&chat, &t, session.as_ref())?,
+        None => latest(&store, &t, session.as_ref())?,
     };
     let shown = view_in(&t, &snap, session.as_ref())?.map(|v| (v, snap.mark()));
     let Some((text, mark)) = shown else {
@@ -741,7 +829,7 @@ fn view(
         return Ok(ExitCode::SUCCESS);
     };
     page::print(out, &text, page::pick(parts.part, terminal), |k| {
-        format!("ai chat view {} --part {k} --at {mark}", t.name())
+        format!("ai agent view {} --part {k} --at {mark}", t.name())
     })?;
     Ok(ExitCode::SUCCESS)
 }
@@ -757,8 +845,8 @@ fn zoom(
     terminal: bool,
     tool_output: bool,
 ) -> Result<ExitCode> {
-    let usage = "ai chat zoom -t <name> <id>";
-    let (_, t, session) = pick(cwd, target.thread, target.session.current(), usage)?;
+    let usage = "ai agent zoom -a <name> <id>";
+    let (_, t, session) = pick(cwd, target.agent, target.session.current(), usage)?;
     let Some(parsed) = Id::parse(id) else {
         bail!(
             "'{id}' is not an id. Ids look like 12 (a turn), 8+4 (turns 8 to 11) or 12.3 (an item)."
@@ -772,47 +860,77 @@ fn zoom(
     let (mark, flag) = (snap.mark(), if tool_output { " --tool-output" } else { "" });
     page::print(out, &text, page::pick(parts.part, terminal), |k| {
         format!(
-            "ai chat zoom -t {} {parsed} --part {k} --at {mark}{flag}",
+            "ai agent zoom -a {} {parsed} --part {k} --at {mark}{flag}",
             t.name()
         )
     })?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// The matches of `pat` on the picked thread's branch (the session's, else the newest), oldest
-/// first: all on a `terminal`, else in parts newest first, each cut from the state the first
-/// read.
+/// The matches of `pat` on each picked thread's branch (the session's, else the newest), thread
+/// by thread in the order named, oldest first within each, and each line led by its agent's
+/// name when there are several: all on a `terminal`, else in parts newest first, each cut from
+/// the states the first read.
 fn grep(
     cwd: &Path,
     out: &mut dyn Write,
-    target: Target,
+    targets: Targets,
     pat: &Pattern,
     tool_output: bool,
     parts: &Parts,
     terminal: bool,
 ) -> Result<ExitCode> {
-    let usage = "ai chat grep -t <name> <pattern>";
-    let (_, t, session) = pick(cwd, target.thread, target.session.current(), usage)?;
-    let re = pat.regex()?;
-    let snap = parts.snapshot(&t)?;
-    let hits = match read_branch(&snap, session.as_ref())? {
-        Some(b) => b.grep(&re, tool_output),
-        None => Vec::new(),
+    let usage = "ai agent grep -a <name> <pattern>";
+    let c = targets.session.current();
+    let mut names: Vec<String> = Vec::new();
+    for n in targets.agents {
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    let picked = match names.is_empty() {
+        true => vec![pick(cwd, None, c, usage)?],
+        false => names
+            .into_iter()
+            .map(|n| pick(cwd, Some(n), c.clone(), usage))
+            .collect::<Result<_>>()?,
     };
+    let re = pat.regex()?;
+    let ats: Vec<Option<&str>> = match &parts.at {
+        None => vec![None; picked.len()],
+        Some(at) if at.split(',').count() == picked.len() => at.split(',').map(Some).collect(),
+        Some(at) => bail!("'{at}' does not name one state for each agent searched."),
+    };
+    let several = picked.len() > 1;
+    let (mut hits, mut marks, mut agents) = (Vec::new(), Vec::new(), Vec::new());
+    for ((_, t, session), at) in picked.iter().zip(ats) {
+        let snap = match at {
+            Some(at) => t.snapshot_at(at.parse()?)?,
+            None => t.snapshot()?,
+        };
+        if let Some(b) = read_branch(&snap, session.as_ref())? {
+            hits.extend(b.grep(&re, tool_output).into_iter().map(|h| match several {
+                true => format!("{} {}", t.name(), h.line),
+                false => h.line,
+            }));
+        }
+        marks.push(snap.mark().to_string());
+        agents.push(format!("-a {}", t.name()));
+    }
     if hits.is_empty() {
         writeln!(out, "No match.")?;
         return Ok(ExitCode::SUCCESS);
     }
     let a = pat.args();
-    let mut cmd = format!("ai chat grep -t {} {}", t.name(), quote(&a[0]));
+    let mut cmd = format!("ai agent grep {} {}", agents.join(" "), quote(&a[0]));
     for v in &a[1..] {
         cmd += &format!(" {}", word(v));
     }
     if tool_output {
         cmd += " --tool-output";
     }
-    let sizes: Vec<u64> = hits.iter().map(|h| h.line.len() as u64 + 1).collect();
-    let mark = snap.mark();
+    let sizes: Vec<u64> = hits.iter().map(|h| h.len() as u64 + 1).collect();
+    let mark = marks.join(",");
     let (shown, footer) = page::search(
         &sizes,
         hits.len() as u64,
@@ -820,7 +938,7 @@ fn grep(
         |k| format!("{cmd} --part {k} --at {mark}"),
     )?;
     for h in &hits[shown] {
-        writeln!(out, "{}", h.line)?;
+        writeln!(out, "{h}")?;
     }
     writeln!(out, "{footer}")?;
     Ok(ExitCode::SUCCESS)
@@ -849,8 +967,8 @@ fn build_cmd(cwd: &Path, out: &mut dyn Write, a: Build) -> Result<ExitCode> {
         background,
     } = a;
     let (id, model) = (id.as_deref(), model.as_deref());
-    let usage = "ai chat build -t <name>";
-    let (chat, t, session) = pick(cwd, target.thread, target.session.current(), usage)?;
+    let usage = "ai agent build -a <name>";
+    let (store, t, session) = pick(cwd, target.agent, target.session.current(), usage)?;
     let line = match id {
         Some(v) => {
             let id = Id::parse(v).with_context(|| {
@@ -865,7 +983,7 @@ fn build_cmd(cwd: &Path, out: &mut dyn Write, a: Build) -> Result<ExitCode> {
         }
         None => None,
     };
-    let backend = chat.backend(&t, model)?;
+    let backend = store.backend(&t, model)?;
     let bar = progress(!dry && !background);
     let built = match (dry, again, line) {
         (false, true, Some((id, key))) => {
@@ -885,7 +1003,7 @@ fn build_cmd(cwd: &Path, out: &mut dyn Write, a: Build) -> Result<ExitCode> {
             if r.above > 0 {
                 writeln!(
                     out,
-                    "The next ai chat build -t {} writes the {} above {id} again.",
+                    "The next ai agent build -a {} writes the {} above {id} again.",
                     t.name(),
                     plural(r.above as u64, "line")
                 )?;

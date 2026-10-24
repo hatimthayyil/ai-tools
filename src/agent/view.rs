@@ -4,7 +4,7 @@ use anyhow::Result;
 use regex::Regex;
 
 use crate::{
-    chat::{
+    agent::{
         id::Id,
         model::{Item, Tree, Turn},
         record::{Binding, Key},
@@ -58,10 +58,10 @@ each; tool output shows only its size.
 Summaries cite the item that holds a detail, as [12.3]. A line marked `(not summarised yet)` \
 has no summary built; zoom it to read what it covers.
 
-Zoom a line to see what it was made from: `ai chat zoom 8+4`. You can zoom any turn, item or \
+Zoom a line to see what it was made from: `ai agent zoom 8+4`. You can zoom any turn, item or \
 range. Before you act, guess or ask, find the latest mention of what you need and zoom until \
 you have it whole. Zoom lists tool calls without their output; add `--tool-output` to include \
-it. `ai chat grep <regex>` searches the thread and takes the same flag. Long output comes in \
+it. `ai agent grep <regex>` searches the thread and takes the same flag. Long output comes in \
 parts; each part ends with the command for the next.
 
 Summaries keep little tool output, so state in your replies what you learned that you will \
@@ -658,7 +658,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::chat::model::{Kind, Marker, SourceId};
+    use crate::agent::model::{Kind, Marker, SourceId};
 
     fn source(entry: usize) -> SourceId {
         SourceId {

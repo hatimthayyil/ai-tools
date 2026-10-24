@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, ops::Range};
 
 use crate::{
-    chat::{
+    agent::{
         id::Id,
         model::{Item, Kind, Place, Tree, Turn, turns},
         record::{Key, LineKind},
@@ -490,7 +490,7 @@ impl Rollup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::model::SourceId;
+    use crate::agent::model::SourceId;
     use jiff::Timestamp;
 
     fn item(kind: Kind) -> Item {

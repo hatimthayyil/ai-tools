@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::{
-    chat::{
+    agent::{
         claude::Subagent,
         model::{Item, Kind, SourceId, Tree},
         record::{
@@ -156,35 +156,35 @@ pub fn base_dir() -> Result<PathBuf> {
 }
 
 /// The threads of one project: `<base>/<project id>`, shared by every copy of the project.
-pub struct Chat {
+pub struct Store {
     project: Project,
     root: PathBuf,
     cwd: PathBuf,
 }
 
-impl Chat {
+impl Store {
     /// The threads of the project at or above `dir`, in [`base_dir`]; `None` outside a project.
     /// A store of another format is refused.
-    pub fn find(dir: &Path) -> Result<Option<Chat>> {
-        Chat::find_in(&base_dir()?, dir)
+    pub fn find(dir: &Path) -> Result<Option<Store>> {
+        Store::find_in(&base_dir()?, dir)
     }
 
-    /// [`Chat::find`] with the stores in `base`.
-    pub fn find_in(base: &Path, dir: &Path) -> Result<Option<Chat>> {
+    /// [`Store::find`] with the stores in `base`.
+    pub fn find_in(base: &Path, dir: &Path) -> Result<Option<Store>> {
         Project::find(dir)?
-            .map(|p| Chat::of(base, p, dir))
+            .map(|p| Store::of(base, p, dir))
             .transpose()
     }
 
-    /// [`Chat::find`], else an error saying how to make the project.
-    pub fn open(dir: &Path) -> Result<Chat> {
-        Chat::of(&base_dir()?, Project::require(dir)?, dir)
+    /// [`Store::find`], else an error saying how to make the project.
+    pub fn open(dir: &Path) -> Result<Store> {
+        Store::of(&base_dir()?, Project::require(dir)?, dir)
     }
 
-    fn of(base: &Path, project: Project, cwd: &Path) -> Result<Chat> {
+    fn of(base: &Path, project: Project, cwd: &Path) -> Result<Store> {
         let root = base.join(&project.id);
         file::check_format(&root, FORMAT, "chat")?;
-        Ok(Chat {
+        Ok(Store {
             project,
             root,
             cwd: cwd.to_path_buf(),
@@ -239,7 +239,7 @@ impl Chat {
 
     /// Records an attachment change; the caller holds the session's lock.
     pub(super) fn record(&self, harness: &str, session: &str, state: State) -> Result<()> {
-        Chat::ensure(&self.root)?;
+        Store::ensure(&self.root)?;
         let _lock = file::lock(&self.root.join("sessions.lock"))?;
         let event = Event {
             harness: harness.into(),
@@ -250,7 +250,7 @@ impl Chat {
         jsonl::append(&self.root.join(SESSIONS), &[event])
     }
 
-    /// The thread `name`; it exists once something is attached to it.
+    /// The thread of agent `name`; it exists once [`Store::create`] makes it.
     pub fn thread(&self, name: &str) -> Result<Thread> {
         check_name(name)?;
         Ok(Thread {
@@ -258,6 +258,30 @@ impl Chat {
             dir: self.root.join(THREADS).join(name),
             root: self.root.clone(),
         })
+    }
+
+    /// Agent `name`'s thread; an error if there is no such agent.
+    pub fn existing(&self, name: &str) -> Result<Thread> {
+        let t = self.thread(name)?;
+        if !t.exists()? {
+            bail!("No agent {name} in this project. Create it: ai agent new {name}");
+        }
+        Ok(t)
+    }
+
+    /// Creates agent `name` with an empty thread; an error if it exists.
+    pub fn create(&self, name: &str) -> Result<Thread> {
+        let t = self.thread(name)?;
+        let _w = t.writer()?;
+        let threads = self.root.join(THREADS);
+        fs::create_dir_all(&threads).at(&threads)?;
+        match fs::create_dir(&t.dir) {
+            Ok(()) => Ok(t),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                bail!("Agent {name} already exists in this project.")
+            }
+            Err(e) => Err(e).at(&t.dir),
+        }
     }
 
     /// Every thread, by name.
@@ -377,7 +401,7 @@ impl Thread {
 
     /// The writers' lock on this thread's files.
     pub(super) fn writer(&self) -> Result<file::Lock> {
-        Chat::ensure(&self.root)?;
+        Store::ensure(&self.root)?;
         file::lock(&self.root.join(format!("{}.write.lock", self.name)))
     }
 
@@ -396,14 +420,14 @@ impl Thread {
 
     /// The compactor's lock on this thread; `None` while another process holds it.
     pub fn try_lock(&self) -> Result<Option<file::Lock>> {
-        Chat::ensure(&self.root)?;
+        Store::ensure(&self.root)?;
         file::try_lock(&self.lock_path())
     }
 
     /// The compactor's lock on this thread, waiting for it until `deadline`; `None` if another
     /// process still holds it then.
     pub fn lock_before(&self, deadline: Instant) -> Result<Option<file::Lock>> {
-        Chat::ensure(&self.root)?;
+        Store::ensure(&self.root)?;
         file::lock_before(&self.lock_path(), deadline)
     }
 
@@ -413,7 +437,7 @@ impl Thread {
 
     /// The compactor's log, beside its lock; its directory is made if absent.
     pub fn log_path(&self) -> Result<PathBuf> {
-        Chat::ensure(&self.root)?;
+        Store::ensure(&self.root)?;
         Ok(self.root.join(format!("{}.log", self.name)))
     }
 
@@ -964,7 +988,7 @@ impl Append {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::model::turns;
+    use crate::agent::model::turns;
 
     #[test]
     fn turn_counts_match_the_tree() {

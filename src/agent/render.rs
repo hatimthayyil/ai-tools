@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::{
-    chat::{
+    agent::{
         id::Id,
         model::{Item, Kind, Marker},
     },
@@ -132,7 +132,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::chat::model::SourceId;
+    use crate::agent::model::SourceId;
 
     #[test]
     fn clips_keep_head_and_tail() {

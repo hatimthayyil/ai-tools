@@ -7,7 +7,7 @@ use std::{
 };
 
 use ai_tools::{
-    chat::{Chat, Item, Key, Kind, LineKind, Synced, Tree, claude, read, sync, sync_in},
+    agent::{Item, Key, Kind, LineKind, Store, Synced, Tree, claude, read, sync, sync_in},
     memory::Who,
     project::Project,
 };
@@ -80,7 +80,7 @@ fn git_in(dir: &Path, args: &[&str], input: &str) -> String {
 }
 
 /// A git repository in a temporary directory whose committed `ai.toml` makes it a project, with
-/// transcripts beside it.
+/// agent dev, and transcripts beside it.
 struct Repo {
     dir: TempDir,
     id: String,
@@ -94,7 +94,9 @@ impl Repo {
         let id = Project::init(&repo).unwrap().id;
         git(&repo, &["add", "ai.toml"]);
         git(&repo, &["commit", "-q", "-m", "root"]);
-        Repo { dir, id }
+        let r = Repo { dir, id };
+        r.store().create("dev").unwrap();
+        r
     }
 
     fn path(&self) -> PathBuf {
@@ -106,8 +108,8 @@ impl Repo {
         self.dir.path().join("chat")
     }
 
-    fn chat(&self) -> Chat {
-        Chat::find_in(&self.base(), &self.path()).unwrap().unwrap()
+    fn store(&self) -> Store {
+        Store::find_in(&self.base(), &self.path()).unwrap().unwrap()
     }
 
     /// Writes the transcript of `session`.
@@ -130,7 +132,7 @@ impl Repo {
                 }
             }
         }
-        let dir = self.store().join("threads").join(name);
+        let dir = self.store_dir().join("threads").join(name);
         dir.is_dir().then(|| {
             let mut out = BTreeMap::new();
             walk(&dir, &dir, &mut out);
@@ -139,7 +141,7 @@ impl Repo {
     }
 
     /// The chat store of the project.
-    fn store(&self) -> PathBuf {
+    fn store_dir(&self) -> PathBuf {
         self.base().join(&self.id)
     }
 }
@@ -167,7 +169,7 @@ fn added(s: Synced) -> std::ops::Range<u64> {
 }
 
 fn assert_source(r: &Repo, thread: &str, path: &str, expected: &[u8]) {
-    let p = r.store().join("threads").join(thread).join(path);
+    let p = r.store_dir().join("threads").join(thread).join(path);
     let bytes = fs::read(&p).unwrap_or_else(|_| panic!("missing original file: {path}"));
     assert!(
         bytes == expected,
@@ -182,9 +184,8 @@ fn attach_ingests_a_session_and_sync_adds_only_new_entries() {
     let r = Repo::new();
     let all = lines("tools.jsonl");
     let path = r.transcript("s-1", &all[..8]);
-    let chat = r.chat();
-    let a = chat.attach("dev", "claude", "s-1", Some(&path)).unwrap();
-    assert!(a.created);
+    let store = r.store();
+    let a = store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
     let first = a.added.items.clone();
     assert!(!first.is_empty() && first.start == 0);
 
@@ -197,7 +198,7 @@ fn attach_ingests_a_session_and_sync_adds_only_new_entries() {
     assert_eq!(r.state("dev"), head, "no commit when nothing is new");
 
     let want = claude::read(&path, "s-1").unwrap();
-    let thread = chat.thread("dev").unwrap();
+    let thread = store.thread("dev").unwrap();
     let s = thread.snapshot().unwrap();
     assert_eq!(s.len().unwrap(), more.end);
     assert_eq!(
@@ -215,10 +216,13 @@ fn attach_ingests_a_session_and_sync_adds_only_new_entries() {
     let b = s.binding("claude", "s-1").unwrap().unwrap();
     assert_eq!((b.graft, b.transcript.as_deref()), (None, Some(&*path)));
     assert!(b.is_attached());
-    assert_eq!(fs::read_to_string(r.store().join("format")).unwrap(), "3\n");
-    let events = fs::read_to_string(r.store().join("sessions.jsonl")).unwrap();
+    assert_eq!(
+        fs::read_to_string(r.store_dir().join("format")).unwrap(),
+        "3\n"
+    );
+    let events = fs::read_to_string(r.store_dir().join("sessions.jsonl")).unwrap();
     assert_eq!(events.lines().count(), 1, "one attachment: {events}");
-    let rows = fs::read_to_string(r.store().join("threads/dev/items.jsonl")).unwrap();
+    let rows = fs::read_to_string(r.store_dir().join("threads/dev/items.jsonl")).unwrap();
     assert_eq!(rows.lines().count() as u64, more.end);
 }
 
@@ -233,14 +237,14 @@ fn an_unattached_session_is_not_attached() {
         Synced::NotAttached
     );
     let path = r.transcript("s-1", &lines("plain.jsonl"));
-    let chat = r.chat();
-    chat.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    let store = r.store();
+    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
     assert_eq!(
         sync_in(&r.base(), &r.path(), "claude", "s-2", None).unwrap(),
         Synced::NotAttached
     );
-    assert_eq!(chat.detach("claude", "s-1").unwrap(), Some("dev".into()));
-    assert_eq!(chat.detach("claude", "s-1").unwrap(), None);
+    assert_eq!(store.detach("claude", "s-1").unwrap(), Some("dev".into()));
+    assert_eq!(store.detach("claude", "s-1").unwrap(), None);
     let head = r.state("dev");
     assert_eq!(
         sync_in(&r.base(), &r.path(), "claude", "s-1", Some(&path)).unwrap(),
@@ -255,10 +259,10 @@ fn a_session_without_a_transcript_yet_is_bound_and_synced_later() {
     let r = Repo::new();
     let path = r.dir.path().join("s-1.jsonl");
     let a = r
-        .chat()
+        .store()
         .attach("dev", "claude", "s-1", Some(&path))
         .unwrap();
-    assert!(a.created && a.added.is_empty());
+    assert!(a.added.is_empty());
     r.transcript("s-1", &lines("plain.jsonl"));
     assert_eq!(
         added(sync_in(&r.base(), &r.path(), "claude", "s-1", None).unwrap()),
@@ -269,14 +273,13 @@ fn a_session_without_a_transcript_yet_is_bound_and_synced_later() {
 #[test]
 fn a_second_session_grafts_onto_the_newest_item() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
     let p1 = r.transcript("s-1", &lines("plain.jsonl"));
     let p2 = r.transcript("s-2", &relabel(&lines("rewind.jsonl"), "b-"));
-    chat.attach("dev", "claude", "s-1", Some(&p1)).unwrap();
-    let a = chat.attach("dev", "claude", "s-2", Some(&p2)).unwrap();
-    assert!(!a.created);
+    store.attach("dev", "claude", "s-1", Some(&p1)).unwrap();
+    let a = store.attach("dev", "claude", "s-2", Some(&p2)).unwrap();
     assert_eq!(a.added.items, 4..14);
-    let t = chat.thread("dev").unwrap();
+    let t = store.thread("dev").unwrap();
     let s = t.snapshot().unwrap();
     let items = s.items().unwrap();
     assert_eq!(
@@ -297,7 +300,7 @@ fn a_second_session_grafts_onto_the_newest_item() {
             "u1", "a2", "u2", "a3", "b-u1", "b-a1", "b-u3", "b-a4", "b-r2", "b-a5"
         ]
     );
-    let list = chat.list().unwrap();
+    let list = store.list().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].name, "dev");
     assert_eq!(list[0].tips, [9, 13]);
@@ -312,11 +315,11 @@ fn a_second_session_grafts_onto_the_newest_item() {
 #[test]
 fn a_fork_adds_only_its_new_entries() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
     let all = lines("rewind.jsonl");
     let p1 = r.transcript("s-1", &all[..6]);
-    chat.attach("dev", "claude", "s-1", Some(&p1)).unwrap();
-    let n = chat
+    store.attach("dev", "claude", "s-1", Some(&p1)).unwrap();
+    let n = store
         .thread("dev")
         .unwrap()
         .snapshot()
@@ -328,8 +331,8 @@ fn a_fork_adds_only_its_new_entries() {
         .map(|l| l.replace("3c4d5e6f", "99999999"))
         .collect();
     let p2 = r.transcript("s-2", &forked);
-    let a = chat.attach("dev", "claude", "s-2", Some(&p2)).unwrap();
-    let t = chat.thread("dev").unwrap();
+    let a = store.attach("dev", "claude", "s-2", Some(&p2)).unwrap();
+    let t = store.thread("dev").unwrap();
     let s = t.snapshot().unwrap();
     let items = s.items().unwrap();
     let parsed = claude::read(&p2, "s-2").unwrap();
@@ -351,22 +354,21 @@ fn a_fork_adds_only_its_new_entries() {
 #[test]
 fn detach_and_reattach_catch_up() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
     let all = lines("interject.jsonl");
     let p = r.transcript("s-1", &all[..6]);
     let other = r.transcript("s-0", &relabel(&lines("plain.jsonl"), "z-"));
-    chat.attach("dev", "claude", "s-0", Some(&other)).unwrap();
-    chat.attach("dev", "claude", "s-1", Some(&p)).unwrap();
-    chat.detach("claude", "s-1").unwrap();
-    let t = chat.thread("dev").unwrap();
+    store.attach("dev", "claude", "s-0", Some(&other)).unwrap();
+    store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
+    store.detach("claude", "s-1").unwrap();
+    let t = store.thread("dev").unwrap();
     let s = t.snapshot().unwrap();
     let b = s.binding("claude", "s-1").unwrap().unwrap();
     assert!(!b.is_attached() && b.graft == Some(3));
     let before = s.len().unwrap();
     r.transcript("s-1", &all);
-    let a = chat.attach("dev", "claude", "s-1", None).unwrap();
-    assert!(!a.created);
-    let t = chat.thread("dev").unwrap();
+    let a = store.attach("dev", "claude", "s-1", None).unwrap();
+    let t = store.thread("dev").unwrap();
     let s = t.snapshot().unwrap();
     let b = s.binding("claude", "s-1").unwrap().unwrap();
     assert!(b.is_attached());
@@ -381,34 +383,36 @@ fn detach_and_reattach_catch_up() {
 #[test]
 fn a_session_can_attach_to_another_thread_after_explicit_detach() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
+    store.create("one").unwrap();
+    store.create("two").unwrap();
     let p = r.transcript("s-1", &lines("plain.jsonl"));
-    chat.attach("one", "claude", "s-1", Some(&p)).unwrap();
-    let original = chat
+    store.attach("one", "claude", "s-1", Some(&p)).unwrap();
+    let original = store
         .thread("one")
         .unwrap()
         .snapshot()
         .unwrap()
         .items()
         .unwrap();
-    assert_eq!(chat.detach("claude", "s-1").unwrap(), Some("one".into()));
-    let a = chat.attach("two", "claude", "s-1", Some(&p)).unwrap();
-    assert!(a.created);
+    assert_eq!(store.detach("claude", "s-1").unwrap(), Some("one".into()));
+    let a = store.attach("two", "claude", "s-1", Some(&p)).unwrap();
     assert_eq!(
         a.added.items,
         0..4,
         "the new thread ingests the whole history"
     );
     assert_eq!(
-        chat.attached("claude", "s-1").unwrap().unwrap().0.name(),
+        store.attached("claude", "s-1").unwrap().unwrap().0.name(),
         "two"
     );
-    let t = chat.thread("one").unwrap();
+    let t = store.thread("one").unwrap();
     let one = t.snapshot().unwrap();
     assert!(!one.binding("claude", "s-1").unwrap().unwrap().is_attached());
     assert_eq!(one.items().unwrap(), original);
     assert_eq!(
-        chat.thread("two")
+        store
+            .thread("two")
             .unwrap()
             .snapshot()
             .unwrap()
@@ -418,7 +422,8 @@ fn a_session_can_attach_to_another_thread_after_explicit_detach() {
     );
     let head = r.state("two");
     assert!(
-        chat.attach("two", "claude", "s-1", None)
+        store
+            .attach("two", "claude", "s-1", None)
             .unwrap()
             .added
             .is_empty()
@@ -428,13 +433,13 @@ fn a_session_can_attach_to_another_thread_after_explicit_detach() {
         head,
         "same-thread reattachment with no new data is a no-op"
     );
-    let names: Vec<_> = chat
+    let names: Vec<_> = store
         .threads()
         .unwrap()
         .iter()
         .map(|t| t.name().to_string())
         .collect();
-    assert_eq!(names, ["one", "two"]);
+    assert_eq!(names, ["dev", "one", "two"]);
     match sync_in(&r.base(), &r.path(), "claude", "s-1", None).unwrap() {
         Synced::Attached { thread, added } => assert!(thread == "two" && added.is_empty()),
         Synced::NotAttached => panic!("attached to two"),
@@ -444,20 +449,23 @@ fn a_session_can_attach_to_another_thread_after_explicit_detach() {
 #[test]
 fn attaching_elsewhere_is_rejected_before_reading_new_sources() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
+    store.create("one").unwrap();
+    store.create("two").unwrap();
     let path = r.transcript("s-1", &lines("plain.jsonl"));
-    chat.attach("one", "claude", "s-1", Some(&path)).unwrap();
+    store.attach("one", "claude", "s-1", Some(&path)).unwrap();
     let before = r.state("one");
+    let empty = r.state("two");
     let agents = path.with_extension("").join("subagents");
     fs::create_dir_all(&agents).unwrap();
     fs::write(agents.join("agent-.invalid.jsonl"), "").unwrap();
 
-    let error = chat.attach("two", "claude", "s-1", None).unwrap_err();
-    assert!(error.to_string().contains("Run ai chat detach"));
+    let error = store.attach("two", "claude", "s-1", None).unwrap_err();
+    assert!(error.to_string().contains("Run ai agent detach"));
 
     assert_eq!(r.state("one"), before);
-    assert!(!chat.thread("two").unwrap().exists().unwrap());
-    let attached = chat.attached("claude", "s-1").unwrap().unwrap();
+    assert_eq!(r.state("two"), empty);
+    let attached = store.attached("claude", "s-1").unwrap().unwrap();
     assert_eq!(attached.0.name(), "one");
     assert_eq!(attached.1.transcript.as_deref(), Some(path.as_path()));
 }
@@ -465,24 +473,26 @@ fn attaching_elsewhere_is_rejected_before_reading_new_sources() {
 #[test]
 fn attaching_elsewhere_is_rejected_without_changing_either_thread() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
+    store.create("one").unwrap();
+    store.create("two").unwrap();
     let path = r.transcript("s-1", &lines("plain.jsonl"));
-    chat.attach("one", "claude", "s-1", Some(&path)).unwrap();
+    store.attach("one", "claude", "s-1", Some(&path)).unwrap();
     let before = r.state("one");
-    chat.attach("two", "claude", "s-2", None).unwrap();
+    store.attach("two", "claude", "s-2", None).unwrap();
     let destination = r.state("two");
 
-    let error = chat.attach("two", "claude", "s-1", None).unwrap_err();
-    assert!(error.to_string().contains("Run ai chat detach"));
+    let error = store.attach("two", "claude", "s-1", None).unwrap_err();
+    assert!(error.to_string().contains("Run ai agent detach"));
 
     assert_eq!(r.state("one"), before);
     assert_eq!(r.state("two"), destination);
     assert_eq!(
-        chat.attached("claude", "s-1").unwrap().unwrap().0.name(),
+        store.attached("claude", "s-1").unwrap().unwrap().0.name(),
         "one"
     );
     assert!(matches!(
-        chat.sync("claude", "s-1", None).unwrap(),
+        store.sync("claude", "s-1", None).unwrap(),
         Synced::Attached { thread, .. } if thread == "one"
     ));
 }
@@ -490,7 +500,7 @@ fn attaching_elsewhere_is_rejected_without_changing_either_thread() {
 #[test]
 fn attaching_archives_complete_original_session_files() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
     let mut original = fs::read(fixture("plain.jsonl")).unwrap();
     original.extend_from_slice(
         b"{\"type\":\"future-event\",\"unknown\":true}\r\n\
@@ -526,14 +536,14 @@ fn attaching_archives_complete_original_session_files() {
     }
     fs::write(r.dir.path().join("unrelated.json"), "outside session").unwrap();
 
-    chat.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
 
-    let snapshot = chat.thread("dev").unwrap().snapshot().unwrap();
+    let snapshot = store.thread("dev").unwrap().snapshot().unwrap();
     for (name, bytes) in &files {
         assert_source(&r, "dev", &format!("sources/claude/s-1/{name}"), bytes);
     }
     let unrelated = r
-        .store()
+        .store_dir()
         .join("threads/dev/sources/claude/s-1/unrelated.json");
     assert!(!unrelated.exists());
     assert_eq!(
@@ -545,9 +555,9 @@ fn attaching_archives_complete_original_session_files() {
 #[test]
 fn sync_archives_source_changes_without_new_projected_items() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
     let path = r.transcript("s-1", &lines("plain.jsonl"));
-    chat.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
     let before = r.state("dev");
     fs::OpenOptions::new()
         .append(true)
@@ -558,36 +568,36 @@ fn sync_archives_source_changes_without_new_projected_items() {
     let original = fs::read(&path).unwrap();
 
     assert!(matches!(
-        chat.sync("claude", "s-1", None).unwrap(),
+        store.sync("claude", "s-1", None).unwrap(),
         Synced::Attached { added, .. } if added.is_empty()
     ));
 
     assert_source(&r, "dev", "sources/claude/s-1/s-1.jsonl", &original);
     assert_ne!(r.state("dev"), before);
     let archived = r.state("dev");
-    chat.sync("claude", "s-1", None).unwrap();
+    store.sync("claude", "s-1", None).unwrap();
     assert_eq!(r.state("dev"), archived, "unchanged sources write nothing");
 }
 
 #[test]
 fn original_files_survive_source_changes_and_disappearance() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
     let path = r.transcript("s-1", &lines("plain.jsonl"));
     let original = fs::read(&path).unwrap();
     let artifact = path.with_extension("").join("tool-results/output.bin");
     fs::create_dir_all(artifact.parent().unwrap()).unwrap();
     fs::write(&artifact, b"original\0artifact\xff").unwrap();
-    chat.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
     let mut changed = original.clone();
     changed.extend_from_slice(b"{\"type\":\"future-event\"}\n");
     fs::write(&path, &changed).unwrap();
     fs::write(&artifact, b"changed artifact").unwrap();
-    chat.sync("claude", "s-1", None).unwrap();
+    store.sync("claude", "s-1", None).unwrap();
     fs::remove_file(&path).unwrap();
     fs::remove_file(&artifact).unwrap();
 
-    chat.sync("claude", "s-1", None).unwrap();
+    store.sync("claude", "s-1", None).unwrap();
 
     assert_source(&r, "dev", "sources/claude/s-1/s-1.jsonl", &changed);
     assert_source(
@@ -601,22 +611,22 @@ fn original_files_survive_source_changes_and_disappearance() {
 #[test]
 fn a_source_path_changing_kind_replaces_the_archived_entry() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
     let path = r.transcript("s-1", &lines("plain.jsonl"));
     let companion = path.with_extension("");
     fs::create_dir_all(companion.join("x")).unwrap();
     fs::write(companion.join("x/inner"), b"inner").unwrap();
-    chat.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
 
     fs::remove_dir_all(companion.join("x")).unwrap();
     fs::write(companion.join("x"), b"now a file").unwrap();
-    chat.sync("claude", "s-1", None).unwrap();
+    store.sync("claude", "s-1", None).unwrap();
     assert_source(&r, "dev", "sources/claude/s-1/s-1/x", b"now a file");
 
     fs::remove_file(companion.join("x")).unwrap();
     fs::create_dir_all(companion.join("x")).unwrap();
     fs::write(companion.join("x/inner"), b"a dir again").unwrap();
-    chat.sync("claude", "s-1", None).unwrap();
+    store.sync("claude", "s-1", None).unwrap();
     assert_source(&r, "dev", "sources/claude/s-1/s-1/x/inner", b"a dir again");
 }
 
@@ -632,12 +642,12 @@ fn subagents_are_kept_beside_the_main_tree() {
         fs::copy(fixture("subagent/subagents").join(f), dir.join(f)).unwrap();
     }
     let p = r.transcript("s-1", &lines("subagent.jsonl"));
-    let chat = r.chat();
-    let a = chat.attach("dev", "claude", "s-1", Some(&p)).unwrap();
+    let store = r.store();
+    let a = store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
     let read = read("claude", "s-1", Some(&p)).unwrap();
     assert_eq!(a.added.items, 0..read.items.len() as u64);
     assert_eq!(a.added.agent_items, 6);
-    let thread = chat.thread("dev").unwrap();
+    let thread = store.thread("dev").unwrap();
     let s = thread.snapshot().unwrap();
     assert_eq!(
         s.items().unwrap(),
@@ -681,14 +691,14 @@ fn missing_main_transcript_preserves_subagent_linkage() {
     ] {
         fs::copy(fixture("subagent/subagents").join(name), agents.join(name)).unwrap();
     }
-    let chat = r.chat();
-    chat.attach("dev", "claude", "s-1", Some(&path)).unwrap();
-    let thread = chat.thread("dev").unwrap();
+    let store = r.store();
+    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    let thread = store.thread("dev").unwrap();
     let before = thread.snapshot().unwrap().agents().unwrap();
     assert!(before[0].call.is_some());
     fs::remove_file(&path).unwrap();
 
-    chat.sync("claude", "s-1", None).unwrap();
+    store.sync("claude", "s-1", None).unwrap();
 
     assert_eq!(thread.snapshot().unwrap().agents().unwrap(), before);
 }
@@ -696,10 +706,10 @@ fn missing_main_transcript_preserves_subagent_linkage() {
 #[test]
 fn lines_are_built_once() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
     let p = r.transcript("s-1", &lines("plain.jsonl"));
-    chat.attach("dev", "claude", "s-1", Some(&p)).unwrap();
-    let t = chat.thread("dev").unwrap();
+    store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
+    let t = store.thread("dev").unwrap();
     let who = Who {
         agent: "claude-code".into(),
         model: "claude-haiku-5-5".into(),
@@ -743,15 +753,15 @@ fn lines_are_built_once() {
 #[test]
 fn the_compactor_lock_is_per_thread() {
     let r = Repo::new();
-    let chat = r.chat();
-    let (a, b) = (chat.thread("a").unwrap(), chat.thread("b").unwrap());
+    let store = r.store();
+    let (a, b) = (store.thread("a").unwrap(), store.thread("b").unwrap());
     let held = a.try_lock().unwrap();
     assert!(held.is_some());
-    assert!(r.chat().thread("a").unwrap().try_lock().unwrap().is_none());
+    assert!(r.store().thread("a").unwrap().try_lock().unwrap().is_none());
     assert!(b.try_lock().unwrap().is_some());
     drop(held);
     assert!(a.try_lock().unwrap().is_some());
-    assert!(r.store().join("a.lock").is_file());
+    assert!(r.store_dir().join("a.lock").is_file());
 }
 
 #[test]
@@ -763,20 +773,20 @@ fn worktrees_share_the_threads() {
     let p = r.transcript("s-1", &lines("plain.jsonl"));
     let sub = wt.join("deep");
     fs::create_dir_all(&sub).unwrap();
-    let chat = Chat::find_in(&r.base(), &sub).unwrap().unwrap();
-    chat.attach("dev", "claude", "s-1", Some(&p)).unwrap();
+    let store = Store::find_in(&r.base(), &sub).unwrap().unwrap();
+    store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
     let names: Vec<String> = r
-        .chat()
+        .store()
         .threads()
         .unwrap()
         .iter()
         .map(|t| t.name().into())
         .collect();
     assert_eq!(names, ["dev"]);
-    assert!(r.store().join("threads/dev").is_dir());
-    assert!(chat.thread("dev").unwrap().try_lock().unwrap().is_some());
-    assert!(r.store().join("dev.lock").is_file());
-    let main = r.chat();
+    assert!(r.store_dir().join("threads/dev").is_dir());
+    assert!(store.thread("dev").unwrap().try_lock().unwrap().is_some());
+    assert!(r.store_dir().join("dev.lock").is_file());
+    let main = r.store();
     assert_eq!(
         main.thread("dev")
             .unwrap()
@@ -796,11 +806,11 @@ fn worktrees_share_the_threads() {
 fn a_newer_store_is_refused() {
     let r = Repo::new();
     let p = r.transcript("s-1", &lines("plain.jsonl"));
-    r.chat().attach("dev", "claude", "s-1", Some(&p)).unwrap();
+    r.store().attach("dev", "claude", "s-1", Some(&p)).unwrap();
     let before = r.state("dev");
-    fs::write(r.store().join("format"), "4\n").unwrap();
+    fs::write(r.store_dir().join("format"), "4\n").unwrap();
     let want = "This chat store is format 4; this ai reads up to 3. Upgrade ai.";
-    let found = Chat::find_in(&r.base(), &r.path()).map(|_| ());
+    let found = Store::find_in(&r.base(), &r.path()).map(|_| ());
     assert_eq!(found.unwrap_err().to_string(), want);
     let s = sync_in(&r.base(), &r.path(), "claude", "s-1", None).map(|_| ());
     assert_eq!(s.unwrap_err().to_string(), want);
@@ -811,15 +821,15 @@ fn a_newer_store_is_refused() {
 fn rows_keep_source_ids_exact() {
     let r = Repo::new();
     let path = r.transcript("s-1", &relabel(&lines("plain.jsonl"), "with space "));
-    let chat = r.chat();
-    chat.attach("dev", "claude", "s-1", Some(&path)).unwrap();
-    let snapshot = chat.thread("dev").unwrap().snapshot().unwrap();
+    let store = r.store();
+    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    let snapshot = store.thread("dev").unwrap().snapshot().unwrap();
 
     assert_eq!(
         snapshot.items().unwrap(),
         claude::read(&path, "s-1").unwrap()
     );
-    let rows = fs::read_to_string(r.store().join("threads/dev/items.jsonl")).unwrap();
+    let rows = fs::read_to_string(r.store_dir().join("threads/dev/items.jsonl")).unwrap();
     let first: serde_json::Value = serde_json::from_str(rows.lines().next().unwrap()).unwrap();
     assert_eq!(first["entry"], "with space u1");
     assert_eq!(first["kind"], "user");
@@ -827,7 +837,7 @@ fn rows_keep_source_ids_exact() {
 
 /// Appends `line` to the file `name` of thread `dev`.
 fn corrupt(r: &Repo, name: &str, line: serde_json::Value) {
-    let p = r.store().join("threads/dev").join(name);
+    let p = r.store_dir().join("threads/dev").join(name);
     let mut f = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -861,10 +871,10 @@ fn corrupt_records_are_errors_naming_thread_and_record() {
     for (file, line, want) in cases {
         let r = Repo::new();
         let p = r.transcript("s-1", &lines("plain.jsonl"));
-        let chat = r.chat();
-        chat.attach("dev", "claude", "s-1", Some(&p)).unwrap();
+        let store = r.store();
+        store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
         corrupt(&r, file, line);
-        let s = chat.thread("dev").unwrap().snapshot().unwrap();
+        let s = store.thread("dev").unwrap().snapshot().unwrap();
         let e = match file {
             "agents.jsonl" => s.agents().map(|_| ()).unwrap_err(),
             "items.jsonl" => s.tree().map(|_| ()).unwrap_err(),
@@ -873,7 +883,7 @@ fn corrupt_records_are_errors_naming_thread_and_record() {
         let e = format!("{e:#}");
         assert!(e.contains("Thread dev") && e.contains(want), "{file}: {e}");
         if file != "agents.jsonl" {
-            let e = format!("{:#}", chat.list().unwrap_err());
+            let e = format!("{:#}", store.list().unwrap_err());
             assert!(e.contains("Thread dev") && e.contains(want), "{file}: {e}");
         }
     }
@@ -882,34 +892,35 @@ fn corrupt_records_are_errors_naming_thread_and_record() {
 #[test]
 fn a_corrupt_thread_leaves_other_sessions_working() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
     let pa = r.transcript("s-a", &lines("plain.jsonl"));
     let pb = r.transcript("s-b", &relabel(&lines("plain.jsonl"), "b-"));
-    chat.attach("dev", "claude", "s-a", Some(&pa)).unwrap();
-    chat.attach("other", "claude", "s-b", Some(&pb)).unwrap();
+    store.attach("dev", "claude", "s-a", Some(&pa)).unwrap();
+    store.create("other").unwrap();
+    store.attach("other", "claude", "s-b", Some(&pb)).unwrap();
     corrupt(&r, "items.jsonl", serde_json::json!({"seq": "broken"}));
 
-    assert!(chat.sync("claude", "s-a", None).is_err());
+    assert!(store.sync("claude", "s-a", None).is_err());
     assert!(matches!(
-        chat.sync("claude", "s-b", None).unwrap(),
+        store.sync("claude", "s-b", None).unwrap(),
         Synced::Attached { thread, .. } if thread == "other"
     ));
-    assert_eq!(chat.detach("claude", "s-b").unwrap(), Some("other".into()));
-    let e = chat.detach("claude", "s-a").unwrap_err().to_string();
+    assert_eq!(store.detach("claude", "s-b").unwrap(), Some("other".into()));
+    let e = store.detach("claude", "s-a").unwrap_err().to_string();
     assert_eq!(e, "Detached from dev without its newest entries");
-    chat.attach("other", "claude", "s-a", Some(&pa)).unwrap();
+    store.attach("other", "claude", "s-a", Some(&pa)).unwrap();
 }
 
 #[test]
 fn names_and_ids_are_checked() {
     let r = Repo::new();
-    let chat = r.chat();
+    let store = r.store();
     for bad in ["", "-x", "a/b", "a.b", "a b"] {
-        assert!(chat.thread(bad).is_err(), "{bad}");
+        assert!(store.thread(bad).is_err(), "{bad}");
     }
-    assert!(chat.attach("dev", "claude", "a/b", None).is_err());
-    assert!(chat.attach("dev", "", "s-1", None).is_err());
-    assert!(!chat.thread("dev").unwrap().exists().unwrap());
+    assert!(store.attach("dev", "claude", "a/b", None).is_err());
+    assert!(store.attach("dev", "", "s-1", None).is_err());
+    assert!(store.attached("claude", "s-1").unwrap().is_none());
 }
 
 const CHILD: &str = "AI_CHAT_TEST_SYNC";
@@ -933,8 +944,8 @@ fn two_processes_syncing_one_thread_lose_nothing() {
     let b = relabel(&lines("tools.jsonl"), "b-");
     let pa = r.transcript("s-a", &a[..1]);
     let pb = r.transcript("s-b", &b[..1]);
-    r.chat().attach("dev", "claude", "s-a", Some(&pa)).unwrap();
-    r.chat().attach("dev", "claude", "s-b", Some(&pb)).unwrap();
+    r.store().attach("dev", "claude", "s-a", Some(&pa)).unwrap();
+    r.store().attach("dev", "claude", "s-b", Some(&pb)).unwrap();
     let steps = a.len().max(b.len());
     let me = std::env::current_exe().unwrap();
     for k in 1..=steps {
@@ -963,7 +974,7 @@ fn two_processes_syncing_one_thread_lose_nothing() {
             );
         }
     }
-    let t = r.chat().thread("dev").unwrap();
+    let t = r.store().thread("dev").unwrap();
     let s = t.snapshot().unwrap();
     let items = s.items().unwrap();
     let (ia, ib) = (
@@ -982,7 +993,7 @@ fn two_processes_syncing_one_thread_lose_nothing() {
     assert_eq!(items.len(), ia.len() + ib.len(), "each entry once");
     assert_eq!(links(&of("s-a"))[1..], links(&ia)[1..]);
     assert_eq!(links(&of("s-b"))[1..], links(&ib)[1..]);
-    let records = fs::read_to_string(r.store().join("threads/dev/sessions.jsonl")).unwrap();
+    let records = fs::read_to_string(r.store_dir().join("threads/dev/sessions.jsonl")).unwrap();
     assert!(
         records.lines().count() <= 2 + 2 * steps,
         "a sync with nothing new writes nothing"

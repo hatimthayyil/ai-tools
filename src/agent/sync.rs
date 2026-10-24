@@ -2,11 +2,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::chat::{
+use crate::agent::{
     claude,
     record::{Binding, State, Track, check_id},
     source,
-    store::{Added, Chat, Thread, Transcript, base_dir},
+    store::{Added, Store, Thread, Transcript, base_dir},
 };
 
 /// The outcome of [`sync`].
@@ -20,12 +20,10 @@ pub enum Synced {
     },
 }
 
-/// The outcome of [`Chat::attach`].
+/// The outcome of [`Store::attach`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attached {
     pub thread: String,
-    /// The thread is new.
-    pub created: bool,
     pub added: Added,
 }
 
@@ -55,7 +53,7 @@ pub fn read(harness: &str, session: &str, path: Option<&Path>) -> Result<Transcr
                 files,
             })
         }
-        _ => bail!("ai chat cannot read {harness} sessions."),
+        _ => bail!("ai agent cannot read {harness} sessions."),
     }
 }
 
@@ -73,13 +71,13 @@ pub fn sync_in(
     session: &str,
     transcript: Option<&Path>,
 ) -> Result<Synced> {
-    match Chat::find_in(base, dir)? {
-        Some(chat) => chat.sync(harness, session, transcript),
+    match Store::find_in(base, dir)? {
+        Some(store) => store.sync(harness, session, transcript),
         None => Ok(Synced::NotAttached),
     }
 }
 
-impl Chat {
+impl Store {
     /// The thread `session` is attached to, with its binding there.
     pub fn attached(&self, harness: &str, session: &str) -> Result<Option<(Thread, Binding)>> {
         let _lock = self.session_lock(harness, session)?;
@@ -156,7 +154,7 @@ impl Chat {
         Ok(added)
     }
 
-    /// Attaches a session to the thread `name`, creating it if new, and ingests its whole
+    /// Attaches a session to agent `name`'s thread and ingests its whole
     /// history. A new binding grafts the session's roots onto the thread's newest item; a
     /// session attached to another thread must be detached explicitly first.
     pub fn attach(
@@ -179,12 +177,12 @@ impl Chat {
     ) -> Result<Attached> {
         check_id(harness, "harness")?;
         check_id(session, "session")?;
-        let target = self.thread(name)?;
+        let target = self.existing(name)?;
         let _lock = self.session_lock(harness, session)?;
         let owner = self.owner(harness, session)?;
         if let Some(current) = owner.as_deref().filter(|&o| o != name) {
             bail!(
-                "Session {harness} {session} is attached to {current}. Run ai chat detach --harness {harness} --session {session} before attaching to {name}."
+                "Session {harness} {session} is attached to {current}. Run ai agent detach --harness {harness} --session {session} before attaching to {name}."
             );
         }
         let bound = target.snapshot()?.track(harness, session)?;
@@ -192,7 +190,6 @@ impl Chat {
             .map(Path::to_path_buf)
             .or_else(|| bound.as_ref()?.transcript.clone());
         let t = read(harness, session, path.as_deref())?;
-        let created = !target.exists()?;
         let w = target.writer()?;
         let snap = target.snapshot()?;
         let mut b = match bound.clone() {
@@ -224,7 +221,6 @@ impl Chat {
         }
         Ok(Attached {
             thread: name.into(),
-            created,
             added,
         })
     }
@@ -261,14 +257,17 @@ mod tests {
 
     use super::*;
 
-    /// A project at `dir`.
-    fn init(dir: &Path) {
+    /// A project at `dir` with `agents`.
+    fn init(dir: &Path, agents: &[&str]) {
         crate::project::Project::init(dir).unwrap();
+        for a in agents {
+            open(dir).create(a).unwrap();
+        }
     }
 
     /// The chat store of the project at `dir`, kept inside it.
-    fn open(dir: &Path) -> Chat {
-        Chat::find_in(&dir.join(".chat"), dir).unwrap().unwrap()
+    fn open(dir: &Path) -> Store {
+        Store::find_in(&dir.join(".chat"), dir).unwrap().unwrap()
     }
 
     fn plain() -> String {
@@ -280,26 +279,28 @@ mod tests {
     #[test]
     fn an_older_sync_finishing_last_preserves_newer_progress() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path());
-        let chat = open(dir.path());
+        init(dir.path(), &["dev"]);
+        let store = open(dir.path());
         let all = plain();
         let prefix: String = all.split_inclusive('\n').take(3).collect();
         let transcript = dir.path().join("s-1.jsonl");
         fs::write(&transcript, &prefix).unwrap();
-        chat.attach("dev", "claude", "s-1", Some(&transcript))
+        store
+            .attach("dev", "claude", "s-1", Some(&transcript))
             .unwrap();
         let (captured, observed) = mpsc::channel();
         let (resume, resumed) = mpsc::channel::<()>();
         let path = dir.path().to_path_buf();
         let older = thread::spawn(move || {
-            let chat = open(&path);
-            chat.sync_with("claude", "s-1", None, |harness, session, path| {
-                let transcript = read(harness, session, path)?;
-                captured.send(()).unwrap();
-                resumed.recv_timeout(Duration::from_secs(5)).unwrap();
-                Ok(transcript)
-            })
-            .unwrap()
+            let store = open(&path);
+            store
+                .sync_with("claude", "s-1", None, |harness, session, path| {
+                    let transcript = read(harness, session, path)?;
+                    captured.send(()).unwrap();
+                    resumed.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok(transcript)
+                })
+                .unwrap()
         });
         observed.recv_timeout(Duration::from_secs(5)).unwrap();
         fs::OpenOptions::new()
@@ -310,21 +311,21 @@ mod tests {
             .unwrap();
         let path = dir.path().to_path_buf();
         let newer = thread::spawn(move || {
-            let chat = open(&path);
-            chat.sync("claude", "s-1", None).unwrap()
+            let store = open(&path);
+            store.sync("claude", "s-1", None).unwrap()
         });
         resume.send(()).unwrap();
         older.join().unwrap();
         newer.join().unwrap();
 
         let fresh = tempfile::TempDir::new().unwrap();
-        init(fresh.path());
+        init(fresh.path(), &["dev"]);
         let whole = open(fresh.path());
         whole
             .attach("dev", "claude", "s-1", Some(&transcript))
             .unwrap();
         let expected = whole.thread("dev").unwrap().snapshot().unwrap();
-        let after = chat.thread("dev").unwrap().snapshot().unwrap();
+        let after = store.thread("dev").unwrap().snapshot().unwrap();
         assert_eq!(after.items().unwrap(), expected.items().unwrap());
         assert_eq!(
             after.tip("claude", "s-1").unwrap(),
@@ -335,16 +336,16 @@ mod tests {
     #[test]
     fn concurrent_attachments_have_one_owner_and_detach_clears_it() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path());
+        init(dir.path(), &["one", "two"]);
         let start = std::sync::Arc::new(std::sync::Barrier::new(3));
         let mut workers = Vec::new();
         for name in ["one", "two"] {
             let path = dir.path().to_path_buf();
             let start = start.clone();
             workers.push(thread::spawn(move || {
-                let chat = open(&path);
+                let store = open(&path);
                 start.wait();
-                chat.attach(name, "claude", "s-1", None)
+                store.attach(name, "claude", "s-1", None)
             }));
         }
         start.wait();
@@ -354,22 +355,17 @@ mod tests {
             .collect();
         assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
         let error = results.into_iter().find_map(Result::err).unwrap();
-        assert!(error.to_string().contains("Run ai chat detach"));
+        assert!(error.to_string().contains("Run ai agent detach"));
 
-        let chat = open(dir.path());
-        let (owner, binding) = chat.attached("claude", "s-1").unwrap().unwrap();
+        let store = open(dir.path());
+        let (owner, binding) = store.attached("claude", "s-1").unwrap().unwrap();
         assert!(binding.is_attached());
         assert_eq!(
-            chat.threads().unwrap().len(),
-            1,
-            "rejected attachment creates no thread"
-        );
-        assert_eq!(
-            chat.detach("claude", "s-1").unwrap().as_deref(),
+            store.detach("claude", "s-1").unwrap().as_deref(),
             Some(owner.name())
         );
-        assert!(chat.attached("claude", "s-1").unwrap().is_none());
-        assert_eq!(chat.detach("claude", "s-1").unwrap(), None);
+        assert!(store.attached("claude", "s-1").unwrap().is_none());
+        assert_eq!(store.detach("claude", "s-1").unwrap(), None);
         let b = owner.snapshot().unwrap().binding("claude", "s-1").unwrap();
         assert!(b.is_some_and(|b| !b.is_attached()));
     }
@@ -377,29 +373,30 @@ mod tests {
     #[test]
     fn archived_source_and_projection_use_the_same_captured_bytes() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path());
-        let chat = open(dir.path());
+        init(dir.path(), &["dev"]);
+        let store = open(dir.path());
         let all = plain();
         let original: String = all.split_inclusive('\n').take(3).collect();
         let path = dir.path().join("s-1.jsonl");
         fs::write(&path, &original).unwrap();
 
-        chat.attach_with(
-            "dev",
-            "claude",
-            "s-1",
-            Some(&path),
-            |harness, session, path| {
-                let captured = read(harness, session, path)?;
-                fs::write(path.unwrap(), &all).unwrap();
-                Ok(captured)
-            },
-        )
-        .unwrap();
+        store
+            .attach_with(
+                "dev",
+                "claude",
+                "s-1",
+                Some(&path),
+                |harness, session, path| {
+                    let captured = read(harness, session, path)?;
+                    fs::write(path.unwrap(), &all).unwrap();
+                    Ok(captured)
+                },
+            )
+            .unwrap();
 
-        let snapshot = chat.thread("dev").unwrap().snapshot().unwrap();
+        let snapshot = store.thread("dev").unwrap().snapshot().unwrap();
         assert_eq!(snapshot.len().unwrap(), 1);
-        let archived = chat.dir().join("threads/dev/sources/claude/s-1/s-1.jsonl");
+        let archived = store.dir().join("threads/dev/sources/claude/s-1/s-1.jsonl");
         assert_eq!(
             fs::read(archived).unwrap(),
             original.as_bytes(),
@@ -411,32 +408,53 @@ mod tests {
     #[test]
     fn detach_keeps_entries_written_since_the_last_sync() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path());
-        let chat = open(dir.path());
+        init(dir.path(), &["dev"]);
+        let store = open(dir.path());
         let all = plain();
         let transcript = dir.path().join("s-1.jsonl");
         let prefix: String = all.split_inclusive('\n').take(3).collect();
         fs::write(&transcript, prefix).unwrap();
-        chat.attach("dev", "claude", "s-1", Some(&transcript))
+        store
+            .attach("dev", "claude", "s-1", Some(&transcript))
             .unwrap();
-        let len = |c: &Chat| c.thread("dev").unwrap().snapshot().unwrap().len().unwrap();
-        let before = len(&chat);
+        let len = |c: &Store| c.thread("dev").unwrap().snapshot().unwrap().len().unwrap();
+        let before = len(&store);
         fs::write(&transcript, &all).unwrap();
         assert_eq!(
-            chat.detach("claude", "s-1").unwrap().as_deref(),
+            store.detach("claude", "s-1").unwrap().as_deref(),
             Some("dev")
         );
-        assert!(len(&chat) > before);
-        assert!(chat.attached("claude", "s-1").unwrap().is_none());
+        assert!(len(&store) > before);
+        assert!(store.attached("claude", "s-1").unwrap().is_none());
+    }
+
+    #[test]
+    fn only_create_makes_an_agent() {
+        let dir = tempfile::TempDir::new().unwrap();
+        init(dir.path(), &[]);
+        let store = open(dir.path());
+        let e = store.attach("dev", "claude", "s-1", None).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "No agent dev in this project. Create it: ai agent new dev"
+        );
+        assert!(store.threads().unwrap().is_empty());
+        assert!(store.attached("claude", "s-1").unwrap().is_none());
+        store.create("dev").unwrap();
+        let Err(e) = store.create("dev") else {
+            panic!("created twice")
+        };
+        assert_eq!(e.to_string(), "Agent dev already exists in this project.");
+        store.attach("dev", "claude", "s-1", None).unwrap();
     }
 
     #[test]
     fn a_failed_catch_up_still_detaches() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path());
-        let chat = open(dir.path());
-        chat.attach("dev", "claude", "s-1", None).unwrap();
-        let e = chat
+        init(dir.path(), &["dev"]);
+        let store = open(dir.path());
+        store.attach("dev", "claude", "s-1", None).unwrap();
+        let e = store
             .detach_with("claude", "s-1", |_, _, _| bail!("unreadable"))
             .unwrap_err();
         let e = format!("{e:#}");
@@ -444,6 +462,6 @@ mod tests {
             e.contains("Detached from dev without its newest entries"),
             "{e}"
         );
-        assert!(chat.attached("claude", "s-1").unwrap().is_none());
+        assert!(store.attached("claude", "s-1").unwrap().is_none());
     }
 }

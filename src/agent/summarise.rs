@@ -17,10 +17,10 @@ use serde::Deserialize;
 use tracing::{Span, dispatcher, info, info_span, warn};
 
 use crate::{
-    chat::{
+    agent::{
         record::{Key, Line},
         rollup::{PROMPT, Rollup, Source},
-        store::{Chat, Mark, Thread},
+        store::{Mark, Store, Thread},
     },
     config::Settings,
     memory::{Backend, Block, JOBS, Spend, TRIES, Who, limit, log, write_line},
@@ -47,7 +47,7 @@ impl Config {
     }
 }
 
-impl Chat {
+impl Store {
     /// What `ai.toml` sets where this store was found.
     pub fn settings(&self) -> Result<Settings> {
         Settings::find(self.cwd())
@@ -66,14 +66,14 @@ impl Chat {
             .backend(model, &thread.calls_dir())
     }
 
-    /// Starts `ai chat build -t <name> --background`, unless `ai.toml` sets `chat.background`
+    /// Starts `ai agent build -a <name> --background`, unless `ai.toml` sets `chat.background`
     /// false; whether it started.
     pub fn spawn_summariser(&self, thread: &Thread) -> Result<bool> {
         if !self.config()?.background() {
             return Ok(false);
         }
         log::spawn(&thread.log_path()?, |c| {
-            c.args(["chat", "build", "-t", thread.name(), "--background"])
+            c.args(["agent", "build", "-a", thread.name(), "--background"])
                 .current_dir(&self.project().dir)
         })?;
         Ok(true)
