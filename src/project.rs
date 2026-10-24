@@ -34,6 +34,8 @@ pub struct Table {
 pub struct Project {
     /// The directory holding its `ai.toml`.
     pub dir: PathBuf,
+    /// Where it keeps its `.ai` store: see [`home`].
+    pub home: PathBuf,
     pub id: String,
     /// Its slug: `[project] name`, else the directory's name.
     pub name: String,
@@ -79,11 +81,16 @@ impl Project {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         });
-        Ok(Some(Project { dir, id, name }))
+        Ok(Some(Project {
+            home: home(&dir)?,
+            dir,
+            id,
+            name,
+        }))
     }
 
     /// The project at `dir`, minting an id into its `ai.toml` when it has none, the rest of the
-    /// file kept as written, with its `ai.local.toml` in its `.gitignore`.
+    /// file kept as written, with its `ai.local.toml` and `.ai/` in its `.gitignore`.
     pub fn init(dir: &Path) -> Result<Project> {
         let p = dir.join(FILE);
         if config::is_user(&p) {
@@ -96,9 +103,32 @@ impl Project {
             Some(project) => project,
             None => mint(dir, &p)?,
         };
-        ignore_local(dir)?;
+        ignore_untracked(dir)?;
         Ok(project)
     }
+}
+
+/// Where the project at `dir` keeps its `.ai` store: in a linked git worktree, the same
+/// directory in the main checkout; else `dir`.
+pub fn home(dir: &Path) -> Result<PathBuf> {
+    let Ok(repo) = gix::discover(dir) else {
+        return Ok(dir.to_path_buf());
+    };
+    if !matches!(repo.kind(), gix::repository::Kind::LinkedWorkTree) {
+        return Ok(dir.to_path_buf());
+    }
+    let main = repo
+        .main_repo()
+        .with_context(|| format!("Cannot open the main checkout of {}.", pretty(dir)))?;
+    let (Some(tree), Some(root)) = (repo.workdir(), main.workdir()) else {
+        return Ok(dir.to_path_buf());
+    };
+    let tree = fs::canonicalize(tree).at(tree)?;
+    let dir = fs::canonicalize(dir).at(dir)?;
+    Ok(match dir.strip_prefix(&tree) {
+        Ok(rel) => root.join(rel),
+        Err(_) => dir,
+    })
 }
 
 /// Mints an id into the `ai.toml` at `p`, in `dir`.
@@ -111,19 +141,31 @@ fn mint(dir: &Path, p: &Path) -> Result<Project> {
     Project::read(p)?.context("ai init wrote no project id.")
 }
 
-/// Adds `/ai.local.toml` to the `.gitignore` in `dir`, unless a line there already ignores it.
-fn ignore_local(dir: &Path) -> Result<()> {
+/// What a project keeps out of git: its own settings and its agents.
+const UNTRACKED: [&str; 2] = [LOCAL, ".ai/"];
+
+/// Adds each of [`UNTRACKED`] to the `.gitignore` in `dir` as `/<name>`, unless a line there
+/// already names it, with or without its slashes.
+fn ignore_untracked(dir: &Path) -> Result<()> {
     let p = dir.join(".gitignore");
     let mut text = read_or_empty(&p)?;
-    let line = format!("/{LOCAL}");
-    if text.lines().any(|l| l.trim() == line || l.trim() == LOCAL) {
+    let bare = |l: &str| l.trim().trim_matches('/').to_string();
+    let have: Vec<String> = text.lines().map(bare).collect();
+    let missing: Vec<&str> = UNTRACKED
+        .into_iter()
+        .filter(|n| !have.contains(&bare(n)))
+        .collect();
+    if missing.is_empty() {
         return Ok(());
     }
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    text.push_str(&line);
-    text.push('\n');
+    for n in missing {
+        text.push('/');
+        text.push_str(n);
+        text.push('\n');
+    }
     write(dir, &p, &text)
 }
 
