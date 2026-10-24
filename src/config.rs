@@ -1,19 +1,23 @@
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Result, anyhow, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::{
     chat,
     file::{AtPath, pretty},
-    memory, project,
+    memory, project, summariser,
 };
 
 /// The settings file: the user's in [`home`], a project's at or above where `ai` runs.
 pub const FILE: &str = "ai.toml";
+
+/// One user's overrides of a project's settings, beside its [`FILE`].
+pub const LOCAL: &str = "ai.local.toml";
 
 /// `~/.ai`: the user's settings, and every store not pointed elsewhere.
 pub fn home() -> Option<PathBuf> {
@@ -56,6 +60,53 @@ pub(crate) struct File {
     pub project: Option<project::Table>,
     pub chat: chat::Config,
     pub memory: memory::Config,
+    pub summariser: summariser::Config,
+    pub agents: BTreeMap<String, Agent>,
+}
+
+/// `[agents.<name>]`: what an agent runs with. A relative `instructions` is from the folder of the
+/// file that sets it, a relative `worktree` from the project's root.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Agent {
+    /// A Markdown file of the agent's own instructions.
+    #[serde(deserialize_with = "path")]
+    pub instructions: Option<PathBuf>,
+    /// The directory the agent runs in.
+    #[serde(deserialize_with = "path")]
+    pub worktree: Option<PathBuf>,
+}
+
+fn path<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
+    match String::deserialize(d)?.trim() {
+        "" => Err(D::Error::custom(
+            "is empty: name a path, or leave the key out",
+        )),
+        p => Ok(Some(p.into())),
+    }
+}
+
+impl Agent {
+    fn over(self, base: Agent) -> Agent {
+        Agent {
+            instructions: self.instructions.or(base.instructions),
+            worktree: self.worktree.or(base.worktree),
+        }
+    }
+
+    fn from(self, dir: &Path) -> Agent {
+        Agent {
+            instructions: self.instructions.map(|p| dir.join(p)),
+            ..self
+        }
+    }
+
+    fn under(self, root: &Path) -> Agent {
+        Agent {
+            worktree: self.worktree.map(|p| root.join(p)),
+            ..self
+        }
+    }
 }
 
 /// The `ai.toml` at `p`, `None` without the file; a bad key or value names both.
@@ -70,51 +121,110 @@ pub(crate) fn read(p: &Path) -> Result<Option<File>> {
         .map_err(|e| anyhow!("{}: {e}", pretty(p)))
 }
 
-/// What `ai.toml` sets: the project's file over the user's, key by key; unset keys keep their
-/// defaults.
+/// What `ai.toml` sets: the project's `ai.local.toml` over its `ai.toml` over the user's, key by
+/// key; unset keys keep their defaults.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub chat: chat::Config,
     pub memory: memory::Config,
+    pub summariser: summariser::Config,
+    agents: BTreeMap<String, Agent>,
 }
 
 impl Settings {
-    /// The user's `ai.toml`, under the nearest one at or above `cwd`.
+    /// The user's `ai.toml`, under the nearest one at or above `cwd`, under the `ai.local.toml`
+    /// beside that.
     pub fn find(cwd: &Path) -> Result<Settings> {
         Settings::load(user_file().as_deref(), cwd)
     }
 
     /// [`Settings::find`] with the user's file at `user`.
     pub fn load(user: Option<&Path>, cwd: &Path) -> Result<Settings> {
-        let mine = user.map(|p| Settings::read(p, true)).transpose()?.flatten();
-        let project = nearest(user, cwd)
-            .map(|p| Settings::read(&p, false))
-            .transpose()?
-            .flatten();
-        Ok(project.unwrap_or_default().over(mine.unwrap_or_default()))
+        let project = nearest(user, cwd);
+        let local = project.as_deref().map(|p| p.with_file_name(LOCAL));
+        [
+            user.map(|p| (p, Layer::User)),
+            project.as_deref().map(|p| (p, Layer::Project)),
+            local.as_deref().map(|p| (p, Layer::Local)),
+        ]
+        .into_iter()
+        .flatten()
+        .try_fold(Settings::default(), |base, (p, layer)| {
+            Ok(Settings::read(p, layer)?.unwrap_or_default().over(base))
+        })
+        .map(|s| match project.as_deref().and_then(Path::parent) {
+            Some(root) => s.under(root),
+            None => s,
+        })
     }
 
-    /// The settings in `p`, `None` without the file; the user's file holds no `[project]`.
-    fn read(p: &Path, user: bool) -> Result<Option<Settings>> {
+    /// `[agents.<name>]`, its paths absolute, except a relative `worktree` outside a project;
+    /// `None` when no file has the table.
+    pub fn agent(&self, name: &str) -> Option<&Agent> {
+        self.agents.get(name)
+    }
+
+    /// The settings in `p`, `None` without the file; only a project's `ai.toml` holds
+    /// `[project]`.
+    fn read(p: &Path, layer: Layer) -> Result<Option<Settings>> {
         let Some(f) = read(p)? else {
             return Ok(None);
         };
-        if user && f.project.is_some() {
-            bail!(
-                "{}: [project] belongs in a project's {FILE}, not in your own.",
-                pretty(p)
-            );
+        if f.project.is_some() {
+            match layer {
+                Layer::User => bail!(
+                    "{}: [project] belongs in a project's {FILE}, not in your own.",
+                    pretty(p)
+                ),
+                Layer::Local => bail!(
+                    "{}: [project] belongs in the project's {FILE}, not in {LOCAL}.",
+                    pretty(p)
+                ),
+                Layer::Project => {}
+            }
         }
         Ok(Some(Settings {
             chat: f.chat,
             memory: f.memory,
+            summariser: f.summariser,
+            agents: f
+                .agents
+                .into_iter()
+                .map(|(name, a)| (name, a.from(p.parent().unwrap_or(Path::new("")))))
+                .collect(),
         }))
     }
 
     fn over(self, base: Settings) -> Settings {
+        let mut agents = base.agents;
+        for (name, a) in self.agents {
+            let b = agents.remove(&name).unwrap_or_default();
+            agents.insert(name, a.over(b));
+        }
         Settings {
             chat: self.chat.over(base.chat),
             memory: self.memory.over(base.memory),
+            summariser: self.summariser.over(base.summariser),
+            agents,
         }
     }
+
+    fn under(self, root: &Path) -> Settings {
+        Settings {
+            agents: self
+                .agents
+                .into_iter()
+                .map(|(name, a)| (name, a.under(root)))
+                .collect(),
+            ..self
+        }
+    }
+}
+
+/// Where a settings file sits, which decides whether it may hold `[project]`.
+#[derive(Clone, Copy)]
+enum Layer {
+    User,
+    Project,
+    Local,
 }
