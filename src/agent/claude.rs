@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::chat::model::{Item, Kind, Marker, SourceId};
+use crate::agent::model::{Item, Kind, Marker, SourceId};
 
 pub const HARNESS: &str = "claude";
 
@@ -483,7 +483,7 @@ fn text(content: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::{
+    use crate::agent::{
         model::{Tree, turns},
         record::Key,
         rollup,

@@ -10,7 +10,7 @@ use std::{
 };
 
 use ai_tools::{
-    chat::{Chat, Key, LineKind, NOT_ATTACHED, Tree, claude, turns},
+    agent::{Key, LineKind, NOT_ATTACHED, Store, Tree, claude, turns},
     memory::Who,
     project::Project,
 };
@@ -161,7 +161,7 @@ done
 
     /// Whether thread `name` holds line `level@last`.
     fn has_line(&self, name: &str, level: u32, last: u64) -> bool {
-        let t = self.chat().thread(name).unwrap();
+        let t = self.store().thread(name).unwrap();
         t.snapshot()
             .unwrap()
             .line(Key { level, last })
@@ -211,7 +211,7 @@ done
 
     fn cmd(&self, dir: &Path) -> Command {
         let mut c = self.bin(dir);
-        c.arg("chat");
+        c.arg("agent");
         c
     }
 
@@ -228,7 +228,7 @@ done
         c.args(args).output().unwrap()
     }
 
-    /// `ai chat args` run outside any repository.
+    /// `ai agent args` run outside any repository.
     fn outside(&self, args: &[&str]) -> Output {
         self.cmd(&self.root.join("out"))
             .args(args)
@@ -236,12 +236,12 @@ done
             .unwrap()
     }
 
-    /// `ai chat args` run inside session `session`, as its Bash tool runs it.
+    /// `ai agent args` run inside session `session`, as its Bash tool runs it.
     fn ai_in(&self, session: &str, args: &[&str]) -> Output {
         self.ai_at(&self.repo(), session, args)
     }
 
-    /// `ai chat args` run in `dir`, inside session `session`.
+    /// `ai agent args` run in `dir`, inside session `session`.
     fn ai_at(&self, dir: &Path, session: &str, args: &[&str]) -> Output {
         self.cmd(dir)
             .env("CLAUDE_CODE_SESSION_ID", session)
@@ -250,9 +250,9 @@ done
             .unwrap()
     }
 
-    fn chat(&self) -> Chat {
+    fn store(&self) -> Store {
         let base = self.root.join("home/.ai/chat");
-        Chat::find_in(&base, &self.repo()).unwrap().unwrap()
+        Store::find_in(&base, &self.repo()).unwrap().unwrap()
     }
 
     /// Writes line `level@last` of thread `name`.
@@ -262,12 +262,12 @@ done
             1 => LineKind::Turn,
             _ => LineKind::Node,
         };
-        let t = self.chat().thread(name).unwrap();
+        let t = self.store().thread(name).unwrap();
         t.put_line(Key { level, last }, kind, &Who::default(), text)
             .unwrap();
     }
 
-    /// `ai chat args` in the repository on a terminal, `keys` typed once it reads a key: its
+    /// `ai agent args` in the repository on a terminal, `keys` typed once it reads a key: its
     /// exit code and everything the terminal showed.
     fn on_terminal(&self, args: &[&str], keys: &[u8]) -> (i32, String) {
         let (mut master, slave) = pty();
@@ -391,7 +391,7 @@ fn ran_in(text: &str, dir: &Path) -> String {
 
 /// The sequence number of the last item of each turn on the newest branch of `name`.
 fn turn_ends(s: &Sandbox, name: &str) -> Vec<u64> {
-    let t = s.chat().thread(name).unwrap();
+    let t = s.store().thread(name).unwrap();
     let tree: Tree = t.snapshot().unwrap().tree().unwrap();
     let tip = *tree.tips().last().unwrap();
     let branch = tree.branch(tip);
@@ -424,19 +424,19 @@ fn plumbing_for_an_unattached_session_exits_3_silently() {
 #[test]
 fn porcelain_without_a_thread_says_what_to_do() {
     let s = Sandbox::new();
-    let attach = "This session is not attached to a thread, and this project has none. Attach it to a new one: ai chat attach <name>\n";
-    let start = "No threads in this project. Start one: ai chat start <name>\n";
+    let attach = "This session is not attached to an agent, and this project has none. Create one, then attach this session: ai agent new <name>; ai agent attach <name>\n";
+    let start = "No agents in this project. Create one: ai agent new <name>\n";
     for cmd in [&["view"][..], &["zoom", "0"], &["grep", "x"], &["build"]] {
         fails(s.ai_in("s-1", cmd), attach);
         fails(s.ai(cmd), start);
     }
     fails(
         s.ai_in("s-1", &["detach"]),
-        "This session is not attached to a thread.\n",
+        "This session is not attached to an agent.\n",
     );
     fails(
         s.ai(&["view", "dev"]),
-        "No thread dev in this project. List the threads: ai chat list\n",
+        "No agent dev in this project. Create it: ai agent new dev\n",
     );
     fails(
         s.outside(&["view", "dev"]),
@@ -449,9 +449,10 @@ fn a_thread_is_named_else_attached_else_the_only_one_else_listed() {
     let s = Sandbox::new();
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let dev = stdout(&s.ai(&["view", "dev"]));
     assert!(dev.starts_with("# Thread `dev`\n"), "{dev}");
     ok(s.ai(&["view"]), &dev);
@@ -461,18 +462,19 @@ fn a_thread_is_named_else_attached_else_the_only_one_else_listed() {
 
     s.transcript("s-3", &talk(3, |k| format!("other {k}")));
     ok(
-        s.ai_in("s-3", &["attach", "other"]),
-        "Attached to other, a new thread.\n",
+        s.ai_in("s-3", &["new", "other"]),
+        "Created agent other. Start it: ai agent start other\n",
     );
-    let rows = "This project's threads, newest first:\n  other  3 turns  2026-10-14 10:00\n  dev  2 turns  2026-10-14 10:00\n";
+    ok(s.ai_in("s-3", &["attach", "other"]), "Attached to other.\n");
+    let rows = "This project's agents, newest first:\n  other  3 turns  2026-10-14 10:00\n  dev  2 turns  2026-10-14 10:00\n";
     fails(
         s.ai(&["view"]),
-        &format!("Name a thread: ai chat view <name>. {rows}"),
+        &format!("Name an agent: ai agent view <name>. {rows}"),
     );
     fails(
         s.ai_in("s-2", &["zoom", "0"]),
         &format!(
-            "This session is not attached to a thread. Attach it with `ai chat attach <name>`, or name one: ai chat zoom -t <name> <id>. {rows}"
+            "This session is not attached to an agent. Attach it with `ai agent attach <name>`, or name one: ai agent zoom -t <name> <id>. {rows}"
         ),
     );
     ok(s.ai_in("s-1", &["view"]), &dev);
@@ -488,11 +490,12 @@ fn on_a_terminal_a_picker_chooses_the_thread() {
     let s = Sandbox::new();
     for (session, name, n) in [("s-1", "dev", 2), ("s-2", "other", 3)] {
         s.transcript(session, &talk(n, |k| format!("{name} {k}")));
+        assert_eq!(code(&s.ai(&["new", name])), 0);
         assert_eq!(code(&s.ai_in(session, &["attach", name])), 0);
     }
     let (code, shown) = s.on_terminal(&["view"], b"\x1b");
     assert_eq!(code, 1, "{shown}");
-    assert!(shown.contains("No thread chosen."), "{shown}");
+    assert!(shown.contains("No agent chosen."), "{shown}");
     assert!(!shown.contains("# Thread"), "{shown}");
 
     let (code, shown) = s.on_terminal(&["view"], b"\r");
@@ -534,10 +537,11 @@ fn attach_sync_and_detach() {
     let half: String = all.split_inclusive('\n').take(8).collect();
     s.transcript("s-1", &half);
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
-    let t = s.chat().thread("dev").unwrap();
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    let t = s.store().thread("dev").unwrap();
     let n = t.snapshot().unwrap().len().unwrap();
     assert!(n > 0, "the transcript is found from the session id");
     let path = s.transcript("s-1", &all);
@@ -553,19 +557,20 @@ fn attach_sync_and_detach() {
     );
     assert!(t.snapshot().unwrap().len().unwrap() > n);
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    ok(
+        s.ai(&["new", "other"]),
+        "Created agent other. Start it: ai agent start other\n",
+    );
     fails(
         s.ai(&["attach", "other", "--harness", "claude", "--session", "s-1"]),
-        "Session claude s-1 is attached to dev. Run ai chat detach --harness claude --session s-1 before attaching to other.\n",
+        "Session claude s-1 is attached to dev. Run ai agent detach --harness claude --session s-1 before attaching to other.\n",
     );
     ok(s.ai_in("s-1", &["detach"]), "Detached from dev.\n");
-    ok(
-        s.ai_in("s-1", &["attach", "other"]),
-        "Attached to other, a new thread.\n",
-    );
+    ok(s.ai_in("s-1", &["attach", "other"]), "Attached to other.\n");
     ok(s.ai_in("s-1", &["detach"]), "Detached from other.\n");
     fails(
         s.ai_in("s-1", &["detach"]),
-        "This session is not attached to a thread.\n",
+        "This session is not attached to an agent.\n",
     );
 
     for cmd in ["attach", "detach"] {
@@ -590,9 +595,10 @@ fn compact_session_syncs_and_prints_the_view() {
     let first: String = all.split_inclusive('\n').take(14).collect();
     s.transcript("s-1", &first);
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     s.transcript("s-1", &all);
     let ends = turn_ends(&s, "dev");
     s.line("dev", 1, ends[0], "user asked to run the tests; two failed");
@@ -600,7 +606,7 @@ fn compact_session_syncs_and_prints_the_view() {
     assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
     let view = stdout(&o);
     assert!(view.starts_with("# Thread `dev`\n\nThis is the thread `dev`"));
-    assert!(view.contains("`ai chat zoom 8+4`"));
+    assert!(view.contains("`ai agent zoom 8+4`"));
     let ends = turn_ends(&s, "dev");
     assert_eq!(
         ends.len(),
@@ -637,13 +643,17 @@ fn compact_session_fails_with_its_reason() {
     let p = path.to_str().unwrap();
     let flags = ["--harness", "pi", "--session", "p-1", "--transcript", p];
     ok(
+        s.ai(&["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
+    );
+    ok(
         s.ai(&[&["attach", "dev"][..], &flags].concat()),
-        "Attached to dev, a new thread.\n",
+        "Attached to dev.\n",
     );
     fs::write(&path, "{}\n").unwrap();
     fails(
         s.ai(&[&["compact-session"][..], &flags].concat()),
-        "ai chat cannot read pi sessions.\n",
+        "ai agent cannot read pi sessions.\n",
     );
 }
 
@@ -652,17 +662,22 @@ fn list_shows_this_repositorys_threads_newest_first_and_their_sessions() {
     let s = Sandbox::new();
     ok(
         s.ai(&["list"]),
-        "No threads in this project. Start one: ai chat start <name>\n",
+        "No agents in this project. Create one: ai agent new <name>\n",
     );
     s.transcript("s-1", &fixture("rewind.jsonl"));
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     s.transcript("s-2", &talk(100, |k| format!("question {k}")));
     ok(
+        s.ai_in("s-2", &["new", "long-one"]),
+        "Created agent long-one. Start it: ai agent start long-one\n",
+    );
+    ok(
         s.ai_in("s-2", &["attach", "long-one"]),
-        "Attached to long-one, a new thread.\n",
+        "Attached to long-one.\n",
     );
     s.transcript("s-10", &talk(1, |_| "later".into()));
     ok(s.ai_in("s-10", &["attach", "dev"]), "Attached to dev.\n");
@@ -688,8 +703,12 @@ fn view_prints_a_thread_in_parts_from_one_state() {
     };
     s.transcript("s-2", &talk(100, ask));
     ok(
+        s.ai_in("s-2", &["new", "long-one"]),
+        "Created agent long-one. Start it: ai agent start long-one\n",
+    );
+    ok(
         s.ai_in("s-2", &["attach", "long-one"]),
-        "Attached to long-one, a new thread.\n",
+        "Attached to long-one.\n",
     );
     let ends = turn_ends(&s, "long-one");
     let text = |k: usize| format!("{k} {}", "w".repeat(500));
@@ -718,7 +737,7 @@ fn view_prints_a_thread_in_parts_from_one_state() {
         "outside the session: the thread's newest branch, here the same"
     );
     let (body, footer) = first.trim_end().rsplit_once('\n').unwrap();
-    let next = footer.strip_prefix("Part 1 of 3. Next: ai chat ").unwrap();
+    let next = footer.strip_prefix("Part 1 of 3. Next: ai agent ").unwrap();
     assert!(next.starts_with("view long-one --part 2 --at "));
     let mut parts = body.to_string() + "\n";
     s.transcript("s-2", &talk(101, ask));
@@ -733,7 +752,7 @@ fn view_prints_a_thread_in_parts_from_one_state() {
     let (body, footer) = second.trim_end().rsplit_once('\n').unwrap();
     parts += &(body.to_string() + "\n");
     let args: Vec<&str> = footer
-        .split_once("Next: ai chat ")
+        .split_once("Next: ai agent ")
         .unwrap()
         .1
         .split(' ')
@@ -749,13 +768,14 @@ fn view_prints_a_thread_in_parts_from_one_state() {
 }
 
 #[test]
-fn chat_alone_prints_the_view() {
+fn agent_alone_prints_the_view() {
     let s = Sandbox::new();
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let view = stdout(&s.ai_in("s-1", &["view"]));
     assert!(view.contains("question 1"), "{view}");
     ok(s.ai_in("s-1", &[]), &view);
@@ -766,11 +786,12 @@ fn view_syncs_its_session_and_writes_no_line() {
     let s = Sandbox::new();
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let lines = |s: &Sandbox| {
-        let t = s.chat().thread("dev").unwrap();
+        let t = s.store().thread("dev").unwrap();
         t.snapshot().unwrap().all_lines().unwrap().len()
     };
     s.transcript("s-1", &talk(4, |k| format!("question {k}")));
@@ -846,9 +867,10 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
 
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let both = stdout(&s.top(Some("s-1"), &["view", "--whole"]));
     let (mem, thread) = both.split_once("\n# Thread `dev`\n").expect(&both);
     assert_eq!(mem, alone);
@@ -880,12 +902,13 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
 
     s.transcript("s-3", &talk(3, |k| format!("other {k}")));
     ok(
-        s.ai_in("s-3", &["attach", "other"]),
-        "Attached to other, a new thread.\n",
+        s.ai_in("s-3", &["new", "other"]),
+        "Created agent other. Start it: ai agent start other\n",
     );
+    ok(s.ai_in("s-3", &["attach", "other"]), "Attached to other.\n");
     fails(
         s.top(None, &["view"]),
-        "Name a thread: ai view <name>. This project's threads, newest first:\n  other  3 turns  2026-10-14 10:00\n  dev  2 turns  2026-10-14 10:00\n",
+        "Name an agent: ai view <name>. This project's agents, newest first:\n  other  3 turns  2026-10-14 10:00\n  dev  2 turns  2026-10-14 10:00\n",
     );
 
     let usage = fs::read_to_string(s.root.join("home/.ai/memory/usage.jsonl")).unwrap();
@@ -933,9 +956,10 @@ fn zoom_opens_lines_and_items() {
     text += &format!("{long}\n");
     s.transcript("s-1", &text);
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     s.line("dev", 1, 1, "first");
     s.line("dev", 1, 3, "second");
     s.line("dev", 2, 3, "first two");
@@ -960,7 +984,9 @@ fn zoom_opens_lines_and_items() {
     ok(s.ai_in("s-1", &["zoom", "2.1"]), "2.1|ai: reply 2\n");
     let next = |args: &[&str], want: &str| -> String {
         let out = stdout(&s.ai_in("s-1", args));
-        let (body, next) = out.split_once("\nPart 1 of 2. Next: ai chat ").expect(&out);
+        let (body, next) = out
+            .split_once("\nPart 1 of 2. Next: ai agent ")
+            .expect(&out);
         assert!(Regex::new(want).unwrap().is_match(next), "{next}");
         let rest = stdout(&s.ai(&next.split_whitespace().collect::<Vec<_>>()));
         format!(
@@ -1000,9 +1026,10 @@ fn grep_pages_the_newest_matches_first() {
         &talk(300, |k| format!("question {k} {}", "w".repeat(100))),
     );
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     ok(
         s.ai_in("s-1", &["grep", "reply 7$"]),
         "7.1|ai: reply 7\n1 match.\n",
@@ -1028,7 +1055,7 @@ fn grep_pages_the_newest_matches_first() {
         );
         let head = format!("Part {k} of ");
         assert!(footer.starts_with(&head), "{footer}");
-        match footer.split_once(" Next: ai chat ") {
+        match footer.split_once(" Next: ai agent ") {
             Some((_, next)) => {
                 let want = format!(r"^grep -t dev 'Question' -i --part {} --at \S+$", k + 1);
                 assert!(Regex::new(&want).unwrap().is_match(next), "{next}");
@@ -1061,6 +1088,14 @@ fn grep_pages_the_newest_matches_first() {
 #[test]
 fn start_binds_a_new_session_and_starts_claude() {
     let s = Sandbox::new();
+    fails(
+        s.ai(&["start", "dev"]),
+        "No agent dev in this project. Create it: ai agent new dev\n",
+    );
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
+    );
     ok(s.ai(&["start", "dev", "--", "--model", "haiku"]), "");
     let argv = s.argv();
     assert_eq!(argv[0], "--session-id");
@@ -1068,7 +1103,7 @@ fn start_binds_a_new_session_and_starts_claude() {
     assert_eq!(s.claude_dir(), s.repo());
     let id = &argv[1];
     assert_eq!(id.len(), 36);
-    let t = s.chat().thread("dev").unwrap();
+    let t = s.store().thread("dev").unwrap();
     let b = t
         .snapshot()
         .unwrap()
@@ -1121,21 +1156,22 @@ fn resume_continues_the_newest_session_in_its_directory_or_starts_one() {
     let s = Sandbox::new();
     fails(
         s.ai(&["resume", "dev"]),
-        "No thread dev in this project. Start one: ai chat start dev\n",
+        "No agent dev in this project. Create it: ai agent new dev\n",
     );
     s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
     let newest = s.transcript("s-2", &ran_in(&talk(1, |_| "later".into()), &s.repo()));
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     ok(s.ai_in("s-2", &["attach", "dev"]), "Attached to dev.\n");
     ok(s.ai_in("s-2", &["detach"]), "Detached from dev.\n");
 
     ok(s.ai(&["resume", "dev", "--", "--model", "haiku"]), "");
     assert_eq!(s.argv(), ["--resume", "s-2", "--model", "haiku"]);
     assert_eq!(s.claude_dir(), s.repo());
-    let t = s.chat().thread("dev").unwrap();
+    let t = s.store().thread("dev").unwrap();
     let b = t
         .snapshot()
         .unwrap()
@@ -1197,12 +1233,17 @@ fn threads_resolve_in_the_current_repository_only() {
         &ran_in(&talk(1, |k| format!("there {k}")), &other),
     );
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
+    );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    ok(
+        s.ai_at(&other, "s-2", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
     ok(
         s.ai_at(&other, "s-2", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        "Attached to dev.\n",
     );
     let list = |dir: &Path| stdout(&s.cmd(dir).arg("list").output().unwrap());
     assert!(list(&s.repo()).contains("  s-1  ") && !list(&s.repo()).contains("s-2"));
@@ -1229,9 +1270,10 @@ fn build_writes_rewrites_and_dry_runs_the_lines() {
     let s = Sandbox::new();
     s.transcript("s-1", &talk(3, |k| format!("question {k}")));
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     s.line("dev", 1, 1, "first, by hand");
     let fresh = "0|user: question 0 ai: reply 0\n";
     let o = s.ai_in("s-1", &["build", "--dry-run", "--model", "opus"]);
@@ -1246,11 +1288,11 @@ fn build_writes_rewrites_and_dry_runs_the_lines() {
         "{dry}"
     );
     let all = |s: &Sandbox| {
-        let t = s.chat().thread("dev").unwrap();
+        let t = s.store().thread("dev").unwrap();
         t.snapshot().unwrap().all_lines().unwrap().len()
     };
     assert_eq!(all(&s), 1, "a dry run stores nothing");
-    let log = fs::read_to_string(s.chat().dir().join("dev.log")).unwrap();
+    let log = fs::read_to_string(s.store().dir().join("dev.log")).unwrap();
     assert!(
         log.contains("dry_run{pid=") && log.contains("model=\"opus\""),
         "{log}"
@@ -1274,7 +1316,7 @@ fn build_writes_rewrites_and_dry_runs_the_lines() {
         s.ai_in("s-1", &["build", "--rebuild"]),
         "Dropped 5 lines; wrote 5, 0 by the model.\n",
     );
-    let t = s.chat().thread("dev").unwrap();
+    let t = s.store().thread("dev").unwrap();
     let line = t
         .snapshot()
         .unwrap()
@@ -1289,9 +1331,10 @@ fn build_writes_or_rewrites_one_line() {
     let s = Sandbox::new();
     s.transcript("s-1", &talk(5, |k| format!("question {k}")));
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let ends = turn_ends(&s, "dev");
     s.line("dev", 1, ends[0], "by hand");
     ok(
@@ -1328,9 +1371,9 @@ fn build_writes_or_rewrites_one_line() {
     ok(
         s.ai_in("s-1", &["build", "0", "--rebuild"]),
         "Dropped 3 lines; wrote 1, 0 by the model.\n\
-         The next ai chat build -t dev writes the 2 lines above 0 again.\n",
+         The next ai agent build -t dev writes the 2 lines above 0 again.\n",
     );
-    let t = s.chat().thread("dev").unwrap();
+    let t = s.store().thread("dev").unwrap();
     let snap = t.snapshot().unwrap();
     let line = |level, last| snap.line(Key { level, last }).unwrap();
     assert_eq!(
@@ -1369,9 +1412,10 @@ fn failing(s: &Sandbox, n: usize) -> Vec<u64> {
     let tag = |k| if k == 0 { "BAD" } else { "ok" };
     s.transcript("s-1", &talk(n + 1, |k| long(tag(k), k)));
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     turn_ends(s, "dev")
 }
 
@@ -1420,9 +1464,10 @@ fn build_off_a_terminal_shows_no_progress() {
     s.fake_compactor("0.2");
     s.transcript("s-1", &talk(3, |k| long("ok", k)));
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     ok(
         s.ai_in("s-1", &["build"]),
         "Wrote 5 lines, 2 by the model.\n",
@@ -1435,9 +1480,10 @@ fn a_line_still_over_the_limit_fails_and_is_not_stored() {
     s.fake_compactor("0");
     s.transcript("s-1", &talk(2, |k| long("LONG", k)));
     ok(
-        s.ai_in("s-1", &["attach", "dev"]),
-        "Attached to dev, a new thread.\n",
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created agent dev. Start it: ai agent start dev\n",
     );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let ends = turn_ends(&s, "dev");
     let o = s.ai_in("s-1", &["build"]);
     assert_eq!(code(&o), 1, "{}", stderr(&o));
@@ -1455,14 +1501,14 @@ fn a_failed_line_stops_compaction_and_start() {
     failing(&s, 20);
     let failed = "Cannot build the view of thread dev: 1 line failed.\n\
                   Failed 0: claude: overloaded\n\
-                  Write them, then try again: ai chat build -t dev\n";
+                  Write them, then try again: ai agent build -t dev\n";
     fails(s.ai(&["compact-session", "--session", "s-1"]), failed);
     fails(s.ai(&["start", "dev"]), failed);
     assert!(
         !s.root.join("out/argv").exists(),
         "Claude Code did not start"
     );
-    let t = s.chat().thread("dev").unwrap();
+    let t = s.store().thread("dev").unwrap();
     assert_eq!(
         t.snapshot().unwrap().bindings().unwrap().len(),
         1,

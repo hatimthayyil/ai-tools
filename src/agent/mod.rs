@@ -17,7 +17,7 @@ pub use model::{Item, Kind, Marker, Place, SourceId, Tree, Turn, turns};
 pub use record::{Agent, Binding, Head, Key, Line, LineKind};
 pub use rollup::{Branch, Part, Rollup, Source};
 pub use store::{
-    Added, Chat, FORMAT, Mark, Snapshot, Thread, ThreadInfo, Transcript, base_dir, check_name,
+    Added, FORMAT, Mark, Snapshot, Store, Thread, ThreadInfo, Transcript, base_dir, check_name,
 };
 pub use summarise::{
     Built, Config, Dry, DryLine, OnFail, Rewrote, build, dry_run, rebuild, rewrite, summarise,

@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    chat::model::{Kind, SourceId},
+    agent::model::{Kind, SourceId},
     memory::Who,
 };
 
@@ -180,7 +180,7 @@ impl Binding {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::model::Marker;
+    use crate::agent::model::Marker;
     use serde::de::DeserializeOwned;
     use serde_json::json;
 
