@@ -21,7 +21,14 @@ use clap::Parser;
 use regex::Regex;
 use tempfile::TempDir;
 
-const AWAKE: &str = "You are awake. Zoom the marked lines that touch your task before you act.";
+const AWAKE: &str = "You are awake.";
+
+/// A memory view after its opening.
+fn body(view: &str) -> &str {
+    let head = include_str!("../src/memory/prompts/view.txt").replace("{memo}", "ai memory");
+    view.strip_prefix(&format!("{head}\n"))
+        .unwrap_or_else(|| panic!("the view opens with its header: {view}"))
+}
 
 /// The `(id, n)` of every line printed in `out`.
 fn line_ids(out: &str) -> Vec<(u64, u64)> {
@@ -788,14 +795,17 @@ fn a_life_through_the_cli() {
         format!("{}-{}-{}", &ts[..4], &ts[4..6], &ts[6..8]),
         format!("{}:{}", &ts[9..11], &ts[11..13]),
     );
-    assert!(view.starts_with("2020-01-01\n0|message 0 nnn"), "{view}");
+    assert!(
+        body(&view).starts_with("2020-01-01\n0|message 0 nnn"),
+        "{view}"
+    );
     assert!(
         view.contains(&format!("\n{today}\n40|a short one\n")),
         "{view}"
     );
     let view = run(d, &["view", "--time", "-o", "kind,repo"]).stdout;
     assert!(
-        view.starts_with("2020-01-01\n0|00:00|note|-|message 0 nnn"),
+        body(&view).starts_with("2020-01-01\n0|00:00|note|-|message 0 nnn"),
         "{view}"
     );
     assert!(
@@ -842,7 +852,7 @@ fn a_life_through_the_cli() {
     assert_eq!(ids[7].0 + ids[7].1, 42, "{view}");
 
     let one = run(d, &["view"]).stdout;
-    assert!(is_day(one.lines().next().unwrap()), "{one}");
+    assert!(is_day(body(&one).lines().next().unwrap()), "{one}");
     assert!(
         one.ends_with(&format!("\n{AWAKE}\n")),
         "a short view is one part, with no footer: {one}"
@@ -1083,9 +1093,12 @@ fn init_prints_the_block_and_is_idempotent() {
     assert!(r.stdout.starts_with("Found "));
     assert!(
         r.stdout
-            .contains("ai memory note \"<1 line, max 280 characters>\"")
+            .contains("ai memory note \"<one line, at most 280 characters>\"")
     );
-    assert!(r.stdout.contains("ai memory zoom <id+n>"));
+    assert!(
+        r.stdout
+            .contains("run\n`ai memory view` before you do anything else")
+    );
     assert!(!r.stdout.contains("ai memory build"));
 }
 
@@ -1192,7 +1205,7 @@ fn the_note_limit_is_a_knob() {
     assert!(
         run_sized(&d, ten.clone(), &["init"])
             .stdout
-            .contains("max 10 characters")
+            .contains("at most 10 characters")
     );
     assert_eq!(
         run_sized(&d, ten, &["config"]).stdout,
@@ -1455,9 +1468,9 @@ fn the_hook_reminds_on_long_prompts_only_and_never_fails() {
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert_eq!(
         r.stdout,
-        "{\"hookSpecificOutput\":{\"additionalContext\":\"Memory: zoom/grep to recall, note to remember.\",\"hookEventName\":\"UserPromptSubmit\"}}\n"
+        "{\"hookSpecificOutput\":{\"additionalContext\":\"ai memory: zoom or grep before you act.\",\"hookEventName\":\"UserPromptSubmit\"}}\n"
     );
-    assert_eq!(REMINDER, "Memory: zoom/grep to recall, note to remember.");
+    assert_eq!(REMINDER, "ai memory: zoom or grep before you act.");
     let r = hook(&d, &serde_json::json!({ "prompt": long }).to_string());
     assert_eq!(r.code, 0);
     assert!(r.stdout.contains(REMINDER), "{}", r.stdout);
