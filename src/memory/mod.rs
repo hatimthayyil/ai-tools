@@ -27,8 +27,8 @@ pub use backend::{Backend, Block, Conversation, MakeBackend, Usage};
 pub use claude::{CALLS, ClaudeCode};
 pub use cli::{AWAKE, Cli, Runtime, broken_pipe, default_dir, plural, spawn_summariser, store_dir};
 pub use compact::{
-    COMPACT, Compactor, GaveUp, JOBS, Job, Options, RETRIES, RETRY, RETRY_MAX, SCALE, Spend, Step,
-    TRIES, ruler, summarize, write_line,
+    COMPACT, Compactor, Event, GaveUp, JOBS, Job, Options, RETRIES, RETRY, RETRY_MAX, SCALE, Spend,
+    Step, TRIES, ruler, summarize, write_line,
 };
 pub use config::{Config, Knob, View};
 pub use cover::cover;
@@ -36,8 +36,8 @@ pub use grep::{Pattern, excerpt, quote, word};
 pub use hook::{LONG_PROMPT, REMIND_EVERY, REMINDER};
 pub use meta::{Field, Meta};
 pub use record::{Kind, Message, Node, Place, Who, flat, now};
-pub use store::{Built, LOG, ME, REF, Snapshot, Store, level_dir};
-pub use tree::{Coord, NODE, WORDS, limit};
+pub use store::{Built, LOG, ME, REF, Snapshot, State, Store};
+pub use tree::{Coord, NODE, WORDS, ancestors, limit, overlapping};
 pub use view::{HIDDEN, Mem, PLACEHOLDER, VIEW};
 pub use witness::{WITNESS, Witnessed, settle};
 pub use zoom::zoom;

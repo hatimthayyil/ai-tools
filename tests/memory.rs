@@ -11,10 +11,11 @@ use std::{
     time::Duration,
 };
 
+use ai_tools::file::pretty;
 use ai_tools::memory::{
-    Backend, Block, Cli, Compactor, Config, Conversation, Coord, Field, GaveUp, HIDDEN, Kind,
-    LONG_PROMPT, Mem, Message, Meta, NODE, Options, PLACEHOLDER, Place, REMIND_EVERY, REMINDER,
-    Runtime, Store, Usage, VIEW, View, Who, zoom,
+    Backend, Block, Cli, Compactor, Config, Conversation, Coord, Event, Field, GaveUp, HIDDEN,
+    Kind, LONG_PROMPT, Mem, Message, Meta, NODE, Options, PLACEHOLDER, Place, REMIND_EVERY,
+    REMINDER, Runtime, Store, Usage, VIEW, View, Who, zoom,
 };
 use anyhow::{Result, bail};
 use clap::Parser;
@@ -58,6 +59,7 @@ fn runtime(backend: Arc<dyn Backend>) -> Runtime {
     Runtime {
         backend: Box::new(move |_| Ok(backend.clone())),
         terminal: false,
+        bars: false,
         opts: opts(VIEW, 8),
         config: Config::default(),
         summariser: Default::default(),
@@ -114,6 +116,18 @@ fn run(dir: &Path, args: &[&str]) -> Out {
         &runtime(Arc::new(Model(Arc::new(Fake::summaries())))),
         args,
     )
+}
+
+/// What a build's end, after its plan and lines, says it built: in all, by the model and
+/// joined, and how many it dropped first.
+fn ended(out: &str) -> (u64, u64, u64, Option<u64>) {
+    let end = Regex::new(
+        r"(?m)^Built (\d+) summar(?:y|ies) in [^:]+: (\d+) by the model, (\d+) joined\.(?: Dropped (\d+) summar(?:y|ies) first\.)?\n\d+ calls? \(",
+    )
+    .unwrap();
+    let c = end.captures(out).unwrap_or_else(|| panic!("no end: {out}"));
+    let n = |i| c.get(i).map(|m| m.as_str().parse().unwrap());
+    (n(1).unwrap(), n(2).unwrap(), n(3).unwrap(), n(4))
 }
 
 /// [`run`] with the sizes `config` sets.
@@ -656,8 +670,21 @@ fn overshoots_are_retried_in_the_same_conversation() {
     );
 }
 
+/// Each failure in `events`: its node, its error and the try after it.
+fn failures(events: &[Event]) -> Vec<(Coord, &str, usize)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Failed {
+                node, error, next, ..
+            } => Some((*node, error.as_str(), *next)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn failures_are_retried_and_reported_once() {
+fn failures_are_retried_and_each_reported() {
     let (_tmp, d) = store();
     let s = Store::open(&d).unwrap();
     s.append("t", &[msg(Kind::User, long(0))]).unwrap();
@@ -672,13 +699,25 @@ fn failures_are_retried_and_reported_once() {
         Ok("a summary".into())
     }));
     let mut c = compactor(&s, &fake, opts(VIEW, 8));
-    let mut reports = Vec::new();
+    let mut events = Vec::new();
     c.run(|c| {
-        reports.extend(c.take_reports());
+        events.extend(c.take_events());
         Ok(())
     })
     .unwrap();
-    assert_eq!(reports, ["0: overloaded"]);
+    let leaf = Coord::leaf(0);
+    assert_eq!(
+        failures(&events),
+        [
+            (leaf, "overloaded", 2),
+            (leaf, "overloaded", 3),
+            (leaf, "overloaded", 4)
+        ]
+    );
+    assert!(
+        matches!(events.last(), Some(Event::Built { node, chars: 9, .. }) if *node == leaf),
+        "{events:?}"
+    );
     assert_eq!(fake.calls.load(Ordering::SeqCst), 4);
     assert_eq!(c.mem().text(Coord::leaf(0)), Some("a summary"));
     let blanks = AtomicUsize::new(0);
@@ -690,7 +729,16 @@ fn failures_are_retried_and_reported_once() {
     drop(c);
     let mut c = compactor(&s, &empty, opts(VIEW, 8));
     c.run(|_| Ok(())).unwrap();
-    assert_eq!(c.take_reports(), ["1: empty reply"]);
+    let events = c.take_events();
+    let leaf = Coord::leaf(1);
+    assert_eq!(
+        failures(&events),
+        [(leaf, "empty reply", 2), (leaf, "empty reply", 3)]
+    );
+    assert!(
+        events.contains(&Event::Joined(Coord::new(1, 0))),
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -727,16 +775,17 @@ fn a_summariser_on_a_dead_backend_gives_up_and_frees_the_lock() {
     let dead = Fake::new(|_, _| bail!("usage limit reached"));
     let r = run_rt(&d, &runtime(Arc::new(Model(Arc::new(dead)))), &["build"]);
     assert_eq!(r.code, 1, "{}", r.stderr);
-    let failed = |n| {
-        format!(
-            "Failed {n}: usage limit reached. Retrying up to 3 times, waiting longer each time.\n"
-        )
-    };
-    assert!(
-        r.stdout.starts_with(&failed(0)) || r.stdout.starts_with(&failed(1)),
-        "{}",
-        r.stdout
-    );
+    for event in [
+        r"\n\[0/3\]   retry [01]          try 2 of 4 in \d+s: usage limit reached\n",
+        r"\n\[0/3\] gave up [01]          after 4 tries: usage limit reached\n",
+        r"\nBuilt 0 summaries in \d+s: 0 by the model, 0 joined\.\n",
+    ] {
+        assert!(
+            Regex::new(event).unwrap().is_match(&r.stdout),
+            "{event}: {}",
+            r.stdout
+        );
+    }
     assert!(
         Regex::new(r"\nGave up on [01] after 4 failures in a row: usage limit reached\. It stays pending; the summariser after the next note tries again\.\n$")
             .unwrap()
@@ -755,7 +804,7 @@ fn a_summariser_on_a_dead_backend_gives_up_and_frees_the_lock() {
     );
     assert!(!log.contains(" end "), "{log}");
     assert!(!Mem::load(&s.snapshot().unwrap(), VIEW).unwrap().all_built());
-    assert_eq!(run(&d, &["build"]).stdout, "Built 3 summaries.\n");
+    assert_eq!(ended(&run(&d, &["build"]).stdout), (3, 3, 0, None));
 }
 
 #[test]
@@ -816,14 +865,7 @@ fn a_life_through_the_cli() {
 
     let rt = runtime(Arc::new(Model(Arc::new(Fake::summaries()))));
     let r = run_rt(d, &rt, &["build"]);
-    assert!(
-        Regex::new(r"^Built \d+ summaries\.\n$")
-            .unwrap()
-            .is_match(&r.stdout),
-        "{}{}",
-        r.stdout,
-        r.stderr
-    );
+    assert!(ended(&r.stdout).1 > 0, "{}{}", r.stdout, r.stderr);
     let s = Store::open(d).unwrap();
     let snap = s.snapshot().unwrap();
     for l in 0..6 {
@@ -1251,13 +1293,83 @@ fn a_missing_dir_is_reported_not_created() {
 }
 
 #[test]
+fn a_build_off_a_terminal_prints_its_plan_each_summary_and_its_end() {
+    let (_tmp, d) = store();
+    let s = Store::open(&d).unwrap();
+    s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
+        .unwrap();
+    let r = run(&d, &["build"]);
+    let log = regex::escape(&pretty(&d.join("summarise.log")));
+    let want = format!(
+        "^Building memory with sonnet, 8 calls at once\\.
+  level             lines  written  to write
+  L0  1 message         2        0         2
+  L1  2 messages        1        0         1
+Up to 3 model calls: a line whose sources fit in one is joined without a call\\.
+No past calls to estimate cost and time from\\.
+Log: {log}
+\\[1/3\\]   built [01]          \\d+\\.\\ds  300 chars  \\$0\\.0100
+\\[2/3\\]   built [01]          \\d+\\.\\ds  300 chars  \\$0\\.0100
+\\[3/3\\]   built 0\\+2        \\d+\\.\\ds  300 chars  \\$0\\.0100
+Built 3 summaries in \\d+s: 3 by the model, 0 joined\\.
+3 calls \\(0 to shorten a line, 0 after a failure\\), \\$0\\.0300, 330 tokens\\.
+Log: {log}
+$"
+    );
+    assert!(
+        Regex::new(&want).unwrap().is_match(&r.stdout),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn a_dry_run_prints_the_plan_with_past_costs_and_builds_nothing() {
+    let (_tmp, d) = store();
+    let s = Store::open(&d).unwrap();
+    s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
+        .unwrap();
+    assert_eq!(ended(&run(&d, &["build"]).stdout), (3, 3, 0, None));
+    s.append("t", &[msg(Kind::User, long(2)), msg(Kind::User, long(3))])
+        .unwrap();
+    let fake = Arc::new(Fake::summaries());
+    let rt = runtime(Arc::new(Model(fake.clone())));
+    let log = pretty(&d.join("summarise.log"));
+    let r = run_rt(&d, &rt, &["build", "--dry-run"]);
+    assert_eq!(
+        r.stdout,
+        format!(
+            "Building memory with sonnet, 8 calls at once.
+  level             lines  written  to write
+  L0  1 message         4        2         2
+  L1  2 messages        2        1         1
+  L2  4 messages        1        0         1
+Up to 4 model calls: a line whose sources fit in one is joined without a call.
+About $0.0400 and 0s, at the average of the last 3 calls.
+Log: {log}
+"
+        )
+    );
+    assert_eq!(
+        fake.calls.load(Ordering::SeqCst),
+        0,
+        "a dry run calls no model"
+    );
+    assert_eq!(ended(&run(&d, &["build"]).stdout), (4, 4, 0, None));
+    assert_eq!(
+        run(&d, &["build", "--dry-run"]).stdout,
+        "Nothing to build.\n"
+    );
+}
+
+#[test]
 fn a_summariser_logs_timestamped_events_to_summarise_log() {
     let (_tmp, d) = store();
     let s = Store::open(&d).unwrap();
     s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
         .unwrap();
     let r = run(&d, &["build"]);
-    assert_eq!(r.stdout, "Built 3 summaries.\n", "{}", r.stderr);
+    assert_eq!(ended(&r.stdout), (3, 3, 0, None), "{}", r.stderr);
     let line = |level: &str, event: &str| {
         Regex::new(&format!(
             r"(?m)^\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{{6}}Z  {level} summarise\{{pid={} model=\S+ dir=\S+\}}: ai_tools::memory::\w+: {event}$",
@@ -1287,7 +1399,7 @@ fn a_summariser_logs_timestamped_events_to_summarise_log() {
         Ok("y".repeat(if attempt == 1 { 600 } else { 300 }))
     });
     let r = run_rt(&d, &runtime(Arc::new(Model(Arc::new(flaky)))), &["build"]);
-    assert!(r.stdout.ends_with("Built 1 summary.\n"), "{}", r.stdout);
+    assert_eq!(ended(&r.stdout), (1, 1, 0, None));
     let log = fs::read_to_string(d.join("summarise.log")).unwrap();
     let warns = [
         format!(r#"failed node=2 error="overloaded" secs=[\d.]+ wait=[\d.]+ {one}"#),
@@ -1330,10 +1442,355 @@ fn a_note_whose_summariser_finds_the_lock_taken_still_gets_built() {
         Some("A compactor is already running; it will build these too.\n"),
         "the late summariser must find the lock taken"
     );
-    assert_eq!(r.stdout, "Built 3 summaries.\n", "{}", r.stderr);
+    assert_eq!(ended(&r.stdout), (3, 3, 0, None), "{}", r.stderr);
     let m = Mem::load(&s.snapshot().unwrap(), VIEW).unwrap();
     assert!(m.built(Coord::leaf(1)) && m.built(Coord::new(1, 0)));
     assert_eq!(run(&d, &["build"]).stdout, "Nothing to build.\n");
+}
+
+/// A memory of two messages too long to be their own lines, then two short ones, summarised:
+/// the model wrote 0, 1 and 0+2; 2, 3, 2+2 and 0+4 are free.
+fn summarised() -> (TempDir, PathBuf) {
+    let (tmp, d) = store();
+    let s = Store::open(&d).unwrap();
+    let short = |t: &str| msg(Kind::User, t);
+    s.append(
+        "t",
+        &[
+            msg(Kind::User, long(0)),
+            msg(Kind::User, long(1)),
+            short("a"),
+            short("b"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(ended(&run(&d, &["build"]).stdout), (4, 3, 1, None));
+    (tmp, d)
+}
+
+/// [`Fake::summaries`]'s summary of `step`, marked new.
+fn renewed(step: &str) -> String {
+    format!("{:.<300}", format!("new {}", tag(step)))
+}
+
+/// [`Fake::summaries`], each summary marked new.
+fn renewing() -> Fake {
+    Fake::new(|step, _| Ok(renewed(step)))
+}
+
+/// The text of node `c` in tree `n` of the memory at `d`, if built.
+fn text_in(d: &Path, n: u64, c: Coord) -> Option<String> {
+    let s = Store::open(d).unwrap();
+    let snap = s.snapshot().unwrap().tree(n).unwrap();
+    snap.node(c).unwrap().map(|n| n.text)
+}
+
+/// `ai memory tree`'s listing of the memory at `d`.
+fn trees(d: &Path) -> String {
+    run(d, &["tree"]).stdout
+}
+
+#[test]
+fn a_rebuild_marks_the_summaries_above_a_note_stale_and_builds_them_bottom_up() {
+    let (_tmp, d) = summarised();
+    let r = run(&d, &["tree", "rebuild", "0"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(
+        r.stdout,
+        "Tree 2 is being built: 3 stale, 1 to build. Run `ai memory build`, then `ai memory tree use 2`.\n"
+    );
+    assert_eq!(
+        trees(&d),
+        "tree 1 current\ntree 2 building: 3 stale, 1 to build\n"
+    );
+    let old = text_in(&d, 1, Coord::new(2, 0));
+    assert_eq!(
+        text_in(&d, 2, Coord::new(2, 0)),
+        old,
+        "stale text stays until built"
+    );
+    let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
+    let r = run_rt(&d, &rt, &["build"]);
+    assert!(
+        r.stdout
+            .ends_with("Tree 2 is built: `ai memory tree use 2` makes it current.\n"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        text_in(&d, 2, Coord::new(1, 0))
+            .unwrap()
+            .starts_with("new ")
+    );
+    assert!(
+        text_in(&d, 2, Coord::new(2, 0))
+            .unwrap()
+            .starts_with("new ")
+    );
+    assert_eq!(
+        text_in(&d, 1, Coord::new(2, 0)),
+        old,
+        "the current tree is untouched"
+    );
+    assert!(
+        text_in(&d, 2, Coord::leaf(0)).unwrap().starts_with("new "),
+        "a long note's summary is rebuilt"
+    );
+}
+
+#[test]
+fn a_range_marks_its_long_notes_and_the_summaries_above_them_across_an_unaligned_boundary() {
+    let (_tmp, d) = summarised();
+    assert_eq!(run(&d, &["tree", "rebuild", "1..3"]).code, 0);
+    assert_eq!(
+        trees(&d),
+        "tree 1 current\ntree 2 building: 4 stale, 2 to build\n"
+    );
+}
+
+#[test]
+fn a_reroll_marks_one_summary_and_those_above_it() {
+    let (_tmp, d) = summarised();
+    assert_eq!(run(&d, &["tree", "reroll", "0+2"]).code, 0);
+    assert_eq!(
+        trees(&d),
+        "tree 1 current\ntree 2 building: 2 stale, 1 to build\n"
+    );
+    let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
+    run_rt(&d, &rt, &["build"]);
+    let differ: Vec<String> = run(&d, &["tree", "diff", "1", "2"])
+        .stdout
+        .lines()
+        .filter(|l| !l.starts_with("  "))
+        .map(String::from)
+        .collect();
+    assert_eq!(differ, ["0+2", "0+4"], "the children keep their text");
+}
+
+#[test]
+fn a_note_is_never_rerolled() {
+    let (_tmp, d) = summarised();
+    let r = run(&d, &["tree", "reroll", "2"]);
+    assert_eq!(r.code, 1);
+    assert!(
+        r.stderr.contains("2 is a note, which is never rebuilt"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(trees(&d), "tree 1 current\n");
+}
+
+#[test]
+fn a_stale_tree_can_be_made_current_and_is_built_in_place() {
+    let (_tmp, d) = summarised();
+    assert_eq!(run(&d, &["tree", "rebuild"]).code, 0);
+    let r = run(&d, &["tree", "use", "2"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(
+        r.stdout,
+        "Tree 2 is current.\nTree 2 is not built: 5 stale, 3 to build. Run `ai memory build`.\n"
+    );
+    assert_eq!(trees(&d), "tree 1 saved\ntree 2 current\n");
+    let old = text_in(&d, 2, Coord::new(1, 0)).unwrap();
+    assert!(old.starts_with("join"), "{old}");
+    let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
+    assert_eq!(run_rt(&d, &rt, &["build"]).code, 0);
+    assert!(
+        text_in(&d, 2, Coord::new(1, 0))
+            .unwrap()
+            .starts_with("new ")
+    );
+    assert_eq!(trees(&d), "tree 1 saved\ntree 2 current\n");
+}
+
+#[test]
+fn using_a_tree_leaves_the_tree_being_built_as_it_is() {
+    let (_tmp, d) = summarised();
+    run(&d, &["tree", "rebuild"]);
+    let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
+    run_rt(&d, &rt, &["build"]);
+    run(&d, &["tree", "use", "2"]);
+    run(&d, &["tree", "rebuild"]);
+    assert_eq!(
+        trees(&d),
+        "tree 1 saved\ntree 2 current\ntree 3 building: 5 stale, 3 to build\n"
+    );
+    assert_eq!(
+        run(&d, &["tree", "use", "1"]).stdout,
+        "Tree 1 is current.\n"
+    );
+    assert_eq!(
+        trees(&d),
+        "tree 1 current\ntree 2 saved\ntree 3 building: 5 stale, 3 to build\n"
+    );
+}
+
+#[test]
+fn a_rebuild_resumes_where_an_interrupted_build_stopped() {
+    let (_tmp, d) = summarised();
+    run(&d, &["tree", "rebuild"]);
+    let stuck = Fake::new(|step, _| match tag(step).as_str() {
+        "join" => bail!("overloaded"),
+        _ => Ok(renewed(step)),
+    });
+    let r = run_rt(&d, &runtime(Arc::new(Model(Arc::new(stuck)))), &["build"]);
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    assert!(
+        r.stdout.contains("Gave up on ")
+            && r.stdout.contains("after 4 failures in a row: overloaded."),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(
+        trees(&d),
+        "tree 1 current\ntree 2 building: 3 stale, 2 to build\n"
+    );
+    let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
+    let r = run_rt(&d, &rt, &["build"]);
+    assert!(
+        r.stdout
+            .ends_with("Tree 2 is built: `ai memory tree use 2` makes it current.\n"),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(
+        run(&d, &["tree", "use", "2"]).stdout,
+        "Tree 2 is current.\n"
+    );
+    assert!(
+        text_in(&d, 2, Coord::new(1, 0))
+            .unwrap()
+            .starts_with("new ")
+    );
+    assert!(
+        text_in(&d, 2, Coord::new(2, 0))
+            .unwrap()
+            .starts_with("new ")
+    );
+    assert_eq!(
+        text_in(&d, 2, Coord::leaf(2)),
+        text_in(&d, 1, Coord::leaf(2)),
+        "a note that fits is never rebuilt"
+    );
+}
+
+#[test]
+fn a_rebuild_re_summarises_a_long_message_and_keeps_the_notes_that_fit() {
+    let (_tmp, d) = summarised();
+    assert_eq!(run(&d, &["tree", "rebuild"]).code, 0);
+    let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
+    assert_eq!(run_rt(&d, &rt, &["build"]).code, 0);
+    assert!(
+        text_in(&d, 2, Coord::leaf(0)).unwrap().starts_with("new "),
+        "a long message is summarised again"
+    );
+    assert_eq!(
+        text_in(&d, 2, Coord::leaf(2)),
+        text_in(&d, 1, Coord::leaf(2)),
+        "a note that fits is kept as it is"
+    );
+}
+
+#[test]
+fn a_copy_cut_short_by_a_crash_gets_its_missing_notes_on_the_next_rebuild() {
+    let (_tmp, d) = summarised();
+    run(&d, &["tree", "rebuild"]);
+    let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
+    run_rt(&d, &rt, &["build"]);
+    run(&d, &["tree", "use", "2"]);
+    Store::open(&d)
+        .unwrap()
+        .append("t", &[msg(Kind::User, "c")])
+        .unwrap();
+    run(&d, &["tree", "use", "1"]);
+    assert_eq!(text_in(&d, 1, Coord::leaf(4)), None);
+    Store::open(&d).unwrap().copy_building(1).unwrap();
+    assert_eq!(
+        text_in(&d, 3, Coord::leaf(4)),
+        None,
+        "the crash left the copy without its note"
+    );
+    assert_eq!(run(&d, &["tree", "rebuild"]).code, 0);
+    assert_eq!(
+        text_in(&d, 3, Coord::leaf(4)),
+        text_in(&d, 2, Coord::leaf(4)),
+        "the next rebuild writes the missing note"
+    );
+}
+
+#[test]
+fn dropping_the_tree_being_built_cancels_it_and_the_current_tree_cannot_be_dropped() {
+    let (_tmp, d) = summarised();
+    run(&d, &["tree", "rebuild", "0"]);
+    assert_eq!(
+        run(&d, &["tree", "drop", "2"]).stdout,
+        "Cancelled the rebuild in tree 2.\n"
+    );
+    assert_eq!(trees(&d), "tree 1 current\n");
+    let r = run(&d, &["tree", "drop", "1"]);
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("Tree 1 is current"), "{}", r.stderr);
+}
+
+#[test]
+fn an_old_tree_is_restored_by_making_it_current_without_a_copy() {
+    let (_tmp, d) = summarised();
+    run(&d, &["tree", "rebuild"]);
+    let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
+    run_rt(&d, &rt, &["build"]);
+    assert_eq!(
+        run(&d, &["tree", "use", "2"]).stdout,
+        "Tree 2 is current.\n"
+    );
+    assert_eq!(
+        run(&d, &["tree", "use", "1"]).stdout,
+        "Tree 1 is current.\n"
+    );
+    assert_eq!(trees(&d), "tree 1 current\ntree 2 saved\n");
+    let old = text_in(&d, 1, Coord::new(1, 0)).unwrap();
+    assert!(old.starts_with("join"), "{old}");
+    assert!(
+        text_in(&d, 2, Coord::new(1, 0))
+            .unwrap()
+            .starts_with("new ")
+    );
+}
+
+#[test]
+fn notes_recorded_during_a_rebuild_join_both_trees() {
+    let (_tmp, d) = summarised();
+    run(&d, &["tree", "rebuild", "0"]);
+    let s = Store::open(&d).unwrap();
+    s.append("t", &[msg(Kind::User, "late")]).unwrap();
+    for n in [1, 2] {
+        assert_eq!(
+            text_in(&d, n, Coord::leaf(4)).as_deref(),
+            Some("user: late"),
+            "tree {n}"
+        );
+    }
+}
+
+#[test]
+fn view_reads_a_tree_by_number() {
+    let (_tmp, d) = summarised();
+    run(&d, &["tree", "rebuild"]);
+    run_rt(
+        &d,
+        &runtime(Arc::new(Model(Arc::new(renewing())))),
+        &["build"],
+    );
+    let one = Config {
+        view: View { lines: Some(1) },
+        ..Config::default()
+    };
+    let v = run_sized(&d, one.clone(), &["view", "--tree", "2"]).stdout;
+    assert!(v.contains("0+4|new join"), "{v}");
+    let v = run_sized(&d, one, &["view"]).stdout;
+    assert!(!v.contains("new join"), "{v}");
+    let r = run(&d, &["view", "--tree", "9"]);
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("No tree 9."), "{}", r.stderr);
 }
 
 #[test]
