@@ -591,7 +591,7 @@ fn note(
     };
     let (i, _, _) = s.append("note", &[m])?;
     writeln!(out, "Saved as {i}.")?;
-    if rt.summarise_on_note && pending(s)? {
+    if rt.summarise_on_note && pending(s)? && summariser::usable((rt.summariser)()).is_some() {
         spawn_summariser("memory", "AI_MEMORY_DIR", s.dir(), s.dir())?;
     }
     Ok(ExitCode::SUCCESS)
@@ -740,13 +740,21 @@ fn rounds(
     ran: &mut Rounds,
 ) -> Result<()> {
     while pending(s)? {
-        let backend = (rt.backend)(&s.dir().join(CALLS))?;
-        let Some(c) = Compactor::new(s, backend, opts)? else {
+        // The lock comes first: making the backend may run a key's command, which a build that
+        // finds another at work has no use for.
+        let Some(lock) = s.try_lock()? else {
             info!("busy: another compactor holds the lock; exiting");
             ran.busy = true;
             return Ok(());
         };
-        round(c, progress, rt, spent, ran)?;
+        let backend = (rt.backend)(&s.dir().join(CALLS))?;
+        round(
+            Compactor::locked(s, backend, opts, lock)?,
+            progress,
+            rt,
+            spent,
+            ran,
+        )?;
     }
     Ok(())
 }
