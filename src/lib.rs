@@ -1,8 +1,8 @@
 pub mod agent;
+pub mod backup;
 pub mod config;
 pub mod file;
 pub mod git;
-pub mod harness;
 pub mod jsonl;
 pub mod memory;
 pub mod notes;
@@ -11,6 +11,5 @@ pub mod progress;
 pub mod project;
 pub mod record;
 pub mod repo;
-pub mod segments;
 pub mod summariser;
 pub mod view;
