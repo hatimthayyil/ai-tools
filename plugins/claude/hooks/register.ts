@@ -4,9 +4,10 @@ import type { AiRecall } from '../types'
 const NOT_ATTACHED = 3
 const LONG_MS = 600_000
 const FLUSH_MS = 1_100
-const USAGE = 'Usage: /ai | /ai new <name> | /ai attach <name> | /ai detach'
+const USAGE = 'Usage: /ai new <name> | /ai attach <name> | /ai detach'
+const FOLD_USAGE = '/fold takes no arguments.'
 const WITHHELD =
-  "Not compacted: this session's start never reached the ai plugin, so its compaction would not either and /compact would summarise natively. Where an organization manages Claude Code, only a plugin its managed settings install receives these events."
+  'Not folded: this session is attached to no agent, so a fold compacts it, and the ai plugin never saw this session start, so it would not see the compaction either: Claude Code would write its own summary. Where an organization manages Claude Code, only plugins its managed settings install see these events.'
 const RECALL_USAGE = 'Usage: /recall <message>'
 const RELAY =
   "/recall started a read-only fork on the user's message. When its brief arrives, show it to the user whole and wait for their review. Then write the whole brief again with their corrections, and note nothing from it they have not approved."
@@ -15,7 +16,6 @@ const REFUSED =
 
 const transcript = { plugin: 'ai', key: 'transcript' } as const
 const prepared = { plugin: 'ai', key: 'view' } as const
-const requested = { plugin: 'ai', key: 'compress' } as const
 const recalls = { plugin: 'ai', key: 'recall' } as const
 
 /** The tools a recall fork may call besides Bash. */
@@ -59,6 +59,8 @@ async function compactSession($: EngineInterface, args: string[], cancelled?: Ab
   cancelled?.addEventListener('abort', stop, { once: true })
   try {
     for await (const { stream, text } of child) out[stream] += text
+    // A stream closed mid-read resolves `result` with undefined, not the rejection HookStream documents.
+    if (cancelled?.aborted) return { exitCode: -1, ...out }
     return { exitCode: (await child.result).code ?? -1, ...out }
   } catch (err) {
     return { exitCode: -1, stdout: out.stdout, stderr: String(err) }
@@ -71,8 +73,15 @@ function sessionArgs(id: string, path: string | undefined): string[] {
   return ['--harness', 'claude', '--session', id, ...(path === undefined ? [] : ['--transcript', path])]
 }
 
+/** The transcript of session `id`, known while `id` is the session whose start the plugin last saw. */
+async function transcriptOf($: EngineInterface, id: string): Promise<string | undefined> {
+  const seen = (await $.state.get(transcript)).value
+  return seen?.session === id ? seen.path : undefined
+}
+
 async function session($: EngineInterface): Promise<string[]> {
-  return sessionArgs(await $.session.id(), (await $.state.get(transcript)).value)
+  const id = await $.session.id()
+  return sessionArgs(id, await transcriptOf($, id))
 }
 
 async function view($: EngineInterface, args: string[], fallback: string): Promise<string | undefined> {
@@ -104,24 +113,79 @@ async function isWithheld($: EngineInterface): Promise<boolean> {
   return (await $.state.get(transcript)).value === undefined
 }
 
-async function compress($: EngineInterface, cancelled?: AbortSignal): Promise<string | undefined> {
-  if (await isWithheld($)) return WITHHELD
+/** Whether a fold is between its `/clear` and its attach, when the session is neither the old one nor yet the thread's. */
+let carrying = false
+
+/**
+ * Carries the thread of session `old` into a new session: `/clear`, then `view` as the new
+ * session's first row, before a notification that waited can start a turn there, then, once
+ * both transcripts are flushed, the new session attached where `old` is. `/clear` keeps the
+ * session's name. Logs what happened: what failed, and what the session holds.
+ */
+async function carry($: EngineInterface, old: string, view: string): Promise<void> {
+  try {
+    await $.command.run({ command: 'clear' })
+  } catch (err) {
+    $.ui.log(`Not folded: /clear failed, so this session is as it was. ${String(err)}`)
+    return
+  }
+  const id = await $.session.id()
+  if (id === old) {
+    $.ui.log('Not folded: /clear started no new session, so this session is as it was.')
+    return
+  }
+  let unseen: string | undefined
+  try {
+    const row = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: view }] } })
+    unseen = row.deny
+  } catch (err) {
+    unseen = String(err)
+  }
   await $.clock.sleep(FLUSH_MS)
-  const args = await session($)
-  const ready = await compactSession($, args, cancelled)
-  if (ready.exitCode !== 0 && ready.exitCode !== NOT_ATTACHED) return `Not compacted: ${reply(ready)}`
-  if (ready.exitCode === 0 && ready.stdout === '') return 'Not compacted: the thread holds nothing yet.'
-  const shown = await ai($, ['view', '--whole', ...args])
-  if (shown.exitCode !== 0) return `Not compacted: ${reply(shown)}`
-  if (cancelled?.aborted) return 'Not compacted: cancelled.'
-  await $.state.set(prepared, shown.stdout)
-  $.clock.after(0, () => $.command.run({ command: 'compact' }))
-  return undefined
+  const args = ['carry-session', '--from', old, ...sessionArgs(id, await transcriptOf($, id))]
+  const carried = await agent($, args, LONG_MS)
+  const holds =
+    unseen === undefined
+      ? "It holds your memory's view and the thread's."
+      : `It holds no view, which was refused (${unseen}): have Claude run ai view.`
+  if (carried.exitCode === 0) {
+    $.ui.log(`Folded into a new session. ${carried.stdout.trim()} ${holds}`)
+    return
+  }
+  const why = carried.exitCode === NOT_ATTACHED ? `Session ${old} is attached to none now.` : carried.stderr.trim()
+  $.ui.log(
+    `Folded into a new session, which is attached to no agent: ai agent carry-session failed. ${why} ${holds} Attach it with /ai attach <name>.`,
+  )
 }
 
-async function compressNow($: EngineInterface): Promise<void> {
-  const failed = await compress($)
-  if (failed !== undefined) $.ui.log(failed)
+/**
+ * Folds the session. Attached to an agent, it builds the thread's view, prints `ai view` (the
+ * memory's view, then the thread's) and hands it to `carry`, which goes on in a new session.
+ * Attached to none, it prints `ai view` and runs `/compact`, which `session.compact` answers
+ * with that text. Returns why it folds nothing, else undefined.
+ */
+async function fold($: EngineInterface, cancelled?: AbortSignal): Promise<string | undefined> {
+  if (carrying) return 'Not folded: a fold is under way.'
+  await $.clock.sleep(FLUSH_MS)
+  const old = await $.session.id()
+  const args = sessionArgs(old, await transcriptOf($, old))
+  const ready = await compactSession($, args, cancelled)
+  if (cancelled?.aborted) return 'Not folded: cancelled.'
+  if (ready.exitCode !== 0 && ready.exitCode !== NOT_ATTACHED) return `Not folded: ${reply(ready)}`
+  if (ready.exitCode === 0 && ready.stdout === '') return 'Not folded: the thread holds nothing yet.'
+  const isAttached = ready.exitCode === 0
+  if (!isAttached && (await isWithheld($))) return WITHHELD
+  const shown = await ai($, ['view', '--whole', ...args])
+  if (shown.exitCode !== 0) return `Not folded: ${reply(shown)}`
+  if (cancelled?.aborted) return 'Not folded: cancelled.'
+  if (isAttached) {
+    carrying = true
+    $.clock.after(0, () => carry($, old, shown.stdout).finally(() => (carrying = false)))
+  } else {
+    await $.state.set(prepared, shown.stdout)
+    $.clock.after(0, () => $.command.run({ command: 'compact' }))
+  }
+  return undefined
 }
 
 /**
@@ -198,9 +262,15 @@ async function recall($: EngineInterface, direction: string): Promise<CommandRun
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
+      name: 'fold',
+      description:
+        "ai: go on in a new session that starts from your memory's view and the thread's; in a session attached to no agent, compact it to your memory's view",
+    })
+    await $.command.register({
       name: 'ai',
-      description: "ai: compact into your memory, and the thread's view when attached; new <name>, attach <name>, detach",
-      argumentHint: '[new <name> | attach <name> | detach]',
+      description:
+        'ai: new <name> creates an agent and attaches this session to it; attach <name> attaches it to an existing agent; detach detaches it',
+      argumentHint: 'new <name> | attach <name> | detach',
     })
     await $.command.register({
       name: 'recall',
@@ -208,17 +278,11 @@ export const register: Register = on => {
         'ai: a read-only fork briefs you on your message from your memory, the thread and the repository',
       argumentHint: '<message>',
     })
-    await $.tool.register({
-      name: 'compress',
-      description:
-        "Compact this session into your memory, and its thread's view when it is attached to an agent, when the current turn ends.",
-      inputSchema: { type: 'object', properties: {} },
-    })
     return next(e)
   })
 
   on('classic.SessionStart', async ($, e, next) => {
-    await $.state.set(transcript, e.transcript_path)
+    await $.state.set(transcript, { session: e.session_id, path: e.transcript_path })
     const started = await next(e)
     if (e.source !== 'startup') return started
     const seed = await view($, sessionArgs(e.session_id, e.transcript_path), "starting without the thread's view")
@@ -235,11 +299,6 @@ export const register: Register = on => {
   })
 
   on('classic.Stop', async ($, e, next) => {
-    if ((await $.state.get(requested)).value) {
-      await $.state.set(requested, false)
-      $.clock.after(0, () => compressNow($))
-      return next(e)
-    }
     const args = sessionArgs(e.session_id, e.transcript_path)
     $.clock.after(FLUSH_MS, () => sync($, 'sync-session', args))
     return next(e)
@@ -247,13 +306,17 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     const ended = await next(e)
-    await sync($, 'end-session', sessionArgs(e.sessionId, (await $.state.get(transcript)).value))
+    await sync($, 'end-session', sessionArgs(e.sessionId, await transcriptOf($, e.sessionId)))
     return ended
   })
 
-  on('command.run', { command: 'ai' }, async ($, e, next) => {
+  on('command.run', { command: 'fold' }, async ($, e, next) => {
+    if (e.args.trim() !== '') return { text: FOLD_USAGE }
+    return { text: (await fold($, next.signal)) ?? 'Folding.' }
+  })
+
+  on('command.run', { command: 'ai' }, async ($, e) => {
     const [sub, ...rest] = e.args.trim().split(/\s+/)
-    if (sub === '' && rest.length === 0) return { text: (await compress($, next.signal)) ?? 'Compacting.' }
     if (sub === 'new' && rest.length === 1) {
       const made = await agent($, ['new', rest[0]!])
       if (made.exitCode !== 0) return { text: reply(made) }
@@ -283,12 +346,4 @@ export const register: Register = on => {
     if (READERS.has(e.tool) || (e.tool === 'Bash' && isRead(e.command))) return next(e)
     return { deny: REFUSED }
   }).catch(($, e, next) => (next.called ? next(e) : { deny: 'ai: the recall guard failed, so it refuses.' }))
-
-  on('tool.call', { tool: 'mcp__ai__compress' }, async $ => {
-    if (await isWithheld($)) return { result: WITHHELD }
-    const ran = await agent($, ['sync-session', ...(await session($))])
-    if (ran.exitCode !== 0 && ran.exitCode !== NOT_ATTACHED) return { result: reply(ran) }
-    await $.state.set(requested, true)
-    return { result: 'Compaction queued for the end of this turn.' }
-  })
 }
