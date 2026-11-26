@@ -60,10 +60,12 @@ ai memory view                  # read the memory
 ai view                         # the whole memory, then this session's thread
 ai memory note "what happened"  # record one line
 ai memory zoom <id>             # open a line of the view
-ai memory grep <regex>          # search every message
+ai memory grep <pattern>        # search every message, as grep would
 ```
 
 Views print whole on a terminal. Piped, as an agent reads them, they come in parts of at most 20,000 bytes. The first read saves every part in `$XDG_CACHE_HOME/ai/views/` (default `~/.cache/ai/views/`), and each part ends with the command for the next, like `ai page 17:2`. A saved view is gone 10 minutes after it was last read.
+
+`ai memory grep`, `ai notes grep` and `ai agent grep` read patterns and flags as GNU grep does: a basic regex by default (`\|`, `\(…\)`, `\{m,n\}`, `\+`, `\?`), `-E` extended, `-F` fixed, `-e` for each of several patterns, `-i`, `-w`, `-c`, `-m`, and `-A`, `-B` and `-C` for neighbours. Case matters unless `-i`. A match is a whole message, note or summary, or an agent's item or summary line, not a line of text: `-m` and `-c` count matches, and the neighbours `-A`, `-B` and `-C` show are messages, the notes of a topic, or an agent's items. `^` and `$` match at a match's line starts and ends. With several agents, `ai agent grep` counts each one's matches apart, as grep counts each file's. They exit 0 when something matched, 1 when nothing did and 2 on an error, and their output comes in parts like a view's, so there is nothing to gain from piping it. Back-references and `-P` are refused.
 
 `ai` stores memories in your git repository `~/ai`, under the ref `refs/ai/memory`; `ai memory init` makes the repository if you have none. What belongs to this machine alone stays out of git, in `~/.ai/memory`: the store's id, logs, recorded summariser calls and usage. `$AI_MEMORY_DIR`, if you set it, names a memory whole in one directory instead: a bare git repository with those files beside git's. A newer `ai` upgrades the memory on first use and prints the commit holding its previous state; older releases then fail on it without writing.
 
@@ -72,7 +74,7 @@ Views print whole on a terminal. Piped, as an agent reads them, they come in par
 ai notes add physics.qm "the claim, in detail" --title "Decoherence explains collapse" --confidence verified
 ai notes                        # the top of the tree: each topic's scope
 ai notes zoom physics.qm        # a topic's subtopics and notes
-ai notes grep <regex>           # search every note and summary
+ai notes grep <pattern>         # search every note and summary
 ai notes show <id>              # one note, whole
 ai notes mv <id|topic> <topic>  # move a note or a topic
 ai notes link <id> <id>         # link one note to another
@@ -132,7 +134,7 @@ ai resume dev [-- claude args]        # the same, shorter
 ai agent list                         # the agents here, newest first, and their sessions
 ai agent view dev                     # dev's view, from the summaries written so far
 ai agent zoom -a dev <id>             # open a line of it; --tool-output adds tool output
-ai agent grep -a dev <regex>          # search it; repeat -a to search several agents
+ai agent grep -a dev <pattern>        # search it; repeat -a to search several agents
 ai agent build -a dev                 # write its summaries now: its plan, then a bar per level (a line per summary off a terminal); --rebuild, --model; --dry-run prints the plan only; --preview writes each line and stores nothing
 ai agent commit                       # commit what the hooks' events asked to, after any commit under way
 ```

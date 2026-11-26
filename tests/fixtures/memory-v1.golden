@@ -6,9 +6,10 @@ line, the more notes it covers. One that runs past its date header
 shows its last day: `256+8|..10-12|text`.
 
 Zoom a line to read what it was made from: `ai memory zoom 256+8`.
-`ai memory grep <regex>` searches every note word for word. When a line
-only mentions what your task needs, zoom it before you act, guess or
-ask. When two lines disagree, trust the later one.
+`ai memory grep <pattern>` searches every note as grep would; its output
+is bounded, so don't pipe it. When a line only mentions what your task
+needs, zoom it before you act, guess or ask. When two lines disagree,
+trust the later one.
 
 2020-01-01
 0|imported first note
@@ -31,7 +32,7 @@ ask. When two lines disagree, trust the later one.
 14|short note 10 about the widget
 15|short note 11 about the widget
 You are awake.
-$ view --time -o origin,repo,head,branch,agent,model,session,kind
+$ view --time --fields origin,repo,head,branch,agent,model,session,kind
 This is your memory: what you and other agents noted while working for
 the user, oldest first, under UTC date headers. Each line is `id|text`.
 A line `id+n|text` summarises the n notes from id on, and the older a
@@ -39,9 +40,10 @@ line, the more notes it covers. One that runs past its date header
 shows its last day: `256+8|..10-12|text`.
 
 Zoom a line to read what it was made from: `ai memory zoom 256+8`.
-`ai memory grep <regex>` searches every note word for word. When a line
-only mentions what your task needs, zoom it before you act, guess or
-ask. When two lines disagree, trust the later one.
+`ai memory grep <pattern>` searches every note as grep would; its output
+is bounded, so don't pipe it. When a line only mentions what your task
+needs, zoom it before you act, guess or ask. When two lines disagree,
+trust the later one.
 
 2020-01-01
 0|00:00|2RP35K|-|-|-|-|-|-|note|imported first note
@@ -71,7 +73,7 @@ $ zoom 0+16
 4+4|summary 521aac41
 8+4|short note 4 about the widget short note 5 about the widget long note 6 wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww short note 7 about the widget
 12+4|short note 8 about the widget long note 9 wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww short note 10 about the widget short note 11 about the widget
-$ zoom 8+8 -o agent,model,session
+$ zoom 8+8 --fields agent,model,session
 2026-10-13
 8+2|claude-code|claude-opus-5-5|sess-1|short note 4 about the widget short note 5 about the widget
 10+2|claude-code|claude-opus-5-5|sess-1|long note 6 wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww short note 7 about the widget
@@ -139,7 +141,7 @@ text    imported first note imported second note, with spaces imported third not
 $ config
 view.lines   3       how many lines view prints (default 96)
 entry-chars  280     the length a note aims for, in characters; 40 more are accepted
-$ view -o session
+$ view --fields session
 This is your memory: what you and other agents noted while working for
 the user, oldest first, under UTC date headers. Each line is `id|text`.
 A line `id+n|text` summarises the n notes from id on, and the older a
@@ -147,9 +149,10 @@ line, the more notes it covers. One that runs past its date header
 shows its last day: `256+8|..10-12|text`.
 
 Zoom a line to read what it was made from: `ai memory zoom 256+8`.
-`ai memory grep <regex>` searches every note word for word. When a line
-only mentions what your task needs, zoom it before you act, guess or
-ask. When two lines disagree, trust the later one.
+`ai memory grep <pattern>` searches every note as grep would; its output
+is bounded, so don't pipe it. When a line only mentions what your task
+needs, zoom it before you act, guess or ask. When two lines disagree,
+trust the later one.
 
 2020-01-01
 0+8|..2026-10-13|sess-0(+1)|imported first note imported second note, with spaces imported third note imported fourth summary 521aac41

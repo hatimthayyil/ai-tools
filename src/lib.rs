@@ -5,6 +5,7 @@ pub mod config;
 pub mod error;
 pub mod file;
 pub mod git;
+pub mod grep;
 pub mod jsonl;
 pub mod memory;
 pub mod notes;

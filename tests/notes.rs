@@ -108,6 +108,7 @@ fn runtime(fake: &Arc<Fake>, stdin: &str) -> Runtime {
         summariser: Box::new(|| Ok(Default::default())),
         summarise_on_change: false,
         stdin: Box::new(move || Ok(stdin.clone())),
+        terminal: false,
     }
 }
 
@@ -169,6 +170,17 @@ impl Notes {
         let r = self.run_in("", args);
         assert_eq!(r.code, 0, "{args:?}: {}", r.stderr);
         r.stdout
+    }
+
+    /// Runs `args`, a search that must find nothing.
+    fn none(&self, args: &[&str]) {
+        let r = self.run_in("", args);
+        assert_eq!(
+            (r.code, r.stdout.as_str()),
+            (1, "No match.\n"),
+            "{args:?}: {}",
+            r.stderr
+        );
     }
 
     fn fail(&self, args: &[&str]) -> String {
@@ -575,13 +587,9 @@ fn view_zoom_grep_and_show_read_the_tree() {
         n.fail(&["zoom", "chemistry"])
             .starts_with("No topic chemistry.")
     );
+    n.none(&["grep", "COLLAPSE"]);
     assert_eq!(
-        n.ok(&["grep", "COLLAPSE"]),
-        "No match.\n",
-        "a capital makes it case-sensitive"
-    );
-    assert_eq!(
-        n.ok(&["grep", "decoherence"]),
+        n.ok(&["grep", "-i", "decoherence"]),
         format!("physics › qm › decoherence › {deco}: Decoherence explains collapse\n"),
         "summaries above a deeper hit are left out"
     );
@@ -591,7 +599,7 @@ fn view_zoom_grep_and_show_read_the_tree() {
         "a body match shows the title"
     );
     assert_eq!(
-        n.ok(&["grep", "syntax|merge"]),
+        n.ok(&["grep", r"syntax\|Merge"]),
         format!("linguistics › syntax › {merge}: Merge is binary\n")
     );
     assert_eq!(
@@ -599,9 +607,41 @@ fn view_zoom_grep_and_show_read_the_tree() {
         "linguistics › syntax: scope of syntax gist of syntax: 1 items\n\
          physics › qm › decoherence: scope of decoherence gist of decoherence: 1 items\n"
     );
-    assert_eq!(n.ok(&["grep", "-F", "a.p"]), "No match.\n");
+    n.none(&["grep", "-F", "a.p"]);
     assert!(n.fail(&["show", "merge"]).contains("is not a note id"));
     assert!(n.fail(&["show", "20000101T000000"]).starts_with("No note"));
+}
+
+#[test]
+fn grep_counts_limits_and_shows_neighbours_as_grep_does() {
+    let n = Notes::new();
+    let ids: Vec<String> = ["Claim one.", "Claim two.", "Claim three.", "Claim four."]
+        .iter()
+        .map(|t| n.add("t", t))
+        .collect();
+    let words = ["one", "two", "three", "four"];
+    let l = |k: usize| format!("t › {}: Claim {}.\n", ids[k], words[k]);
+    assert_eq!(n.ok(&["grep", "-c", r"one\|three"]), "2 matches.\n");
+    assert_eq!(
+        n.ok(&["grep", "-c", "-m", "1", r"one\|three"]),
+        "1 match.\n"
+    );
+    assert_eq!(
+        n.ok(&["grep", "-m", "1", r"one\|three"]),
+        format!("{}First 1 of 2 matches.\n", l(0))
+    );
+    assert_eq!(n.ok(&["grep", "-A", "1", "one"]), l(0) + &l(1));
+    assert_eq!(n.ok(&["grep", "-B", "1", "three"]), l(1) + &l(2));
+    assert_eq!(
+        n.ok(&["grep", "-A", "1", r"one\|four"]),
+        format!("{}{}--\n{}", l(0), l(1), l(3))
+    );
+    assert_eq!(
+        n.ok(&["grep", "-A", "1", r"one\|two"]),
+        format!("{}{}{}", l(0), l(1), l(2)),
+        "neighbours that meet read as one passage"
+    );
+    assert_eq!(n.ok(&["grep", "-C", "1", "two"]), l(0) + &l(1) + &l(2));
 }
 
 #[test]

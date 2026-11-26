@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::Path,
     process::{self, ExitCode},
     thread,
@@ -15,8 +15,9 @@ use crate::{
     error,
     file::pretty,
     git::hash,
+    grep::{self as pattern, Around, Pattern, Shown, Trouble, passages},
     memory::{
-        Backend, CALLS, MakeBackend, PLACEHOLDER, Pattern, broken_pipe, excerpt, log, plural,
+        Backend, CALLS, MakeBackend, PLACEHOLDER, broken_pipe, excerpt, log, plural,
         spawn_summariser, store_dir,
     },
     notes::{
@@ -25,7 +26,7 @@ use crate::{
         summary::{Job, Summary, due, input, only_child, summarise},
         topic::Topic,
     },
-    summariser,
+    page, summariser,
 };
 
 const DIR_VAR: &str = "AI_NOTES_DIR";
@@ -57,8 +58,19 @@ enum Command {
         #[arg(help = "a note's id, as printed: 20261013T221500")]
         id: String,
     },
-    #[command(about = "search every note and summary.")]
-    Grep(Pattern),
+    #[command(
+        about = "search every note and summary.",
+        after_help = pattern::help(
+            "a note or a topic's summary, not a line of text",
+            "the notes of its topic, around a note that matches; a summary has none"
+        )
+    )]
+    Grep {
+        #[command(flatten)]
+        pat: Pattern,
+        #[command(flatten)]
+        shown: Shown,
+    },
     #[command(about = "file one claim under a topic.")]
     Add(Add),
     #[command(about = "move a note (by id) or a topic (by name) to another topic.")]
@@ -107,6 +119,8 @@ pub struct Runtime {
     /// Whether changes start a background `build`.
     pub summarise_on_change: bool,
     pub stdin: Box<dyn Fn() -> io::Result<String>>,
+    /// Whether output goes to a terminal, where a search prints whole.
+    pub terminal: bool,
 }
 
 impl Default for Runtime {
@@ -116,6 +130,7 @@ impl Default for Runtime {
             summariser: Box::new(|| Ok(summariser::Config::default())),
             summarise_on_change: std::env::var_os("AI_NOTES_SUMMARISE").is_none_or(|v| v != "0"),
             stdin: Box::new(|| io::read_to_string(io::stdin())),
+            terminal: false,
         }
     }
 }
@@ -130,10 +145,14 @@ impl Cli {
         let rt = Runtime {
             backend: Box::new(move |calls| backend.summariser()?.backend(None, calls)),
             summariser: Box::new(move || summariser.summariser()),
+            terminal: io::stdout().is_terminal(),
             ..Runtime::default()
         };
-        match self.run_with(&store_dir(DIR_VAR, "notes")?, &mut io::stdout().lock(), &rt) {
+        let grep = matches!(self.command, Some(Command::Grep { .. }));
+        let dir = store_dir(DIR_VAR, "notes");
+        match dir.and_then(|d| self.run_with(&d, &mut io::stdout().lock(), &rt)) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
+            Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
     }
@@ -148,7 +167,7 @@ impl Cli {
             Command::View => view(&s.load()?, out),
             Command::Zoom { topic } => zoom(&s.load()?, out, &Topic::parse(&topic)?),
             Command::Show { id } => show(&s.load()?, out, &id),
-            Command::Grep(p) => grep(&s.load()?, out, &p),
+            Command::Grep { pat, shown } => grep(&s.load()?, out, &pat, &shown, rt.terminal),
             Command::Add(a) => add(&s, out, rt, a),
             Command::Mv { from, to } => mv(&s, out, rt, &from, &to),
             Command::Link { from, to } => link(&s, out, &from, &to),
@@ -300,39 +319,95 @@ fn show(root: &Node, out: &mut dyn Write, id: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn grep(root: &Node, out: &mut dyn Write, p: &Pattern) -> Result<ExitCode> {
+/// Every note and summary `p` matches, in the tree's order, with what `shown` asks for: a line
+/// each, a note's neighbours in its topic around it; whole on a `terminal`, else in parts.
+fn grep(
+    root: &Node,
+    out: &mut dyn Write,
+    p: &Pattern,
+    shown: &Shown,
+    terminal: bool,
+) -> Result<ExitCode> {
     let re = p.regex()?;
-    let mut found: Vec<(&Topic, bool, String)> = Vec::new();
+    // A match: its topic, whether it is a note, its lines, and for a note, its topic's number
+    // in the walk and the notes its lines span there.
+    type Found<'a> = (&'a Topic, bool, Vec<String>, Option<(usize, u64, u64)>);
+    let mut found: Vec<Found> = Vec::new();
+    let mut topic = 0;
     root.walk(&mut |n| {
         if let Some(s) = &n.summary {
             let text = format!("{}\n{}", s.scope, s.gist);
             if re.is_match(&text) {
                 let line = format!("{}: {}", n.topic.crumbs(), excerpt(&text, Some(&re)));
-                found.push((&n.topic, false, line));
+                found.push((&n.topic, false, vec![line], None));
             }
         }
-        let hit = |l: &&Leaf| re.is_match(&l.title) || re.is_match(&l.body);
-        for l in n.leaves.iter().filter(hit) {
-            let at = n.topic.crumbs();
-            let line = format!("{at} › {}: {}", l.id, excerpt(l.label(), None));
-            found.push((&n.topic, true, line));
+        let line = |l: &Leaf| {
+            format!(
+                "{} › {}: {}",
+                n.topic.crumbs(),
+                l.id,
+                excerpt(l.label(), None)
+            )
+        };
+        let mut around = Around::new(shown);
+        for (i, l) in (0..).zip(&n.leaves) {
+            if re.is_match(&l.title) || re.is_match(&l.body) {
+                let (first, mut lines) = around.hit(i);
+                lines.push(line(l));
+                found.push((&n.topic, true, lines, Some((topic, first, i + 1))));
+            } else if let Some(s) = around.miss(i, || line(l))
+                && let Some((_, _, lines, Some((_, _, end)))) = found.last_mut()
+            {
+                lines.push(s);
+                *end = i + 1;
+            }
         }
+        topic += 1;
     });
     let deeper = |t: &Topic| {
         found
             .iter()
-            .any(|(k, leaf, _)| k.within(t) && (*leaf || *k != t))
+            .any(|(k, leaf, ..)| k.within(t) && (*leaf || *k != t))
     };
-    let hits: Vec<&str> = found
+    let hits: Vec<&Found> = found
         .iter()
-        .filter(|(t, leaf, _)| *leaf || !deeper(t))
-        .map(|(_, _, l)| l.as_str())
+        .filter(|(t, leaf, ..)| *leaf || !deeper(t))
         .collect();
     if hits.is_empty() {
-        writeln!(out, "No match.")?;
-    } else {
-        writeln!(out, "{}", hits.join("\n"))?;
+        return pattern::no_match(out);
     }
+    let n = shown.kept(hits.len());
+    if shown.count {
+        writeln!(out, "{}.", plural(n as u64, "match"))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    // With context, a note's match whose neighbours reach the next's reads on as one passage.
+    let adjoin = |a: &&Found, b: &&Found| {
+        a.3.zip(b.3)
+            .is_some_and(|((t, _, e), (u, s, _))| t == u && e == s)
+    };
+    let mut entries: Vec<String> = passages(&hits[..n], shown.context(), adjoin)
+        .iter()
+        .enumerate()
+        .map(|(k, run)| {
+            let gap = if shown.context() && k > 0 { "--\n" } else { "" };
+            let lines: String = run
+                .iter()
+                .flat_map(|h| &h.2)
+                .map(|l| format!("{l}\n"))
+                .collect();
+            format!("{gap}{lines}")
+        })
+        .collect();
+    if n < hits.len() {
+        entries.push(format!("First {n} of {} matches.\n", hits.len()));
+    }
+    let mut command = format!("{ME} grep {}", p.shell());
+    for a in shown.args() {
+        command += &format!(" {a}");
+    }
+    page::print_entries(out, &page::cache()?, &command, &entries, terminal)?;
     Ok(ExitCode::SUCCESS)
 }
 

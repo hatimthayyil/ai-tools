@@ -422,9 +422,14 @@ fn build_ends(o: Output, want: &str) {
 
 /// Exit 1 with this message.
 fn fails(o: Output, err: &str) {
+    fails_with(o, 1, err);
+}
+
+/// Exit `status` with this message.
+fn fails_with(o: Output, status: i32, err: &str) {
     assert_eq!(
         (code(&o), stdout(&o).as_str(), stderr(&o).as_str()),
-        (1, "", err)
+        (status, "", err)
     );
 }
 
@@ -531,8 +536,10 @@ fn porcelain_without_a_thread_says_what_to_do() {
     let attach = "This session is not attached to an agent, and this project has none. Create one, then attach this session: ai agent new <name>; ai agent attach <name>\n";
     let start = "No agents in this project. Create one: ai agent new <name>\n";
     for cmd in [&["view"][..], &["zoom", "0"], &["grep", "x"], &["build"]] {
-        fails(s.ai_in("s-1", cmd), attach);
-        fails(s.ai(cmd), start);
+        // A grep exits 2 on an error, as grep does.
+        let status = if cmd[0] == "grep" { 2 } else { 1 };
+        fails_with(s.ai_in("s-1", cmd), status, attach);
+        fails_with(s.ai(cmd), status, start);
     }
     fails(
         s.ai_in("s-1", &["detach"]),
@@ -1701,7 +1708,8 @@ fn grep_pages_the_newest_matches_first() {
         s.ai(&["grep", "-a", "dev", "reply 7$"]),
         "7.1|ai: reply 7\n1 match.\n",
     );
-    ok(s.ai_in("s-1", &["grep", "nothing"]), "No match.\n");
+    let none = s.ai_in("s-1", &["grep", "nothing"]);
+    assert_eq!((code(&none), stdout(&none).as_str()), (1, "No match.\n"));
     let mut seen = Vec::new();
     let mut out = stdout(&s.ai_in("s-1", &["grep", "Question", "-i"]));
     let header = Regex::new(
@@ -1743,6 +1751,42 @@ fn grep_pages_the_newest_matches_first() {
 }
 
 #[test]
+fn grep_counts_limits_and_shows_neighbours_as_grep_does() {
+    let s = Sandbox::new();
+    s.transcript("s-1", &talk(5, |k| format!("question {k}")));
+    stdout(&s.ai_in("s-1", &["new", "dev"]));
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    let q = |k| format!("{k}.0|user: question {k}\n");
+    let r = |k| format!("{k}.1|ai: reply {k}\n");
+    ok(s.ai_in("s-1", &["grep", "-c", "question"]), "5 matches.\n");
+    ok(
+        s.ai_in("s-1", &["grep", "-c", "-m", "2", "question"]),
+        "2 matches.\n",
+    );
+    ok(
+        s.ai_in("s-1", &["grep", "-m", "2", "question"]),
+        &format!("{}{}Newest 2 of 5 matches.\n", q(3), q(4)),
+    );
+    ok(
+        s.ai_in("s-1", &["grep", "-A", "1", "question 2$"]),
+        &format!("{}{}1 match.\n", q(2), r(2)),
+    );
+    ok(
+        s.ai_in("s-1", &["grep", "-B", "1", "question 2$"]),
+        &format!("{}{}1 match.\n", r(1), q(2)),
+    );
+    ok(
+        s.ai_in("s-1", &["grep", "-A", "1", r"question [13]$"]),
+        &format!("{}{}--\n{}{}2 matches.\n", q(1), r(1), q(3), r(3)),
+    );
+    // Neighbours that meet read as one passage.
+    ok(
+        s.ai_in("s-1", &["grep", "-C", "1", r"question [23]$"]),
+        &format!("{}{}{}{}{}2 matches.\n", r(1), q(2), r(2), q(3), r(3)),
+    );
+}
+
+#[test]
 fn grep_searches_each_agent_named() {
     let s = Sandbox::new();
     s.transcript("s-1", &talk(2, |k| format!("dev asks {k}")));
@@ -1770,8 +1814,17 @@ fn grep_searches_each_agent_named() {
         s.ai(&["grep", "-a", "dev", "-a", "dev", "asks 1"]),
         "1.0|user: dev asks 1\n1 match.\n",
     );
-    fails(
+    ok(
+        s.ai(&["grep", "-c", "-a", "ops", "-a", "dev", "asks"]),
+        "ops: 2 matches.\ndev: 2 matches.\n",
+    );
+    ok(
+        s.ai(&["grep", "-m", "1", "-a", "ops", "-a", "dev", "asks"]),
+        "ops 1.0|user: ops asks 1\ndev 1.0|user: dev asks 1\nNewest 2 of 4 matches.\n",
+    );
+    fails_with(
         s.ai(&["grep", "-a", "dev", "-a", "qa", "asks"]),
+        2,
         "No agent qa in this project. Create it: ai agent new qa\n",
     );
     let mut out = stdout(&s.ai(&["grep", "-a", "one", "-a", "two", "says"]));
