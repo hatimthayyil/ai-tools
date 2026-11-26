@@ -15,6 +15,7 @@ use std::{
 use ai_tools::{
     agent::{Key, LineKind, NOT_ATTACHED, Store, Tree, claude, turns},
     config::Homes,
+    file::human,
     memory::Who,
     project::Project,
     repo,
@@ -1845,12 +1846,23 @@ fn resuming_a_new_agent_binds_a_new_session_and_starts_claude() {
     fs::remove_file(&want).unwrap();
     let o = s.ai(&["resume", "dev"]);
     assert_eq!(
-        stderr(&o),
-        format!(
-            "Cannot resume dev: the transcript of session {id} is gone, and there is no backup \
-             to bring it back from: `ai backup run` makes one. Starting a new session.\n"
+        (code(&o), stderr(&o)),
+        (
+            1,
+            format!(
+                "Cannot resume dev: {}, a file of session {id}, is gone; the thread read {} of \
+                 it.\nIt can't be put back: there is no backup to bring it back from: `ai backup \
+                 run` makes one.\nStart a new session instead: ai agent resume dev --new\n",
+                want.display(),
+                human(fixture("plain.jsonl").len() as u64)
+            )
         )
     );
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
+    ok(s.ai(&["resume", "dev", "--new"]), "");
     let second = &s.argv()[1];
     assert_ne!(second, id);
     let b = t
@@ -1923,24 +1935,56 @@ fn resume_continues_the_newest_session_in_its_directory_or_starts_one() {
         "resumed where the session ran, from a subdirectory"
     );
 
+    let new = "Start a new session instead: ai agent resume dev --new\n";
+    let no_backup = "It can't be put back: there is no backup to bring it back from: `ai backup run` \
+                     makes one.\n";
+    let read = fs::metadata(&newest).unwrap().len();
     let away = s.root.join("out");
-    fs::write(&newest, ran_in(&talk(1, |_| "later".into()), &away)).unwrap();
-    let o = s.ai(&["resume", "dev"]);
-    assert_eq!(
-        stderr(&o),
-        format!(
-            "Cannot resume dev: session s-2 ran in {}, outside this project. Starting a new session.\n",
-            away.display()
-        )
+    let shorter = ran_in(&talk(1, |_| "later".into()), &away);
+    fs::write(&newest, &shorter).unwrap();
+    fails(
+        s.ai(&["resume", "dev"]),
+        &format!(
+            "Cannot resume dev: {}, a file of session s-2, holds {} of the {} the thread \
+             read.\n{no_backup}{new}",
+            newest.display(),
+            human(shorter.len() as u64),
+            human(read)
+        ),
     );
-    assert_eq!(s.argv()[0], "--session-id");
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
 
-    fs::remove_file(newest).unwrap();
-    let o = s.ai(&["resume", "dev", "--", "--model", "haiku"]);
-    assert_eq!(
-        stderr(&o),
-        "Cannot resume dev: the transcript of session s-2 is gone, and there is no backup to \
-         bring it back from: `ai backup run` makes one. Starting a new session.\n"
+    fs::remove_file(&newest).unwrap();
+    fails(
+        s.ai(&["resume", "dev"]),
+        &format!(
+            "Cannot resume dev: {}, a file of session s-2, is gone; the thread read {} of \
+             it.\n{no_backup}{new}",
+            newest.display(),
+            human(read)
+        ),
+    );
+
+    s.transcript("s-3", &ran_in(&talk(2, |k| format!("away {k}")), &away));
+    ok(s.ai_in("s-3", &["attach", "dev"]), "Attached to dev.\n");
+    fails(
+        s.ai(&["resume", "dev"]),
+        &format!(
+            "Cannot resume dev: session s-3 ran in {}, outside this project.\n{new}",
+            away.display()
+        ),
+    );
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
+
+    ok(
+        s.ai(&["resume", "dev", "--new", "--", "--model", "haiku"]),
+        "",
     );
     let argv = s.argv();
     assert_eq!(argv[0], "--session-id");
@@ -2748,11 +2792,10 @@ fn a_failed_line_stops_compaction_and_a_new_session() {
     fails(s.ai(&["compact-session", "--session", "s-1"]), failed);
     fails(
         s.ai(&["resume", "dev"]),
-        &format!(
-            "Cannot resume dev: the transcript of session s-1 names no directory. Starting a \
-             new session.\n{failed}"
-        ),
+        "Cannot resume dev: the transcript of session s-1 names no directory.\n\
+         Start a new session instead: ai agent resume dev --new\n",
     );
+    fails(s.ai(&["resume", "dev", "--new"]), failed);
     assert!(
         !s.root.join("out/argv").exists(),
         "Claude Code did not start"
@@ -3041,7 +3084,7 @@ fn a_turns_sync_waits_for_the_next_event_to_be_committed() {
         until("its committer to end", || !repo::committing(&ai).unwrap());
         assert!(clean(), "{msg} commits the turn synced before it");
     }
-    s.ai(&["resume", "dev"]);
+    s.ai(&["resume", "dev", "--new"]);
     assert_eq!(top(), "ai agent resume dev");
 }
 
@@ -3931,7 +3974,7 @@ fn list_goes_on_past_a_thread_whose_source_records_cannot_be_read() {
 }
 
 #[test]
-fn resume_brings_a_transcript_that_is_gone_back_from_the_backup() {
+fn resume_refuses_a_damaged_transcript_and_restores_it_only_when_asked() {
     let s = Sandbox::new();
     let config = s.root.join("home/.ai/ai.toml");
     let mut settings = fs::read_to_string(&config).unwrap();
@@ -3959,7 +4002,27 @@ fn resume_brings_a_transcript_that_is_gone_back_from_the_backup() {
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     fs::remove_file(&transcript).unwrap();
 
+    // Gone: refused, saying the backup holds it; put back only when asked.
     let o = s.ai(&["resume", "dev"]);
+    assert_eq!(
+        (code(&o), stderr(&o)),
+        (
+            1,
+            format!(
+                "Cannot resume dev: {}, a file of session s-1, is gone; the thread read {} of \
+                 it.\nThe backup holds what the thread read. Put it back, then resume: ai agent \
+                 resume dev --restore\nStart a new session instead: ai agent resume dev --new\n",
+                transcript.display(),
+                human(text.len() as u64)
+            )
+        )
+    );
+    assert!(!transcript.exists(), "nothing is put back unasked");
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
+    let o = s.ai(&["resume", "dev", "--restore"]);
     assert_eq!(
         (code(&o), stderr(&o).as_str()),
         (0, "Brought 1 file of session s-1 back from the backup.\n")
@@ -3968,24 +4031,62 @@ fn resume_brings_a_transcript_that_is_gone_back_from_the_backup() {
     assert_eq!(fs::read_to_string(&transcript).unwrap(), grown);
     assert_eq!(fs::read_to_string(&artifact).unwrap(), "kept\n");
 
-    // Bytes no snapshot holds can't come back: a new session starts, and says why.
+    // Emptied, as a crash leaves it: refused; --restore sets the empty file aside first.
+    fs::write(&transcript, "").unwrap();
+    let o = s.ai(&["resume", "dev"]);
+    let e = stderr(&o);
+    assert_eq!(code(&o), 1, "{e}");
+    assert!(
+        e.starts_with(&format!(
+            "Cannot resume dev: {}, a file of session s-1, is empty; the thread read ",
+            transcript.display()
+        )) && e.contains("ai agent resume dev --restore\n"),
+        "{e}"
+    );
+    let aside = PathBuf::from(format!("{}.damaged", transcript.display()));
+    let o = s.ai(&["resume", "dev", "--restore"]);
+    assert_eq!(
+        (code(&o), stderr(&o)),
+        (
+            0,
+            format!(
+                "Set {} aside as {}.\nBrought 1 file of session s-1 back from the backup.\n",
+                transcript.display(),
+                aside.display()
+            )
+        )
+    );
+    assert_eq!(fs::read_to_string(&transcript).unwrap(), grown);
+    assert_eq!(
+        fs::read_to_string(&aside).unwrap(),
+        "",
+        "the damaged file is kept"
+    );
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
+
+    // Bytes no snapshot holds can't come back: refused, saying why, and nothing starts.
     s.ai(&["new", "other"]);
     let never = s.transcript("s-2", &ran_in(&talk(1, |_| "later".into()), &s.repo()));
     ok(s.ai_in("s-2", &["attach", "other"]), "Attached to other.\n");
     fs::remove_file(&never).unwrap();
     let o = s.ai(&["resume", "other"]);
     let e = stderr(&o);
+    assert_eq!(code(&o), 1, "{e}");
     assert!(
-        e.starts_with(
-            "Cannot resume other: the transcript of session s-2 is gone, and the backup does not \
-             hold the "
-        ) && e.ends_with(&format!(
-            " this thread read of {}. Starting a new session.\n",
-            never.display()
-        )),
+        e.contains("\nIt can't be put back: the backup does not hold the ")
+            && e.ends_with(&format!(
+                " this thread read of {}.\nStart a new session instead: ai agent resume other \
+                 --new\n",
+                never.display()
+            )),
         "{e}"
     );
-    assert_eq!(s.argv()[0], "--session-id");
+    let o = s.ai(&["resume", "other", "--restore"]);
+    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
 }
 
 #[test]

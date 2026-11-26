@@ -227,17 +227,25 @@ struct Build {
     background: bool,
 }
 
-/// An agent's newest session continued, else a new one started.
+/// An agent's newest session continued; a new one only for an agent with none, or when asked.
 #[derive(Args, Debug)]
 #[command(
-    about = "continue the agent's newest Claude Code session, else start a new one.",
-    after_help = "A session resumes where it ran. A new one runs in the agent's worktree when ai.toml's [agents.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the agent's instructions, and the agent's address as its name: <project>.<agent>, the name of the project's folder in ~/ai, a dot, then the agent's. Other sessions send it messages by that name. A --name of your own after -- wins."
+    about = "continue the agent's newest Claude Code session; start one if it has none.",
+    after_help = "A session resumes where it ran. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the agent's worktree when ai.toml's [agents.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the agent's instructions, and the agent's address as its name: <project>.<agent>, the name of the project's folder in ~/ai, a dot, then the agent's. Other sessions send it messages by that name. A --name of your own after -- wins."
 )]
 pub struct Resume {
     #[arg(help = "the agent")]
     name: String,
     #[arg(long, default_value = claude::HARNESS, value_parser = [claude::HARNESS], help = "the harness to run it in")]
     harness: String,
+    #[arg(
+        long,
+        conflicts_with = "new",
+        help = "first put back from the backup the session's files that no longer hold what the thread read, each one still there renamed aside"
+    )]
+    restore: bool,
+    #[arg(long, help = "start a new session instead of continuing the newest")]
+    new: bool,
     #[arg(last = true, help = "arguments for claude, after --")]
     args: Vec<String>,
 }
@@ -252,7 +260,9 @@ impl Resume {
     /// Runs in `cwd`, committing the store before the harness starts, or after a failure.
     fn run(&self, cwd: &Path) -> Result<ExitCode> {
         let msg = format!("ai agent resume {}", self.name);
-        committing(cwd, &msg, When::Now, || resume(cwd, &self.name, &self.args))
+        committing(cwd, &msg, When::Now, || {
+            resume(cwd, &self.name, &self.args, self.restore, self.new)
+        })
     }
 }
 
@@ -980,13 +990,15 @@ fn launch(cwd: &Path, name: &str, title: &str, args: &[String]) -> Result<ExitCo
     )
 }
 
-/// The thread's newest Claude Code session, resumed attached in the directory it ran in when
-/// it can be, with the agent's instructions; else a new one, saying why when there was one.
-/// Either way the session is named by the agent's address. The newest is the one furthest
-/// along the thread, by its newest item, else by the item it goes on from, and of two as far,
-/// the one attached last: a session `/fold` started comes before the one it took over from. A
-/// session with no item and no transcript holds nothing to continue, and is passed over.
-fn resume(cwd: &Path, name: &str, args: &[String]) -> Result<ExitCode> {
+/// The thread's newest Claude Code session, resumed attached in the directory it ran in, with
+/// the agent's instructions; a new one when the thread has none, or `new` asks for one. A session
+/// that can't be resumed is refused, saying why and what can be done: with `restore`, its files
+/// that no longer hold what the thread read are first put back from the backup. Either way the
+/// session is named by the agent's address. The newest is the one furthest along the thread, by
+/// its newest item, else by the item it goes on from, and of two as far, the one attached last:
+/// a session `/fold` started comes before the one it took over from. A session with no item and
+/// no transcript holds nothing to continue, and is passed over.
+fn resume(cwd: &Path, name: &str, args: &[String], restore: bool, new: bool) -> Result<ExitCode> {
     let store = Store::open(cwd)?;
     let t = store.existing(name)?;
     let title = title(&store, name)?;
@@ -997,62 +1009,95 @@ fn resume(cwd: &Path, name: &str, args: &[String]) -> Result<ExitCode> {
         .filter(|b| b.harness == claude::HARNESS)
         .filter(|b| b.tip.is_some() || b.transcript.as_deref().is_some_and(Path::is_file))
         .max_by_key(|b| (b.tip.or(b.graft), b.attached));
-    let why = match &newest {
-        None => return launch(cwd, name, &title, args),
-        Some(b) => match &b.transcript {
-            Some(p) if p.is_file() => match claude::session_dir(p) {
-                Some(dir) if store.holds(&dir) => {
-                    let instructions = instructions(&store, name)?;
-                    store.attach(name, claude::HARNESS, &b.session, Some(p))?;
-                    return exec_claude(
-                        &store,
-                        name,
-                        &dir,
-                        &claude_args(["--resume", &b.session], &title, &instructions, args),
-                    );
-                }
-                Some(dir) => format!(
-                    "session {} ran in {}, outside this project",
-                    b.session,
-                    file::pretty(&dir)
-                ),
-                None => format!("the transcript of session {} names no directory", b.session),
-            },
-            Some(_) => match put_back(&store, &t, b) {
-                Ok(true) => return resume(cwd, name, args),
-                Ok(false) => format!("the transcript of session {} is gone", b.session),
-                Err(e) => format!(
-                    "the transcript of session {} is gone, and {}",
-                    b.session,
-                    error::line(&e)
-                ),
-            },
-            None => format!("session {} has no transcript", b.session),
-        },
+    let b = match &newest {
+        Some(b) if !new => b,
+        _ => return launch(cwd, name, &title, args),
     };
-    eprintln!("Cannot resume {name}: {why}. Starting a new session.");
-    launch(cwd, name, &title, args)
-}
-
-/// Puts the files of session `b` that are gone from this machine back from the backup
-/// ([`source::restore`]), and says so. Whether it put any back: the thread may have read
-/// nothing of them here. An error saying why if those it read can't be put back.
-fn put_back(store: &Store, t: &Thread, b: &Binding) -> Result<bool> {
     let host = backup::host()?;
     let versions = t.snapshot()?.versions()?;
     let mine: Vec<&Version> = versions
         .iter()
         .filter(|v| v.harness == b.harness && v.session == b.session)
         .collect();
-    let n = source::restore(store.homes(), &host, &mine)?;
-    if n > 0 {
+    let damaged = source::damaged(&mine, &host)?;
+    if restore && !damaged.is_empty() {
+        let (aside, n) = source::restore(store.homes(), &host, &damaged)?;
+        for (from, to) in aside {
+            eprintln!(
+                "Set {} aside as {}.",
+                file::pretty(&from),
+                file::pretty(&to)
+            );
+        }
         eprintln!(
             "Brought {} of session {} back from the backup.",
             plural(n as u64, "file"),
             b.session
         );
+        return resume(cwd, name, args, false, false);
     }
-    Ok(n > 0)
+    let why = match (damaged.first(), &b.transcript) {
+        (Some(v), _) => {
+            let more = match damaged.len() {
+                1 => String::new(),
+                n => format!(", and {} more of it no longer hold what it read", n - 1),
+            };
+            format!("{}{more}", hurt(v, &b.session)?)
+        }
+        (None, None) => format!("session {} has no transcript", b.session),
+        (None, Some(p)) if !p.is_file() => format!(
+            "the transcript of session {} is gone, and the thread read nothing of it",
+            b.session
+        ),
+        (None, Some(p)) => match claude::session_dir(p) {
+            Some(dir) if store.holds(&dir) => {
+                let instructions = instructions(&store, name)?;
+                store.attach(name, claude::HARNESS, &b.session, Some(p))?;
+                return exec_claude(
+                    &store,
+                    name,
+                    &dir,
+                    &claude_args(["--resume", &b.session], &title, &instructions, args),
+                );
+            }
+            Some(dir) => format!(
+                "session {} ran in {}, outside this project",
+                b.session,
+                file::pretty(&dir)
+            ),
+            None => format!("the transcript of session {} names no directory", b.session),
+        },
+    };
+    eprintln!("Cannot resume {name}: {why}.");
+    if !damaged.is_empty() {
+        match source::fetch(store.homes(), &host, &damaged) {
+            Ok(_) => eprintln!(
+                "The backup holds what the thread read. Put it back, then resume: \
+                 ai agent resume {name} --restore"
+            ),
+            Err(e) => eprintln!("It can't be put back: {}.", error::line(&e)),
+        }
+    }
+    eprintln!("Start a new session instead: ai agent resume {name} --new");
+    Ok(ExitCode::FAILURE)
+}
+
+/// How file `v` of session `session` no longer holds what the thread read of it.
+fn hurt(v: &Version, session: &str) -> Result<String> {
+    let (path, read) = (file::pretty(&v.read.path), file::human(v.read.len));
+    let what = format!("{path}, a file of session {session},");
+    Ok(match fs::metadata(&v.read.path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            format!("{what} is gone; the thread read {read} of it")
+        }
+        Err(e) => return Err(e).at(&v.read.path),
+        Ok(m) if m.len() == 0 => format!("{what} is empty; the thread read {read} of it"),
+        Ok(m) if m.len() < v.read.len => format!(
+            "{what} holds {} of the {read} the thread read",
+            file::human(m.len())
+        ),
+        Ok(_) => format!("{what} no longer begins with the {read} the thread read"),
+    })
 }
 
 /// Every thread: its turns, newest activity and branches; under it, its sessions, each with how
