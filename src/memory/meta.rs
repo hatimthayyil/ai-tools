@@ -54,7 +54,6 @@ pub struct Meta {
     #[arg(long, help = "add the time of day (UTC) to the dates")]
     pub time: bool,
     #[arg(
-        short = 'o',
         long = "fields",
         value_enum,
         value_delimiter = ',',
@@ -193,7 +192,7 @@ impl Meta {
         }
         if !self.fields.is_empty() {
             let names: Vec<_> = self.fields.iter().map(|f| f.name()).collect();
-            a.extend(["-o".into(), names.join(",")]);
+            a.extend(["--fields".into(), names.join(",")]);
         }
         a
     }

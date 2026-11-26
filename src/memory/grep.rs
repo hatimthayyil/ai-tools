@@ -1,10 +1,11 @@
-use std::{collections::VecDeque, io::Write, ops::Range, path::Path, process::ExitCode};
+use std::{io::Write, ops::Range, path::Path, process::ExitCode};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use clap::Args;
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 
 use crate::{
+    grep::{self, Around, Pattern, Shown, passages},
     memory::{
         cli::plural,
         meta::{Line, Meta},
@@ -16,59 +17,6 @@ use crate::{
 };
 
 const EXCERPT: usize = 400;
-
-/// A search pattern as typed, rg-style: a regex, or a literal with `-F`; smart case.
-#[derive(Args, Debug)]
-pub struct Pattern {
-    #[arg(
-        allow_hyphen_values = true,
-        help = "a regex, matched against the text only"
-    )]
-    pattern: String,
-    #[arg(short = 'F', long, help = "match the pattern literally")]
-    fixed_strings: bool,
-    #[arg(short, long, overrides_with = "case_sensitive", help = "ignore case")]
-    ignore_case: bool,
-    #[arg(
-        short = 's',
-        long,
-        overrides_with = "ignore_case",
-        help = "match case (default: only if the pattern has a capital)"
-    )]
-    case_sensitive: bool,
-}
-
-impl Pattern {
-    pub fn regex(&self) -> Result<Regex> {
-        let src = match self.fixed_strings {
-            true => regex::escape(&self.pattern),
-            false => self.pattern.clone(),
-        };
-        let fold = self.ignore_case
-            || !self.case_sensitive && !has_upper(&self.pattern, self.fixed_strings);
-        RegexBuilder::new(&src)
-            .case_insensitive(fold)
-            .build()
-            .map_err(|e| anyhow!("bad regex: {e}"))
-    }
-
-    /// The arguments, as typed.
-    pub fn args(&self) -> Vec<String> {
-        let flags = [
-            (self.fixed_strings, "-F"),
-            (self.ignore_case, "-i"),
-            (self.case_sensitive, "-s"),
-        ];
-        std::iter::once(self.pattern.clone())
-            .chain(
-                flags
-                    .iter()
-                    .filter(|(on, _)| *on)
-                    .map(|(_, f)| f.to_string()),
-            )
-            .collect()
-    }
-}
 
 #[derive(Args, Debug)]
 pub struct Grep {
@@ -88,24 +36,8 @@ pub struct Grep {
     session: Option<String>,
     #[arg(long, value_name = "OWNER/NAME", help = "only noted in this repo")]
     repo: Option<String>,
-    #[arg(
-        short = 'm',
-        long = "max-count",
-        value_name = "N",
-        value_parser = clap::value_parser!(u64).range(1..),
-        help = "only the newest N matches"
-    )]
-    max: Option<u64>,
-    #[arg(
-        short = 'C',
-        long,
-        value_name = "N",
-        default_value_t = 0,
-        help = "show N neighbouring messages"
-    )]
-    context: u64,
-    #[arg(short, long, help = "print only the count")]
-    count: bool,
+    #[command(flatten)]
+    shown: Shown,
     #[command(flatten)]
     meta: Meta,
 }
@@ -128,20 +60,6 @@ pub fn word(s: &str) -> String {
         true => s.into(),
         false => quote(s),
     }
-}
-
-fn has_upper(pattern: &str, literal: bool) -> bool {
-    let mut cs = pattern.chars();
-    while let Some(c) = cs.next() {
-        if c == '\\' && !literal {
-            if cs.next().is_some() && cs.clone().next() == Some('{') {
-                cs.find(|&c| c == '}');
-            }
-        } else if c.is_uppercase() {
-            return true;
-        }
-    }
-    false
 }
 
 /// `text` on one line; past [`EXCERPT`] bytes, a window around the first match.
@@ -196,7 +114,14 @@ impl Grep {
     /// Every argument, as typed.
     pub fn typed(&self) -> Vec<String> {
         let mut a = self.pat.args();
-        let flags = [(self.tree, "-t"), (self.count, "-c")];
+        a.extend(self.rest());
+        a
+    }
+
+    /// The arguments but the patterns and their flags, as typed.
+    fn rest(&self) -> Vec<String> {
+        let mut a = Vec::new();
+        let flags = [(self.tree, "-t")];
         a.extend(
             flags
                 .iter()
@@ -210,22 +135,24 @@ impl Grep {
             ("--agent", self.agent.clone()),
             ("--session", self.session.clone()),
             ("--repo", self.repo.clone()),
-            ("-m", self.max.map(|n| n.to_string())),
-            ("-C", (self.context > 0).then(|| self.context.to_string())),
         ];
         for (f, v) in opts {
             if let Some(v) = v {
                 a.extend([f.to_string(), v]);
             }
         }
+        a.extend(self.shown.args());
         a.extend(self.meta.args());
         a
     }
 
     fn command(&self) -> String {
-        let a = self.typed();
-        let rest: String = a[1..].iter().map(|v| format!(" {}", word(v))).collect();
-        format!("{ME} grep {}{rest}", quote(&a[0]))
+        let rest: String = self
+            .rest()
+            .iter()
+            .map(|v| format!(" {}", word(v)))
+            .collect();
+        format!("{ME} grep {}{rest}", self.pat.shell())
     }
 }
 
@@ -284,24 +211,16 @@ pub fn grep(
     let since = g.since.map(midnight).unwrap_or_default();
     let mut units: Vec<Unit> = Vec::new();
 
-    let (mut ring, mut after) = (VecDeque::new(), 0);
+    let mut around = Around::new(&g.shown);
     s.scan(end, |i, m| {
         if g.admits_message(&since, &m) && pat.is_match(&m.text) {
-            let first = ring.front().map_or(i, |&(j, _)| j);
-            let mut lines: Vec<_> = ring.drain(..).map(|(_, l)| l).collect();
+            let (first, mut lines) = around.hit(i);
             lines.push(detail(i, &m, &g.meta, Some(&pat)));
             units.push(Unit::new(Coord::leaf(i), Some((first, i + 1)), lines));
-            after = g.context;
-        } else if after > 0 {
-            after -= 1;
-            if let Some(u) = units.last_mut() {
-                u.extend(i, detail(i, &m, &g.meta, None));
-            }
-        } else if g.context > 0 {
-            ring.push_back((i, detail(i, &m, &g.meta, None)));
-            if ring.len() as u64 > g.context {
-                ring.pop_front();
-            }
+        } else if let Some(l) = around.miss(i, || detail(i, &m, &g.meta, None))
+            && let Some(u) = units.last_mut()
+        {
+            u.extend(i, l);
         }
         Ok(())
     })?;
@@ -323,34 +242,25 @@ pub fn grep(
 
     let hits = units.len() as u64;
     if hits == 0 {
-        writeln!(out, "No match.")?;
-        return Ok(ExitCode::SUCCESS);
+        return grep::no_match(out);
     }
-    if g.count {
-        writeln!(out, "{}.", plural(hits, "match"))?;
+    let n = g.shown.kept(units.len());
+    if g.shown.count {
+        writeln!(out, "{}.", plural(n as u64, "match"))?;
         return Ok(ExitCode::SUCCESS);
     }
     units.sort_unstable_by_key(Unit::key);
-    let kept = &units[units.len() - g.max.map_or(units.len(), |m| units.len().min(m as usize))..];
+    let kept = &units[units.len() - n..];
     let sizes: Vec<u64> = kept.iter().map(|u| u.size).collect();
+    let context = g.shown.context();
     let render = |shown: Range<usize>| {
         // With context, matches whose messages adjoin form one passage, read in order; the
         // passages run newest first.
-        let units = &kept[shown];
-        let mut passages = Vec::new();
-        let mut start = 0;
-        for k in 1..=units.len() {
-            let joins = g.context > 0
-                && k < units.len()
-                && (units[k - 1].span.zip(units[k].span)).is_some_and(|((_, e), (s, _))| s == e);
-            if !joins {
-                passages.push(&units[start..k]);
-                start = k;
-            }
-        }
+        let adjoin = |a: &Unit, b: &Unit| a.span.zip(b.span).is_some_and(|((_, e), (s, _))| s == e);
+        let passages = passages(&kept[shown], context, adjoin);
         let (mut text, mut last) = (String::new(), None);
         for (k, run) in passages.iter().rev().enumerate() {
-            if g.context > 0 && k > 0 {
+            if context && k > 0 {
                 text += "--\n";
             }
             for l in run.iter().flat_map(|u| &u.lines) {
@@ -370,14 +280,6 @@ pub fn grep(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn smart_case_ignores_escapes() {
-        assert!(has_upper("Foo", false));
-        assert!(!has_upper(r"\Sfoo\p{Greek}\x{4A}", false));
-        assert!(has_upper(r"\Sfoo\p{Greek}A", false));
-        assert!(has_upper(r"\S", true));
-    }
 
     #[test]
     fn keys_order_by_last_member_then_size() {

@@ -206,7 +206,9 @@ fn the_first_command_on_a_new_machine_makes_no_memory_and_init_makes_the_users_r
     let (repo, machine) = (s.home().join("ai"), s.home().join(".ai/memory"));
     for args in [&["note", "a fact"][..], &["view"], &["grep", "fact"]] {
         let r = s.mine(args);
-        assert_eq!(r.status.code(), Some(1), "{args:?}");
+        // A grep exits 2 on an error, as grep does.
+        let status = if args[0] == "grep" { 2 } else { 1 };
+        assert_eq!(r.status.code(), Some(status), "{args:?}");
         assert_eq!(
             text(&r.stderr),
             "No memory at ~/ai.\nTo create one, run: ai memory init\n\
@@ -493,7 +495,8 @@ fn a_memory_still_where_ai_kept_it_before_is_refused_until_it_is_converted() {
     let refuses = |when: &str| {
         for args in every {
             let r = s.mine(args);
-            assert_eq!(r.status.code(), Some(1), "{when}: {args:?}");
+            let status = if args[0] == "grep" { 2 } else { 1 };
+            assert_eq!(r.status.code(), Some(status), "{when}: {args:?}");
             assert_eq!(text(&r.stderr), refused, "{when}: {args:?}");
             assert_eq!(text(&r.stdout), "", "{when}: {args:?}");
         }
@@ -803,7 +806,8 @@ fn provenance_comes_from_the_cwd_and_env() {
     }
     let grep = |args: &[&str]| -> String {
         let r = s.ai(&[&["grep", "noted"], args].concat());
-        assert!(r.status.success(), "{}", text(&r.stderr));
+        let none = text(&r.stdout) == "No match.\n";
+        assert_eq!(r.status.code(), Some(none.into()), "{}", text(&r.stderr));
         text(&r.stdout)
     };
     let first = |args: &[&str]| grep(args).lines().take(2).collect::<Vec<_>>().join("\n");
@@ -817,7 +821,13 @@ fn provenance_comes_from_the_cwd_and_env() {
         "newest first"
     );
     assert_eq!(
-        first(&["--repo", "acme/widget", "--time", "-o", "origin,repo,kind"]),
+        first(&[
+            "--repo",
+            "acme/widget",
+            "--time",
+            "--fields",
+            "origin,repo,kind"
+        ]),
         format!(
             "{date}\n0|{}:{}|{}|acme/widget|note|noted inside a repo",
             &ts[9..11],
@@ -1061,7 +1071,7 @@ fn every_command_logs_one_usage_line() {
         (&["view"][..], "s1"),
         (&["note", "a noted memory"], "s1"),
         (&["note", "two\nlines"], "s1"),
-        (&["zoom", "0", "--time", "-o", "repo"], "s1"),
+        (&["zoom", "0", "--time", "--fields", "repo"], "s1"),
         (&["zoom", "9"], "s1"),
         (&["grep", "it's", "-t", "-m", "3"], "s1"),
         (&["show", "0"], "s2"),
@@ -1087,7 +1097,7 @@ fn every_command_logs_one_usage_line() {
             "[]",
             "[]",
             "[]",
-            r#"["0","--time","-o","repo"]"#,
+            r#"["0","--time","--fields","repo"]"#,
             r#"["9"]"#,
             r#"["it's","-t","-m","3"]"#,
             r#"["0"]"#
@@ -1139,6 +1149,96 @@ fn every_command_logs_one_usage_line() {
 }
 
 #[test]
+fn grep_reads_patterns_and_flags_as_gnu_grep() {
+    let s = Sandbox::new();
+    assert!(s.ai(&["init"]).status.success());
+    for n in [
+        "alpha one",
+        "beta two",
+        "abab twice",
+        "Gamma three",
+        "omega four",
+    ] {
+        assert!(s.ai(&["note", n]).status.success());
+    }
+    let ids = |args: &[&str]| -> (Option<i32>, Vec<String>) {
+        let r = s.ai(&[&["grep"][..], args].concat());
+        let ids = text(&r.stdout)
+            .lines()
+            .filter_map(|l| l.split_once('|').map(|(id, _)| id.to_string()))
+            .collect();
+        (r.status.code(), ids)
+    };
+    let found = |ids: &[&str]| (Some(0), ids.iter().map(|i| i.to_string()).collect());
+    let none = (Some(1), Vec::new());
+    assert_eq!(ids(&[r"one\|two"]), found(&["1", "0"]), "\\| alternates");
+    assert_eq!(ids(&["one|two"]), none, "a bare | is itself");
+    assert_eq!(ids(&["-E", "one|two"]), found(&["1", "0"]));
+    assert_eq!(ids(&[r"\(ab\)\{2\}"]), found(&["2"]));
+    assert_eq!(ids(&["-E", "(ab){2}"]), found(&["2"]));
+    assert_eq!(ids(&["-e", "one", "-e", "four"]), found(&["4", "0"]));
+    assert_eq!(ids(&["-F", "a.p"]), none);
+    assert_eq!(ids(&["gamma"]), none, "case matters");
+    assert_eq!(ids(&["-i", "gamma"]), found(&["3"]));
+    assert_eq!(ids(&["-w", "ab"]), none);
+    assert_eq!(ids(&["-w", "abab"]), found(&["2"]));
+    assert_eq!(ids(&["-n", "^beta"]), found(&["1"]), "-n changes nothing");
+    assert_eq!(ids(&["abab", "-A", "1"]), found(&["2", "3"]));
+    assert_eq!(ids(&["abab", "-B", "1"]), found(&["1", "2"]));
+    assert_eq!(ids(&["abab", "-C", "1", "-A", "0"]), found(&["1", "2"]));
+    assert_eq!(ids(&["-e", "one", "-e", "four", "-m", "1"]), found(&["4"]));
+    let count = |args: &[&str]| text(&s.ai(&[&["grep", "-c"][..], args].concat()).stdout);
+    assert_eq!(count(&[r"one\|four"]), "2 matches.\n");
+    assert_eq!(count(&[r"one\|four", "-m", "1"]), "1 match.\n");
+    let r = s.ai(&["grep", "nothing here"]);
+    assert_eq!(
+        (r.status.code(), text(&r.stdout)),
+        (Some(1), "No match.\n".into())
+    );
+    for (args, err) in [
+        (
+            &["-P", "x"][..],
+            "There are no Perl regexes (-P) here: use -E for an extended regex.\n",
+        ),
+        (&[r"\(a"], "Unmatched ( or \\(\n"),
+        (&[r"\(a\)\1"], "Back-references (\\1) aren't supported.\n"),
+    ] {
+        let r = s.ai(&[&["grep"][..], args].concat());
+        assert_eq!(
+            (r.status.code(), text(&r.stderr)),
+            (Some(2), err.into()),
+            "{args:?}"
+        );
+    }
+    assert_eq!(s.ai(&["grep", "-E", "-F", "x"]).status.code(), Some(2));
+    let r = s.ai(&["grep", r"\d"]);
+    assert_eq!(text(&r.stderr), "warning: stray \\ before d\n");
+    for cmd in ["memory", "notes", "agent"] {
+        let help = Command::new(env!("CARGO_BIN_EXE_ai"))
+            .args([cmd, "grep", "--help"])
+            .output()
+            .unwrap();
+        let help = text(&help.stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for said in [
+            "at most 20,000 bytes",
+            "Don't pipe it through head, tail or grep.",
+            "-m, --max-count <N>",
+            "-A, --after-context <N>",
+            "-B, --before-context <N>",
+            "-C, --context <N>",
+            "-c, --count",
+            "-m and -c count matches, and -A, -B and -C count",
+        ] {
+            assert!(help.contains(said), "ai {cmd} grep: {said}: {help}");
+        }
+        assert!(!help.contains("-s,") && !help.contains("-o,"), "{help}");
+    }
+}
+
+#[test]
 fn parallel_reads_log_whole_lines() {
     let s = Sandbox::new();
     assert!(s.ai(&["init"]).status.success());
@@ -1155,7 +1255,7 @@ fn parallel_reads_log_whole_lines() {
         })
         .collect();
     for mut k in kids {
-        assert!(k.wait().unwrap().success());
+        assert_eq!(k.wait().unwrap().code(), Some(1), "matches nothing");
     }
     let log = usage(&s);
     assert_eq!(log.len(), p + 1);

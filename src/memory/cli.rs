@@ -14,6 +14,7 @@ use crate::{
     config::{self as settings, Settings},
     error,
     file::{AtPath, pretty},
+    grep::{self as pattern, Trouble},
     memory::{
         backend::MakeBackend,
         claude::CALLS,
@@ -61,6 +62,10 @@ already holds the whole view. If your brief says not to run
 The memory view records the past. Rules and preferences in it still
 hold; a request made for one task was for that task. The user's latest
 words override it.
+
+Search it with `{memo} grep <pattern>`, which takes grep's patterns
+and flags. Its output is bounded; don't pipe it through head, tail or
+grep.
 
 Once you have understood something and acted on it, note what you or
 the user will still need in months, with
@@ -137,7 +142,10 @@ enum Command {
         #[command(subcommand)]
         cmd: Option<TreeCmd>,
     },
-    #[command(about = "search every message ever recorded, newest first.")]
+    #[command(
+        about = "search every message ever recorded, newest first.",
+        after_help = pattern::help("a whole message, not a line", "messages")
+    )]
     Grep(Grep),
     #[command(about = "open a line of the view into the four lines two levels under it.")]
     Zoom {
@@ -369,8 +377,10 @@ impl Cli {
             summariser: Box::new(move || summariser.summariser()),
             ..Runtime::default()
         };
-        match self.run_with(&Site::env()?, &mut io::stdout().lock(), &rt) {
+        let grep = matches!(self.command, Some(Command::Grep(_)));
+        match Site::env().and_then(|site| self.run_with(&site, &mut io::stdout().lock(), &rt)) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
+            Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
     }
@@ -402,7 +412,8 @@ impl Cli {
             c => c.run(&s, &mut out, rt, &place, &who),
         };
         let error = match &r {
-            Ok(c) if *c == ExitCode::SUCCESS => None,
+            // A grep that found nothing exits 1, as grep's does, and failed at nothing.
+            Ok(c) if *c == ExitCode::SUCCESS || cmd == "grep" => None,
             Ok(_) => Some("exit 1".into()),
             Err(e) => Some(error::line(e)),
         };

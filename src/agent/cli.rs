@@ -32,7 +32,8 @@ use crate::{
     config::{FILE, Homes, Settings},
     error,
     file::{self, AtPath},
-    memory::{Backend, Pattern, broken_pipe, claude::uuid, plural, quote, word},
+    grep::{self as pattern, Pattern, Shown, Trouble, passages},
+    memory::{Backend, broken_pipe, claude::uuid, plural},
     page,
     progress::{About, Mode, Past, Progress},
     repo,
@@ -126,13 +127,19 @@ enum Command {
         tool_output: bool,
     },
     #[command(
-        about = "search a thread: messages, replies, tool calls and summary lines, newest first."
+        about = "search a thread: messages, replies, tool calls and summary lines, newest first.",
+        after_help = pattern::help(
+            "an item or a summary line, not a line of text",
+            "the items searched, around an item that matches; a summary line has none"
+        )
     )]
     Grep {
         #[command(flatten)]
         targets: Targets,
         #[command(flatten)]
         pat: Pattern,
+        #[command(flatten)]
+        shown: Shown,
         #[arg(long, help = "also search tool output")]
         tool_output: bool,
     },
@@ -416,8 +423,10 @@ impl Cli {
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let terminal = io::stdout().is_terminal();
+        let grep = matches!(self.command, Some(Command::Grep { .. }));
         match self.run(&cwd, &mut io::stdout().lock(), terminal) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
+            Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
     }
@@ -486,8 +495,9 @@ impl Command {
             Command::Grep {
                 targets,
                 pat,
+                shown,
                 tool_output,
-            } => grep(cwd, out, targets, &pat, tool_output, terminal),
+            } => grep(cwd, out, targets, &pat, &shown, tool_output, terminal),
             Command::Build(a) => build_cmd(cwd, out, a),
             Command::Commit => commit(cwd, out),
             Command::SyncSession { session } => sync_session(cwd, session),
@@ -1384,14 +1394,16 @@ fn zoom(
 }
 
 /// The matches of `pat` on each picked thread's branch (the session's, else the newest), thread
-/// by thread in the order named, oldest first within each, and each line led by its agent's
-/// name when there are several: all on a `terminal`, else in parts newest first, read on with
-/// `ai page`.
+/// by thread in the order named, oldest first within each, with what `shown` asks for, and each
+/// line led by its agent's name when there are several: all on a `terminal`, else in parts
+/// newest first, read on with `ai page`. `-m` and `-c` count each thread's matches apart, as
+/// grep counts each file's.
 fn grep(
     cwd: &Path,
     out: &mut dyn Write,
     targets: Targets,
     pat: &Pattern,
+    shown: &Shown,
     tool_output: bool,
     terminal: bool,
 ) -> Result<ExitCode> {
@@ -1412,36 +1424,75 @@ fn grep(
     };
     let re = pat.regex()?;
     let several = picked.len() > 1;
-    let (mut hits, mut agents) = (Vec::new(), Vec::new());
-    for (store, t, session) in &picked {
+    // A match shown: the thread it is in, the items its lines span, and its lines.
+    type Found = (usize, Option<(u64, u64)>, Vec<String>);
+    let (mut hits, mut agents, mut tallies, mut found) =
+        (Vec::<Found>::new(), Vec::new(), Vec::new(), 0);
+    for (k, (store, t, session)) in picked.iter().enumerate() {
+        let mut all = Vec::new();
         if let Some(b) = read_branch(&t.snapshot()?, session.as_ref(), counts(store)?)? {
-            hits.extend(b.grep(&re, tool_output).into_iter().map(|h| match several {
-                true => format!("{} {}", t.name(), h.line),
-                false => h.line,
-            }));
+            all = b.grep(&re, tool_output, shown);
         }
+        found += all.len();
+        let kept = &all[all.len() - shown.kept(all.len())..];
+        let lead = |l: &String| match several {
+            true => format!("{} {l}", t.name()),
+            false => l.clone(),
+        };
+        hits.extend(
+            kept.iter()
+                .map(|h| (k, h.span, h.lines.iter().map(lead).collect())),
+        );
+        tallies.push(format!(
+            "{}: {}.",
+            t.name(),
+            plural(kept.len() as u64, "match")
+        ));
         agents.push(format!("-a {}", t.name()));
     }
     if hits.is_empty() {
-        writeln!(out, "No match.")?;
+        return pattern::no_match(out);
+    }
+    if shown.count {
+        match several {
+            true => writeln!(out, "{}", tallies.join("\n"))?,
+            false => writeln!(out, "{}.", plural(hits.len() as u64, "match"))?,
+        }
         return Ok(ExitCode::SUCCESS);
     }
-    let a = pat.args();
-    let mut cmd = format!("ai agent grep {} {}", agents.join(" "), quote(&a[0]));
-    for v in &a[1..] {
-        cmd += &format!(" {}", word(v));
+    let mut cmd = format!("ai agent grep {} {}", agents.join(" "), pat.shell());
+    for a in shown.args() {
+        cmd += &format!(" {a}");
     }
     if tool_output {
         cmd += " --tool-output";
     }
-    let sizes: Vec<u64> = hits.iter().map(|h| h.len() as u64 + 1).collect();
-    let render = |shown: Range<usize>| hits[shown].iter().map(|h| format!("{h}\n")).collect();
+    let sizes: Vec<u64> = (hits.iter())
+        .map(|h: &Found| h.2.iter().map(|l| l.len() as u64 + 1).sum())
+        .collect();
+    // With context, an item's match whose neighbours reach the next's reads on as one passage.
+    let adjoin = |(a, x, _): &Found, (b, y, _): &Found| {
+        a == b && x.zip(*y).is_some_and(|((_, e), (s, _))| e == s)
+    };
+    let gap = if shown.context() { "--\n" } else { "" };
+    let render = |r: Range<usize>| {
+        let runs = passages(&hits[r], shown.context(), adjoin);
+        let runs: Vec<String> = (runs.iter())
+            .map(|run| {
+                run.iter()
+                    .flat_map(|u| &u.2)
+                    .map(|l| format!("{l}\n"))
+                    .collect()
+            })
+            .collect();
+        runs.join(gap)
+    };
     page::search(
         out,
         &page::cache()?,
         &cmd,
         &sizes,
-        hits.len() as u64,
+        found as u64,
         terminal,
         render,
     )?;

@@ -890,7 +890,7 @@ fn a_life_through_the_cli() {
         view.contains(&format!("\n{today}\n40|a short one\n")),
         "{view}"
     );
-    let view = run(d, &["view", "--time", "-o", "kind,repo"]).stdout;
+    let view = run(d, &["view", "--time", "--fields", "kind,repo"]).stdout;
     assert!(
         body(&view).starts_with("2020-01-01\n0|00:00|note|-|message 0 nnn"),
         "{view}"
@@ -963,7 +963,7 @@ fn a_life_through_the_cli() {
             "{z}"
         );
     }
-    let z = run(d, &["zoom", "32+8", "-o", "repo"]).stdout;
+    let z = run(d, &["zoom", "32+8", "--fields", "repo"]).stdout;
     assert_eq!(z.lines().filter(|l| l.contains('|')).count(), 4, "{z}");
     assert!(z.starts_with("2020-01-17\n32+2|-|"), "{z}");
     assert!(z.contains("\n2020-01-20\n38+2|-|"), "{z}");
@@ -984,7 +984,11 @@ fn a_life_through_the_cli() {
         "{show}"
     );
 
-    let g = run(d, &["grep", "message 3\\b", "--time", "-o", "origin,repo"]).stdout;
+    let g = run(
+        d,
+        &["grep", "message 3\\b", "--time", "--fields", "origin,repo"],
+    )
+    .stdout;
     assert!(
         g.starts_with(&format!("2020-01-02\n3|00:00|{origin}|-|message 3 nnn")),
         "{g}"
@@ -1036,7 +1040,7 @@ fn a_life_through_the_cli() {
         .collect();
     assert_eq!(ids, ["39", "38", "37", "36", "35"], "{g}");
     assert_eq!(g.lines().last().unwrap(), "Newest 5 of 40 matches.");
-    let g = run(d, &["grep", "^message (3|4|9) ", "-C", "1"]).stdout;
+    let g = run(d, &["grep", "-E", "^message (3|4|9) ", "-C", "1"]).stdout;
     let ids: Vec<&str> = g
         .lines()
         .filter_map(|l| {

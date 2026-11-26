@@ -64,6 +64,6 @@ fn main() -> ExitCode {
     };
     result.unwrap_or_else(|e| {
         eprintln!("{}", ai_tools::error::line(&e));
-        ExitCode::FAILURE
+        ai_tools::grep::status(&e)
     })
 }
