@@ -1722,8 +1722,7 @@ fn grep_pages_the_newest_matches_first() {
         let (head, body, next) = part(&out);
         let page: Vec<&str> = body.lines().collect();
         assert!(body.len() < 20_000);
-        seen.splice(
-            0..0,
+        seen.extend(
             page.iter()
                 .map(|l| l.split('|').next().unwrap().to_string()),
         );
@@ -1742,8 +1741,8 @@ fn grep_pages_the_newest_matches_first() {
         out = stdout(&s.top(None, &["page", next]));
     }
     assert!(k > 1);
-    let want: Vec<String> = (0..300).map(|k| format!("{k}.0")).collect();
-    assert_eq!(seen, want, "every match once, oldest first");
+    let want: Vec<String> = (0..300).rev().map(|k| format!("{k}.0")).collect();
+    assert_eq!(seen, want, "every match once, newest first");
     fails(
         s.top(None, &["page", &format!("{view}:{}", k + 1)]),
         &format!("View {view} has no part {}: it has {k}.\n", k + 1),
@@ -1765,7 +1764,7 @@ fn grep_counts_limits_and_shows_neighbours_as_grep_does() {
     );
     ok(
         s.ai_in("s-1", &["grep", "-m", "2", "question"]),
-        &format!("{}{}Newest 2 of 5 matches.\n", q(3), q(4)),
+        &format!("{}{}Newest 2 of 5 matches.\n", q(4), q(3)),
     );
     ok(
         s.ai_in("s-1", &["grep", "-A", "1", "question 2$"]),
@@ -1777,9 +1776,9 @@ fn grep_counts_limits_and_shows_neighbours_as_grep_does() {
     );
     ok(
         s.ai_in("s-1", &["grep", "-A", "1", r"question [13]$"]),
-        &format!("{}{}--\n{}{}2 matches.\n", q(1), r(1), q(3), r(3)),
+        &format!("{}{}--\n{}{}2 matches.\n", q(3), r(3), q(1), r(1)),
     );
-    // Neighbours that meet read as one passage.
+    // Neighbours that meet read as one passage, in order.
     ok(
         s.ai_in("s-1", &["grep", "-C", "1", r"question [23]$"]),
         &format!("{}{}{}{}{}2 matches.\n", r(1), q(2), r(2), q(3), r(3)),
@@ -1835,8 +1834,7 @@ fn grep_searches_each_agent_named() {
         let (header, body, next) = part(&out);
         let want = format!("ai agent grep -a one -a two 'says', part {k} of ");
         assert!(header.starts_with(&want), "{header}");
-        seen.splice(
-            0..0,
+        seen.extend(
             body.lines()
                 .map(|l| l.split('|').next().unwrap().to_string()),
         );
@@ -1847,10 +1845,13 @@ fn grep_searches_each_agent_named() {
     }
     let want: Vec<String> = ["one", "two"]
         .iter()
-        .flat_map(|a| (0..150).map(move |k| format!("{a} {k}.0")))
+        .flat_map(|a| (0..150).rev().map(move |k| format!("{a} {k}.0")))
         .collect();
     assert!(parts > 1);
-    assert_eq!(seen, want, "every match once, agent by agent");
+    assert_eq!(
+        seen, want,
+        "every match once, agent by agent, newest first in each"
+    );
 }
 
 #[test]
