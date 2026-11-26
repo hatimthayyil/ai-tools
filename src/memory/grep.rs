@@ -269,7 +269,7 @@ impl Unit {
     }
 }
 
-/// The memory's matches, oldest first: all of them when `whole`, else in parts newest first,
+/// The memory's matches, newest first: all of them when `whole`, else in parts newest first,
 /// saved in `views` and read on with `ai page`.
 pub fn grep(
     store: &Store,
@@ -334,20 +334,32 @@ pub fn grep(
     let kept = &units[units.len() - g.max.map_or(units.len(), |m| units.len().min(m as usize))..];
     let sizes: Vec<u64> = kept.iter().map(|u| u.size).collect();
     let render = |shown: Range<usize>| {
-        let (mut text, mut prev, mut last) = (String::new(), None, None);
-        for (k, u) in kept[shown].iter().enumerate() {
-            let joined = prev.is_some_and(|e| u.span.is_some_and(|(lo, _)| lo == e));
-            if g.context > 0 && k > 0 && !joined {
+        // With context, matches whose messages adjoin form one passage, read in order; the
+        // passages run newest first.
+        let units = &kept[shown];
+        let mut passages = Vec::new();
+        let mut start = 0;
+        for k in 1..=units.len() {
+            let joins = g.context > 0
+                && k < units.len()
+                && (units[k - 1].span.zip(units[k].span)).is_some_and(|((_, e), (s, _))| s == e);
+            if !joins {
+                passages.push(&units[start..k]);
+                start = k;
+            }
+        }
+        let (mut text, mut last) = (String::new(), None);
+        for (k, run) in passages.iter().rev().enumerate() {
+            if g.context > 0 && k > 0 {
                 text += "--\n";
             }
-            for l in &u.lines {
+            for l in run.iter().flat_map(|u| &u.lines) {
                 if last.is_none_or(|p: &Line| p.day != l.day) {
                     text += &format!("{}\n", l.day);
                 }
                 text += &format!("{}\n", l.text);
                 last = Some(l);
             }
-            prev = u.span.map(|(_, hi)| hi);
         }
         text
     };

@@ -811,9 +811,13 @@ fn provenance_comes_from_the_cwd_and_env() {
         &a.ts,
         format!("{}-{}-{}", &a.ts[..4], &a.ts[4..6], &a.ts[6..8]),
     );
-    assert_eq!(first(&[]), format!("{date}\n0|noted inside a repo"));
     assert_eq!(
-        first(&["--time", "-o", "origin,repo,kind"]),
+        first(&[]),
+        format!("{date}\n2|noted in a repo with no remote"),
+        "newest first"
+    );
+    assert_eq!(
+        first(&["--repo", "acme/widget", "--time", "-o", "origin,repo,kind"]),
         format!(
             "{date}\n0|{}:{}|{}|acme/widget|note|noted inside a repo",
             &ts[9..11],
@@ -832,9 +836,9 @@ fn provenance_comes_from_the_cwd_and_env() {
     assert_eq!(heads(&["--repo", "work"]), ["2", "1"]);
     assert_eq!(heads(&["--agent", "pi"]), ["1", "1"]);
     assert_eq!(heads(&["--session", "SESS-1"]), ["0", "1"]);
-    assert_eq!(heads(&["--origin", &a.origin]), ["0", "1", "2", "3"]);
+    assert_eq!(heads(&["--origin", &a.origin]), ["2", "1", "0", "3"]);
     assert_eq!(grep(&["--origin", "NOPE"]), "No match.\n");
-    assert_eq!(heads(&["--kind", "note"]), ["0", "1", "2", "3"]);
+    assert_eq!(heads(&["--kind", "note"]), ["2", "1", "0", "3"]);
     assert_eq!(
         heads(&["--since", "2000-01-01", "--agent", "claude-code"]),
         ["0", "1"]
