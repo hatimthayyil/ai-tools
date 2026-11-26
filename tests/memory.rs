@@ -1034,8 +1034,22 @@ fn a_life_through_the_cli() {
         .filter_map(|l| l.split_once('|'))
         .map(|(id, _)| id)
         .collect();
-    assert_eq!(ids, ["35", "36", "37", "38", "39"], "{g}");
+    assert_eq!(ids, ["39", "38", "37", "36", "35"], "{g}");
     assert_eq!(g.lines().last().unwrap(), "Newest 5 of 40 matches.");
+    let g = run(d, &["grep", "^message (3|4|9) ", "-C", "1"]).stdout;
+    let ids: Vec<&str> = g
+        .lines()
+        .filter_map(|l| {
+            l.split_once('|')
+                .map(|(id, _)| id)
+                .or((l == "--").then_some(l))
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        ["8", "9", "10", "--", "2", "3", "4", "5"],
+        "passages newest first, each in order: {g}"
+    );
     let g = run(d, &["grep", "big"]).stdout;
     assert!(g.starts_with(&format!("{today}\n41|big bbb")), "{g}");
     assert_eq!(run(d, &["grep", "^"]).code, 0);
@@ -1151,17 +1165,17 @@ fn long_output_comes_in_parts_of_one_state_and_whole_on_a_terminal() {
             80 - shown
         )
     );
-    let want: Vec<String> = (0..80).map(|k| k.to_string()).collect();
+    let want: Vec<String> = (0..80).rev().map(|k| k.to_string()).collect();
     assert_eq!(
-        [ids(older), ids(newer)].concat(),
+        [ids(newer), ids(older)].concat(),
         want,
-        "every match once, oldest first, from one state"
+        "every match once, newest first, from one state"
     );
     let whole = run_rt(d, &terminal, &["grep", "^note"]).stdout;
     assert_eq!(
         ids(&whole),
-        [want, vec!["82".into()]].concat(),
-        "a terminal reads the latest search whole"
+        [vec!["82".into()], want].concat(),
+        "a terminal reads the latest search whole, newest first"
     );
     assert!(whole.ends_with("\n81 matches.\n"), "{whole}");
 }
