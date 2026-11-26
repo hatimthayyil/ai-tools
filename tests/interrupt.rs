@@ -133,6 +133,54 @@ fn a_signal_that_ends_a_commit_takes_its_locks_with_it() {
 }
 
 #[test]
+fn the_locks_an_ai_killed_mid_commit_left_go_with_the_next_commit_and_git_s_stay() {
+    let s = Stalled::new();
+    let ai = s.stall(s.add("second"));
+    let record = s.git_dir().join("ai-commit-locks");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !fs::read_to_string(&record)
+        .unwrap_or_default()
+        .contains("HEAD.lock")
+    {
+        assert!(Instant::now() < deadline, "ai never recorded HEAD.lock");
+        thread::sleep(Duration::from_millis(5));
+    }
+    ai.signal(libc::SIGKILL);
+    let out = ai.wait();
+    assert_eq!(out.status.signal(), Some(libc::SIGKILL), "{}", text(&out));
+    let index = s.git_dir().join("index.lock");
+    assert!(
+        s.head_lock().exists() && index.exists(),
+        "a kill leaves ai's locks"
+    );
+
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(s.git_dir().join("config"))
+        .unwrap();
+    writeln!(config, "[core]\n\tfilesRefLockTimeout = 0").unwrap();
+    let out = s.add("third").output().unwrap();
+    assert!(
+        !out.status.success(),
+        "git holds the branch: {}",
+        text(&out)
+    );
+    let said = text(&out);
+    for lock in [&index, &s.head_lock()] {
+        assert!(!lock.exists(), "{} stayed: {said}", lock.display());
+        assert!(
+            said.contains(&format!("{}: an ai cut short left it.", lock.display())),
+            "{said}"
+        );
+    }
+    assert!(s.branch_lock().exists(), "ai removed git's lock");
+
+    fs::remove_file(s.branch_lock()).unwrap();
+    let out = s.add("third").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+}
+
+#[test]
 fn a_signal_ignored_when_ai_starts_stays_ignored() {
     let s = Stalled::new();
     let mut c = s.add("second");
