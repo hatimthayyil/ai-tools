@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
@@ -173,7 +173,21 @@ struct Fake {
     running: AtomicUsize,
     peak: AtomicUsize,
     log: Mutex<Vec<String>>,
+    meet: Option<Meet>,
 }
+
+/// Holds each call until two have run at once, or [`MEET`] has passed once: calls made in
+/// parallel then overlap however late their threads start, and calls made one at a time leave
+/// `peak` at 1, waiting out the first call only.
+#[derive(Default)]
+struct Meet {
+    /// Whether a call has waited [`MEET`] in vain.
+    lock: Mutex<bool>,
+    met: Condvar,
+}
+
+/// How long a call waits for a second one to run beside it.
+const MEET: Duration = Duration::from_secs(5);
 
 impl Fake {
     fn new(reply: impl Fn(&str, usize) -> Result<String> + Send + Sync + 'static) -> Fake {
@@ -184,12 +198,21 @@ impl Fake {
             running: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             log: Mutex::default(),
+            meet: None,
         }
     }
 
     /// A deterministic summary of 300 characters naming what it summarized: two never merge free.
     fn summaries() -> Fake {
         Fake::new(|step, _| Ok(format!("{:.<300}", tag(step))))
+    }
+
+    /// This fake, its calls held until two run at once ([`Meet`]).
+    fn meeting(self) -> Fake {
+        Fake {
+            meet: Some(Meet::default()),
+            ..self
+        }
     }
 }
 
@@ -261,6 +284,18 @@ impl Conversation for FakeConv {
         self.attempt += 1;
         let now = f.running.fetch_add(1, Ordering::SeqCst) + 1;
         f.peak.fetch_max(now, Ordering::SeqCst);
+        if let Some(m) = &f.meet {
+            // `peak` rises before the lock is taken and is read under it, so no notice is lost.
+            let held = m.lock.lock().unwrap();
+            m.met.notify_all();
+            if !*held {
+                let (mut held, wait) = m
+                    .met
+                    .wait_timeout_while(held, MEET, |_| f.peak.load(Ordering::SeqCst) < 2)
+                    .unwrap();
+                *held = wait.timed_out();
+            }
+        }
         thread::sleep(Duration::from_millis(2));
         f.running.fetch_sub(1, Ordering::SeqCst);
         (f.reply)(&self.step, self.attempt)
@@ -553,7 +588,7 @@ fn the_compactor_builds_everything_and_settles() {
     let s = Store::open(&Site::whole(&d)).unwrap();
     let items: Vec<_> = (0..12).map(|i| msg(Kind::User, long(i))).collect();
     s.append("t", &items).unwrap();
-    let fake = Arc::new(Fake::summaries());
+    let fake = Arc::new(Fake::summaries().meeting());
     let mut c = compactor(&s, &fake, opts(VIEW, 3));
     c.settle().unwrap();
     assert!(c.mem().all_built());
@@ -568,7 +603,10 @@ fn the_compactor_builds_everything_and_settles() {
     );
     assert_eq!(log.len(), 12 + 6 + 3 + 1);
     let peak = fake.peak.load(Ordering::SeqCst);
-    assert!((2..=3).contains(&peak), "peak {peak}");
+    assert!(
+        (2..=3).contains(&peak),
+        "peak {peak}: with 1, no second call ran within {MEET:?} of the first"
+    );
     assert_eq!(c.built(), 22);
     let snap = s.snapshot().unwrap();
     assert!(snap.node(Coord::new(3, 0)).unwrap().is_some());
