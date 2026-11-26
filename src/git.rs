@@ -1,12 +1,12 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::{self, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
@@ -15,7 +15,7 @@ use gix::{
     refs::store::WriteReflog,
 };
 
-use crate::file::{AtPath, pretty};
+use crate::file::{self, AtPath, pretty};
 
 /// The blob at a store's tree root naming its format.
 pub const FORMAT: &str = "format";
@@ -64,6 +64,11 @@ const RETAKES: usize = 32;
 /// The refs git makes a reflog for where `core.logAllRefUpdates` is `true`, as git's
 /// `should_autocreate_reflog` names them, besides HEAD.
 const LOGGED: [&str; 3] = ["refs/heads/", "refs/remotes/", "refs/notes/"];
+/// In a repository's common directory: held by an `ai` moving a ref there with [`swap`].
+const SWAP_LOCK: &str = "ai-ref.lock";
+/// In a repository's common directory: the git locks the holder of [`SWAP_LOCK`] made
+/// ([`Owned`]).
+const SWAP_OWNED: &str = "ai-ref-locks";
 
 /// The file the ref `name`, one under `refs/`, has to itself in `repo` until git packs it.
 fn loose(repo: &gix::Repository, name: &str) -> PathBuf {
@@ -123,10 +128,109 @@ pub fn lock(
     })
 }
 
+/// The git locks `ai` makes while it holds one of its own flocks, recorded in a file only that
+/// flock's holder writes, so that a lock `ai` was cut short holding can be told from git's.
+///
+/// Each line names a lock by its file's device, inode and birth time, then its path. A new holder
+/// of the flock knows that no live `ai` holds any lock the record names: one still at its path as
+/// the same file is a leftover of `ai`'s, and goes. Any other file there is git's lock, or one
+/// `ai` died holding before it recorded it, and is waited for and refused by name, never removed.
+/// A file made later has a later birth time even on a reused inode, so a lock git takes never
+/// matches. Without birth times on the file system, no lock is recorded. Dropped, it empties a
+/// record it wrote to, so it goes before the flock does: its holder has let every lock go by then.
+pub struct Owned {
+    record: PathBuf,
+    noted: Cell<bool>,
+}
+
+impl Owned {
+    /// The record at `record`, which `_held` guards, with the leftovers it names removed, each
+    /// said on stderr, and nothing left in it.
+    pub fn claim(record: PathBuf, _held: &file::Lock) -> Result<Owned> {
+        let text = match fs::read_to_string(&record) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).at(&record),
+        };
+        for line in text.lines() {
+            let mut fields = line.splitn(4, ' ');
+            let (Some(dev), Some(ino), Some(born), Some(path)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            let path = Path::new(path);
+            match identity(path) {
+                Ok(Some(now)) if now == format!("{dev} {ino} {born}") => {
+                    fs::remove_file(path).at(path)?;
+                    eprintln!("Removed {}: an ai cut short left it.", pretty(path));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).at(path),
+            }
+        }
+        if !text.is_empty() {
+            fs::File::create(&record).at(&record)?;
+        }
+        Ok(Owned {
+            record,
+            noted: Cell::new(false),
+        })
+    }
+
+    /// git's lock of the file at `path`, as [`lock`] takes it, recorded once made.
+    pub fn lock(
+        &self,
+        repo: &gix::Repository,
+        path: &Path,
+        boundary: Option<PathBuf>,
+    ) -> Result<gix::lock::File> {
+        let lock = lock(repo, path, boundary).map_err(gix::Error::from)?;
+        let at = lock.lock_path();
+        if let (Some(id), Some(p)) = (identity(at).at(at)?, at.to_str())
+            && !p.contains('\n')
+        {
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&self.record)
+                .at(&self.record)?;
+            writeln!(f, "{id} {p}").at(&self.record)?;
+            f.sync_data().at(&self.record)?;
+            self.noted.set(true);
+        }
+        Ok(lock)
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if self.noted.get() {
+            // Left full, the record names only locks gone by now, which the next holder passes by.
+            let _ = fs::File::create(&self.record);
+        }
+    }
+}
+
+/// The file at `path` as no file made there later is: its device, inode and birth time in
+/// nanoseconds; `None` where the file system keeps no birth time.
+fn identity(path: &Path) -> io::Result<Option<String>> {
+    let m = fs::symlink_metadata(path)?;
+    let Ok(born) = m.created() else {
+        return Ok(None);
+    };
+    let ns = born
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    Ok(Some(format!("{} {} {ns}", m.dev(), m.ino())))
+}
+
 /// The lock of the ref `name`, one under `refs/`: `<ref>.lock` beside the ref's file.
-fn ref_lock(repo: &gix::Repository, name: &str) -> gix::ExnResult<gix::lock::File> {
+fn ref_lock(repo: &gix::Repository, name: &str, owned: &Owned) -> Result<gix::lock::File> {
     let refs = repo.refs.common_dir_resolved().join("refs");
-    lock(repo, &loose(repo, name), Some(refs))
+    owned.lock(repo, &loose(repo, name), Some(refs))
 }
 
 /// The lock of the ref `name`, one under `refs/`, while it names `from`; `None` once it names
@@ -137,11 +241,12 @@ fn ref_lock_at(
     repo: &gix::Repository,
     name: &str,
     from: Option<ObjectId>,
+    owned: &Owned,
 ) -> Result<Option<gix::lock::File>> {
-    let lock = match ref_lock(repo, name) {
+    let lock = match ref_lock(repo, name, owned) {
         Ok(lock) => lock,
         Err(_) if tip(repo, name)? != from => return Ok(None),
-        Err(e) => return Err(gix::Error::from(e).into()),
+        Err(e) => return Err(e),
     };
     Ok((tip(repo, name)? == from).then_some(lock))
 }
@@ -164,14 +269,18 @@ fn put(mut lock: gix::lock::File, to: ObjectId) -> Result<()> {
 }
 
 /// Moves the ref `name` of `repo`, one under `refs/`, from `from` to `to`, as git moves a ref;
-/// false if another writer moved it first. It writes no reflog.
+/// false if another writer moved it first. It writes no reflog. It holds [`SWAP_LOCK`] meanwhile,
+/// recording the ref's lock in [`SWAP_OWNED`] ([`Owned`]).
 pub fn swap(
     repo: &gix::Repository,
     name: &str,
     from: Option<ObjectId>,
     to: ObjectId,
 ) -> Result<bool> {
-    let Some(lock) = ref_lock_at(repo, name, from)? else {
+    let dir = repo.refs.common_dir_resolved();
+    let held = file::lock(&dir.join(SWAP_LOCK))?;
+    let owned = Owned::claim(dir.join(SWAP_OWNED), &held)?;
+    let Some(lock) = ref_lock_at(repo, name, from, &owned)? else {
         return Ok(false);
     };
     put(lock, to)?;
@@ -219,19 +328,20 @@ pub fn head(repo: &gix::Repository) -> Result<Head> {
 /// git takes `HEAD.lock`, then the lock of the branch HEAD names, and reads the branch under
 /// them; it appends the move to HEAD's reflog and the branch's, renames the branch's lock over
 /// its file, and lets `HEAD.lock` go, leaving HEAD naming the branch. A detached HEAD is itself
-/// the ref written.
+/// the ref written. The locks are recorded in `owned`.
 pub fn advance_head(
     repo: &gix::Repository,
     from: Option<ObjectId>,
     to: ObjectId,
     who: SignatureRef<'_>,
     msg: &str,
+    owned: &Owned,
 ) -> Result<bool> {
     let path = repo.git_dir().join("HEAD");
-    let held = match lock(repo, &path, None) {
+    let held = match owned.lock(repo, &path, None) {
         Ok(lock) => lock,
         Err(_) if head(repo)?.commit != from => return Ok(false),
-        Err(e) => return Err(gix::Error::from(e).into()),
+        Err(e) => return Err(e),
     };
     let subject = msg.lines().next().unwrap_or_default().trim_end();
     let why = match from {
@@ -246,7 +356,7 @@ pub fn advance_head(
     };
     match head(repo)?.branch {
         Some(branch) => {
-            let Some(lock) = ref_lock_at(repo, &branch, from)? else {
+            let Some(lock) = ref_lock_at(repo, &branch, from, owned)? else {
                 return Ok(false);
             };
             log(repo, "HEAD", &entry)?;
@@ -775,6 +885,77 @@ mod tests {
             !r.cas(Some(b), a).unwrap(),
             "a move from a commit the ref does not name needs no lock to fail"
         );
+    }
+
+    /// Takes the lock of [`NAME`] as a [`swap`] does and keeps it, as an `ai` killed holding it
+    /// would: its file stays, recorded.
+    fn cut_short(dir: &Path) -> PathBuf {
+        let r = store(dir);
+        let held = file::lock(&dir.join(SWAP_LOCK)).unwrap();
+        let owned = Owned::claim(dir.join(SWAP_OWNED), &held).unwrap();
+        let lock = ref_lock(r.repo(), NAME, &owned).unwrap();
+        let path = lock.lock_path().to_owned();
+        std::mem::forget((lock, owned));
+        path
+    }
+
+    #[test]
+    fn a_lock_an_ai_cut_short_left_goes_with_the_next_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = store(tmp.path());
+        let a = commit(&r, None, "a");
+        assert!(r.cas(None, a).unwrap());
+        let lock = cut_short(tmp.path());
+        assert!(lock.exists());
+        let b = commit(&r, Some(a), "b");
+        assert!(r.cas(Some(a), b).unwrap());
+        assert_eq!(r.head().unwrap(), Some(b));
+        assert!(!lock.exists());
+        let record = fs::read_to_string(tmp.path().join(SWAP_OWNED)).unwrap();
+        assert_eq!(record, "", "a move that ends empties the record");
+    }
+
+    #[test]
+    fn a_lock_made_where_a_recorded_one_was_is_not_the_recorded_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = store(tmp.path());
+        let a = commit(&r, None, "a");
+        assert!(r.cas(None, a).unwrap());
+        let lock = cut_short(tmp.path());
+        let record = fs::read_to_string(tmp.path().join(SWAP_OWNED)).unwrap();
+        // What a lock renamed into place, or taken by a signal, leaves: its line, and no file.
+        fs::remove_file(&lock).unwrap();
+        fs::write(&lock, "git's").unwrap();
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(SWAP_OWNED)).unwrap(),
+            record
+        );
+        let b = commit(&r, Some(a), "b");
+        assert!(r.cas(Some(a), b).is_err());
+        assert_eq!(fs::read_to_string(&lock).unwrap(), "git's");
+        assert_eq!(r.head().unwrap(), Some(a));
+    }
+
+    #[test]
+    fn a_record_naming_no_lock_there_removes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tmp.path().join("other.lock");
+        fs::write(&other, "").unwrap();
+        let id = identity(&other).unwrap().unwrap();
+        let record = tmp.path().join("record");
+        let gone = tmp.path().join("gone.lock");
+        let lines = format!(
+            "{id} {}\n1 2 3 {}\nnot a line\n",
+            gone.display(),
+            other.display()
+        );
+        fs::write(&record, lines).unwrap();
+        fs::remove_file(&other).unwrap();
+        fs::write(&other, "").unwrap();
+        let held = file::lock(&tmp.path().join("held")).unwrap();
+        Owned::claim(record.clone(), &held).unwrap();
+        assert!(other.exists());
+        assert_eq!(fs::read_to_string(&record).unwrap(), "");
     }
 
     #[test]

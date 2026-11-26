@@ -26,6 +26,8 @@ use crate::{
 
 const GIT: &str = ".git";
 const LOCK: &str = "ai-commit.lock";
+/// In the git directory: the git locks the holder of [`LOCK`] made committing ([`git::Owned`]).
+const OWNED: &str = "ai-commit-locks";
 /// In the git directory: a file for each commit [`ask`] queued and none has made yet.
 const QUEUE: &str = "ai-queue";
 /// In the git directory: held by the process making the commits [`ask`] queued.
@@ -538,48 +540,52 @@ struct Staged {
 /// command away. Then it takes git's `index.lock` and reads the index under it, writes the new
 /// index into the lock, moves HEAD as git does ([`git::advance_head`]), and only then renames the
 /// lock over the index. HEAD moved meanwhile, it lets the lock go and starts again on the new
-/// HEAD. A lock it cannot move HEAD past leaves the index and HEAD as they were.
+/// HEAD. A lock it cannot move HEAD past leaves the index and HEAD as they were. Each of git's
+/// locks it takes is recorded in [`OWNED`], so the next commit removes those a commit cut short
+/// left, and no other ([`git::Owned`]).
 fn commit_with(
     dir: &Path,
     me: &str,
     msg: &str,
     stage: impl Fn(&gix::Repository, &gix::index::File, Option<ObjectId>) -> Result<Option<Staged>>,
 ) -> Result<()> {
-    let _lock = lock(dir)?;
+    let held = lock(dir)?;
+    let owned = git::Owned::claim(git_dir(dir).join(OWNED), &held)?;
     let mut repo = gix::open(dir)?;
     repo.committer_or_set_fallback(me, "ai@localhost")?;
     if stage(&repo, &read_index(&repo)?, git::head(&repo)?.commit)?.is_none() {
         return Ok(());
     }
     loop {
-        let mut held = index_lock(&repo)?;
+        let mut index_held = index_lock(&repo, &owned)?;
         let index = read_index(&repo)?;
         let parent = git::head(&repo)?.commit;
         let Some(s) = stage(&repo, &index, parent)? else {
             return Ok(());
         };
-        let mut out = io::BufWriter::with_capacity(64 * 1024, &mut held);
+        let mut out = io::BufWriter::with_capacity(64 * 1024, &mut index_held);
         s.index.write_to(&mut out, Default::default())?;
         out.flush().at(&repo.index_path())?;
         drop(out);
         if !s.same {
             let me = repo.committer().context("No committer.")??;
             let commit = repo.new_commit_as(me, me, msg, s.tree, parent)?.id;
-            if !git::advance_head(&repo, parent, commit, me, msg)? {
+            if !git::advance_head(&repo, parent, commit, me, msg, &owned)? {
                 continue;
             }
         }
         let path = repo.index_path();
-        held.commit().map_err(|e| e.error).at(&path)?;
+        index_held.commit().map_err(|e| e.error).at(&path)?;
         return Ok(());
     }
 }
 
 /// git's lock of the index of `repo`, `index.lock`, waited for as git waits for a ref's lock:
-/// an error naming it while another holds it, which ai never takes from it.
-fn index_lock(repo: &gix::Repository) -> Result<gix::lock::File> {
+/// an error naming it while another holds it, which ai never takes from it unless `owned` shows
+/// it ai's own leftover. The lock is recorded in `owned`.
+fn index_lock(repo: &gix::Repository, owned: &git::Owned) -> Result<gix::lock::File> {
     let path = repo.index_path();
-    git::lock(repo, &path, None).map_err(|e| {
+    owned.lock(repo, &path, None).map_err(|e| {
         let lock = path.with_extension("lock");
         match lock.exists() {
             true => anyhow::anyhow!(
@@ -588,7 +594,7 @@ fn index_lock(repo: &gix::Repository) -> Result<gix::lock::File> {
                 pretty(&lock),
                 pretty(repo.workdir().unwrap_or(repo.git_dir()))
             ),
-            false => gix::Error::from(e).into(),
+            false => e,
         }
     })
 }
@@ -1157,6 +1163,40 @@ mod tests {
         assert_eq!(head(&dir, "a"), ("one".into(), "1\n".into()));
         assert_eq!(staged(&dir), ["a", "first", "t/b"]);
         assert_eq!(status(), "");
+    }
+
+    #[test]
+    fn the_locks_a_commit_cut_short_left_go_with_the_next_commit_and_git_s_stay() {
+        let (_tmp, dir) = first_commit();
+        let repo = gix::open(&dir).unwrap();
+        let (index_left, head_left) = {
+            let held = lock(&dir).unwrap();
+            let owned = git::Owned::claim(git_dir(&dir).join(OWNED), &held).unwrap();
+            let index = index_lock(&repo, &owned).unwrap();
+            let head = owned
+                .lock(&repo, &git_dir(&dir).join("HEAD"), None)
+                .unwrap();
+            let paths = (index.lock_path().to_owned(), head.lock_path().to_owned());
+            std::mem::forget((index, head, owned));
+            paths
+        };
+        let name = fs::read_to_string(git_dir(&dir).join("HEAD")).unwrap();
+        let name = name.trim().strip_prefix("ref: ").unwrap().to_owned();
+        let branch = git_dir(&dir).join(format!("{name}.lock"));
+        fs::write(&branch, "git's").unwrap();
+        fs::write(dir.join("a"), "1\n").unwrap();
+        assert!(commit(&dir, "ai", "one").is_err(), "git holds the branch");
+        assert!(
+            !index_left.exists() && !head_left.exists(),
+            "ai's own leftovers went"
+        );
+        assert_eq!(fs::read_to_string(&branch).unwrap(), "git's");
+        assert_eq!(subjects(&dir), "first\n");
+
+        fs::remove_file(&branch).unwrap();
+        commit(&dir, "ai", "one").unwrap();
+        assert_eq!(head(&dir, "a"), ("one".into(), "1\n".into()));
+        assert_eq!(staged(&dir), ["a", "first"]);
     }
 
     #[test]

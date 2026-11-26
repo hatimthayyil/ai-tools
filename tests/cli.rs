@@ -930,6 +930,8 @@ fn nothing_is_written_outside_the_store() {
         top,
         [
             "HEAD",
+            "ai-ref-locks",
+            "ai-ref.lock",
             "config",
             "description",
             "hooks",
