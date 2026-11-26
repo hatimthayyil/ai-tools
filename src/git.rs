@@ -322,57 +322,80 @@ pub fn head(repo: &gix::Repository) -> Result<Head> {
     })
 }
 
-/// Moves HEAD of `repo` from `from` to `to`, a commit whose subject begins `msg` and whose
-/// committer is `who`, as `git commit` moves it; false if HEAD names another commit by then.
+/// HEAD of a repository locked as `git commit` locks it, at the commit it was locked at, until
+/// [`HeadLock::advance`] moves it on or it is dropped.
+pub struct HeadLock {
+    head: gix::lock::File,
+    /// The branch HEAD names and its lock; `None` for a detached HEAD, whose own lock is moved.
+    branch: Option<(String, gix::lock::File)>,
+    from: Option<ObjectId>,
+}
+
+/// HEAD of `repo` locked while it names `from`, as `git commit` locks it; `None` if it names
+/// another commit by then.
 ///
 /// git takes `HEAD.lock`, then the lock of the branch HEAD names, and reads the branch under
-/// them; it appends the move to HEAD's reflog and the branch's, renames the branch's lock over
-/// its file, and lets `HEAD.lock` go, leaving HEAD naming the branch. A detached HEAD is itself
-/// the ref written. The locks are recorded in `owned`.
-pub fn advance_head(
+/// them. A detached HEAD is itself the ref locked. The locks are recorded in `owned`.
+pub fn lock_head(
     repo: &gix::Repository,
     from: Option<ObjectId>,
-    to: ObjectId,
-    who: SignatureRef<'_>,
-    msg: &str,
     owned: &Owned,
-) -> Result<bool> {
+) -> Result<Option<HeadLock>> {
     let path = repo.git_dir().join("HEAD");
     let held = match owned.lock(repo, &path, None) {
         Ok(lock) => lock,
-        Err(_) if head(repo)?.commit != from => return Ok(false),
+        Err(_) if head(repo)?.commit != from => return Ok(None),
         Err(e) => return Err(e),
     };
-    let subject = msg.lines().next().unwrap_or_default().trim_end();
-    let why = match from {
-        None => format!("commit (initial): {subject}"),
-        Some(_) => format!("commit: {subject}"),
+    let branch = match head(repo)?.branch {
+        Some(branch) => match ref_lock_at(repo, &branch, from, owned)? {
+            Some(lock) => Some((branch, lock)),
+            None => return Ok(None),
+        },
+        None if head(repo)?.commit != from => return Ok(None),
+        None => None,
     };
-    let entry = Entry {
+    Ok(Some(HeadLock {
+        head: held,
+        branch,
         from,
-        to,
-        who,
-        why: &why,
-    };
-    match head(repo)?.branch {
-        Some(branch) => {
-            let Some(lock) = ref_lock_at(repo, &branch, from, owned)? else {
-                return Ok(false);
-            };
-            log(repo, "HEAD", &entry)?;
-            log(repo, &branch, &entry)?;
-            put(lock, to)?;
-            drop(held);
-        }
-        None => {
-            if head(repo)?.commit != from {
-                return Ok(false);
+    }))
+}
+
+impl HeadLock {
+    /// Moves HEAD on to `to`, a commit whose subject begins `msg` and whose committer is `who`, as
+    /// `git commit` moves it: it appends the move to HEAD's reflog and the branch's, renames the
+    /// branch's lock over its file, and lets `HEAD.lock` go, leaving HEAD naming the branch.
+    pub fn advance(
+        self,
+        repo: &gix::Repository,
+        to: ObjectId,
+        who: SignatureRef<'_>,
+        msg: &str,
+    ) -> Result<()> {
+        let HeadLock { head, branch, from } = self;
+        let subject = msg.lines().next().unwrap_or_default().trim_end();
+        let why = match from {
+            None => format!("commit (initial): {subject}"),
+            Some(_) => format!("commit: {subject}"),
+        };
+        let entry = Entry {
+            from,
+            to,
+            who,
+            why: &why,
+        };
+        log(repo, "HEAD", &entry)?;
+        match branch {
+            Some((branch, lock)) => {
+                log(repo, &branch, &entry)?;
+                put(lock, to)?;
+                drop(head);
             }
-            log(repo, "HEAD", &entry)?;
-            put(held, to)?;
+            None => put(head, to)?,
         }
+        Ok(())
     }
-    Ok(true)
 }
 
 /// A move of a ref, as its reflog records it.
