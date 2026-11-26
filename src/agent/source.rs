@@ -145,34 +145,65 @@ pub(super) fn hashes(bytes: &[u8], old: Option<&Want>) -> (bool, String) {
     (begins, hex(all.finish().as_ref()))
 }
 
-/// The files of `versions`, one session's on the machine `host`, that are gone from it, put
-/// back from the backup: each as the newest snapshot that begins with what the thread read of
-/// it holds it, whole. No file that exists is written. Returns how many it put back; an error
-/// saying why if a file that is gone can't be.
-pub fn restore(homes: &Homes, host: &str, versions: &[&Version]) -> Result<usize> {
+/// Of `versions`, one session's, the newest version of each file on the machine `host` that the
+/// file no longer holds: gone, or no longer beginning with every byte the thread read of it. A
+/// version that read nothing is held by any file.
+pub fn damaged<'a>(versions: &[&'a Version], host: &str) -> Result<Vec<&'a Version>> {
     let mut newest: BTreeMap<&Path, &Version> = BTreeMap::new();
     for v in versions.iter().filter(|v| v.read.host == host) {
         newest.insert(&v.read.path, v);
     }
-    let gone: Vec<&Version> = newest
-        .into_values()
-        .filter(|v| matches!(fs::symlink_metadata(&v.read.path), Err(e) if e.kind() == io::ErrorKind::NotFound))
-        .collect();
-    if gone.is_empty() {
-        return Ok(0);
+    let mut out = Vec::new();
+    for v in newest.into_values() {
+        if v.read.len > 0 && !v.read.live()? {
+            out.push(v);
+        }
     }
+    Ok(out)
+}
+
+/// What the thread read of each file of `damaged`, from the newest snapshot on the machine
+/// `host` that begins with it, whole; an error saying why if the backup can't give one.
+pub fn fetch<'a>(
+    homes: &Homes,
+    host: &str,
+    damaged: &[&'a Version],
+) -> Result<Vec<(&'a Path, Vec<u8>)>> {
     let Some(mut backup) = Backup::open(homes, host)? else {
         bail!("there is no backup to bring it back from: `ai backup run` makes one");
     };
     let mut files = Vec::new();
-    for v in &gone {
+    for v in damaged {
         match backup.fetch(&v.read)? {
-            Some((bytes, _)) => files.push((&v.read.path, bytes)),
+            Some((bytes, _)) => files.push((v.read.path.as_path(), bytes)),
             None => bail!(
                 "the backup does not hold the {} this thread read of {}",
                 human(v.read.len),
                 pretty(&v.read.path)
             ),
+        }
+    }
+    Ok(files)
+}
+
+/// The files of `damaged`, versions [`damaged`] found on the machine `host`, put back from the
+/// backup ([`fetch`]). Every file is fetched before any moves. One still there is first renamed
+/// aside, its name with `.damaged` added, so nothing is overwritten. Returns each file set aside
+/// with where it went, and how many files it put back.
+pub fn restore(
+    homes: &Homes,
+    host: &str,
+    damaged: &[&Version],
+) -> Result<(Vec<(PathBuf, PathBuf)>, usize)> {
+    let files = fetch(homes, host, damaged)?;
+    let mut aside = Vec::new();
+    for (path, _) in &files {
+        if fs::symlink_metadata(path).is_ok() {
+            let mut to = path.as_os_str().to_owned();
+            to.push(".damaged");
+            let to = PathBuf::from(to);
+            file::rename_new(path, &to).at(path)?;
+            aside.push((path.to_path_buf(), to));
         }
     }
     for (path, bytes) in &files {
@@ -187,7 +218,7 @@ pub fn restore(homes: &Homes, host: &str, versions: &[&Version]) -> Result<usize
             return Err(e).at(path);
         }
     }
-    Ok(files.len())
+    Ok((aside, files.len()))
 }
 
 /// The versions of every thread in `homes`' repository, by its agent's address: every project's
