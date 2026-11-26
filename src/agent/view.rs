@@ -14,6 +14,7 @@ use crate::{
         store::Snapshot,
     },
     config::positive,
+    grep::{Around, Shown},
     memory::{Coord, excerpt, flat},
 };
 
@@ -199,12 +200,14 @@ fn under(c: Coord, d: u32) -> Vec<Coord> {
         .collect()
 }
 
-/// A match of `Branch::grep`: where it ends on the path, then how many positions it spans.
+/// A match of `Branch::grep`: where it ends on the path, then how many positions it spans; its
+/// lines, with the neighbours shown around it; for an item, the searched items those span.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub id: Id,
     pub order: (usize, usize),
-    pub line: String,
+    pub lines: Vec<String>,
+    pub span: Option<(u64, u64)>,
 }
 
 /// The order of a match over positions `r`: by its last position, then by its size.
@@ -426,16 +429,26 @@ impl Branch {
     }
 
     /// The matches of `re` on this branch, oldest first: the words of messages and replies,
-    /// tool calls, tool output only with `tool_output`, and the lines built over the branch.
-    pub fn grep(&self, re: &Regex, tool_output: bool) -> Vec<Hit> {
+    /// tool calls, tool output only with `tool_output`, and the lines built over the branch. A
+    /// matching item comes with the searched items `shown` asks for around it; a line, alone.
+    pub fn grep(&self, re: &Regex, tool_output: bool, shown: &Shown) -> Vec<Hit> {
         let mut hits = Vec::new();
-        for p in 0..self.path.len() {
-            if let Some((label, text)) = searched(self.item(p), tool_output)
-                && re.is_match(&text)
+        let mut around = Around::new(shown);
+        let items = (0..self.path.len())
+            .filter_map(|p| searched(self.item(p), tool_output).map(|s| (p, s)));
+        for (k, (p, (label, text))) in items.enumerate() {
+            let k = k as u64;
+            let id = self.items_id(&(p..p + 1));
+            let line = |re| format!("{id}|{label}: {}", excerpt(&text, re));
+            if re.is_match(&text) {
+                let (first, mut lines) = around.hit(k);
+                lines.push(line(Some(re)));
+                hits.push((id, p..p + 1, lines, Some((first, k + 1))));
+            } else if let Some(l) = around.miss(k, || line(None))
+                && let Some((_, _, lines, Some((_, end)))) = hits.last_mut()
             {
-                let id = self.items_id(&(p..p + 1));
-                let line = format!("{id}|{label}: {}", excerpt(&text, Some(re)));
-                hits.push((id, p..p + 1, line));
+                lines.push(l);
+                *end = k + 1;
             }
         }
         let mut lines: Vec<(Id, Range<usize>, &str)> = Vec::new();
@@ -455,15 +468,17 @@ impl Branch {
         }
         for (id, r, t) in lines {
             if re.is_match(t) {
-                hits.push((id, r, format!("{id}|{}", excerpt(t, Some(re)))));
+                let line = format!("{id}|{}", excerpt(t, Some(re)));
+                hits.push((id, r, vec![line], None));
             }
         }
         let mut hits: Vec<Hit> = hits
             .into_iter()
-            .map(|(id, r, line)| Hit {
+            .map(|(id, r, lines, span)| Hit {
                 id,
                 order: order(&r),
-                line,
+                lines,
+                span,
             })
             .collect();
         hits.sort_by_key(|h| h.order);
@@ -1351,8 +1366,13 @@ mod tests {
             &[(1, 4, "user asked for the needle"), (2, 6, "needle twice")],
         );
         let re = Regex::new("needle").unwrap();
-        let grep =
-            |out: bool| -> Vec<String> { b.grep(&re, out).into_iter().map(|h| h.line).collect() };
+        let none = crate::grep::shown(&[]);
+        let grep = |out: bool| -> Vec<String> {
+            b.grep(&re, out, &none)
+                .into_iter()
+                .map(|h| h.lines.join("\n"))
+                .collect()
+        };
         assert_eq!(
             grep(false),
             [

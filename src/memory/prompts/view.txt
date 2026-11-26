@@ -5,6 +5,7 @@ line, the more notes it covers. One that runs past its date header
 shows its last day: `256+8|..10-12|text`.
 
 Zoom a line to read what it was made from: `{memo} zoom 256+8`.
-`{memo} grep <regex>` searches every note word for word. When a line
-only mentions what your task needs, zoom it before you act, guess or
-ask. When two lines disagree, trust the later one.
+`{memo} grep <pattern>` searches every note as grep would; its output
+is bounded, so don't pipe it. When a line only mentions what your task
+needs, zoom it before you act, guess or ask. When two lines disagree,
+trust the later one.
