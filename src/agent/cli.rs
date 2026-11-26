@@ -1394,10 +1394,11 @@ fn zoom(
 }
 
 /// The matches of `pat` on each picked thread's branch (the session's, else the newest), thread
-/// by thread in the order named, oldest first within each, with what `shown` asks for, and each
-/// line led by its agent's name when there are several: all on a `terminal`, else in parts
-/// newest first, read on with `ai page`. `-m` and `-c` count each thread's matches apart, as
-/// grep counts each file's.
+/// by thread in the order named, newest first within each, with what `shown` asks for, and each
+/// line led by its agent's name when there are several: all on a `terminal`, else in parts,
+/// part 1 the first thread's newest, read on with `ai page`. A line built over items comes
+/// before the newest of them; with context, a passage reads in order. `-m` and `-c` count each
+/// thread's matches apart, as grep counts each file's.
 fn grep(
     cwd: &Path,
     out: &mut dyn Write,
@@ -1426,8 +1427,8 @@ fn grep(
     let several = picked.len() > 1;
     // A match shown: the thread it is in, the items its lines span, and its lines.
     type Found = (usize, Option<(u64, u64)>, Vec<String>);
-    let (mut hits, mut agents, mut tallies, mut found) =
-        (Vec::<Found>::new(), Vec::new(), Vec::new(), 0);
+    let (mut each, mut agents, mut tallies, mut found) =
+        (Vec::<Vec<Found>>::new(), Vec::new(), Vec::new(), 0);
     for (k, (store, t, session)) in picked.iter().enumerate() {
         let mut all = Vec::new();
         if let Some(b) = read_branch(&t.snapshot()?, session.as_ref(), counts(store)?)? {
@@ -1439,9 +1440,10 @@ fn grep(
             true => format!("{} {l}", t.name()),
             false => l.clone(),
         };
-        hits.extend(
+        each.push(
             kept.iter()
-                .map(|h| (k, h.span, h.lines.iter().map(lead).collect())),
+                .map(|h| (k, h.span, h.lines.iter().map(lead).collect()))
+                .collect(),
         );
         tallies.push(format!(
             "{}: {}.",
@@ -1450,6 +1452,9 @@ fn grep(
         ));
         agents.push(format!("-a {}", t.name()));
     }
+    // Printed in the reverse of this order, which `page::search` takes as oldest first: so part
+    // 1 is the first thread's newest.
+    let hits: Vec<Found> = each.into_iter().rev().flatten().collect();
     if hits.is_empty() {
         return pattern::no_match(out);
     }
@@ -1477,7 +1482,7 @@ fn grep(
     let gap = if shown.context() { "--\n" } else { "" };
     let render = |r: Range<usize>| {
         let runs = passages(&hits[r], shown.context(), adjoin);
-        let runs: Vec<String> = (runs.iter())
+        let runs: Vec<String> = (runs.iter().rev())
             .map(|run| {
                 run.iter()
                     .flat_map(|u| &u.2)
