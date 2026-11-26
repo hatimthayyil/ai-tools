@@ -534,15 +534,16 @@ struct Staged {
 /// commit `msg` by the user's git identity, else `me`, holding [`lock`]; `stage` gives `None`
 /// when neither the tree nor the index would change.
 ///
-/// It commits as `git commit -a` does, so that a git command run meanwhile loses no write and
-/// sees none half made. First it looks, as `git status` does, without any of git's locks, and
-/// takes none when there is nothing to commit, so a commit with nothing in it never turns a git
-/// command away. Then it takes git's `index.lock` and reads the index under it, writes the new
-/// index into the lock, moves HEAD as git does ([`git::advance_head`]), and only then renames the
-/// lock over the index. HEAD moved meanwhile, it lets the lock go and starts again on the new
-/// HEAD. A lock it cannot move HEAD past leaves the index and HEAD as they were. Each of git's
-/// locks it takes is recorded in [`OWNED`], so the next commit removes those a commit cut short
-/// left, and no other ([`git::Owned`]).
+/// It takes git's locks as `git commit -a` does, so that a git command run meanwhile loses no
+/// write and sees none half made. First it looks, as `git status` does, without any of git's
+/// locks, and takes none when there is nothing to commit, so a commit with nothing in it never
+/// turns a git command away. Then it takes git's `index.lock` and reads the index under it, and
+/// writes the new index into the lock. It locks HEAD at the commit it read ([`git::lock_head`]),
+/// renames the index's lock over the index, and only then moves HEAD
+/// ([`git::HeadLock::advance`]). HEAD moved meanwhile, it lets the locks go and starts again on
+/// the new HEAD. A lock it cannot get leaves the index and HEAD as they were. Each of git's locks
+/// it takes is recorded in [`OWNED`], so the next commit removes those a commit cut short left,
+/// and no other ([`git::Owned`]).
 fn commit_with(
     dir: &Path,
     me: &str,
@@ -567,15 +568,22 @@ fn commit_with(
         s.index.write_to(&mut out, Default::default())?;
         out.flush().at(&repo.index_path())?;
         drop(out);
-        if !s.same {
-            let me = repo.committer().context("No committer.")??;
-            let commit = repo.new_commit_as(me, me, msg, s.tree, parent)?.id;
-            if !git::advance_head(&repo, parent, commit, me, msg, &owned)? {
-                continue;
-            }
-        }
         let path = repo.index_path();
+        if s.same {
+            index_held.commit().map_err(|e| e.error).at(&path)?;
+            return Ok(());
+        }
+        let me = repo.committer().context("No committer.")??;
+        let commit = repo.new_commit_as(me, me, msg, s.tree, parent)?.id;
+        let Some(head) = git::lock_head(&repo, parent, &owned)? else {
+            continue;
+        };
+        // HEAD never moves before the index matches it. `git commit` reads HEAD, then the index,
+        // before taking any lock, and commits that index onto that HEAD: with HEAD ahead it would
+        // commit the tree before this commit over it. An index ahead of HEAD only makes its move
+        // of HEAD fail, on `HEAD.lock` held here or on HEAD no longer where it read it.
         index_held.commit().map_err(|e| e.error).at(&path)?;
+        head.advance(&repo, commit, me, msg)?;
         return Ok(());
     }
 }
