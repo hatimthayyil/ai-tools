@@ -35,9 +35,7 @@ pub use grep::{excerpt, quote, word};
 pub use hook::{LONG_PROMPT, REMIND_EVERY, REMINDER};
 pub use meta::{Field, Meta};
 pub use record::{Kind, Message, Node, Place, Who, flat, now, valid_ts};
-pub use store::{
-    Built, DIR_VAR, Import, ME, NOTES, REF, STATE, Site, Snapshot, State, Store, TREES,
-};
+pub use store::{Built, Import, ME, NOTES, REF, STATE, Site, Snapshot, State, Store, TREES};
 pub use tree::{Coord, LEVELS, NODE, WORDS, ancestors, limit, overlapping};
 pub use view::{HIDDEN, Mem, PLACEHOLDER, VIEW};
 pub use witness::{WITNESS, Witnessed, settle};

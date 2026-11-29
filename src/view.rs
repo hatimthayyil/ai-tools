@@ -33,11 +33,11 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Runs against [`Site::env`]'s memory, in the current directory, printing to stdout.
+    /// Runs against the user's memory, in the current directory, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let terminal = io::stdout().is_terminal();
-        match self.run(&Site::env()?, &cwd, &mut io::stdout().lock(), terminal) {
+        match self.run(&Site::user()?, &cwd, &mut io::stdout().lock(), terminal) {
             Err(e) if memory::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             r => r,
         }

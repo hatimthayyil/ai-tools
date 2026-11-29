@@ -91,7 +91,7 @@ subagent. Don't run {memo}.`";
 #[command(
     name = "memory",
     about = "A permanent, append-only memory for AI agents.",
-    after_help = "The memories live in ~/ai/memory, files your git repository ~/ai keeps the history of, with this machine's logs in ~/.ai/memory. $AI_MEMORY_DIR, if set, names a memory whole in one directory instead, with no history."
+    after_help = "The memories live in ~/ai/memory, files your git repository ~/ai keeps the history of, with this machine's logs in ~/.ai/memory."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -364,7 +364,7 @@ impl Cli {
         }
     }
 
-    /// Runs against [`Site::env`]'s memory, with the sizes `ai.toml` sets here, printing to stdout.
+    /// Runs against the user's memory, with the sizes `ai.toml` sets here, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = std::env::current_dir().context("Cannot read the current directory.")?;
         let settings = Settings::find(&cwd);
@@ -378,7 +378,7 @@ impl Cli {
             ..Runtime::default()
         };
         let grep = matches!(self.command, Some(Command::Grep(_)));
-        match Site::env().and_then(|site| self.run_with(&site, &mut io::stdout().lock(), &rt)) {
+        match Site::user().and_then(|site| self.run_with(&site, &mut io::stdout().lock(), &rt)) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
