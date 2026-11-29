@@ -24,7 +24,7 @@ use crate::{
     config::Homes,
     error,
     file::{self, AtPath, pretty},
-    jsonl,
+    git, jsonl,
     memory::{
         meta::stamp,
         record::{Kind, Message, Node, Place, Who, field, flat, now, valid_ts},
@@ -36,6 +36,9 @@ use crate::{
 pub const ME: &str = "ai memory";
 /// Names a memory whole in one directory; see [`Site::Whole`].
 pub const DIR_VAR: &str = "AI_MEMORY_DIR";
+/// The ref of the user's repository holding a memory as commits, of format 3 or older, which
+/// this ai does not read: `ai convert` makes the record from it.
+pub const REF: &str = "refs/ai/memory";
 /// The format of the record this ai reads and writes.
 const FORMAT: u32 = 4;
 /// What the format file's errors call the record.
@@ -150,6 +153,33 @@ impl Site {
             Site::Whole(dir) => c.env(DIR_VAR, dir),
         }
     }
+
+    /// Whether the record here holds a note; an error for a record of another format. A folder
+    /// without a format file holds no record.
+    pub fn holds_notes(&self) -> Result<bool> {
+        let root = self.root();
+        file::check_format(&root, FORMAT, WHAT)?;
+        Ok(file::format(&root, WHAT)?.is_some() && !jsonl::read(&root.join(NOTES))?.is_empty())
+    }
+
+    /// Refuses the user's memory while it has no record and the user's repository holds
+    /// [`REF`]: an empty memory started beside the ref would hide every note in it.
+    fn refuse_unconverted(&self) -> Result<()> {
+        let Site::User(homes) = self else {
+            return Ok(());
+        };
+        let repo = gix::open(&homes.repo)
+            .with_context(|| format!("Cannot open {}.", pretty(&homes.repo)))?;
+        if git::tip(&repo, REF)?.is_some() {
+            bail!(
+                "Your memory is still in {REF} of {}, where an earlier ai kept it; this ai keeps \
+                 it in {}. To move it there, run: ai convert",
+                pretty(&homes.repo),
+                pretty(&self.root())
+            );
+        }
+        Ok(())
+    }
 }
 
 /// The site as the user names it: the folder of the memory's record.
@@ -231,7 +261,8 @@ impl Store {
 
     /// The memory at `site`, set up by [`Store::create`]: its record, and the directory of this
     /// machine's files. A record alone is no memory, so no command but `init` starts a memory,
-    /// or takes up one from another machine. The user's memory needs the user's repository.
+    /// or takes up one from another machine. The user's memory needs the user's repository, and
+    /// without a record is refused while that repository holds [`REF`].
     fn find(site: &Site) -> Result<Option<Store>> {
         if let Site::User(homes) = site
             && !repo::exists(&homes.repo)
@@ -239,7 +270,11 @@ impl Store {
             return Ok(None);
         }
         let (root, dir) = (site.root(), site.dir());
-        if file::format(&root, WHAT)?.is_none() || !dir.is_dir() {
+        if file::format(&root, WHAT)?.is_none() {
+            site.refuse_unconverted()?;
+            return Ok(None);
+        }
+        if !dir.is_dir() {
             return Ok(None);
         }
         file::check_format(&root, FORMAT, WHAT)?;
@@ -389,6 +424,22 @@ impl Store {
         self.root.join(TREES).join(format!("{n}.jsonl"))
     }
 
+    /// The numbers of the trees with a file, as [`Store::tree_path`] names it.
+    fn tree_files(&self) -> Result<Vec<u64>> {
+        let p = self.root.join(TREES);
+        let mut out = Vec::new();
+        for e in fs::read_dir(&p).at(&p)? {
+            let name = e.at(&p)?.file_name();
+            let n = name.to_str().and_then(|n| n.strip_suffix(".jsonl"));
+            if let Some(n) = n.and_then(|n| n.parse().ok())
+                && self.tree_path(n).file_name() == Some(name.as_os_str())
+            {
+                out.push(n);
+            }
+        }
+        Ok(out)
+    }
+
     /// Applies `change` to the memory as it is under the write lock, which no other writer holds
     /// meanwhile; returns its result and the memory after it. History is asked for once the
     /// lock is let go.
@@ -424,9 +475,7 @@ impl Store {
             self.replace(&self.tree_path(*n), &jsonl::encode(lines)?)?;
         }
         if let Some(st) = ch.state {
-            let mut b = serde_json::to_vec(&st)?;
-            b.push(b'\n');
-            self.replace(&self.root.join(STATE), &b)?;
+            self.replace(&self.root.join(STATE), &state_bytes(&st)?)?;
         }
         if let Some(n) = ch.drop {
             jsonl::append(&self.tree_path(n), &[TreeLine::Drop])?;
@@ -602,11 +651,115 @@ impl Store {
         })?;
         Ok(())
     }
+
+    /// Writes `memory` as the record at `site`, which holds no notes, and opens the memory
+    /// there, set up as [`Store::create`] sets one up. Every note keeps its number and fields,
+    /// every node its fields; the record's trees and state are replaced, a tree `memory` lacks
+    /// dropped. Notes are written first and the format file last: until it is there, no memory
+    /// is found at `site`, and an import cut short is made again whole. It asks for no commit.
+    pub fn import(site: &Site, memory: &Import) -> Result<Store> {
+        let files = memory.files()?;
+        if let Site::User(homes) = site {
+            repo::ensure(&homes.repo)?;
+        }
+        let s = Store {
+            site: site.clone(),
+            root: site.root(),
+            dir: site.dir(),
+            origin: String::new(),
+        };
+        for d in [&s.root, &s.dir] {
+            fs::create_dir_all(d).at(d)?;
+        }
+        let held = file::lock(&s.dir.join(WRITE_LOCK))?;
+        if site.holds_notes()? {
+            bail!("{} already holds notes.", pretty(&s.root));
+        }
+        s.replace(&s.root.join(NOTES), &files.notes)?;
+        s.make_trees()?;
+        for n in s.tree_files()? {
+            if !files.trees.contains_key(&n) {
+                jsonl::append(&s.tree_path(n), &[TreeLine::Drop])?;
+            }
+        }
+        for (n, bytes) in &files.trees {
+            s.replace(&s.tree_path(*n), bytes)?;
+        }
+        s.replace(&s.root.join(STATE), &files.state)?;
+        file::ensure_format(&s.root, FORMAT)?;
+        drop(held);
+        Store::open(site)
+    }
+}
+
+/// A whole memory for [`Store::import`] to write: its notes in order, its trees by number, each
+/// its nodes by place, and its state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Import {
+    pub notes: Vec<Message>,
+    pub trees: BTreeMap<u64, BTreeMap<Coord, Node>>,
+    pub state: State,
+}
+
+impl Import {
+    /// The files that hold this memory as it is; an error for any part of it they would change
+    /// or leave unread.
+    fn files(&self) -> Result<Files> {
+        let mut notes = Vec::with_capacity(self.notes.len());
+        for (i, m) in self.notes.iter().enumerate() {
+            if !valid_ts(&m.ts) || m.origin.is_empty() {
+                bail!("Note {i} needs a time and an origin.");
+            }
+            let line = NoteLine::new(i as u64, m);
+            if line.clone().message() != *m {
+                bail!("Note {i} has a field holding whitespace, which the memory keeps as _.");
+            }
+            notes.push(line);
+        }
+        let t = notes.len() as u64;
+        let mut trees = BTreeMap::new();
+        for (&n, nodes) in &self.trees {
+            let mut tree = Tree::default();
+            for (&c, node) in nodes {
+                if !within(c, t) {
+                    bail!(
+                        "Tree {n} holds a node at level {}, index {}, beyond the {t} notes.",
+                        c.l,
+                        c.i
+                    );
+                }
+                tree.set(c, node.clone());
+            }
+            trees.insert(n, jsonl::encode(&tree.lines())?);
+        }
+        if !self.state.valid() {
+            bail!("The memory's state is corrupt.");
+        }
+        Ok(Files {
+            notes: jsonl::encode(&notes)?,
+            trees,
+            state: state_bytes(&self.state)?,
+        })
+    }
+}
+
+/// The bytes of a record's files: `notes.jsonl`, each tree's file by its number, and `state`.
+struct Files {
+    notes: Vec<u8>,
+    trees: BTreeMap<u64, Vec<u8>>,
+    state: Vec<u8>,
+}
+
+/// `st` as the `state` file holds it.
+fn state_bytes(st: &State) -> Result<Vec<u8>> {
+    let mut b = serde_json::to_vec(st)?;
+    b.push(b'\n');
+    Ok(b)
 }
 
 /// One line of `notes.jsonl`: a message, numbered by its place in the file. Empty fields are
 /// left out.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct NoteLine {
     n: u64,
     ts: String,
@@ -1160,6 +1313,163 @@ mod tests {
         );
         let site = Site::whole(Path::new("/m"));
         assert_eq!((site.root(), site.dir()), ("/m".into(), "/m".into()));
+    }
+
+    fn old_node(text: &str, stale: bool) -> Node {
+        Node {
+            ts: "20261003T142233Z".into(),
+            origin: "OLD".into(),
+            who: Who {
+                agent: "claude-code".into(),
+                model: "haiku".into(),
+                session: "s-1".into(),
+            },
+            stale,
+            text: text.into(),
+        }
+    }
+
+    /// Three notes from another store, with tree 1 holding two summaries, one stale, and tree 3,
+    /// being built, none.
+    fn imported() -> Import {
+        let note = |i: u64| Message {
+            ts: format!("2026100{}T000000Z", i + 1),
+            origin: "OLD".into(),
+            place: Place {
+                repo: "acme/widget".into(),
+                ..Place::default()
+            },
+            ..Message::new(Kind::Note, &format!("note {i}\nits second line"))
+        };
+        Import {
+            notes: (0..3).map(note).collect(),
+            trees: BTreeMap::from([
+                (
+                    1,
+                    BTreeMap::from([
+                        (Coord::leaf(0), old_node("note 0", false)),
+                        (Coord::new(1, 0), old_node("notes 0 and 1", true)),
+                    ]),
+                ),
+                (3, BTreeMap::new()),
+            ]),
+            state: State {
+                current: 1,
+                building: Some(3),
+                last: 3,
+            },
+        }
+    }
+
+    #[test]
+    fn an_import_writes_a_memory_whole_into_a_record_holding_no_notes() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let site = Site::whole(tmp.path());
+        let (s, _) = Store::create(&site).unwrap();
+        assert_eq!(s.copy_building(1).unwrap(), 2);
+        let memory = imported();
+
+        let s = Store::import(&site, &memory).unwrap();
+        let snap = s.snapshot().unwrap();
+        assert_eq!(snap.state(), memory.state);
+        let mut notes = Vec::new();
+        snap.scan(3, |_, m| {
+            notes.push(m);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(notes, memory.notes);
+        assert_eq!(snap.level(0).unwrap(), [Some(old_node("note 0", false))]);
+        assert_eq!(
+            snap.node(Coord::new(1, 0)).unwrap(),
+            Some(old_node("notes 0 and 1", true))
+        );
+        assert!(snap.has_tree(3).unwrap(), "a tree without nodes is kept");
+        assert!(
+            !snap.has_tree(2).unwrap(),
+            "a tree the import lacks is dropped"
+        );
+        let text = |p: &str| fs::read_to_string(tmp.path().join(p)).unwrap();
+        assert_eq!(text("format"), "4\n");
+        assert_eq!(text("state"), "{\"current\":1,\"building\":3,\"last\":3}\n");
+        assert!(text("notes.jsonl").starts_with(
+            r#"{"n":0,"ts":"20261001T000000Z","kind":"note","origin":"OLD","repo":"acme/widget","text":"note 0\nits second line"}"#
+        ));
+        assert_eq!(text("trees/3.jsonl"), "");
+
+        let e = Store::import(&site, &memory).err().unwrap();
+        assert_eq!(
+            e.to_string(),
+            format!("{} already holds notes.", pretty(tmp.path()))
+        );
+        assert!(site.holds_notes().unwrap());
+    }
+
+    #[test]
+    fn an_import_refuses_what_the_record_cannot_hold_as_it_is_before_any_write() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let site = Site::whole(&tmp.path().join("m"));
+        let refused = |change: fn(&mut Import)| {
+            let mut memory = imported();
+            change(&mut memory);
+            Store::import(&site, &memory).err().unwrap().to_string()
+        };
+        assert_eq!(
+            refused(|m| m.notes[1].who.agent = "claude code".into()),
+            "Note 1 has a field holding whitespace, which the memory keeps as _."
+        );
+        assert_eq!(
+            refused(|m| m.notes[2].origin.clear()),
+            "Note 2 needs a time and an origin."
+        );
+        assert_eq!(
+            refused(|m| {
+                m.trees
+                    .get_mut(&1)
+                    .unwrap()
+                    .insert(Coord::new(1, 1), old_node("notes 2 and 3", false));
+            }),
+            "Tree 1 holds a node at level 1, index 1, beyond the 3 notes."
+        );
+        assert_eq!(
+            refused(|m| m.state.current = 4),
+            "The memory's state is corrupt."
+        );
+        assert!(!site.root().exists());
+    }
+
+    #[test]
+    fn the_users_memory_without_a_record_is_refused_while_the_repository_holds_the_ref() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let homes = Homes::at(tmp.path());
+        let site = Site::User(homes.clone());
+        repo::create(&homes.repo).unwrap();
+        let none = Store::open(&site).err().unwrap().to_string();
+        assert!(none.starts_with("No memory at"), "{none}");
+
+        let r = repo::git_dir(&homes.repo).join(REF);
+        fs::create_dir_all(r.parent().unwrap()).unwrap();
+        fs::write(&r, format!("{}\n", "1".repeat(40))).unwrap();
+        let refused = format!(
+            "Your memory is still in refs/ai/memory of {}, where an earlier ai kept it; this ai \
+             keeps it in {}. To move it there, run: ai convert",
+            pretty(&homes.repo),
+            pretty(&site.root())
+        );
+        assert_eq!(Store::open(&site).err().unwrap().to_string(), refused);
+        assert_eq!(Store::create(&site).err().unwrap().to_string(), refused);
+        assert!(!site.root().exists());
+
+        Store::import(&site, &Import::default()).unwrap();
+        assert_eq!(
+            Store::open(&site)
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .log_len()
+                .unwrap(),
+            0
+        );
     }
 
     #[test]
