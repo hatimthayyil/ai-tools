@@ -1,0 +1,31 @@
+$ grep sync
+2026-11-29
+157|W-157: The sync job rotates weekly, and whoever is on it answers review requests within a day. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+149|W-149: The sync job runs on every tagged commit and blocks the release until each step is ticked. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+141|W-141: The sync job is settled.
+133|W-133: The sync job keys on the user id and the locale, so a change of language reloads it. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+125|W-125: The sync job keeps a session for a week and asks again after a password change. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+117|W-117: The sync job writes one line per counter and drops counters nobody read for thirty days. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+109|W-109: The sync job runs hourly, takes a lock first, and skips a run while the last one still runs. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+101|W-101: The sync job reads the project's ai.toml, then the user's, and the later file wins per key. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+2026-10-08
+93|W-93: The sync job rotates weekly, and whoever is on it answers review requests within a day. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+85|W-85: The sync job runs on every tagged commit and blocks the release until each step is ticked. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+2026-10-07
+77|W-77: The sync job waits 2, 4 and 8 seconds between tries, then gives up with a clear error. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+2026-10-06
+69|W-69: The sync job keys on the user id and the locale, so a change of language reloads it. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+61|W-61: The sync job is settled.
+2026-10-05
+53|W-53: The sync job writes one line per counter and drops counters nobody read for thirty days. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+2026-10-04
+45|W-45: The sync job runs hourly, takes a lock first, and skips a run while the last one still runs. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+37|W-37: The sync job reads the project's ai.toml, then the user's, and the later file wins per key. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+2026-10-03
+29|W-29: The sync job rotates weekly, and whoever is on it answers review requests within a day. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+2026-10-02
+21|W-21: The sync job runs on every tagged commit and blocks the release until each step is ticked. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+13|W-13: The sync job waits 2, 4 and 8 seconds between tries, then gives up with a clear error. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+2026-10-01
+5|W-5: The sync job keys on the user id and the locale, so a change of language reloads it. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
+20 matches.

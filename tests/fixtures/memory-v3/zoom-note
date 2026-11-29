@@ -1,0 +1,3 @@
+$ zoom 150
+2026-11-29
+150|W-150: The metrics export runs on every tagged commit and blocks the release until each step is ticked. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.
