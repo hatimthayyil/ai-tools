@@ -83,6 +83,42 @@ pub fn commit_asked(homes: &Homes, settings: &Settings) -> Result<usize> {
     Ok(n)
 }
 
+/// Asks for `rel`, a path of `~/ai` relative to it, to be committed as `msg` by a committer of
+/// its own, started in `cwd` unless one is running ([`spawn_committer`]), and returns without
+/// waiting for it.
+pub fn commit_later(homes: &Homes, cwd: &Path, rel: &Path, msg: &str) -> Result<()> {
+    repo::ask(&homes.repo, rel, msg)?;
+    if !repo::committing(&homes.repo)? {
+        spawn_committer(homes, cwd)?;
+    }
+    Ok(())
+}
+
+/// Starts `ai agent commit` in `cwd`, detached: in a session and process group of its own, with
+/// no stdin or stdout and stderr appended to `~/ai/.git/ai-committer.log`, so it holds none of
+/// the caller's pipes and outlives it. It reads `ai.toml` from `cwd`.
+fn spawn_committer(homes: &Homes, cwd: &Path) -> Result<()> {
+    let exe = std::env::current_exe().context("Cannot find this ai to start a commit.")?;
+    let log = repo::git_dir(&homes.repo).join(COMMITTER_LOG);
+    let mut c = process::Command::new(exe);
+    c.args(["agent", "commit"])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(memory::log::open(&log)?);
+    // SAFETY: setsid is async-signal-safe, and the closure touches no other state.
+    unsafe {
+        c.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    c.spawn().context("Cannot start a commit of ~/ai.")?;
+    Ok(())
+}
+
 /// After a commit to `~/ai`, starts `git gc` on it once the loose objects written since the last
 /// one pass `[agent] gc-after-mib` as `settings` read it. The commit stands whatever happens here,
 /// so a problem is only told: a bad `[agent]` table each time, a missing `git` once per process.
@@ -600,59 +636,40 @@ impl Store {
     }
 
     /// Asks for the project's folder of `~/ai` to be committed as `msg` by a committer of its
-    /// own, started unless one is running ([`Store::spawn_committer`]), and returns without
+    /// own, started unless one is running ([`commit_later`]), and returns without
     /// waiting for it. Claude Code ends a hook that outlasts its bound, SIGKILL included, so a
     /// commit made in a hook's process can be cut short with git's lock left behind; the
     /// committer is outside the hook's processes once the hook exits.
     pub fn commit_later(&self, msg: &str) -> Result<()> {
-        if self.ask(msg)? && !repo::committing(&self.homes.repo)? {
-            self.spawn_committer()?;
+        match self.folder_in_repo()? {
+            Some(rel) => commit_later(&self.homes, &self.cwd, &rel, msg),
+            None => Ok(()),
+        }
+    }
+
+    /// Queues the project's folder to be committed as `msg`, unless the folder does not exist.
+    fn ask(&self, msg: &str) -> Result<()> {
+        if let Some(rel) = self.folder_in_repo()? {
+            repo::ask(&self.homes.repo, &rel, msg)?;
         }
         Ok(())
     }
 
-    /// Queues the project's folder to be committed as `msg`; whether it did, which it does not
-    /// when the folder does not exist.
-    fn ask(&self, msg: &str) -> Result<bool> {
+    /// The project's folder, relative to `~/ai`; `None` while it does not exist.
+    fn folder_in_repo(&self) -> Result<Option<PathBuf>> {
         let folder = self.project.folder(&self.homes)?;
         if !folder.exists() {
-            return Ok(false);
+            return Ok(None);
         }
         let rel = folder
             .strip_prefix(&self.homes.repo)
             .expect("a project's folder is in the user's repository");
-        repo::ask(&self.homes.repo, rel, msg)?;
-        Ok(true)
+        Ok(Some(rel.to_path_buf()))
     }
 
     /// [`commit_asked`] with what `ai.toml` sets where this store was found.
     pub fn commit_asked(&self) -> Result<usize> {
         commit_asked(&self.homes, &self.settings())
-    }
-
-    /// Starts `ai agent commit` in this store's directory, detached: in a session and process
-    /// group of its own, with no stdin or stdout and stderr appended to
-    /// `~/ai/.git/ai-committer.log`, so it holds none of the caller's pipes and outlives it.
-    fn spawn_committer(&self) -> Result<()> {
-        let exe = std::env::current_exe().context("Cannot find this ai to start a commit.")?;
-        let log = repo::git_dir(&self.homes.repo).join(COMMITTER_LOG);
-        let mut c = process::Command::new(exe);
-        c.args(["agent", "commit"])
-            .current_dir(&self.cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(memory::log::open(&log)?);
-        // SAFETY: setsid is async-signal-safe, and the closure touches no other state.
-        unsafe {
-            c.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        c.spawn().context("Cannot start a commit of ~/ai.")?;
-        Ok(())
     }
 
     /// Every thread, by name.

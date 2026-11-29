@@ -1,24 +1,19 @@
+//! git as `ai` meets it in a repository the user also runs git in: refs read as git reads them,
+//! git's locks taken as git takes them, and the leftovers of an `ai` cut short told from git's.
+
 use std::{
-    cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet, HashMap},
+    cell::Cell,
     fs,
     io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    rc::Rc,
     time::{Duration, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail};
-use gix::{
-    ObjectId, actor::SignatureRef, lock::acquire::Fail, objs::tree::EntryKind,
-    refs::store::WriteReflog,
-};
+use anyhow::{Result, bail};
+use gix::{ObjectId, actor::SignatureRef, lock::acquire::Fail, refs::store::WriteReflog};
 
 use crate::file::{self, AtPath, pretty};
-
-/// The blob at a store's tree root naming its format.
-pub const FORMAT: &str = "format";
 
 /// The sha1 blob id of `input`: the id git gives a file holding it.
 pub fn hash(input: &str) -> Result<String> {
@@ -30,32 +25,6 @@ pub fn hash(input: &str) -> Result<String> {
     Ok(id.to_string())
 }
 
-/// Entry `n` under `dir`, fanned out 256 per tree.
-pub fn fan_path(dir: &str, n: u64) -> String {
-    format!("{dir}/{:04x}/{:02x}", n >> 8, n & 255)
-}
-
-/// New blobs by path, and paths removed with all under them; removals apply first.
-#[derive(Debug, Default)]
-pub struct Changes {
-    put: BTreeMap<String, Vec<u8>>,
-    gone: BTreeSet<String>,
-}
-
-impl Changes {
-    pub fn put(&mut self, path: String, bytes: Vec<u8>) {
-        self.put.insert(path, bytes);
-    }
-
-    pub fn remove(&mut self, path: String) {
-        self.gone.insert(path);
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.put.is_empty() && self.gone.is_empty()
-    }
-}
-
 /// How long a lock is waited for where `core.filesRefLockTimeout` gives no time: git's own wait
 /// for a ref's.
 const LOCK_WAIT: Duration = Duration::from_millis(100);
@@ -64,11 +33,6 @@ const RETAKES: usize = 32;
 /// The refs git makes a reflog for where `core.logAllRefUpdates` is `true`, as git's
 /// `should_autocreate_reflog` names them, besides HEAD.
 const LOGGED: [&str; 3] = ["refs/heads/", "refs/remotes/", "refs/notes/"];
-/// In a repository's common directory: held by an `ai` moving a ref there with [`swap`].
-const SWAP_LOCK: &str = "ai-ref.lock";
-/// In a repository's common directory: the git locks the holder of [`SWAP_LOCK`] made
-/// ([`Owned`]).
-const SWAP_OWNED: &str = "ai-ref-locks";
 
 /// The file the ref `name`, one under `refs/`, has to itself in `repo` until git packs it.
 fn loose(repo: &gix::Repository, name: &str) -> PathBuf {
@@ -268,25 +232,6 @@ fn put(mut lock: gix::lock::File, to: ObjectId) -> Result<()> {
     }
 }
 
-/// Moves the ref `name` of `repo`, one under `refs/`, from `from` to `to`, as git moves a ref;
-/// false if another writer moved it first. It writes no reflog. It holds [`SWAP_LOCK`] meanwhile,
-/// recording the ref's lock in [`SWAP_OWNED`] ([`Owned`]).
-pub fn swap(
-    repo: &gix::Repository,
-    name: &str,
-    from: Option<ObjectId>,
-    to: ObjectId,
-) -> Result<bool> {
-    let dir = repo.refs.common_dir_resolved();
-    let held = file::lock(&dir.join(SWAP_LOCK))?;
-    let owned = Owned::claim(dir.join(SWAP_OWNED), &held)?;
-    let Some(lock) = ref_lock_at(repo, name, from, &owned)? else {
-        return Ok(false);
-    };
-    put(lock, to)?;
-    Ok(true)
-}
-
 /// HEAD of a repository as it was read.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Head {
@@ -462,279 +407,31 @@ fn retaking<T>(mut take: impl FnMut() -> gix::ExnResult<T>) -> gix::ExnResult<T>
     }
 }
 
-/// A store under one git ref, one under `refs/`: a tree of blobs, one commit per mutation,
-/// compare-and-swap on the ref. `what` names the store in messages; `format` is the format this
-/// ai writes.
-pub struct Ref {
-    repo: gix::Repository,
-    name: String,
-    what: &'static str,
-    format: u32,
-}
-
-impl Ref {
-    pub fn new(repo: gix::Repository, name: String, what: &'static str, format: u32) -> Ref {
-        Ref {
-            repo,
-            name,
-            what,
-            format,
-        }
-    }
-
-    pub fn repo(&self) -> &gix::Repository {
-        &self.repo
-    }
-
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The commit the ref names; `None` without the ref.
-    pub fn head(&self) -> Result<Option<ObjectId>> {
-        tip(&self.repo, &self.name)
-    }
-
-    /// The tree of `commit`, of any format; `None` is the empty store.
-    pub fn raw(&self, commit: Option<ObjectId>) -> Result<Snap<'_>> {
-        let tree = match commit {
-            Some(c) => self.repo.find_commit(c)?.tree_id()?.detach(),
-            None => ObjectId::empty_tree(self.repo.object_hash()),
-        };
-        Ok(self.tree(commit, tree))
-    }
-
-    /// The tree `tree`, read as if `commit` held it.
-    pub fn tree(&self, commit: Option<ObjectId>, tree: ObjectId) -> Snap<'_> {
-        Snap {
-            git: self,
-            commit,
-            tree,
-            cache: RefCell::default(),
-        }
-    }
-
-    /// The format a `format` blob names; none is format 1.
-    pub fn parse_format(&self, b: &[u8]) -> Result<u32> {
-        if b.is_empty() {
-            return Ok(1);
-        }
-        match std::str::from_utf8(b)
-            .ok()
-            .and_then(|s| s.trim_end().parse().ok())
-        {
-            Some(v) if v > 0 => Ok(v),
-            _ => bail!("This {}'s format blob is corrupt.", self.what),
-        }
-    }
-
-    /// Refuses a format newer than this ai's.
-    pub fn readable(&self, v: u32) -> Result<()> {
-        if v > self.format {
-            bail!(
-                "This {} is format {v}; this ai reads up to {}. Upgrade ai.",
-                self.what,
-                self.format
-            );
-        }
-        Ok(())
-    }
-
-    /// Applies `change` to the store `at` gives for the head as one commit, redoing it until
-    /// the ref update wins; returns its result and the store after it.
-    pub fn mutate<'r, S: AsRef<Snap<'r>>, R>(
-        &'r self,
-        msg: &str,
-        at: impl Fn(Option<ObjectId>) -> Result<S>,
-        mut change: impl FnMut(&S) -> Result<(R, Changes)>,
-    ) -> Result<(R, S)> {
-        loop {
-            let base = at(self.head()?)?;
-            let (r, ch) = change(&base)?;
-            if ch.is_empty() {
-                return Ok((r, base));
-            }
-            let b = base.as_ref();
-            let commit = self.commit(b, ch, msg)?;
-            if self.cas(b.commit, commit)? {
-                return Ok((r, at(Some(commit))?));
-            }
-        }
-    }
-
-    /// `ch` over `base`, the first commit naming the format.
-    fn commit(&self, base: &Snap, mut ch: Changes, msg: &str) -> Result<ObjectId> {
-        if base.commit.is_none() {
-            ch.put(FORMAT.into(), format_blob(self.format));
-        }
-        let tree = self.write_tree(base.tree, ch)?;
-        self.new_commit(msg, tree, base.commit)
-    }
-
-    pub fn write_tree(&self, base: ObjectId, Changes { put, gone }: Changes) -> Result<ObjectId> {
-        let mut ed = self.repo.edit_tree(base)?;
-        for p in gone {
-            ed.remove(&p)?;
-        }
-        for (p, bytes) in put {
-            let id = self.repo.write_blob(bytes)?;
-            ed.upsert(&p, EntryKind::Blob, id)?;
-        }
-        Ok(ed.write()?.detach())
-    }
-
-    pub fn new_commit(
-        &self,
-        msg: &str,
-        tree: ObjectId,
-        parent: Option<ObjectId>,
-    ) -> Result<ObjectId> {
-        let me = self.repo.committer().context("No committer.")??;
-        Ok(self.repo.new_commit_as(me, me, msg, tree, parent)?.id)
-    }
-
-    /// Moves the ref from `from` to `to` ([`swap`]); false if another writer moved it first.
-    pub fn cas(&self, from: Option<ObjectId>, to: ObjectId) -> Result<bool> {
-        swap(&self.repo, &self.name, from, to)
-    }
-}
-
-/// The `format` blob of format `v`.
-pub fn format_blob(v: u32) -> Vec<u8> {
-    format!("{v}\n").into_bytes()
-}
-
-/// A store as of one commit: every read through it sees the same state.
-pub struct Snap<'r> {
-    git: &'r Ref,
-    commit: Option<ObjectId>,
-    tree: ObjectId,
-    cache: RefCell<HashMap<String, Rc<[u8]>>>,
-}
-
-impl<'r> AsRef<Snap<'r>> for Snap<'r> {
-    fn as_ref(&self) -> &Snap<'r> {
-        self
-    }
-}
-
-impl Snap<'_> {
-    pub fn tree_id(&self) -> ObjectId {
-        self.tree
-    }
-
-    /// The format its `format` blob names; the empty store is of this ai's format.
-    pub fn format(&self) -> Result<u32> {
-        match self.commit {
-            Some(_) => self.git.parse_format(&self.read(FORMAT)?),
-            None => Ok(self.git.format),
-        }
-    }
-
-    pub fn entry(&self, path: &str) -> Result<Option<ObjectId>> {
-        let root = self.git.repo.find_tree(self.tree)?;
-        Ok(root.lookup_entry_by_path(path)?.map(|e| e.object_id()))
-    }
-
-    pub fn fetch(&self, id: ObjectId) -> Result<Vec<u8>> {
-        Ok(self.git.repo.find_blob(id)?.take_data())
-    }
-
-    /// The blob at `path`, empty if absent; cached.
-    pub fn read(&self, path: &str) -> Result<Rc<[u8]>> {
-        if let Some(b) = self.cache.borrow().get(path) {
-            return Ok(b.clone());
-        }
-        let b: Rc<[u8]> = match self.entry(path)? {
-            Some(id) => self.fetch(id)?.into(),
-            None => Rc::from([]),
-        };
-        self.cache.borrow_mut().insert(path.into(), b.clone());
-        Ok(b)
-    }
-
-    fn named(&self, tree: ObjectId) -> Result<Vec<(String, ObjectId)>> {
-        let t = self.git.repo.find_tree(tree)?;
-        Ok(t.decode()?
-            .entries
-            .iter()
-            .map(|e| (e.filename.to_string(), e.oid.to_owned()))
-            .collect())
-    }
-
-    /// A tree's entries by their hex names, in order.
-    fn numbered(&self, tree: ObjectId) -> Result<Vec<(u64, ObjectId)>> {
-        self.named(tree)?
-            .into_iter()
-            .map(|(name, id)| {
-                let n = u64::from_str_radix(&name, 16)
-                    .with_context(|| format!("An entry is misnamed: {name}."))?;
-                Ok((n, id))
-            })
-            .collect()
-    }
-
-    /// Every blob under the fanned-out `dir`, with its number.
-    pub fn walk(&self, dir: &str, mut each: impl FnMut(u64, ObjectId) -> Result<()>) -> Result<()> {
-        let Some(top) = self.entry(dir)? else {
-            return Ok(());
-        };
-        for (hi, sub) in self.numbered(top)? {
-            for (lo, id) in self.numbered(sub)? {
-                each(hi << 8 | lo, id)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// One past the highest number under the fanned-out `dir`; 0 if empty.
-    pub fn count(&self, dir: &str) -> Result<u64> {
-        let Some(top) = self.entry(dir)? else {
-            return Ok(0);
-        };
-        let Some(&(hi, sub)) = self.numbered(top)?.last() else {
-            return Ok(0);
-        };
-        let Some(&(lo, _)) = self.numbered(sub)?.last() else {
-            return Ok(0);
-        };
-        Ok((hi << 8 | lo) + 1)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::{
-        path::Path,
-        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-        thread,
-        time::Instant,
-    };
+    use std::time::Instant;
 
     use super::*;
     use crate::{error, repo};
 
     const NAME: &str = "refs/ai/test";
 
-    /// The ref [`NAME`] of the bare repository at `dir`, which is made if there is none.
-    fn store(dir: &Path) -> Ref {
+    /// The bare repository at `dir`, made if there is none.
+    fn store(dir: &Path) -> gix::Repository {
         if !dir.join("HEAD").exists() {
             gix::init_bare(dir).unwrap();
         }
-        let mut repo = gix::open(dir).unwrap();
-        repo.committer_or_set_fallback("ai", "ai@localhost")
-            .unwrap();
-        Ref::new(repo, NAME.into(), "test", 1)
+        gix::open(dir).unwrap()
     }
 
-    /// A new commit on `parent`; `msg` tells it from every other on that parent.
-    fn commit(r: &Ref, parent: Option<ObjectId>, msg: &str) -> ObjectId {
-        let mut ch = Changes::default();
-        ch.put("note".into(), msg.as_bytes().to_vec());
-        let tree = r
-            .write_tree(ObjectId::empty_tree(r.repo().object_hash()), ch)
+    /// A new commit of the empty tree on `parent`; `msg` tells it from every other on that parent.
+    fn commit(dir: &Path, parent: Option<ObjectId>, msg: &str) -> ObjectId {
+        let mut repo = store(dir);
+        repo.committer_or_set_fallback("ai", "ai@localhost")
             .unwrap();
-        r.new_commit(msg, tree, parent).unwrap()
+        let me = repo.committer().unwrap().unwrap();
+        let tree = ObjectId::empty_tree(repo.object_hash());
+        repo.new_commit_as(me, me, msg, tree, parent).unwrap().id
     }
 
     fn git(dir: &Path, args: &[&str]) {
@@ -747,153 +444,88 @@ mod tests {
         );
     }
 
+    /// Points [`NAME`] at `to` as git does.
+    fn set(dir: &Path, to: ObjectId) {
+        git(dir, &["update-ref", NAME, &to.to_string()]);
+    }
+
     /// Packs every ref of the repository at `dir` and removes the packed refs' own files.
     fn pack(dir: &Path) {
         git(dir, &["pack-refs", "--all", "--prune"]);
     }
 
-    fn packed_refs(dir: &Path) -> String {
-        fs::read_to_string(dir.join("packed-refs")).unwrap_or_default()
-    }
-
     #[test]
-    fn a_ref_is_made_only_where_there_is_none() {
+    fn a_ref_is_read_from_its_own_file_before_packed_refs() {
         let tmp = tempfile::tempdir().unwrap();
-        let r = store(tmp.path());
-        assert_eq!(r.head().unwrap(), None);
-        let (a, b) = (commit(&r, None, "a"), commit(&r, None, "b"));
-        assert!(!r.cas(Some(a), b).unwrap(), "no ref to move from a");
-        assert_eq!(r.head().unwrap(), None);
-        assert!(r.cas(None, a).unwrap());
-        assert_eq!(r.head().unwrap(), Some(a));
-        assert!(!r.cas(None, b).unwrap(), "the ref is there now");
-        assert_eq!(r.head().unwrap(), Some(a));
-    }
-
-    #[test]
-    fn a_ref_in_its_own_file_moves_from_the_commit_it_names_and_no_other() {
-        let tmp = tempfile::tempdir().unwrap();
-        let r = store(tmp.path());
-        let a = commit(&r, None, "a");
-        let (b, c) = (commit(&r, Some(a), "b"), commit(&r, Some(a), "c"));
-        assert!(r.cas(None, a).unwrap());
-        let file = tmp.path().join(NAME);
-        assert_eq!(fs::read_to_string(&file).unwrap(), format!("{a}\n"));
-        assert!(r.cas(Some(a), b).unwrap());
-        assert!(!r.cas(Some(a), c).unwrap(), "another writer moved it first");
-        assert_eq!(r.head().unwrap(), Some(b));
-        assert_eq!(fs::read_to_string(&file).unwrap(), format!("{b}\n"));
-        assert!(!tmp.path().join(format!("{NAME}.lock")).exists());
-        assert_eq!(packed_refs(tmp.path()), "", "no write packs a ref");
-        assert!(!tmp.path().join("logs").join(NAME).exists(), "no reflog");
-        git(tmp.path(), &["fsck", "--strict"]);
-    }
-
-    #[test]
-    fn a_packed_ref_is_read_and_moved_from_packed_refs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let r = store(tmp.path());
-        let a = commit(&r, None, "a");
-        let (b, c) = (commit(&r, Some(a), "b"), commit(&r, Some(a), "c"));
-        assert!(r.cas(None, a).unwrap());
-        pack(tmp.path());
-        let file = tmp.path().join(NAME);
-        assert!(!file.exists(), "git removed the packed ref's file");
-        assert!(packed_refs(tmp.path()).contains(&format!("{a} {NAME}")));
-        assert_eq!(r.head().unwrap(), Some(a));
-        assert!(!r.cas(None, b).unwrap(), "the ref is there, packed");
-        assert!(!r.cas(Some(c), b).unwrap());
+        let (dir, repo) = (tmp.path(), store(tmp.path()));
+        assert_eq!(tip(&repo, NAME).unwrap(), None);
+        let a = commit(dir, None, "a");
+        let b = commit(dir, Some(a), "b");
+        set(dir, a);
+        assert_eq!(tip(&repo, NAME).unwrap(), Some(a));
+        pack(dir);
         assert!(
-            tmp.path().join("refs").is_dir(),
-            "a lock given up leaves refs/, without which this is no repository"
+            !dir.join(NAME).exists(),
+            "git removed the packed ref's file"
         );
-        assert!(r.cas(Some(a), b).unwrap());
-        assert_eq!(fs::read_to_string(&file).unwrap(), format!("{b}\n"));
-        assert_eq!(r.head().unwrap(), Some(b));
+        assert_eq!(tip(&repo, NAME).unwrap(), Some(a));
+        set(dir, b);
+        assert!(dir.join(NAME).exists());
+        assert_eq!(tip(&repo, NAME).unwrap(), Some(b), "its own file wins");
     }
 
     #[test]
-    fn a_ref_s_own_file_wins_over_packed_refs() {
+    fn a_ref_git_packed_since_the_repository_was_opened_is_read_as_it_is_now() {
         let tmp = tempfile::tempdir().unwrap();
-        let r = store(tmp.path());
-        let a = commit(&r, None, "a");
-        let b = commit(&r, Some(a), "b");
-        let c = commit(&r, Some(b), "c");
-        assert!(r.cas(None, a).unwrap());
-        pack(tmp.path());
-        assert!(r.cas(Some(a), b).unwrap());
-        assert!(packed_refs(tmp.path()).contains(&format!("{a} {NAME}")));
-        assert_eq!(r.head().unwrap(), Some(b));
-        assert!(
-            !r.cas(Some(a), c).unwrap(),
-            "a is the packed value of before"
-        );
-        assert!(r.cas(Some(b), c).unwrap());
-        assert_eq!(r.head().unwrap(), Some(c));
+        let (dir, repo) = (tmp.path(), store(tmp.path()));
+        let a = commit(dir, None, "a");
+        let b = commit(dir, Some(a), "b");
+        set(dir, a);
+        pack(dir);
+        assert_eq!(tip(&repo, NAME).unwrap(), Some(a));
+        set(dir, b);
+        pack(dir);
+        assert_eq!(tip(&repo, NAME).unwrap(), Some(b));
     }
 
     #[test]
-    fn a_ref_git_packed_since_this_repository_was_opened_is_read_as_it_is_now() {
+    fn empty_directories_at_the_ref_s_name_are_no_ref() {
         let tmp = tempfile::tempdir().unwrap();
-        let (r, other) = (store(tmp.path()), store(tmp.path()));
-        let a = commit(&r, None, "a");
-        assert!(r.cas(None, a).unwrap());
-        pack(tmp.path());
-        assert_eq!(r.head().unwrap(), Some(a));
-        let b = commit(&other, Some(a), "b");
-        assert!(other.cas(Some(a), b).unwrap());
-        pack(tmp.path());
-        assert_eq!(r.head().unwrap(), Some(b));
-        let c = commit(&r, Some(a), "c");
-        assert!(
-            !r.cas(Some(a), c).unwrap(),
-            "a is what packed-refs held before"
-        );
-        assert_eq!(other.head().unwrap(), Some(b));
-    }
-
-    #[test]
-    fn empty_directories_at_the_ref_s_name_are_no_ref_and_give_way_to_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let r = store(tmp.path());
-        let file = tmp.path().join(NAME);
-        fs::create_dir_all(file.join("left/over")).unwrap();
-        assert_eq!(r.head().unwrap(), None);
-        let a = commit(&r, None, "a");
-        assert!(r.cas(None, a).unwrap());
-        assert_eq!(fs::read_to_string(&file).unwrap(), format!("{a}\n"));
+        let repo = store(tmp.path());
+        fs::create_dir_all(tmp.path().join(NAME).join("left/over")).unwrap();
+        assert_eq!(tip(&repo, NAME).unwrap(), None);
     }
 
     #[test]
     fn a_ref_file_naming_no_commit_is_an_error_naming_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let r = store(tmp.path());
-        let a = commit(&r, None, "a");
-        assert!(r.cas(None, a).unwrap());
-        pack(tmp.path());
+        let repo = store(tmp.path());
         let file = tmp.path().join(NAME);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         for text in ["", "ref: refs/heads/main\n", "0123\n"] {
             fs::write(&file, text).unwrap();
             let said = format!("{} names no commit.", pretty(&file));
-            assert_eq!(r.head().unwrap_err().to_string(), said);
-            let b = commit(&r, Some(a), "b");
-            assert_eq!(r.cas(Some(a), b).unwrap_err().to_string(), said);
-            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+            assert_eq!(tip(&repo, NAME).unwrap_err().to_string(), said);
         }
     }
 
+    /// The lock of [`NAME`] in `repo`, recorded in a record at `dir`, which a flock there guards,
+    /// with the record.
+    fn take(repo: &gix::Repository, dir: &Path) -> Result<(gix::lock::File, Owned)> {
+        let held = file::lock(&dir.join("held")).unwrap();
+        let owned = Owned::claim(dir.join("owned"), &held).unwrap();
+        Ok((ref_lock(repo, NAME, &owned)?, owned))
+    }
+
     #[test]
-    fn a_held_lock_fails_the_move_after_the_wait_naming_the_lock() {
+    fn a_held_lock_fails_after_the_wait_naming_the_lock() {
         let tmp = tempfile::tempdir().unwrap();
-        let r = store(tmp.path());
-        let a = commit(&r, None, "a");
-        let b = commit(&r, Some(a), "b");
-        assert!(r.cas(None, a).unwrap());
+        let repo = store(tmp.path());
         let lock = tmp.path().join(format!("{NAME}.lock"));
+        fs::create_dir_all(lock.parent().unwrap()).unwrap();
         fs::write(&lock, "").unwrap();
         let began = Instant::now();
-        let e = r.cas(Some(a), b).unwrap_err();
+        let e = take(&repo, tmp.path()).err().expect("the lock is held");
         assert!(began.elapsed() >= LOCK_WAIT, "{:?}", began.elapsed());
         let l = error::line(&e);
         assert_eq!(l.lines().count(), 1, "{l}");
@@ -902,61 +534,66 @@ mod tests {
             l.contains(&format!("The lockfile at '{}'", lock.display())),
             "{l}"
         );
-        assert_eq!(r.head().unwrap(), Some(a));
         assert!(lock.exists(), "another's lock is left alone");
-        assert!(
-            !r.cas(Some(b), a).unwrap(),
-            "a move from a commit the ref does not name needs no lock to fail"
-        );
     }
 
-    /// Takes the lock of [`NAME`] as a [`swap`] does and keeps it, as an `ai` killed holding it
-    /// would: its file stays, recorded.
+    #[test]
+    fn the_wait_for_a_held_lock_is_the_one_git_is_set_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        store(tmp.path());
+        git(tmp.path(), &["config", "core.filesRefLockTimeout", "0"]);
+        let repo = store(tmp.path());
+        fs::create_dir_all(tmp.path().join(NAME).parent().unwrap()).unwrap();
+        fs::write(tmp.path().join(format!("{NAME}.lock")), "").unwrap();
+        let l = error::line(&take(&repo, tmp.path()).err().expect("the lock is held"));
+        assert!(l.contains("could not be obtained immediately"), "{l}");
+    }
+
+    /// Takes the lock of [`NAME`] and keeps it, as an `ai` killed holding it would: its file
+    /// stays, recorded.
     fn cut_short(dir: &Path) -> PathBuf {
-        let r = store(dir);
-        let held = file::lock(&dir.join(SWAP_LOCK)).unwrap();
-        let owned = Owned::claim(dir.join(SWAP_OWNED), &held).unwrap();
-        let lock = ref_lock(r.repo(), NAME, &owned).unwrap();
-        let path = lock.lock_path().to_owned();
-        std::mem::forget((lock, owned));
+        let Ok(taken) = take(&store(dir), dir) else {
+            panic!("the lock is held");
+        };
+        let path = taken.0.lock_path().to_owned();
+        std::mem::forget(taken);
         path
     }
 
     #[test]
-    fn a_lock_an_ai_cut_short_left_goes_with_the_next_move() {
+    fn a_lock_an_ai_cut_short_left_goes_with_the_next_claim() {
         let tmp = tempfile::tempdir().unwrap();
-        let r = store(tmp.path());
-        let a = commit(&r, None, "a");
-        assert!(r.cas(None, a).unwrap());
         let lock = cut_short(tmp.path());
         assert!(lock.exists());
-        let b = commit(&r, Some(a), "b");
-        assert!(r.cas(Some(a), b).unwrap());
-        assert_eq!(r.head().unwrap(), Some(b));
+        let record = fs::read_to_string(tmp.path().join("owned")).unwrap();
+        assert!(
+            record.ends_with(&format!(" {}\n", lock.display())),
+            "{record}"
+        );
+        let Ok((next, owned)) = take(&store(tmp.path()), tmp.path()) else {
+            panic!("the leftover is still held");
+        };
+        assert_eq!(next.lock_path(), lock);
+        drop(next);
         assert!(!lock.exists());
-        let record = fs::read_to_string(tmp.path().join(SWAP_OWNED)).unwrap();
-        assert_eq!(record, "", "a move that ends empties the record");
+        drop(owned);
+        assert_eq!(fs::read_to_string(tmp.path().join("owned")).unwrap(), "");
     }
 
     #[test]
     fn a_lock_made_where_a_recorded_one_was_is_not_the_recorded_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let r = store(tmp.path());
-        let a = commit(&r, None, "a");
-        assert!(r.cas(None, a).unwrap());
         let lock = cut_short(tmp.path());
-        let record = fs::read_to_string(tmp.path().join(SWAP_OWNED)).unwrap();
+        let record = fs::read_to_string(tmp.path().join("owned")).unwrap();
         // What a lock renamed into place, or taken by a signal, leaves: its line, and no file.
         fs::remove_file(&lock).unwrap();
         fs::write(&lock, "git's").unwrap();
         assert_eq!(
-            fs::read_to_string(tmp.path().join(SWAP_OWNED)).unwrap(),
+            fs::read_to_string(tmp.path().join("owned")).unwrap(),
             record
         );
-        let b = commit(&r, Some(a), "b");
-        assert!(r.cas(Some(a), b).is_err());
+        assert!(take(&store(tmp.path()), tmp.path()).is_err());
         assert_eq!(fs::read_to_string(&lock).unwrap(), "git's");
-        assert_eq!(r.head().unwrap(), Some(a));
     }
 
     #[test]
@@ -979,18 +616,6 @@ mod tests {
         Owned::claim(record.clone(), &held).unwrap();
         assert!(other.exists());
         assert_eq!(fs::read_to_string(&record).unwrap(), "");
-    }
-
-    #[test]
-    fn the_wait_for_a_held_lock_is_the_one_git_is_set_to() {
-        let tmp = tempfile::tempdir().unwrap();
-        let a = commit(&store(tmp.path()), None, "a");
-        git(tmp.path(), &["config", "core.filesRefLockTimeout", "0"]);
-        let r = store(tmp.path());
-        fs::create_dir_all(tmp.path().join(NAME).parent().unwrap()).unwrap();
-        fs::write(tmp.path().join(format!("{NAME}.lock")), "").unwrap();
-        let l = error::line(&r.cas(None, a).unwrap_err());
-        assert!(l.contains("could not be obtained immediately"), "{l}");
     }
 
     /// A lock that fails for a missing directory, as one fails whose directory went after it
@@ -1047,99 +672,5 @@ mod tests {
         });
         assert!(taken.is_err());
         assert_eq!(tries, 1);
-    }
-
-    /// `writers` threads, each a writer of its own with the repository opened for itself, move
-    /// one ref `notes` times each while git packs it without pause. Gives the commits writers
-    /// were told they moved the ref to that its history lacks, and what failed.
-    fn race(writers: usize, notes: usize) -> (usize, Vec<String>) {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path();
-        let first = store(dir);
-        // Waits as long as a loaded machine needs, so that no writer fails for a held lock.
-        git(dir, &["config", "core.filesRefLockTimeout", "60000"]);
-        git(dir, &["config", "core.packedRefsTimeout", "60000"]);
-        assert!(first.cas(None, commit(&first, None, "first")).unwrap());
-        pack(dir);
-        let (done, left) = (AtomicBool::new(false), AtomicUsize::new(writers));
-        let (saved, failed) = thread::scope(|s| {
-            let packer = s.spawn(|| {
-                let mut failed = Vec::new();
-                while !done.load(Ordering::Relaxed) {
-                    let out = repo::git(dir)
-                        .args(["pack-refs", "--all", "--prune"])
-                        .output()
-                        .unwrap();
-                    if !out.status.success() {
-                        failed.push(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-                    }
-                }
-                failed
-            });
-            let kids: Vec<_> = (0..writers)
-                .map(|w| {
-                    let (done, left) = (&done, &left);
-                    s.spawn(move || {
-                        let r = store(dir);
-                        let (mut saved, mut failed) = (Vec::new(), Vec::new());
-                        for n in 0..notes {
-                            loop {
-                                let head = r.head().unwrap();
-                                let to = commit(&r, head, &format!("{w} {n}"));
-                                match r.cas(head, to) {
-                                    Ok(true) => break saved.push(to),
-                                    Ok(false) => {}
-                                    Err(e) => break failed.push(error::line(&e)),
-                                }
-                            }
-                        }
-                        if left.fetch_sub(1, Ordering::Relaxed) == 1 {
-                            done.store(true, Ordering::Relaxed);
-                        }
-                        (saved, failed)
-                    })
-                })
-                .collect();
-            let (mut saved, mut failed) = (Vec::new(), Vec::new());
-            for k in kids {
-                let (s, f) = k.join().unwrap();
-                saved.extend(s);
-                failed.extend(f);
-            }
-            failed.extend(packer.join().unwrap());
-            (saved, failed)
-        });
-        let end = store(dir);
-        let head = end.head().unwrap().unwrap();
-        let kept: std::collections::HashSet<ObjectId> = end
-            .repo()
-            .rev_walk([head])
-            .all()
-            .unwrap()
-            .map(|c| c.unwrap().id)
-            .collect();
-        let lost = saved.iter().filter(|c| !kept.contains(*c)).count();
-        (lost, failed)
-    }
-
-    /// Races `rounds` times: no commit may be lost, and no writer and no packing may fail.
-    fn races(rounds: usize) {
-        for round in 0..rounds {
-            let (lost, failed) = race(8, 16);
-            assert_eq!(lost, 0, "round {round}");
-            assert_eq!(failed, Vec::<String>::new(), "round {round}");
-        }
-    }
-
-    #[test]
-    fn no_commit_is_lost_while_git_packs_the_ref_under_its_writers() {
-        races(8);
-    }
-
-    /// Enough races to meet a loss that one race in twenty shows.
-    #[test]
-    #[ignore = "takes half a minute"]
-    fn no_commit_is_lost_over_many_races_with_git_packing_the_ref() {
-        races(100);
     }
 }

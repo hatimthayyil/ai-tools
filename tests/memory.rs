@@ -2080,3 +2080,29 @@ fn the_hook_reminds_every_few_short_prompts_per_session() {
     assert_eq!(shorts(&d, "a", 2 * every), vec![false; 2 * every]);
     assert!(say(&d, "a", &long));
 }
+
+#[test]
+fn a_note_cut_short_is_unread_and_the_next_note_takes_its_number() {
+    let (_tmp, d) = store();
+    assert_eq!(run(&d, &["note", "kept"]).stdout, "Saved as 0.\n");
+    let notes = d.join("notes.jsonl");
+    let mut torn = fs::read(&notes).unwrap();
+    torn.extend_from_slice(b"{\"n\":1,\"ts\":\"2026");
+    fs::write(&notes, &torn).unwrap();
+    assert!(run(&d, &["view"]).stdout.contains("0|kept"));
+    assert_eq!(run(&d, &["note", "next"]).stdout, "Saved as 1.\n");
+    let text = fs::read_to_string(&notes).unwrap();
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(
+        text.lines().nth(1).unwrap().starts_with("{\"n\":1,"),
+        "{text}"
+    );
+
+    let misnumbered = text.replacen("{\"n\":1,", "{\"n\":2,", 1);
+    fs::write(&notes, misnumbered).unwrap();
+    let r = run(&d, &["view"]);
+    assert_eq!(
+        (r.code, r.stderr.as_str()),
+        (1, "Message 1 of the memory is corrupt: it is numbered 2.")
+    );
+}

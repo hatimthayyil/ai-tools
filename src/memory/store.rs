@@ -1,5 +1,13 @@
+//! Where a memory is kept, and its reads and writes. The memory's record is files: `format`;
+//! `notes.jsonl`, one line per note; one file per tree in `trees/`, `<n>.jsonl`, each line a
+//! change to one of its nodes; and `state`, naming the current tree, the one being built and
+//! the highest number given to one. Every file but `state` only grows; `state` is replaced
+//! whole. Writes hold one lock and write notes before the summaries over them; reads take no
+//! lock and read summaries before notes, so every summary read has its notes.
+
 use std::{
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, btree_map::Entry},
     fmt, fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -8,60 +16,56 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use gix::ObjectId;
+use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::{
+    agent,
     config::Homes,
+    error,
     file::{self, AtPath, pretty},
-    git::{self, Changes, Ref, Snap, fan_path},
+    jsonl,
     memory::{
         meta::stamp,
-        record::{COLUMNS, Message, Node, Who, now},
+        record::{Kind, Message, Node, Place, Who, field, flat, now, valid_ts},
         tree::{Coord, LEVELS, free, joined},
-        upgrade::{self, FORMAT},
     },
-    record::Seg,
     repo,
 };
 
 pub const ME: &str = "ai memory";
-pub const REF: &str = "refs/ai/memory";
-pub const LOG: &str = "log";
-const SEG: u64 = 256;
 /// Names a memory whole in one directory; see [`Site::Whole`].
 pub const DIR_VAR: &str = "AI_MEMORY_DIR";
+/// The format of the record this ai reads and writes.
+const FORMAT: u32 = 4;
+/// What the format file's errors call the record.
+const WHAT: &str = "memory";
+/// In `~/ai`: the folder of the user's memory's record.
+const RECORD: &str = "memory";
 /// In `~/.ai`: the directory of this machine's files of the user's memory.
 const DIR: &str = "memory";
 const ORIGIN: &str = "origin";
-/// The compactor's lock file; an upgrade takes it too.
+/// The compactor's lock file.
 const LOCK: &str = "compact.lock";
-/// Every tree of nodes, each under its number.
-const TREES: &str = "trees";
-/// Which tree is current, which is being built, and the highest number given to one.
+/// The lock file every write to the record holds.
+const WRITE_LOCK: &str = "write.lock";
+/// In the record: every note, one line each, numbered by its place.
+pub const NOTES: &str = "notes.jsonl";
+/// In the record: the folder of the trees, each in `<n>.jsonl`.
+pub const TREES: &str = "trees";
+/// In the record: which tree is current, which is being built, and the highest number given to one.
 pub const STATE: &str = "state";
-
-/// The directory of tree `tree`'s nodes at level `l`.
-pub fn level_dir(tree: u64, l: u32) -> String {
-    format!("{TREES}/{tree}/{l}")
-}
-
-fn seg_of(tree: u64, c: Coord) -> (String, usize) {
-    (
-        fan_path(&level_dir(tree, c.l), c.i / SEG),
-        (c.i % SEG) as usize,
-    )
-}
 
 /// Nodes a mutation wrote, with their stored text.
 pub type Built = Vec<(Coord, String)>;
 
 /// The trees of this memory, by number. Trees are copies of one another until a rebuild writes
 /// a summary into one; then the others stay as they were.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub current: u64,
     /// The tree a rebuild is writing into, if one is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub building: Option<u64>,
     /// The highest number ever given to a tree; numbers are not reused.
     pub last: u64,
@@ -78,53 +82,25 @@ impl Default for State {
 }
 
 impl State {
-    fn parse(b: &[u8]) -> Result<State> {
-        let corrupt = || anyhow!("The memory's state is corrupt.");
-        let s = std::str::from_utf8(b).map_err(|_| corrupt())?;
-        let mut st = State::default();
-        for line in s.lines() {
-            let (k, v) = line.split_once(' ').ok_or_else(corrupt)?;
-            let v: u64 = v.parse().map_err(|_| corrupt())?;
-            match k {
-                "current" => st.current = v,
-                "building" => st.building = Some(v),
-                "last" => st.last = v,
-                _ => return Err(corrupt()),
-            }
-        }
-        Ok(st)
-    }
-
-    pub fn bytes(&self) -> Vec<u8> {
-        let mut s = format!("current {}\n", self.current);
-        if let Some(b) = self.building {
-            s += &format!("building {b}\n");
-        }
-        s += &format!("last {}\n", self.last);
-        s.into_bytes()
-    }
-
     /// The tree writes go to: the one being built, else the current one.
     pub fn working(&self) -> u64 {
         self.building.unwrap_or(self.current)
     }
-}
 
-/// `state` as the only change of a mutation.
-fn saved(st: State) -> Changes {
-    let mut ch = Changes::default();
-    ch.put(STATE.into(), st.bytes());
-    ch
+    fn valid(&self) -> bool {
+        let within = |n: u64| (1..=self.last).contains(&n);
+        within(self.current) && self.building.is_none_or(within)
+    }
 }
 
 /// Where a memory is kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Site {
-    /// The user's memory: its ref in the user's git repository, `~/ai`, and this machine's
-    /// files in `~/.ai/memory`.
+    /// The user's memory: its record in `~/ai/memory`, which the user's git repository `~/ai`
+    /// keeps the history of, and this machine's files in `~/.ai/memory`.
     User(Homes),
-    /// A memory whole in one directory, the one `$AI_MEMORY_DIR` names: a bare git repository
-    /// holding its ref, with this machine's files beside git's.
+    /// A memory whole in one directory, the one `$AI_MEMORY_DIR` names: its record with this
+    /// machine's files beside it, and no history.
     Whole(PathBuf),
 }
 
@@ -141,11 +117,11 @@ impl Site {
         Site::Whole(dir.to_path_buf())
     }
 
-    /// The git repository holding the memory's ref.
-    pub fn repo(&self) -> &Path {
+    /// The folder of the memory's record: its format, notes, trees and state.
+    pub fn root(&self) -> PathBuf {
         match self {
-            Site::User(homes) => &homes.repo,
-            Site::Whole(dir) => dir,
+            Site::User(homes) => homes.repo.join(RECORD),
+            Site::Whole(dir) => dir.clone(),
         }
     }
 
@@ -158,6 +134,15 @@ impl Site {
         }
     }
 
+    /// Where a write makes a file before renaming it into the record: on the record's file
+    /// system, outside what any commit holds.
+    fn scratch(&self) -> PathBuf {
+        match self {
+            Site::User(homes) => repo::git_dir(&homes.repo),
+            Site::Whole(dir) => dir.clone(),
+        }
+    }
+
     /// Makes `c`, a run of this program, find this memory as [`Site::env`]'s.
     pub fn name_to<'c>(&self, c: &'c mut Command) -> &'c mut Command {
         match self {
@@ -165,65 +150,18 @@ impl Site {
             Site::Whole(dir) => c.env(DIR_VAR, dir),
         }
     }
-
-    /// The repository of this site if it is one a memory can be in, with whether it holds the
-    /// memory's ref. A user's repository that cannot be read is an error; a whole memory is
-    /// only ever a bare repository, so `$AI_MEMORY_DIR` at a checkout is no memory.
-    fn open(&self) -> Result<Option<(gix::Repository, bool)>> {
-        let repo = match self {
-            Site::User(homes) if !repo::exists(&homes.repo) => None,
-            Site::User(homes) => Some(
-                gix::open(&homes.repo)
-                    .with_context(|| format!("Cannot open {}.", pretty(&homes.repo)))?,
-            ),
-            Site::Whole(dir) => gix::open(dir).ok().filter(|r| r.is_bare()),
-        };
-        let Some(repo) = repo else {
-            return Ok(None);
-        };
-        let has = has_ref(&repo)?;
-        Ok(Some((repo, has)))
-    }
-
-    /// Refuses the user's memory while it is still where ai kept it before: a bare repository
-    /// at `~/.ai/memory` holding the ref, when the user's repository has no ref of its own.
-    /// Starting an empty memory beside it would hide every memory it holds.
-    fn refuse_unconverted(&self, has: bool) -> Result<()> {
-        let Site::User(_) = self else {
-            return Ok(());
-        };
-        let old = self.dir();
-        if !has
-            && let Ok(r) = gix::open(&old)
-            && r.is_bare()
-            && has_ref(&r)?
-        {
-            bail!(
-                "Your memory is still in {}, where ai kept it before; it now lives in {}. \
-                 To move it, run: ai convert",
-                pretty(&old),
-                pretty(self.repo())
-            );
-        }
-        Ok(())
-    }
 }
 
-/// The site as the user names it: the directory holding the memory's ref.
+/// The site as the user names it: the folder of the memory's record.
 impl fmt::Display for Site {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        pretty(self.repo()).fmt(f)
+        pretty(&self.root()).fmt(f)
     }
-}
-
-/// Whether `repo` holds a memory's ref.
-fn has_ref(repo: &gix::Repository) -> Result<bool> {
-    Ok(git::tip(repo, REF)?.is_some())
 }
 
 pub struct Store {
-    git: Ref,
     site: Site,
+    root: PathBuf,
     dir: PathBuf,
     origin: String,
 }
@@ -267,84 +205,52 @@ impl Store {
         if let Some(s) = Store::find(site)? {
             return Ok((s, false));
         }
-        match site {
-            Site::User(homes) => repo::ensure(&homes.repo)?,
-            Site::Whole(dir) => {
-                if fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
-                    bail!(
-                        "{} is not a memory, and not empty. Point {DIR_VAR} elsewhere.",
-                        pretty(dir)
-                    );
-                }
-                fs::create_dir_all(dir).at(dir)?;
-                gix::init_bare(dir)?;
+        let root = site.root();
+        let new = file::format(&root, WHAT)?.is_none();
+        if new && fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
+            match site {
+                Site::User(_) => bail!("{} is not a memory, and not empty.", pretty(&root)),
+                Site::Whole(_) => bail!(
+                    "{} is not a memory, and not empty. Point {DIR_VAR} elsewhere.",
+                    pretty(&root)
+                ),
             }
         }
+        if let Site::User(homes) = site {
+            repo::ensure(&homes.repo)?;
+        }
+        file::ensure_format(&root, FORMAT)?;
         let dir = site.dir();
         fs::create_dir_all(&dir).at(&dir)?;
         let s = Store::open(site)?;
-        let new = s.head()?.is_none();
+        if new {
+            s.commit_later("init");
+        }
         Ok((s, new))
     }
 
-    /// The memory at `site`, set up by [`Store::create`]: its repository, and the directory of
-    /// this machine's files. A user's repository alone is no memory, even one holding the ref,
-    /// so no command but `init` starts a memory, or takes up one from another machine. A
-    /// memory is empty until its ref is made.
+    /// The memory at `site`, set up by [`Store::create`]: its record, and the directory of this
+    /// machine's files. A record alone is no memory, so no command but `init` starts a memory,
+    /// or takes up one from another machine. The user's memory needs the user's repository.
     fn find(site: &Site) -> Result<Option<Store>> {
-        let found = site.open()?;
-        site.refuse_unconverted(found.as_ref().is_some_and(|(_, has)| *has))?;
-        let dir = site.dir();
-        let Some((mut repo, _)) = found.filter(|_| dir.is_dir()) else {
+        if let Site::User(homes) = site
+            && !repo::exists(&homes.repo)
+        {
             return Ok(None);
-        };
-        repo.committer_or_set_fallback(ME, "ai@localhost")?;
+        }
+        let (root, dir) = (site.root(), site.dir());
+        if file::format(&root, WHAT)?.is_none() || !dir.is_dir() {
+            return Ok(None);
+        }
+        file::check_format(&root, FORMAT, WHAT)?;
         let mut s = Store {
-            git: Ref::new(repo, REF.into(), "memory", FORMAT),
             site: site.clone(),
+            root,
             dir,
             origin: String::new(),
         };
-        s.upgrade()?;
         s.origin = s.load_origin()?;
         Ok(Some(s))
-    }
-
-    /// Brings the memory to [`FORMAT`] in one commit on its head; refuses a newer one.
-    fn upgrade(&self) -> Result<()> {
-        let v = self.git.raw(self.head()?)?.format()?;
-        self.git.readable(v)?;
-        if v == FORMAT {
-            return Ok(());
-        }
-        let _lock = match self.try_lock()? {
-            Some(l) => l,
-            None => {
-                eprintln!("Waiting for the running summariser to finish, to upgrade this memory.");
-                file::lock(&self.dir.join(LOCK))?
-            }
-        };
-        loop {
-            let head = self.head()?;
-            let base = self.git.raw(head)?;
-            let from = base.format()?;
-            self.git.readable(from)?;
-            if from == FORMAT {
-                return Ok(());
-            }
-            let mut tree = base.tree_id();
-            for v in from..FORMAT {
-                let s = self.snap_of(self.git.tree(head, tree))?;
-                tree = self.git.write_tree(tree, upgrade::step(&s, v)?)?;
-            }
-            let msg = format!("upgrade format {from} -> {FORMAT}");
-            let commit = self.git.new_commit(&msg, tree, head)?;
-            if self.git.cas(head, commit)? {
-                let prev = head.map_or_else(String::new, |h| h.to_string());
-                eprintln!("Upgraded memory to format {FORMAT}; previous state is commit {prev}.");
-                return Ok(());
-            }
-        }
     }
 
     /// The compactor's lock on this memory; `None` while another process holds it.
@@ -396,60 +302,175 @@ impl Store {
         Ok(())
     }
 
-    pub fn head(&self) -> Result<Option<ObjectId>> {
-        self.git.head()
-    }
-
-    /// The current tree of the memory as of the latest commit.
+    /// The memory as it is now, reading its current tree.
     pub fn snapshot(&self) -> Result<Snapshot<'_>> {
-        let s = self.at(self.head()?)?;
+        let s = self.load()?;
         let current = s.state.current;
         Ok(s.reading(current))
     }
 
-    /// The memory as of the latest commit, reading and writing the tree being built if there is
-    /// one, else the current tree.
+    /// The memory as it is now, reading and writing the tree being built if there is one, else
+    /// the current tree.
     pub fn working(&self) -> Result<Snapshot<'_>> {
-        self.at(self.head()?)
+        self.load()
     }
 
-    /// The memory as of `commit`, which must be of [`FORMAT`]; `None` is the empty memory.
-    fn at(&self, commit: Option<ObjectId>) -> Result<Snapshot<'_>> {
-        let git = self.git.raw(commit)?;
-        let v = git.format()?;
-        self.git.readable(v)?;
-        if v < FORMAT {
-            bail!(
-                "This memory is format {v}, older than this ai's {FORMAT}. Run ai view to upgrade it."
-            );
+    /// The memory as its files hold it, reading its working tree: the state, then the trees it
+    /// names, then the notes.
+    fn load(&self) -> Result<Snapshot<'_>> {
+        let state = self.read_state()?;
+        let mut raw = BTreeMap::new();
+        for n in [state.working(), state.current] {
+            if let Entry::Vacant(e) = raw.entry(n) {
+                e.insert(self.read_tree(n)?);
+            }
         }
-        self.snap_of(git)
-    }
-
-    /// `git`, with its state read and its working tree selected.
-    fn snap_of<'s>(&'s self, git: Snap<'s>) -> Result<Snapshot<'s>> {
-        let state = State::parse(&git.read(STATE)?)?;
+        let notes = self.read_notes()?;
+        let t = notes.len() as u64;
+        let trees = raw
+            .into_iter()
+            .map(|(n, b)| Ok((n, Rc::new(Tree::fold(n, b, t)?))))
+            .collect::<Result<_>>()?;
         Ok(Snapshot {
             store: self,
-            git,
             tree: state.working(),
             state,
+            notes,
+            trees: RefCell::new(trees),
         })
     }
 
-    /// Applies `change` to the latest snapshot as one commit, redoing it until the ref update wins.
-    pub fn mutate<R>(
+    fn read_state(&self) -> Result<State> {
+        let p = self.root.join(STATE);
+        let b = match fs::read(&p) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
+            Err(e) => return Err(e).at(&p),
+        };
+        serde_json::from_slice::<State>(&b)
+            .ok()
+            .filter(State::valid)
+            .ok_or_else(|| anyhow!("The memory's state is corrupt."))
+    }
+
+    /// Every note, checked: each numbered by its place, stamped with a time and an origin.
+    fn read_notes(&self) -> Result<Vec<Message>> {
+        let b = jsonl::read(&self.root.join(NOTES))?;
+        jsonl::lines(&b)
+            .enumerate()
+            .map(|(i, l)| {
+                let corrupt = || format!("Message {i} of the memory is corrupt");
+                let line: NoteLine = jsonl::decode(l).with_context(corrupt)?;
+                if line.n != i as u64 {
+                    bail!("{}: it is numbered {}.", corrupt(), line.n);
+                }
+                if !valid_ts(&line.ts) || line.origin.is_empty() {
+                    bail!("{}: it needs a time and an origin.", corrupt());
+                }
+                Ok(line.message())
+            })
+            .collect()
+    }
+
+    /// The complete lines of tree `n`'s file; `None` without the file.
+    fn read_tree(&self, n: u64) -> Result<Option<Vec<u8>>> {
+        let p = self.tree_path(n);
+        match fs::read(&p) {
+            Ok(mut b) => {
+                b.truncate(jsonl::complete(&b));
+                Ok(Some(b))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).at(&p),
+        }
+    }
+
+    fn tree_path(&self, n: u64) -> PathBuf {
+        self.root.join(TREES).join(format!("{n}.jsonl"))
+    }
+
+    /// Applies `change` to the memory as it is under the write lock, which no other writer holds
+    /// meanwhile; returns its result and the memory after it. History is asked for once the
+    /// lock is let go.
+    fn mutate<R>(
         &self,
         msg: &str,
-        change: impl FnMut(&Snapshot) -> Result<(R, Changes)>,
+        change: impl FnOnce(&Snapshot) -> Result<(R, Changes)>,
     ) -> Result<(R, Snapshot<'_>)> {
-        self.git.mutate(msg, |c| self.at(c), change)
+        let held = file::lock(&self.dir.join(WRITE_LOCK))?;
+        let base = self.load()?;
+        let (r, ch) = change(&base)?;
+        if ch.is_empty() {
+            return Ok((r, base));
+        }
+        self.write(ch)?;
+        let after = self.load()?;
+        drop(held);
+        self.commit_later(msg);
+        Ok((r, after))
+    }
+
+    /// Writes `ch`, each part on disk before the next: notes, then the trees' lines, then a new
+    /// tree, then the state, then a tree's drop, once the state no longer names it.
+    fn write(&self, ch: Changes) -> Result<()> {
+        jsonl::append(&self.root.join(NOTES), &ch.notes)?;
+        if !ch.lines.is_empty() || ch.copy.is_some() {
+            self.make_trees()?;
+        }
+        for (n, lines) in &ch.lines {
+            jsonl::append(&self.tree_path(*n), lines)?;
+        }
+        if let Some((n, lines)) = &ch.copy {
+            self.replace(&self.tree_path(*n), &jsonl::encode(lines)?)?;
+        }
+        if let Some(st) = ch.state {
+            let mut b = serde_json::to_vec(&st)?;
+            b.push(b'\n');
+            self.replace(&self.root.join(STATE), &b)?;
+        }
+        if let Some(n) = ch.drop {
+            jsonl::append(&self.tree_path(n), &[TreeLine::Drop])?;
+        }
+        Ok(())
+    }
+
+    /// Makes the folder of the trees, its name on disk, unless it is there.
+    fn make_trees(&self) -> Result<()> {
+        let p = self.root.join(TREES);
+        match fs::create_dir(&p) {
+            Ok(()) => file::sync_parent(&p),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e).at(&p),
+        }
+    }
+
+    /// Puts `bytes` at `p` in one step: written in full and synced, then renamed over it.
+    fn replace(&self, p: &Path, bytes: &[u8]) -> Result<()> {
+        let scratch = self.site.scratch();
+        let mut f = NamedTempFile::new_in(&scratch).at(&scratch)?;
+        f.write_all(bytes).at(f.path())?;
+        f.as_file().sync_data().at(f.path())?;
+        f.persist(p).map_err(|e| e.error).at(p)?;
+        file::sync_parent(p)
+    }
+
+    /// Asks for the user's record to be committed to `~/ai` as `msg`, in the background. The
+    /// record stands whatever happens to its commit, so a problem is only told.
+    fn commit_later(&self, msg: &str) {
+        let Site::User(homes) = &self.site else {
+            return;
+        };
+        let cwd = std::env::current_dir().unwrap_or_else(|_| homes.home.clone());
+        let msg = format!("memory: {msg}");
+        if let Err(e) = agent::commit_later(homes, &cwd, Path::new(RECORD), &msg) {
+            eprintln!("Cannot commit {}: {}", pretty(&self.root), error::line(&e));
+        }
     }
 
     /// Appends `items` in order, with every free node they complete, in the tree being built
     /// and the current one; returns the first new id. A message without an origin gets this
     /// store's, one without a ts the time it lands, never before the last message's: the log is
-    /// in time order. Every other field is kept as given.
+    /// in time order. Every other field is kept as given, its whitespace as `_` ([`field`]).
     pub fn append(&self, msg: &str, items: &[Message]) -> Result<(u64, Built, Snapshot<'_>)> {
         let ((first, built), snap) = self.mutate(msg, |s| {
             let mut ed = Edit::new(s, s.mirrors())?;
@@ -472,7 +493,7 @@ impl Store {
             if c.end() > ed.t {
                 bail!("Node {c} is beyond the log: it holds {} messages.", ed.t);
             }
-            if !ed.fresh(tree, c)? {
+            if !ed.fresh(tree, c) {
                 ed.put(tree, c, who, text)?;
             }
             Ok(ed.finish())
@@ -495,19 +516,15 @@ impl Store {
                 bail!("A tree is already being built.");
             }
             let n = s.state.last + 1;
-            let mut ch = Changes::default();
-            for l in 0..LEVELS {
-                s.walk(&level_dir(from, l), |k, id| {
-                    ch.put(fan_path(&level_dir(n, l), k), s.fetch(id)?);
-                    Ok(())
-                })?;
-            }
-            let st = State {
-                building: Some(n),
-                last: n,
-                ..s.state
+            let ch = Changes {
+                copy: Some((n, s.load_tree(from)?.lines())),
+                state: Some(State {
+                    building: Some(n),
+                    last: n,
+                    ..s.state
+                }),
+                ..Changes::default()
             };
-            ch.put(STATE.into(), st.bytes());
             Ok((n, ch))
         })?;
         Ok(b)
@@ -515,7 +532,7 @@ impl Store {
 
     /// Writes into the tree being built every free node that the messages make and it lacks,
     /// which a crash in [`Store::copy_building`] may have left out. Nothing without a tree being
-    /// built, and no commit when nothing is missing.
+    /// built, and no write when nothing is missing.
     pub fn complete_building(&self) -> Result<()> {
         match self.snapshot()?.state().building {
             Some(b) => self.catch_up(b),
@@ -562,7 +579,7 @@ impl Store {
                 building: s.state.building.filter(|&b| b != to),
                 ..s.state
             };
-            Ok(((), saved(st)))
+            Ok(((), Changes::state(st)))
         })?;
         Ok(())
     }
@@ -577,11 +594,264 @@ impl Store {
             if st.building == Some(n) {
                 st.building = None;
             }
-            let mut ch = saved(st);
-            ch.remove(format!("{TREES}/{n}"));
+            let mut ch = Changes::state(st);
+            if s.has_tree(n)? {
+                ch.drop = Some(n);
+            }
             Ok(((), ch))
         })?;
         Ok(())
+    }
+}
+
+/// One line of `notes.jsonl`: a message, numbered by its place in the file. Empty fields are
+/// left out.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct NoteLine {
+    n: u64,
+    ts: String,
+    kind: Kind,
+    origin: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    repo: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    project: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    head: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    branch: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    agent: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    session: String,
+    text: String,
+}
+
+impl NoteLine {
+    /// Message `m` as note `n`, its fields as the memory stores them ([`field`]).
+    fn new(n: u64, m: &Message) -> NoteLine {
+        let (p, w) = (&m.place, &m.who);
+        NoteLine {
+            n,
+            ts: m.ts.clone(),
+            kind: m.kind,
+            origin: field(&m.origin),
+            repo: field(&p.repo),
+            project: field(&p.project),
+            head: field(&p.head),
+            branch: field(&p.branch),
+            agent: field(&w.agent),
+            model: field(&w.model),
+            session: field(&w.session),
+            text: m.text.clone(),
+        }
+    }
+
+    fn message(self) -> Message {
+        Message {
+            ts: self.ts,
+            kind: self.kind,
+            origin: self.origin,
+            place: Place {
+                repo: self.repo,
+                project: self.project,
+                head: self.head,
+                branch: self.branch,
+            },
+            who: Who {
+                agent: self.agent,
+                model: self.model,
+                session: self.session,
+            },
+            text: self.text,
+        }
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// One line of a tree's file. A node is as the last line naming it leaves it.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum TreeLine {
+    /// Node `(l, i)`, in place of any before it.
+    Put {
+        l: u32,
+        i: u64,
+        ts: String,
+        origin: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        agent: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        model: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        session: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        stale: bool,
+        text: String,
+    },
+    /// Node `(l, i)` stale, its text kept.
+    Stale { l: u32, i: u64 },
+    /// The tree dropped: the last line of its file.
+    Drop,
+}
+
+impl TreeLine {
+    /// `node` as node `c`.
+    fn put(c: Coord, node: &Node) -> TreeLine {
+        TreeLine::Put {
+            l: c.l,
+            i: c.i,
+            ts: node.ts.clone(),
+            origin: node.origin.clone(),
+            agent: node.who.agent.clone(),
+            model: node.who.model.clone(),
+            session: node.who.session.clone(),
+            stale: node.stale,
+            text: node.text.clone(),
+        }
+    }
+}
+
+/// Whether node `c` is within a memory of `t` messages.
+fn within(c: Coord, t: u64) -> bool {
+    c.l < LEVELS && c.i < t >> c.l
+}
+
+/// A tree as its file leaves it.
+#[derive(Clone, Debug, Default)]
+struct Tree {
+    /// Its nodes by level, then index; `None` where not built.
+    levels: Vec<Vec<Option<Node>>>,
+    /// Whether it has a file, which does not drop it.
+    stored: bool,
+}
+
+impl Tree {
+    /// Tree `n` of a memory of `t` messages, from `lines`, its file's complete lines, `None`
+    /// without the file. A node beyond the `t` messages is left out: it is over notes not read.
+    fn fold(n: u64, lines: Option<Vec<u8>>, t: u64) -> Result<Tree> {
+        let Some(b) = lines else {
+            return Ok(Tree::default());
+        };
+        let mut tree = Tree {
+            stored: true,
+            ..Tree::default()
+        };
+        for (k, l) in jsonl::lines(&b).enumerate() {
+            let line = jsonl::decode(l)
+                .with_context(|| format!("Tree {n} of the memory is corrupt at line {}", k + 1))?;
+            match line {
+                TreeLine::Put {
+                    l,
+                    i,
+                    ts,
+                    origin,
+                    agent,
+                    model,
+                    session,
+                    stale,
+                    text,
+                } => {
+                    let c = Coord::new(l, i);
+                    if within(c, t) {
+                        let who = Who {
+                            agent,
+                            model,
+                            session,
+                        };
+                        tree.set(
+                            c,
+                            Node {
+                                ts,
+                                origin,
+                                who,
+                                stale,
+                                text,
+                            },
+                        );
+                    }
+                }
+                TreeLine::Stale { l, i } => {
+                    if let Some(node) = tree.get_mut(Coord::new(l, i)) {
+                        node.stale = true;
+                    }
+                }
+                TreeLine::Drop => tree.stored = false,
+            }
+        }
+        Ok(tree)
+    }
+
+    fn get(&self, c: Coord) -> Option<&Node> {
+        self.levels.get(c.l as usize)?.get(c.i as usize)?.as_ref()
+    }
+
+    fn get_mut(&mut self, c: Coord) -> Option<&mut Node> {
+        self.levels
+            .get_mut(c.l as usize)?
+            .get_mut(c.i as usize)?
+            .as_mut()
+    }
+
+    fn set(&mut self, c: Coord, node: Node) {
+        let (l, i) = (c.l as usize, c.i as usize);
+        if self.levels.len() <= l {
+            self.levels.resize(l + 1, Vec::new());
+        }
+        let level = &mut self.levels[l];
+        if level.len() <= i {
+            level.resize(i + 1, None);
+        }
+        level[i] = Some(node);
+    }
+
+    /// The lines of a file holding this tree's nodes, lowest level first.
+    fn lines(&self) -> Vec<TreeLine> {
+        let mut out = Vec::new();
+        for (l, level) in self.levels.iter().enumerate() {
+            for (i, node) in level.iter().enumerate() {
+                if let Some(node) = node {
+                    out.push(TreeLine::put(Coord::new(l as u32, i as u64), node));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// What one mutation writes; see [`Store::write`].
+#[derive(Default)]
+struct Changes {
+    notes: Vec<NoteLine>,
+    /// Lines to append, by tree.
+    lines: BTreeMap<u64, Vec<TreeLine>>,
+    /// A new tree: its number and every line of its file.
+    copy: Option<(u64, Vec<TreeLine>)>,
+    state: Option<State>,
+    /// The tree to drop.
+    drop: Option<u64>,
+}
+
+impl Changes {
+    /// `st` as the only change.
+    fn state(st: State) -> Changes {
+        Changes {
+            state: Some(st),
+            ..Changes::default()
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.notes.is_empty()
+            && self.lines.is_empty()
+            && self.copy.is_none()
+            && self.state.is_none()
+            && self.drop.is_none()
     }
 }
 
@@ -589,74 +859,70 @@ impl Store {
 /// in each tree it writes.
 struct Edit<'a, 's> {
     snap: &'a Snapshot<'s>,
-    /// The trees it writes. The first is the one `built` reports.
-    trees: Vec<u64>,
+    /// The trees it writes, as it leaves them. The first in `order` is the one `built` reports.
+    trees: BTreeMap<u64, Tree>,
+    order: Vec<u64>,
     t: u64,
     ch: Changes,
-    segs: BTreeMap<String, Seg>,
     built: Built,
     last: Option<String>,
 }
 
 impl<'a, 's> Edit<'a, 's> {
-    fn new(snap: &'a Snapshot<'s>, trees: Vec<u64>) -> Result<Self> {
+    fn new(snap: &'a Snapshot<'s>, order: Vec<u64>) -> Result<Self> {
+        let mut trees = BTreeMap::new();
+        for &n in &order {
+            trees.insert(n, Tree::clone(&*snap.load_tree(n)?));
+        }
         Ok(Edit {
             snap,
             trees,
+            order,
             t: snap.log_len()?,
             ch: Changes::default(),
-            segs: BTreeMap::new(),
             built: Vec::new(),
             last: None,
         })
     }
 
-    fn seg(&mut self, path: &str) -> Result<&mut Seg> {
-        if !self.segs.contains_key(path) {
-            let stored = self.snap.read(path)?;
-            let seg = seg(&stored)?;
-            self.segs.insert(path.into(), seg);
-        }
-        Ok(self.segs.get_mut(path).expect("inserted above"))
-    }
-
-    fn node(&mut self, tree: u64, c: Coord) -> Result<Option<Node>> {
-        let (path, k) = seg_of(tree, c);
-        Ok(node(self.seg(&path)?, k))
+    fn node(&self, tree: u64, c: Coord) -> Option<&Node> {
+        self.trees[&tree].get(c)
     }
 
     /// Whether `c` is built in `tree` and not stale.
-    fn fresh(&mut self, tree: u64, c: Coord) -> Result<bool> {
-        Ok(self.node(tree, c)?.is_some_and(|n| !n.stale))
+    fn fresh(&self, tree: u64, c: Coord) -> bool {
+        self.node(tree, c).is_some_and(|n| !n.stale)
     }
 
-    /// Stores `node` as `c` in `tree`; returns its text as it reads back.
-    fn write(&mut self, tree: u64, c: Coord, node: &Node) -> Result<String> {
-        let (path, k) = seg_of(tree, c);
-        let seg = self.seg(&path)?;
-        let line = node.encode(&seg.cols);
-        let text = Node::decode(&line, &seg.cols)
-            .context("An empty node.")?
-            .text;
-        if seg.lines.len() <= k {
-            seg.lines.resize(k + 1, String::new());
-        }
-        seg.lines[k] = line;
-        Ok(text)
+    /// Stores `node` as `c` in `tree`.
+    fn write(&mut self, tree: u64, c: Coord, node: Node) {
+        self.ch
+            .lines
+            .entry(tree)
+            .or_default()
+            .push(TreeLine::put(c, &node));
+        self.trees
+            .get_mut(&tree)
+            .expect("a tree it writes")
+            .set(c, node);
     }
 
     fn put(&mut self, tree: u64, c: Coord, who: &Who, text: &str) -> Result<()> {
         let node = Node {
             ts: now(),
             origin: self.snap.store.origin.clone(),
-            who: who.clone(),
+            who: Who {
+                agent: field(&who.agent),
+                model: field(&who.model),
+                session: field(&who.session),
+            },
             stale: false,
-            text: text.into(),
+            text: flat(text),
         };
-        let text = self.write(tree, c, &node)?;
-        if tree == self.trees[0] {
-            self.built.push((c, text));
+        if tree == self.order[0] {
+            self.built.push((c, node.text.clone()));
         }
+        self.write(tree, c, node);
         self.cascade(tree, c)
     }
 
@@ -666,35 +932,41 @@ impl<'a, 's> Edit<'a, 's> {
         if c.l == 0 && free(self.snap.message(c.i)?.line()).is_some() {
             return Ok(false);
         }
-        let Some(mut n) = self.node(tree, c)? else {
+        let Some(node) = self.trees.get_mut(&tree).and_then(|t| t.get_mut(c)) else {
             return Ok(false);
         };
-        n.stale = true;
-        self.write(tree, c, &n)?;
+        node.stale = true;
+        self.ch
+            .lines
+            .entry(tree)
+            .or_default()
+            .push(TreeLine::Stale { l: c.l, i: c.i });
         Ok(true)
     }
 
     /// Writes the parent of `c` in `tree` if it is missing and both its children are fresh there.
     fn cascade(&mut self, tree: u64, c: Coord) -> Result<()> {
         let p = c.parent();
-        if p.end() > self.t || self.node(tree, p)?.is_some() {
+        if p.end() > self.t || self.node(tree, p).is_some() {
             return Ok(());
         }
         let [a, b] = p.children();
-        let (Some(a), Some(b)) = (self.fresh_node(tree, a)?, self.fresh_node(tree, b)?) else {
+        let (Some(a), Some(b)) = (self.fresh_text(tree, a), self.fresh_text(tree, b)) else {
             return Ok(());
         };
-        if a.text.is_empty() || b.text.is_empty() {
-            return self.put(tree, p, &Who::default(), &joined(&a.text, &b.text));
+        if a.is_empty() || b.is_empty() {
+            return self.put(tree, p, &Who::default(), &joined(&a, &b));
         }
-        match free(joined(&a.text, &b.text)) {
+        match free(joined(&a, &b)) {
             Some(text) => self.put(tree, p, &Who::default(), &text),
             None => Ok(()),
         }
     }
 
-    fn fresh_node(&mut self, tree: u64, c: Coord) -> Result<Option<Node>> {
-        Ok(self.node(tree, c)?.filter(|n| !n.stale))
+    fn fresh_text(&self, tree: u64, c: Coord) -> Option<String> {
+        self.node(tree, c)
+            .filter(|n| !n.stale)
+            .map(|n| n.text.clone())
     }
 
     fn push(&mut self, m: &Message) -> Result<()> {
@@ -713,6 +985,8 @@ impl<'a, 's> Edit<'a, 's> {
         };
         if m.ts.is_empty() {
             m.ts = now().max(last);
+        } else if !valid_ts(&m.ts) {
+            bail!("'{}' is not a time: write it as 20261008T091200Z.", m.ts);
         } else if m.ts < last {
             bail!(
                 "A message of {} cannot follow one of {} (UTC): the log is in time order.",
@@ -721,62 +995,39 @@ impl<'a, 's> Edit<'a, 's> {
             );
         }
         self.last = Some(m.ts.clone());
-        self.ch.put(fan_path(LOG, i), m.encode());
+        let stored = NoteLine::new(i, &m).message();
+        self.ch.notes.push(NoteLine::new(i, &stored));
         self.t += 1;
-        self.leaf(i, &m)
+        self.leaf(i, &stored)
     }
 
-    /// Writes leaf `i`, of message `m`, into each tree it lacks, if the message is free.
+    /// Writes leaf `i`, of message `m`, into each tree that lacks it, if the message is free.
     fn leaf(&mut self, i: u64, m: &Message) -> Result<()> {
         let Some(text) = free(m.line()) else {
             return Ok(());
         };
-        for tree in self.trees.clone() {
-            if !self.fresh(tree, Coord::leaf(i))? {
+        for tree in self.order.clone() {
+            if !self.fresh(tree, Coord::leaf(i)) {
                 self.put(tree, Coord::leaf(i), &Who::default(), &text)?;
             }
         }
         Ok(())
     }
 
-    fn finish(mut self) -> (Built, Changes) {
-        for (path, seg) in self.segs {
-            if !seg.lines.is_empty() {
-                self.ch.put(path, seg.bytes());
-            }
-        }
+    fn finish(self) -> (Built, Changes) {
         (self.built, self.ch)
     }
 }
 
-/// The node segment stored as `b`: a column row ending in `text` and holding `ts`, then one
-/// line per node, empty where not built. None is an empty one under [`COLUMNS`].
-pub fn seg(b: &[u8]) -> Result<Seg> {
-    let corrupt = || anyhow!("A tree segment is corrupt.");
-    let seg = Seg::parse(b, &COLUMNS).ok_or_else(corrupt)?;
-    if seg.cols.last().is_none_or(|c| c != "text") || !seg.cols.iter().any(|c| c == "ts") {
-        return Err(corrupt());
-    }
-    Ok(seg)
-}
-
-fn node(seg: &Seg, k: usize) -> Option<Node> {
-    Node::decode(seg.lines.get(k)?, &seg.cols)
-}
-
-/// The memory as of one commit, reading the tree `tree` of it: every read through it sees the
-/// same state.
+/// The memory as read at one moment, reading the tree `tree` of it: every read through it sees
+/// the same state.
 pub struct Snapshot<'s> {
     store: &'s Store,
-    git: Snap<'s>,
-    tree: u64,
     state: State,
-}
-
-impl<'s> AsRef<Snap<'s>> for Snapshot<'s> {
-    fn as_ref(&self) -> &Snap<'s> {
-        &self.git
-    }
+    tree: u64,
+    notes: Vec<Message>,
+    /// The trees read so far, by number.
+    trees: RefCell<BTreeMap<u64, Rc<Tree>>>,
 }
 
 impl<'s> Snapshot<'s> {
@@ -807,7 +1058,21 @@ impl<'s> Snapshot<'s> {
 
     /// Whether tree `n` is stored, not dropped.
     pub fn has_tree(&self, n: u64) -> Result<bool> {
-        Ok(self.git.entry(&format!("{TREES}/{n}"))?.is_some())
+        Ok(self.load_tree(n)?.stored)
+    }
+
+    /// Tree `n`, read from its file the first time it is asked for.
+    fn load_tree(&self, n: u64) -> Result<Rc<Tree>> {
+        if let Some(t) = self.trees.borrow().get(&n) {
+            return Ok(t.clone());
+        }
+        let tree = Rc::new(Tree::fold(
+            n,
+            self.store.read_tree(n)?,
+            self.notes.len() as u64,
+        )?);
+        self.trees.borrow_mut().insert(n, tree.clone());
+        Ok(tree)
     }
 
     /// The trees a write through this snapshot changes: the tree being built, and the current
@@ -820,73 +1085,35 @@ impl<'s> Snapshot<'s> {
         trees
     }
 
-    pub(crate) fn fetch(&self, id: ObjectId) -> Result<Vec<u8>> {
-        self.git.fetch(id)
-    }
-
-    /// The blob at `path`, empty if absent; cached.
-    pub fn read(&self, path: &str) -> Result<Rc<[u8]>> {
-        self.git.read(path)
-    }
-
-    /// Every blob under the fanned-out `dir`, with its number.
-    pub(crate) fn walk(
-        &self,
-        dir: &str,
-        each: impl FnMut(u64, ObjectId) -> Result<()>,
-    ) -> Result<()> {
-        self.git.walk(dir, each)
-    }
-
     /// How many messages the log holds.
     pub fn log_len(&self) -> Result<u64> {
-        self.git.count(LOG)
+        Ok(self.notes.len() as u64)
     }
 
     pub fn message(&self, i: u64) -> Result<Message> {
-        let id = self
-            .git
-            .entry(&fan_path(LOG, i))?
-            .with_context(|| format!("Message {i} is missing from the log."))?;
-        Message::decode(&self.fetch(id)?).with_context(|| format!("Message {i}"))
+        self.notes
+            .get(i as usize)
+            .cloned()
+            .with_context(|| format!("Message {i} is missing from the log."))
     }
 
     /// Streams messages `[0, end)` in order.
     pub fn scan(&self, end: u64, mut each: impl FnMut(u64, Message) -> Result<()>) -> Result<()> {
-        let mut want = 0;
-        self.walk(LOG, |i, id| {
-            if i >= end {
-                return Ok(());
-            }
-            if i != want {
-                bail!("Message {want} is missing from the log.");
-            }
-            want += 1;
-            each(i, Message::decode(&self.fetch(id)?)?)
-        })
+        for (i, m) in (0..end).zip(&self.notes) {
+            each(i, m.clone())?;
+        }
+        Ok(())
     }
 
     /// Node `c` of the tree this snapshot reads, if built.
     pub fn node(&self, c: Coord) -> Result<Option<Node>> {
-        let (path, k) = seg_of(self.tree, c);
-        Ok(node(&seg(&self.read(&path)?)?, k))
+        Ok(self.load_tree(self.tree)?.get(c).cloned())
     }
 
     /// Every node of level `l` in the tree this snapshot reads, by index; `None` where not built.
     pub fn level(&self, l: u32) -> Result<Vec<Option<Node>>> {
-        let mut out = Vec::new();
-        self.walk(&level_dir(self.tree, l), |s, id| {
-            let seg = seg(&self.fetch(id)?)?;
-            for k in 0..seg.lines.len() {
-                let i = (s * SEG) as usize + k;
-                if out.len() <= i {
-                    out.resize(i + 1, None);
-                }
-                out[i] = node(&seg, k);
-            }
-            Ok(())
-        })?;
-        Ok(out)
+        let tree = self.load_tree(self.tree)?;
+        Ok(tree.levels.get(l as usize).cloned().unwrap_or_default())
     }
 }
 
@@ -920,14 +1147,101 @@ mod tests {
     }
 
     #[test]
-    fn the_users_memory_keeps_its_ref_in_the_repository_and_this_machines_files_in_the_machine_folder()
+    fn the_users_memory_keeps_its_record_in_the_repository_and_this_machines_files_in_the_machine_folder()
      {
         let site = Site::User(Homes::at(Path::new("/h")));
         assert_eq!(
-            (site.repo(), site.dir()),
-            (Path::new("/h/ai"), PathBuf::from("/h/.ai/memory"))
+            (site.root(), site.dir(), site.scratch()),
+            (
+                PathBuf::from("/h/ai/memory"),
+                PathBuf::from("/h/.ai/memory"),
+                PathBuf::from("/h/ai/.git")
+            )
         );
         let site = Site::whole(Path::new("/m"));
-        assert_eq!((site.repo(), site.dir()), (Path::new("/m"), "/m".into()));
+        assert_eq!((site.root(), site.dir()), ("/m".into(), "/m".into()));
+    }
+
+    #[test]
+    fn a_note_is_one_line_holding_its_number_and_its_fields_but_the_empty_ones() {
+        let m = Message {
+            ts: "20261003T142233Z".into(),
+            origin: "7KQ2ZD".into(),
+            place: Place {
+                repo: "acme/widget".into(),
+                branch: "feature/a b".into(),
+                ..Place::default()
+            },
+            who: Who {
+                agent: "claude-code".into(),
+                ..Who::default()
+            },
+            ..Message::new(Kind::Note, "line one\nline two")
+        };
+        let b = jsonl::encode(&[NoteLine::new(7, &m)]).unwrap();
+        assert_eq!(
+            String::from_utf8(b.clone()).unwrap(),
+            r#"{"n":7,"ts":"20261003T142233Z","kind":"note","origin":"7KQ2ZD","repo":"acme/widget","branch":"feature/a_b","agent":"claude-code","text":"line one\nline two"}"#
+                .to_owned()
+                + "\n"
+        );
+        let back = jsonl::decode::<NoteLine>(jsonl::lines(&b).next().unwrap()).unwrap();
+        assert_eq!(back.message().place.branch, "feature/a_b");
+    }
+
+    #[test]
+    fn a_tree_is_what_its_last_lines_leave_of_each_node_within_the_notes_read() {
+        let node = |text: &str| Node {
+            ts: "20261003T142233Z".into(),
+            origin: "O".into(),
+            text: text.into(),
+            ..Node::default()
+        };
+        let lines = [
+            TreeLine::put(Coord::new(1, 0), &node("first")),
+            TreeLine::put(Coord::new(1, 0), &node("rerolled")),
+            TreeLine::Stale { l: 1, i: 0 },
+            TreeLine::put(Coord::leaf(3), &node("three")),
+            TreeLine::put(Coord::new(2, 0), &node("over notes not read")),
+            TreeLine::Stale { l: 0, i: 9 },
+        ];
+        let b = jsonl::encode(&lines).unwrap();
+        assert_eq!(
+            String::from_utf8(b.clone())
+                .unwrap()
+                .lines()
+                .take(3)
+                .collect::<Vec<_>>(),
+            [
+                r#"{"op":"put","l":1,"i":0,"ts":"20261003T142233Z","origin":"O","text":"first"}"#,
+                r#"{"op":"put","l":1,"i":0,"ts":"20261003T142233Z","origin":"O","text":"rerolled"}"#,
+                r#"{"op":"stale","l":1,"i":0}"#,
+            ]
+        );
+        let tree = Tree::fold(1, Some(b.clone()), 3).unwrap();
+        assert!(tree.stored);
+        let summary = tree.get(Coord::new(1, 0)).unwrap();
+        assert_eq!((summary.text.as_str(), summary.stale), ("rerolled", true));
+        assert!(tree.get(Coord::leaf(3)).is_none(), "note 3 is not read");
+        assert!(tree.get(Coord::new(2, 0)).is_none());
+        let tree = Tree::fold(1, Some(b), 4).unwrap();
+        assert_eq!(
+            tree.get(Coord::new(2, 0)).unwrap().text,
+            "over notes not read"
+        );
+        let copy = jsonl::encode(&tree.lines()).unwrap();
+        let again = Tree::fold(2, Some(copy), 4).unwrap();
+        assert_eq!(again.lines(), tree.lines());
+
+        let mut dropped = jsonl::encode(&lines[..1]).unwrap();
+        dropped.extend(jsonl::encode(&[TreeLine::Drop]).unwrap());
+        assert_eq!(
+            String::from_utf8_lossy(&dropped).lines().last(),
+            Some(r#"{"op":"drop"}"#)
+        );
+        assert!(!Tree::fold(1, Some(dropped), 2).unwrap().stored);
+        assert!(!Tree::fold(1, None, 2).unwrap().stored);
+        let e = Tree::fold(5, Some(b"{\"op\":\"grow\"}\n".to_vec()), 2).unwrap_err();
+        assert_eq!(e.to_string(), "Tree 5 of the memory is corrupt at line 1");
     }
 }

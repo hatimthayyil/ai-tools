@@ -91,7 +91,7 @@ subagent. Don't run {memo}.`";
 #[command(
     name = "memory",
     about = "A permanent, append-only memory for AI agents.",
-    after_help = "The memories live in your git repository ~/ai, under refs/ai/memory, with this machine's logs in ~/.ai/memory. $AI_MEMORY_DIR, if set, names a memory whole in one directory instead."
+    after_help = "The memories live in ~/ai/memory, files your git repository ~/ai keeps the history of, with this machine's logs in ~/.ai/memory. $AI_MEMORY_DIR, if set, names a memory whole in one directory instead, with no history."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -542,7 +542,7 @@ fn view(
     Ok(ExitCode::SUCCESS)
 }
 
-/// The memory as of the latest commit, reading tree `n` if given, else the current one.
+/// The memory as it is now, reading tree `n` if given, else the current one.
 fn read_tree(s: &Store, n: Option<u64>) -> Result<Snapshot<'_>> {
     let snap = s.snapshot()?;
     match n {
