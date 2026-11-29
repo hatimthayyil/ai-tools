@@ -24,7 +24,7 @@ pub(crate) use api::tests as fake_api;
 pub use api::{Api, Provider};
 pub use backend::{Backend, Block, Conversation, MakeBackend, Usage};
 pub use claude::{CALLS, ClaudeCode};
-pub use cli::{AWAKE, Cli, Runtime, broken_pipe, plural, spawn_summariser, store_dir};
+pub use cli::{AWAKE, Cli, Runtime, broken_pipe, plural, spawn_summariser};
 pub use compact::{
     COMPACT, Compactor, Event, GaveUp, JOBS, Job, Options, RETRIES, RETRY, RETRY_MAX, SCALE, Spend,
     Step, TRIES, ruler, summarize, write_line,

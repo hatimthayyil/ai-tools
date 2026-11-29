@@ -1,10 +1,11 @@
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, ExitCode},
     sync::{Arc, Mutex},
 };
 
+use ai_tools::config::Homes;
 use ai_tools::memory::{Backend, Block, Conversation, PLACEHOLDER};
 use ai_tools::notes::{Cli, LEAF_MAX, PROMPT, Runtime, SCOPE_MAX, SUMMARY};
 use anyhow::Result;
@@ -112,7 +113,7 @@ fn runtime(fake: &Arc<Fake>, stdin: &str) -> Runtime {
     }
 }
 
-fn run_rt(dir: &Path, rt: &Runtime, args: &[&str]) -> Out {
+fn run_rt(homes: &Homes, rt: &Runtime, args: &[&str]) -> Out {
     let cli = match Cli::try_parse_from(std::iter::once("notes").chain(args.iter().copied())) {
         Ok(cli) => cli,
         Err(e) => {
@@ -124,7 +125,7 @@ fn run_rt(dir: &Path, rt: &Runtime, args: &[&str]) -> Out {
         }
     };
     let mut buf = Vec::new();
-    let result = cli.run_with(dir, &mut buf, rt);
+    let result = cli.run_with(homes, &mut buf, rt);
     let stdout = String::from_utf8(buf).unwrap();
     match result {
         Ok(c) => Out {
@@ -140,8 +141,11 @@ fn run_rt(dir: &Path, rt: &Runtime, args: &[&str]) -> Out {
     }
 }
 
+/// The notes of homes in a temporary directory.
 struct Notes {
     _tmp: TempDir,
+    homes: Homes,
+    /// The notes' folder, `~/.ai/notes`.
     dir: PathBuf,
     fake: Arc<Fake>,
 }
@@ -153,16 +157,18 @@ impl Notes {
 
     fn with(fake: Fake) -> Notes {
         let tmp = TempDir::new().unwrap();
-        let dir = tmp.path().join("notes");
+        let homes = Homes::at(tmp.path());
+        let dir = homes.machine.join("notes");
         Notes {
             _tmp: tmp,
+            homes,
             dir,
             fake: Arc::new(fake),
         }
     }
 
     fn run_in(&self, stdin: &str, args: &[&str]) -> Out {
-        run_rt(&self.dir, &runtime(&self.fake, stdin), args)
+        run_rt(&self.homes, &runtime(&self.fake, stdin), args)
     }
 
     /// Runs `args`, which must succeed; its stdout.
@@ -772,7 +778,7 @@ fn parallel_adds_lose_nothing() {
             let n = &n;
             s.spawn(move || {
                 let r = run_rt(
-                    &n.dir,
+                    &n.homes,
                     &runtime(&n.fake, ""),
                     &[
                         "add",

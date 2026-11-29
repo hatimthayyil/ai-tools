@@ -80,7 +80,7 @@ ai notes mv <id|topic> <topic>  # move a note or a topic
 ai notes link <id> <id>         # link one note to another
 ```
 
-Notes are Markdown files in a git repository at `~/.ai/notes`, or at `$AI_NOTES_DIR` if you set it. Every change is a commit.
+Notes are Markdown files in a git repository at `~/.ai/notes`. Every change is a commit.
 
 ### Projects
 

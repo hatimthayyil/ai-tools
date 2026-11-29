@@ -14,9 +14,8 @@ use ai_tools::{
 };
 use tempfile::TempDir;
 
-const ISOLATE: [&str; 20] = [
+const ISOLATE: [&str; 19] = [
     "AI_HOME",
-    "AI_NOTES_DIR",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "AI_AGENT",
