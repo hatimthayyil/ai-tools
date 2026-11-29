@@ -3,6 +3,7 @@ use std::{
     fmt, fs, io,
     marker::PhantomData,
     path::{Path, PathBuf},
+    process::Command,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -21,8 +22,12 @@ use crate::{
     summariser,
 };
 
-/// The settings file: the user's in [`home`], a project's at or above where `ai` runs.
+/// The settings file: the user's in `~/.ai`, a project's at or above where `ai` runs.
 pub const FILE: &str = "ai.toml";
+
+/// The variable that moves the user's [`Homes`]: set, `~/ai` and `~/.ai` are `ai` and `.ai` in
+/// the directory it names, and the rest of the user's home stays where it is.
+pub const HOME_VAR: &str = "AI_HOME";
 
 /// The link in a project's top directory to its [private settings](Project::private).
 pub const LOCAL: &str = "ai.local.toml";
@@ -43,15 +48,11 @@ pub fn check_link(home: &Path, private: &Path) -> Result<()> {
     }
 }
 
-/// `~/.ai`: the user's settings, and every store not pointed elsewhere.
-pub fn home() -> Option<PathBuf> {
-    std::env::home_dir().map(|h| h.join(".ai"))
-}
-
 /// Where `ai` keeps one user's stores. `repo` is the user's git repository, `~/ai`: every
 /// thread and each project's private settings, what a new machine needs. `machine` is `~/.ai`:
-/// what belongs to this machine and never goes in git, such as locks, logs and the backup. `home`
-/// is the user's home, which holds both, and each harness's folder by default.
+/// what belongs to this machine and never goes in git, such as locks, logs, the settings and the
+/// backup. `home` is the user's home, which holds each harness's folder by default, and both
+/// others unless [`HOME_VAR`] moves them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Homes {
     pub repo: PathBuf,
@@ -60,10 +61,18 @@ pub struct Homes {
 }
 
 impl Homes {
-    /// `~/ai` and `~/.ai`.
+    /// `~/ai` and `~/.ai`, or `ai` and `.ai` in the directory [`HOME_VAR`] names. An empty or
+    /// relative [`HOME_VAR`] is an error.
     pub fn user() -> Result<Homes> {
+        let moved = moved()?;
         let home = std::env::home_dir().context("Cannot find your home directory: set HOME.")?;
-        Ok(Homes::at(&home))
+        Ok(match moved {
+            Some(dir) => Homes {
+                home,
+                ..Homes::at(&dir)
+            },
+            None => Homes::at(&home),
+        })
     }
 
     /// `ai` and `.ai` in `dir`, as a home directory holds them.
@@ -74,20 +83,46 @@ impl Homes {
             home: dir.to_path_buf(),
         }
     }
+
+    /// Makes `c`, a run of this program, find these homes, laid out as [`Homes::at`] lays them
+    /// out: its [`Homes::user`] is these.
+    pub fn name_to<'c>(&self, c: &'c mut Command) -> &'c mut Command {
+        let dir = self.repo.parent().expect("~/ai is in a directory");
+        c.env("HOME", &self.home).env(HOME_VAR, dir)
+    }
 }
 
-fn user_file() -> Option<PathBuf> {
-    home().map(|h| h.join(FILE))
+/// The directory [`HOME_VAR`] names, `None` while it is unset.
+fn moved() -> Result<Option<PathBuf>> {
+    let Some(v) = std::env::var_os(HOME_VAR) else {
+        return Ok(None);
+    };
+    let dir = PathBuf::from(v);
+    if dir.as_os_str().is_empty() {
+        bail!("{HOME_VAR} is empty: set it to an absolute path, or unset it.");
+    }
+    if !dir.is_absolute() {
+        bail!(
+            "{HOME_VAR} is '{}', a relative path: set it to an absolute path, or unset it.",
+            dir.display()
+        );
+    }
+    Ok(Some(dir))
+}
+
+/// The user's `ai.toml`, in `~/.ai`.
+fn user_file() -> Result<PathBuf> {
+    Ok(Homes::user()?.machine.join(FILE))
 }
 
 /// The project's `ai.toml`: the nearest at or above `cwd`, never the user's.
-pub fn project_file(cwd: &Path) -> Option<PathBuf> {
-    nearest(user_file().as_deref(), cwd)
+pub fn project_file(cwd: &Path) -> Result<Option<PathBuf>> {
+    Ok(nearest(Some(&user_file()?), cwd))
 }
 
 /// Whether `p` is the user's `ai.toml`.
-pub fn is_user(p: &Path) -> bool {
-    user_file().is_some_and(|u| same(&u, p))
+pub fn is_user(p: &Path) -> Result<bool> {
+    Ok(same(&user_file()?, p))
 }
 
 fn nearest(user: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
@@ -353,12 +388,16 @@ impl Settings {
     /// The user's `ai.toml`, under the nearest one at or above `cwd`, under that project's
     /// [private settings](Project::private) in `~/ai`.
     pub fn find(cwd: &Path) -> Settings {
-        Settings::load(user_file().as_deref(), Homes::user().ok().as_ref(), cwd)
+        Settings::load(
+            user_file().ok().as_deref(),
+            Homes::user().ok().as_ref(),
+            cwd,
+        )
     }
 
     /// [`Settings::find`] with the private settings under `homes`.
     pub fn find_in(homes: &Homes, cwd: &Path) -> Settings {
-        Settings::load(user_file().as_deref(), Some(homes), cwd)
+        Settings::load(user_file().ok().as_deref(), Some(homes), cwd)
     }
 
     /// [`Settings::find`] with the user's file at `user` and the private settings under

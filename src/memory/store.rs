@@ -101,7 +101,7 @@ impl State {
 pub struct Site(pub Homes);
 
 impl Site {
-    /// The user's memory, in the home directory `$HOME` names.
+    /// The user's memory, in the user's [`Homes`].
     pub fn user() -> Result<Site> {
         Ok(Site(Homes::user()?))
     }
@@ -125,7 +125,7 @@ impl Site {
 
     /// Makes `c`, a run of this program, find this memory.
     pub fn name_to<'c>(&self, c: &'c mut Command) -> &'c mut Command {
-        c.env("HOME", &self.0.home)
+        self.0.name_to(c)
     }
 
     /// Whether the record here holds a note; an error for a record of another format. A folder
@@ -1236,15 +1236,25 @@ mod tests {
         let mut c = Command::new("ai");
         site.name_to(&mut c);
         let text = |s: &OsStr| s.to_string_lossy().into_owned();
-        c.get_envs().map(|(k, v)| (text(k), v.map(text))).collect()
+        let mut set: Vec<_> = c.get_envs().map(|(k, v)| (text(k), v.map(text))).collect();
+        set.sort();
+        set
     }
 
     #[test]
     fn a_command_named_a_memory_opens_the_same_one() {
-        assert_eq!(
-            named(&Site(Homes::at(Path::new("/h")))),
-            [("HOME".to_string(), Some("/h".to_string()))]
-        );
+        let set = |home: &str, moved: &str| {
+            vec![
+                ("AI_HOME".to_string(), Some(moved.to_string())),
+                ("HOME".to_string(), Some(home.to_string())),
+            ]
+        };
+        assert_eq!(named(&Site(Homes::at(Path::new("/h")))), set("/h", "/h"));
+        let moved = Homes {
+            home: "/h".into(),
+            ..Homes::at(Path::new("/m"))
+        };
+        assert_eq!(named(&Site(moved)), set("/h", "/m"));
     }
 
     #[test]

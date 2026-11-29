@@ -94,14 +94,16 @@ pub fn commit_later(homes: &Homes, cwd: &Path, rel: &Path, msg: &str) -> Result<
     Ok(())
 }
 
-/// Starts `ai agent commit` in `cwd`, detached: in a session and process group of its own, with
-/// no stdin or stdout and stderr appended to `~/ai/.git/ai-committer.log`, so it holds none of
-/// the caller's pipes and outlives it. It reads `ai.toml` from `cwd`.
+/// Starts `ai agent commit` on `homes` in `cwd`, detached: in a session and process group of its
+/// own, with no stdin or stdout and stderr appended to `~/ai/.git/ai-committer.log`, so it holds
+/// none of the caller's pipes and outlives it. It reads `ai.toml` from `cwd`.
 fn spawn_committer(homes: &Homes, cwd: &Path) -> Result<()> {
     let exe = std::env::current_exe().context("Cannot find this ai to start a commit.")?;
     let log = repo::git_dir(&homes.repo).join(COMMITTER_LOG);
     let mut c = process::Command::new(exe);
-    c.args(["agent", "commit"])
+    homes
+        .name_to(&mut c)
+        .args(["agent", "commit"])
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

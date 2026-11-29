@@ -86,7 +86,9 @@ impl Store {
             return Ok(false);
         }
         log::spawn(&thread.log_path(), |c| {
-            c.args(["agent", "build", "-a", thread.name(), "--background"])
+            self.homes()
+                .name_to(c)
+                .args(["agent", "build", "-a", thread.name(), "--background"])
                 .current_dir(&self.project().dir)
         })?;
         Ok(true)

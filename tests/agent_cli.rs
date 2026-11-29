@@ -24,7 +24,8 @@ use regex::Regex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const ISOLATE: [&str; 5] = [
+const ISOLATE: [&str; 6] = [
+    "AI_HOME",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDECODE",
     "GIT_DIR",
