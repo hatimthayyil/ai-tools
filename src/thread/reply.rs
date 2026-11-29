@@ -11,11 +11,11 @@ use std::{collections::HashSet, str::FromStr};
 use anyhow::{Result, anyhow, bail};
 
 use crate::{
-    agent::{
+    memory::plural,
+    thread::{
         id::Id,
         model::{Item, Kind, Marker, Turn, turns},
     },
-    memory::plural,
 };
 
 /// Which answer a reference names.
@@ -298,7 +298,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::agent::{claude, model::Tree};
+    use crate::thread::{claude, model::Tree};
 
     fn fixture(name: &str) -> Vec<Item> {
         let p = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -595,8 +595,8 @@ mod tests {
         assert_eq!(q("").unwrap(), "> The late fork is done.\n");
     }
 
-    fn id(e: usize) -> crate::agent::model::SourceId {
-        crate::agent::model::SourceId {
+    fn id(e: usize) -> crate::thread::model::SourceId {
+        crate::thread::model::SourceId {
             harness: "test".into(),
             session: "s".into(),
             entry: e.to_string(),
@@ -609,7 +609,7 @@ mod tests {
         let mut out: Vec<Item> = Vec::new();
         for (s, kinds) in of.iter().enumerate() {
             for kind in kinds.iter() {
-                let id = crate::agent::model::SourceId {
+                let id = crate::thread::model::SourceId {
                     session: format!("s-{s}"),
                     ..id(out.len())
                 };

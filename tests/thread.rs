@@ -7,12 +7,12 @@ use std::{
 };
 
 use ai_tools::{
-    agent::{Item, Key, Kind, LineKind, Store, Synced, Tree, claude, read, sync},
     backup::host,
     config::Homes,
     file::{human, pretty, sha256},
     memory::Who,
     project::Project,
+    thread::{Item, Key, Kind, LineKind, Store, Synced, Tree, claude, read, sync},
 };
 use tempfile::TempDir;
 

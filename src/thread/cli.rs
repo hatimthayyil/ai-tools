@@ -17,17 +17,6 @@ use dialoguer::Select;
 use jiff::Timestamp;
 
 use crate::{
-    agent::{
-        claude,
-        id::Id,
-        record::{Binding, Key},
-        rollup::Rollup,
-        source::{self, Version},
-        store::{self, Snapshot, Store, Thread, ThreadInfo},
-        summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
-        sync::Synced,
-        view::{Branch, Counts},
-    },
     backup,
     config::{FILE, Homes, Settings},
     error,
@@ -38,6 +27,17 @@ use crate::{
     progress::{About, Mode, Past, Progress},
     repo,
     summariser::WAIT,
+    thread::{
+        claude,
+        id::Id,
+        record::{Binding, Key},
+        rollup::Rollup,
+        source::{self, Version},
+        store::{self, Snapshot, Store, Thread, ThreadInfo},
+        summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
+        sync::Synced,
+        view::{Branch, Counts},
+    },
 };
 
 /// The exit code of plumbing for a session attached to no thread; it prints nothing.

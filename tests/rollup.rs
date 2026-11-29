@@ -12,13 +12,13 @@ use std::{
 
 use ai_tools::progress::{Level, Progress};
 use ai_tools::{
-    agent::{
-        Built, Id, Key, Line, LineKind, Mark, OnFail, Rollup, Source, Store, Thread, build, plan,
-        preview, rebuild, rewrite, rollup, summarise,
-    },
     config::Homes,
     memory::{Backend, Block, Conversation, JOBS, NODE, SCALE, Usage},
     project::Project,
+    thread::{
+        Built, Id, Key, Line, LineKind, Mark, OnFail, Rollup, Source, Store, Thread, build, plan,
+        preview, rebuild, rewrite, rollup, summarise,
+    },
 };
 use anyhow::{Result, bail};
 use regex::Regex;

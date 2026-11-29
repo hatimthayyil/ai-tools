@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    agent::model::{Kind, SourceId},
     memory::Who,
+    thread::model::{Kind, SourceId},
 };
 
 /// An `Option` field that must be present, as `null` when empty.
@@ -208,7 +208,7 @@ impl Binding {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::model::Marker;
+    use crate::thread::model::Marker;
     use serde::de::DeserializeOwned;
     use serde_json::json;
 

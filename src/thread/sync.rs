@@ -3,13 +3,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    agent::{
+    config::Homes,
+    thread::{
         claude,
         record::{Binding, State, Track, check_id},
         source,
         store::{Added, Store, Thread, Transcript},
     },
-    config::Homes,
 };
 
 /// The outcome of [`sync`].

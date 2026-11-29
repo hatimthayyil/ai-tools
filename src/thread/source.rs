@@ -12,16 +12,16 @@ use anyhow::{Context, Result, bail};
 use ring::digest::{self, SHA256};
 
 use crate::{
-    agent::{
-        claude,
-        record::Pointer,
-        store::{DIR, SOURCES, THREADS, check_name},
-    },
     backup::read::{Backup, Want},
     config::Homes,
     file::{self, AtPath, hex, human, pretty},
     jsonl,
     project::PROJECTS,
+    thread::{
+        claude,
+        record::Pointer,
+        store::{DIR, SOURCES, THREADS, check_name},
+    },
 };
 
 /// `p` where it really sits: its folder's links resolved. While its folder doesn't exist, `p`

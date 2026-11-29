@@ -14,15 +14,6 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::{
-    agent::{
-        claude::Subagent,
-        model::{Item, Kind, SourceId, Tree},
-        record::{
-            Agent, Binding, Event, Head, Key, Line, LineKind, LineOp, Pointer, Row, State, Tag,
-            Track, check_id,
-        },
-        source::{self, Version},
-    },
     backup,
     config::{Homes, Settings},
     error,
@@ -31,6 +22,15 @@ use crate::{
     memory::{self, CALLS, Who},
     project::Project,
     repo,
+    thread::{
+        claude::Subagent,
+        model::{Item, Kind, SourceId, Tree},
+        record::{
+            Agent, Binding, Event, Head, Key, Line, LineKind, LineOp, Pointer, Row, State, Tag,
+            Track, check_id,
+        },
+        source::{self, Version},
+    },
 };
 
 /// The agent store format this ai reads and writes.
@@ -1558,7 +1558,7 @@ mod tests {
     use super::*;
     use std::{sync::mpsc, thread, time::Duration};
 
-    use crate::agent::model::turns;
+    use crate::thread::model::turns;
 
     #[test]
     fn turn_counts_match_the_tree() {

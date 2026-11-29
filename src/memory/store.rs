@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::{
-    agent,
     config::Homes,
     error,
     file::{self, AtPath, pretty},
@@ -30,7 +29,7 @@ use crate::{
         record::{Kind, Message, Node, Place, Who, field, flat, now, valid_ts},
         tree::{Coord, LEVELS, free, joined},
     },
-    repo,
+    repo, thread,
 };
 
 pub const ME: &str = "ai memory";
@@ -468,7 +467,7 @@ impl Store {
         let Site(homes) = &self.site;
         let cwd = std::env::current_dir().unwrap_or_else(|_| homes.home.clone());
         let msg = format!("memory: {msg}");
-        if let Err(e) = agent::commit_later(homes, &cwd, Path::new(RECORD), &msg) {
+        if let Err(e) = thread::commit_later(homes, &cwd, Path::new(RECORD), &msg) {
             eprintln!("Cannot commit {}: {}", pretty(&self.root), error::line(&e));
         }
     }

@@ -5,7 +5,10 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::{
-    agent::{
+    config::positive,
+    grep::{Around, Shown},
+    memory::{Coord, excerpt, flat},
+    thread::{
         id::Id,
         model::{Item, Tree, Turn},
         record::{Binding, Key},
@@ -13,9 +16,6 @@ use crate::{
         rollup::{self, chunk_last},
         store::Snapshot,
     },
-    config::positive,
-    grep::{Around, Shown},
-    memory::{Coord, excerpt, flat},
 };
 
 /// The most of a message's words the fold prints for a turn not summarised yet.
@@ -745,7 +745,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::agent::model::{Kind, Marker, SourceId};
+    use crate::thread::model::{Kind, Marker, SourceId};
 
     fn source(entry: usize) -> SourceId {
         SourceId {

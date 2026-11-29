@@ -1,4 +1,3 @@
-pub mod agent;
 pub mod backup;
 pub mod command;
 pub mod config;
@@ -14,4 +13,5 @@ pub mod progress;
 pub mod project;
 pub mod repo;
 pub mod summariser;
+pub mod thread;
 pub mod view;

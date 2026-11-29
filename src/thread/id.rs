@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{agent::model::Place, memory::Coord};
+use crate::{memory::Coord, thread::model::Place};
 
 /// A line or item of a thread's branch, as printed. Turns are numbered from 0 along the
 /// branch; items from 0 within their turn, item 0 being the message that opens it.
