@@ -11,11 +11,15 @@ use std::{
     time::Duration,
 };
 
-use ai_tools::file::pretty;
-use ai_tools::memory::{
-    Backend, Block, Cli, Compactor, Config, Conversation, Coord, Event, Field, GaveUp, HIDDEN,
-    Kind, LONG_PROMPT, Mem, Message, Meta, NODE, Options, PLACEHOLDER, Place, REMIND_EVERY,
-    REMINDER, Runtime, Site, Store, Usage, VIEW, View, Who, zoom,
+use ai_tools::{
+    config::Homes,
+    file::{self, pretty},
+    memory::{
+        Backend, Block, Cli, Compactor, Config, Conversation, Coord, Event, Field, GaveUp, HIDDEN,
+        Kind, LONG_PROMPT, Mem, Message, Meta, NODE, Options, PLACEHOLDER, Place, REMIND_EVERY,
+        REMINDER, Runtime, Site, Store, Usage, VIEW, View, Who, zoom,
+    },
+    repo,
 };
 use anyhow::{Result, bail};
 use clap::Parser;
@@ -94,7 +98,7 @@ fn run_rt(dir: &Path, rt: &Runtime, args: &[&str]) -> Out {
         }
     };
     let mut buf = Vec::new();
-    let result = cli.run_with(&Site::whole(dir), &mut buf, rt);
+    let result = cli.run_with(&site(dir), &mut buf, rt);
     let stdout = String::from_utf8(buf).unwrap();
     match result {
         Ok(c) => Out {
@@ -148,11 +152,46 @@ fn hook(dir: &Path, input: &str) -> Out {
     run_rt(dir, &rt, &["prompt-hook"])
 }
 
-fn store() -> (TempDir, PathBuf) {
-    let tmp = TempDir::new().unwrap();
-    let d = tmp.path().join("memory");
+/// A temporary home for the user's memory. It holds the committer's lock of its `~/ai`, so each
+/// write there queues its commit and starts no committer, which in a test would run the test
+/// binary.
+struct Home {
+    _committer: file::Lock,
+    tmp: TempDir,
+}
+
+impl Home {
+    fn new() -> Home {
+        let tmp = TempDir::new().unwrap();
+        let repo = Homes::at(tmp.path()).repo;
+        repo::create(&repo).unwrap();
+        let committer = file::lock(&repo::git_dir(&repo).join("ai-committer.lock")).unwrap();
+        assert!(
+            repo::committing(&repo).unwrap(),
+            "the lock is the committer's"
+        );
+        Home {
+            _committer: committer,
+            tmp,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.tmp.path()
+    }
+}
+
+/// The user's memory in the home `dir`.
+fn site(dir: &Path) -> Site {
+    Site(Homes::at(dir))
+}
+
+/// A new memory in a [`Home`], and the home's path.
+fn store() -> (Home, PathBuf) {
+    let home = Home::new();
+    let d = home.path().to_path_buf();
     assert_eq!(run(&d, &["init"]).code, 0);
-    (tmp, d)
+    (home, d)
 }
 
 fn msg(kind: Kind, text: impl Into<String>) -> Message {
@@ -350,7 +389,7 @@ fn mergeable(m: &Mem) -> bool {
 
 #[test]
 fn memory_alone_prints_the_view() {
-    let (_tmp, d) = store();
+    let (_home, d) = store();
     assert_eq!(run(&d, &["note", "the first note"]).code, 0);
     let view = run(&d, &["view"]);
     assert_eq!(view.code, 0, "{}", view.stderr);
@@ -446,8 +485,8 @@ fn due_is_every_ready_node_oldest_level_first() {
 
 #[test]
 fn short_messages_are_their_own_nodes() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     let (first, built, snap) = s
         .append(
             "t",
@@ -513,8 +552,8 @@ fn short_messages_are_their_own_nodes() {
 
 #[test]
 fn zoom_opens_two_levels() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     let items: Vec<_> = (0..16)
         .map(|i| msg(Kind::User, format!("w{i}\nm")))
         .collect();
@@ -584,8 +623,8 @@ fn zoom_opens_two_levels() {
 
 #[test]
 fn the_compactor_builds_everything_and_settles() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     let items: Vec<_> = (0..12).map(|i| msg(Kind::User, long(i))).collect();
     s.append("t", &items).unwrap();
     let fake = Arc::new(Fake::summaries().meeting());
@@ -635,8 +674,8 @@ fn the_compactor_builds_everything_and_settles() {
 
 #[test]
 fn the_compactor_folds_the_view_under_its_budget() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     let fake = Arc::new(Fake::summaries());
     let mut c = compactor(&s, &fake, opts(3000, 8));
     for i in 0..100 {
@@ -659,12 +698,12 @@ fn the_compactor_folds_the_view_under_its_budget() {
 
 #[test]
 fn notes_from_elsewhere_are_picked_up() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, long(0))]).unwrap();
     let fake = Arc::new(Fake::summaries());
     let mut c = compactor(&s, &fake, opts(VIEW, 8));
-    let other = Store::open(&Site::whole(&d)).unwrap();
+    let other = Store::open(&site(&d)).unwrap();
     other.append("t", &[msg(Kind::Note, long(1))]).unwrap();
     c.run(|_| Ok(())).unwrap();
     assert_eq!(c.mem().t(), 2);
@@ -673,8 +712,8 @@ fn notes_from_elsewhere_are_picked_up() {
 
 #[test]
 fn overshoots_are_retried_in_the_same_conversation() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, long(0))]).unwrap();
     let fake = Arc::new(Fake::new(|_, attempt| {
         Ok(format!("  {}  ", "z".repeat(600 - 40 * attempt)))
@@ -723,8 +762,8 @@ fn failures(events: &[Event]) -> Vec<(Coord, &str, usize)> {
 
 #[test]
 fn failures_are_retried_and_each_reported() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, long(0))]).unwrap();
     let left = Arc::new(Mutex::new(3));
     let l2 = left.clone();
@@ -781,8 +820,8 @@ fn failures_are_retried_and_each_reported() {
 
 #[test]
 fn a_node_failing_past_its_retries_stops_the_compactor() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, long(0))]).unwrap();
     let dead = Arc::new(Fake::new(|_, _| bail!("logged out")));
     let mut c = compactor(&s, &dead, opts(VIEW, 8));
@@ -806,8 +845,8 @@ fn a_node_failing_past_its_retries_stops_the_compactor() {
 
 #[test]
 fn a_summariser_on_a_dead_backend_gives_up_and_frees_the_lock() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
         .unwrap();
     let dead = Fake::new(|_, _| bail!("usage limit reached"));
@@ -831,7 +870,7 @@ fn a_summariser_on_a_dead_backend_gives_up_and_frees_the_lock() {
         "{}",
         r.stdout
     );
-    let log = fs::read_to_string(d.join("summarise.log")).unwrap();
+    let log = fs::read_to_string(site(&d).dir().join("summarise.log")).unwrap();
     let errors: Vec<&str> = log.lines().filter(|l| l.contains(" ERROR ")).collect();
     assert_eq!(errors.len(), 1, "{log}");
     assert!(
@@ -847,7 +886,7 @@ fn a_summariser_on_a_dead_backend_gives_up_and_frees_the_lock() {
 
 #[test]
 fn a_life_through_the_cli() {
-    let (tmp, d) = store();
+    let (_home, d) = store();
     let d = d.as_path();
     let r = run(d, &["note", &"x".repeat(507)]);
     assert!(r.code == 1 && r.stderr.contains("Too long"), "{}", r.stderr);
@@ -858,7 +897,7 @@ fn a_life_through_the_cli() {
     assert!(r.stdout.contains("No memories yet") && r.stdout.ends_with("You are awake.\n"));
     assert_eq!(run(d, &["build"]).stdout, "Nothing to build.\n");
 
-    let seed = tmp.path().join("seed.txt");
+    let seed = d.join("seed.txt");
     let lines: String = (0..40)
         .map(|i| format!("2020-01-{:02} message {i} {}\n", 1 + i / 2, "n".repeat(300)))
         .collect();
@@ -871,7 +910,7 @@ fn a_life_through_the_cli() {
     assert_eq!(r.stdout, "Saved as 41.\n");
 
     let view = run(d, &["view"]).stdout;
-    let ts = Store::open(&Site::whole(d))
+    let ts = Store::open(&site(d))
         .unwrap()
         .snapshot()
         .unwrap()
@@ -904,7 +943,7 @@ fn a_life_through_the_cli() {
     let rt = runtime(Arc::new(Model(Arc::new(Fake::summaries()))));
     let r = run_rt(d, &rt, &["build"]);
     assert!(ended(&r.stdout).1 > 0, "{}{}", r.stdout, r.stderr);
-    let s = Store::open(&Site::whole(d)).unwrap();
+    let s = Store::open(&site(d)).unwrap();
     let snap = s.snapshot().unwrap();
     for l in 0..6 {
         for i in 0..42u64 >> l {
@@ -971,7 +1010,7 @@ fn a_life_through_the_cli() {
     assert_eq!(run(d, &["zoom", "1+2"]).stderr, "No line 1+2.");
     assert!(run(d, &["zoom", "x"]).stderr.contains("not a line id"));
 
-    let origin = Store::open(&Site::whole(d)).unwrap().origin().to_string();
+    let origin = Store::open(&site(d)).unwrap().origin().to_string();
     let show = run(d, &["show", "40"]).stdout;
     assert!(show.starts_with("40\nts      "));
     assert!(show.contains("\nkind    note\n") && show.contains("\ntext    a short one\n"));
@@ -1058,7 +1097,7 @@ fn a_life_through_the_cli() {
     assert!(g.starts_with(&format!("{today}\n41|big bbb")), "{g}");
     assert_eq!(run(d, &["grep", "^"]).code, 0);
 
-    let bad = tmp.path().join("bad.txt");
+    let bad = d.join("bad.txt");
     fs::write(&bad, "2019-01-01 too old\n").unwrap();
     assert!(
         run(d, &["import", bad.to_str().unwrap()])
@@ -1081,9 +1120,9 @@ fn a_life_through_the_cli() {
 
 #[test]
 fn long_output_comes_in_parts_of_one_state_and_whole_on_a_terminal() {
-    let (tmp, d) = store();
+    let (_home, d) = store();
     let d = &d;
-    let seed = tmp.path().join("seed.txt");
+    let seed = d.join("seed.txt");
     let big = format!("big {}", "y ".repeat(15_000))
         .trim_end()
         .to_string();
@@ -1186,7 +1225,7 @@ fn long_output_comes_in_parts_of_one_state_and_whole_on_a_terminal() {
 
 #[test]
 fn init_prints_the_block_and_is_idempotent() {
-    let (_tmp, d) = store();
+    let (_home, d) = store();
     let r = run(&d, &["init"]);
     assert!(r.stdout.starts_with("Found "));
     assert!(
@@ -1202,8 +1241,8 @@ fn init_prints_the_block_and_is_idempotent() {
 
 #[test]
 fn every_store_has_one_origin_stamped_on_what_it_writes() {
-    let (_tmp, d) = store();
-    let mut s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let mut s = Store::open(&site(&d)).unwrap();
     let origin = s.origin().to_string();
     assert!(
         Regex::new("^[0-9A-HJKMNP-TV-Z]{6}$")
@@ -1211,10 +1250,10 @@ fn every_store_has_one_origin_stamped_on_what_it_writes() {
             .is_match(&origin)
     );
     assert_eq!(
-        fs::read_to_string(d.join("origin")).unwrap(),
+        fs::read_to_string(site(&d).dir().join("origin")).unwrap(),
         format!("{origin}\n")
     );
-    assert_eq!(Store::open(&Site::whole(&d)).unwrap().origin(), origin);
+    assert_eq!(Store::open(&site(&d)).unwrap().origin(), origin);
 
     let old = Message {
         ts: "20250102T030405Z".into(),
@@ -1241,13 +1280,13 @@ fn every_store_has_one_origin_stamped_on_what_it_writes() {
 
     s.set_origin("NEW456").unwrap();
     assert!(s.set_origin("a b").is_err() && s.set_origin("").is_err());
-    assert_eq!(Store::open(&Site::whole(&d)).unwrap().origin(), "NEW456");
+    assert_eq!(Store::open(&site(&d)).unwrap().origin(), "NEW456");
     s.append("t", &[msg(Kind::Note, "after")]).unwrap();
     assert_eq!(s.snapshot().unwrap().message(2).unwrap().origin, "NEW456");
 
-    fs::write(d.join("origin"), "two words\n").unwrap();
+    fs::write(site(&d).dir().join("origin"), "two words\n").unwrap();
     assert!(
-        Store::open(&Site::whole(&d))
+        Store::open(&site(&d))
             .err()
             .unwrap()
             .to_string()
@@ -1257,8 +1296,8 @@ fn every_store_has_one_origin_stamped_on_what_it_writes() {
 
 #[test]
 fn the_log_is_in_time_order() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     let at = |ts: &str| Message {
         ts: ts.into(),
         ..msg(Kind::Note, "dated")
@@ -1287,7 +1326,7 @@ fn the_log_is_in_time_order() {
 
 #[test]
 fn the_note_limit_is_a_knob() {
-    let (_tmp, d) = store();
+    let (_home, d) = store();
     let ten = Config {
         entry_chars: Some(10),
         ..Config::default()
@@ -1314,7 +1353,7 @@ fn the_note_limit_is_a_knob() {
 
 #[test]
 fn a_note_may_run_past_the_target_but_not_past_a_node() {
-    let (_tmp, d) = store();
+    let (_home, d) = store();
     let at = |n| Config {
         entry_chars: Some(n),
         ..Config::default()
@@ -1340,22 +1379,21 @@ fn a_note_may_run_past_the_target_but_not_past_a_node() {
 }
 
 #[test]
-fn a_missing_dir_is_reported_not_created() {
+fn a_missing_memory_is_reported_not_created() {
     let tmp = TempDir::new().unwrap();
-    let d = tmp.path().join("nope");
-    let r = run(&d, &["view"]);
+    let r = run(tmp.path(), &["view"]);
     assert!(r.code == 1 && r.stderr.contains("No memory at"));
-    assert!(!d.exists());
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
 
 #[test]
 fn a_build_off_a_terminal_prints_its_plan_each_summary_and_its_end() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
         .unwrap();
     let r = run(&d, &["build"]);
-    let log = regex::escape(&pretty(&d.join("summarise.log")));
+    let log = regex::escape(&pretty(&site(&d).dir().join("summarise.log")));
     let want = format!(
         "^Building memory with sonnet, 8 calls at once\\.
   level             lines  written  to write
@@ -1381,8 +1419,8 @@ $"
 
 #[test]
 fn a_dry_run_prints_the_plan_with_past_costs_and_builds_nothing() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
         .unwrap();
     assert_eq!(ended(&run(&d, &["build"]).stdout), (3, 3, 0, None));
@@ -1390,7 +1428,7 @@ fn a_dry_run_prints_the_plan_with_past_costs_and_builds_nothing() {
         .unwrap();
     let fake = Arc::new(Fake::summaries());
     let rt = runtime(Arc::new(Model(fake.clone())));
-    let log = pretty(&d.join("summarise.log"));
+    let log = pretty(&site(&d).dir().join("summarise.log"));
     let r = run_rt(&d, &rt, &["build", "--dry-run"]);
     assert_eq!(
         r.stdout,
@@ -1420,8 +1458,8 @@ Log: {log}
 
 #[test]
 fn a_summariser_logs_timestamped_events_to_summarise_log() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
         .unwrap();
     let r = run(&d, &["build"]);
@@ -1433,7 +1471,7 @@ fn a_summariser_logs_timestamped_events_to_summarise_log() {
         ))
         .unwrap()
     };
-    let log = fs::read_to_string(d.join("summarise.log")).unwrap();
+    let log = fs::read_to_string(site(&d).dir().join("summarise.log")).unwrap();
     let one = "requests=1 retries=0 tokens=110 thinking=0 cost=0.01 retry_tokens=0 retry_cost=0.0";
     for event in [
         "start".to_string(),
@@ -1456,7 +1494,7 @@ fn a_summariser_logs_timestamped_events_to_summarise_log() {
     });
     let r = run_rt(&d, &runtime(Arc::new(Model(Arc::new(flaky)))), &["build"]);
     assert_eq!(ended(&r.stdout), (1, 1, 0, None));
-    let log = fs::read_to_string(d.join("summarise.log")).unwrap();
+    let log = fs::read_to_string(site(&d).dir().join("summarise.log")).unwrap();
     let warns = [
         format!(r#"failed node=2 error="overloaded" secs=[\d.]+ wait=[\d.]+ {one}"#),
         r"over limit node=2 chars=600 attempt=1 input=100 cache_write=0 cache_read=0 output=10 cost=0.01".to_string(),
@@ -1474,8 +1512,8 @@ fn a_summariser_logs_timestamped_events_to_summarise_log() {
 
 #[test]
 fn a_note_whose_summariser_finds_the_lock_taken_still_gets_built() {
-    let (_tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, long(0))]).unwrap();
     let model: Arc<dyn Backend> = Arc::new(Model(Arc::new(Fake::summaries())));
     let late = Arc::new(Mutex::new(None::<String>));
@@ -1486,7 +1524,7 @@ fn a_note_whose_summariser_finds_the_lock_taken_still_gets_built() {
         if seen.is_some() {
             return;
         }
-        Store::open(&Site::whole(&dir))
+        Store::open(&site(&dir))
             .unwrap()
             .append("note", &[msg(Kind::Note, long(1))])
             .unwrap();
@@ -1506,9 +1544,9 @@ fn a_note_whose_summariser_finds_the_lock_taken_still_gets_built() {
 
 /// A memory of two messages too long to be their own lines, then two short ones, summarised:
 /// the model wrote 0, 1 and 0+2; 2, 3, 2+2 and 0+4 are free.
-fn summarised() -> (TempDir, PathBuf) {
-    let (tmp, d) = store();
-    let s = Store::open(&Site::whole(&d)).unwrap();
+fn summarised() -> (Home, PathBuf) {
+    let (home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
     let short = |t: &str| msg(Kind::User, t);
     s.append(
         "t",
@@ -1521,7 +1559,7 @@ fn summarised() -> (TempDir, PathBuf) {
     )
     .unwrap();
     assert_eq!(ended(&run(&d, &["build"]).stdout), (4, 3, 1, None));
-    (tmp, d)
+    (home, d)
 }
 
 /// [`Fake::summaries`]'s summary of `step`, marked new.
@@ -1536,7 +1574,7 @@ fn renewing() -> Fake {
 
 /// The text of node `c` in tree `n` of the memory at `d`, if built.
 fn text_in(d: &Path, n: u64, c: Coord) -> Option<String> {
-    let s = Store::open(&Site::whole(d)).unwrap();
+    let s = Store::open(&site(d)).unwrap();
     let snap = s.snapshot().unwrap().tree(n).unwrap();
     snap.node(c).unwrap().map(|n| n.text)
 }
@@ -1548,7 +1586,7 @@ fn trees(d: &Path) -> String {
 
 #[test]
 fn a_rebuild_marks_the_summaries_above_a_note_stale_and_builds_them_bottom_up() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     let r = run(&d, &["tree", "rebuild", "0"]);
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert_eq!(
@@ -1596,7 +1634,7 @@ fn a_rebuild_marks_the_summaries_above_a_note_stale_and_builds_them_bottom_up() 
 
 #[test]
 fn a_range_marks_its_long_notes_and_the_summaries_above_them_across_an_unaligned_boundary() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     assert_eq!(run(&d, &["tree", "rebuild", "1..3"]).code, 0);
     assert_eq!(
         trees(&d),
@@ -1606,7 +1644,7 @@ fn a_range_marks_its_long_notes_and_the_summaries_above_them_across_an_unaligned
 
 #[test]
 fn a_reroll_marks_one_summary_and_those_above_it() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     assert_eq!(run(&d, &["tree", "reroll", "0+2"]).code, 0);
     assert_eq!(
         trees(&d),
@@ -1625,7 +1663,7 @@ fn a_reroll_marks_one_summary_and_those_above_it() {
 
 #[test]
 fn a_note_is_never_rerolled() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     let r = run(&d, &["tree", "reroll", "2"]);
     assert_eq!(r.code, 1);
     assert!(
@@ -1638,7 +1676,7 @@ fn a_note_is_never_rerolled() {
 
 #[test]
 fn a_stale_tree_can_be_made_current_and_is_built_in_place() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     assert_eq!(run(&d, &["tree", "rebuild"]).code, 0);
     let r = run(&d, &["tree", "use", "2"]);
     assert_eq!(r.code, 0, "{}", r.stderr);
@@ -1661,7 +1699,7 @@ fn a_stale_tree_can_be_made_current_and_is_built_in_place() {
 
 #[test]
 fn using_a_tree_leaves_the_tree_being_built_as_it_is() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     run(&d, &["tree", "rebuild"]);
     let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
     run_rt(&d, &rt, &["build"]);
@@ -1683,7 +1721,7 @@ fn using_a_tree_leaves_the_tree_being_built_as_it_is() {
 
 #[test]
 fn a_rebuild_resumes_where_an_interrupted_build_stopped() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     run(&d, &["tree", "rebuild"]);
     let stuck = Fake::new(|step, _| match tag(step).as_str() {
         "join" => bail!("overloaded"),
@@ -1732,7 +1770,7 @@ fn a_rebuild_resumes_where_an_interrupted_build_stopped() {
 
 #[test]
 fn a_rebuild_re_summarises_a_long_message_and_keeps_the_notes_that_fit() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     assert_eq!(run(&d, &["tree", "rebuild"]).code, 0);
     let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
     assert_eq!(run_rt(&d, &rt, &["build"]).code, 0);
@@ -1749,21 +1787,18 @@ fn a_rebuild_re_summarises_a_long_message_and_keeps_the_notes_that_fit() {
 
 #[test]
 fn a_copy_cut_short_by_a_crash_gets_its_missing_notes_on_the_next_rebuild() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     run(&d, &["tree", "rebuild"]);
     let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
     run_rt(&d, &rt, &["build"]);
     run(&d, &["tree", "use", "2"]);
-    Store::open(&Site::whole(&d))
+    Store::open(&site(&d))
         .unwrap()
         .append("t", &[msg(Kind::User, "c")])
         .unwrap();
     run(&d, &["tree", "use", "1"]);
     assert_eq!(text_in(&d, 1, Coord::leaf(4)), None);
-    Store::open(&Site::whole(&d))
-        .unwrap()
-        .copy_building(1)
-        .unwrap();
+    Store::open(&site(&d)).unwrap().copy_building(1).unwrap();
     assert_eq!(
         text_in(&d, 3, Coord::leaf(4)),
         None,
@@ -1779,7 +1814,7 @@ fn a_copy_cut_short_by_a_crash_gets_its_missing_notes_on_the_next_rebuild() {
 
 #[test]
 fn dropping_the_tree_being_built_cancels_it_and_the_current_tree_cannot_be_dropped() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     run(&d, &["tree", "rebuild", "0"]);
     assert_eq!(
         run(&d, &["tree", "drop", "2"]).stdout,
@@ -1793,7 +1828,7 @@ fn dropping_the_tree_being_built_cancels_it_and_the_current_tree_cannot_be_dropp
 
 #[test]
 fn an_old_tree_is_restored_by_making_it_current_without_a_copy() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     run(&d, &["tree", "rebuild"]);
     let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
     run_rt(&d, &rt, &["build"]);
@@ -1817,9 +1852,9 @@ fn an_old_tree_is_restored_by_making_it_current_without_a_copy() {
 
 #[test]
 fn notes_recorded_during_a_rebuild_join_both_trees() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     run(&d, &["tree", "rebuild", "0"]);
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, "late")]).unwrap();
     for n in [1, 2] {
         assert_eq!(
@@ -1832,7 +1867,7 @@ fn notes_recorded_during_a_rebuild_join_both_trees() {
 
 #[test]
 fn view_reads_a_tree_by_number() {
-    let (_tmp, d) = summarised();
+    let (_home, d) = summarised();
     run(&d, &["tree", "rebuild"]);
     run_rt(
         &d,
@@ -1854,7 +1889,7 @@ fn view_reads_a_tree_by_number() {
 
 #[test]
 fn stats_count_notes_from_the_store_and_reads_from_the_usage_log() {
-    let (_tmp, d) = store();
+    let (_home, d) = store();
     let r = run(&d, &["stats"]);
     assert!(
         Regex::new(r"^Since \d{4}-\d\d-\d\d, UTC\.\nNo calls\.\n$")
@@ -1864,7 +1899,7 @@ fn stats_count_notes_from_the_store_and_reads_from_the_usage_log() {
         r.stdout,
         r.stderr
     );
-    let s = Store::open(&Site::whole(&d)).unwrap();
+    let s = Store::open(&site(&d)).unwrap();
     let note = |ts: &str, agent: &str, repo: &str, session: &str| Message {
         ts: ts.into(),
         place: Place {
@@ -1913,7 +1948,7 @@ fn stats_count_notes_from_the_store_and_reads_from_the_usage_log() {
         call("20200302T120200Z", "note", true, b.0, b.1, "s3"),
         call("20200302T130000Z", "build", true, b.0, b.1, "s3"),
     ];
-    fs::write(d.join("usage.jsonl"), log.join("\n") + "\n").unwrap();
+    fs::write(site(&d).dir().join("usage.jsonl"), log.join("\n") + "\n").unwrap();
 
     let sessions = "\n\
          3 sessions, 3 woke.\n\
@@ -1966,7 +2001,7 @@ fn stats_count_notes_from_the_store_and_reads_from_the_usage_log() {
 
 #[test]
 fn the_hook_reminds_on_long_prompts_only_and_never_fails() {
-    let (_tmp, d) = store();
+    let (_home, d) = store();
     let long = "é".repeat(LONG_PROMPT);
     let short = &long[..long.len() - 2];
     let input = |prompt: &str| {
@@ -2002,7 +2037,7 @@ fn the_hook_reminds_on_long_prompts_only_and_never_fails() {
             "{bad}"
         );
     }
-    let log: Vec<serde_json::Value> = fs::read_to_string(d.join("usage.jsonl"))
+    let log: Vec<serde_json::Value> = fs::read_to_string(site(&d).dir().join("usage.jsonl"))
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -2041,7 +2076,7 @@ fn the_hook_reminds_on_long_prompts_only_and_never_fails() {
 
 #[test]
 fn the_hook_reminds_every_few_short_prompts_per_session() {
-    let (_tmp, d) = store();
+    let (_home, d) = store();
     let say = |d: &Path, session: &str, prompt: &str| {
         let r = hook(
             d,
@@ -2063,7 +2098,7 @@ fn the_hook_reminds_every_few_short_prompts_per_session() {
     assert_eq!(shorts(&d, "b", 2), [false, false]);
     assert_eq!(shorts(&d, "a", every), due);
     assert_eq!(shorts(&d, "b", every - 2), due[2..]);
-    let args: Vec<serde_json::Value> = fs::read_to_string(d.join("usage.jsonl"))
+    let args: Vec<serde_json::Value> = fs::read_to_string(site(&d).dir().join("usage.jsonl"))
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["args"].clone())
@@ -2075,17 +2110,17 @@ fn the_hook_reminds_every_few_short_prompts_per_session() {
     );
     assert_eq!(args, [p.clone(), p.clone(), l, p.clone(), p]);
 
-    let (_tmp, d) = store();
-    fs::create_dir(d.join("usage.jsonl")).unwrap();
+    let (_home, d) = store();
+    fs::create_dir(site(&d).dir().join("usage.jsonl")).unwrap();
     assert_eq!(shorts(&d, "a", 2 * every), vec![false; 2 * every]);
     assert!(say(&d, "a", &long));
 }
 
 #[test]
 fn a_note_cut_short_is_unread_and_the_next_note_takes_its_number() {
-    let (_tmp, d) = store();
+    let (_home, d) = store();
     assert_eq!(run(&d, &["note", "kept"]).stdout, "Saved as 0.\n");
-    let notes = d.join("notes.jsonl");
+    let notes = site(&d).root().join("notes.jsonl");
     let mut torn = fs::read(&notes).unwrap();
     torn.extend_from_slice(b"{\"n\":1,\"ts\":\"2026");
     fs::write(&notes, &torn).unwrap();

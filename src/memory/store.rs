@@ -34,8 +34,6 @@ use crate::{
 };
 
 pub const ME: &str = "ai memory";
-/// Names a memory whole in one directory; see [`Site::Whole`].
-pub const DIR_VAR: &str = "AI_MEMORY_DIR";
 /// The ref of the user's repository holding a memory as commits, of format 3 or older, which
 /// this ai does not read: `ai convert` makes the record from it.
 pub const REF: &str = "refs/ai/memory";
@@ -96,62 +94,38 @@ impl State {
     }
 }
 
-/// Where a memory is kept.
+/// Where the user's memory is kept, in the homes it holds: its record in `~/ai/memory`, which
+/// the user's git repository `~/ai` keeps the history of, and this machine's files in
+/// `~/.ai/memory`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Site {
-    /// The user's memory: its record in `~/ai/memory`, which the user's git repository `~/ai`
-    /// keeps the history of, and this machine's files in `~/.ai/memory`.
-    User(Homes),
-    /// A memory whole in one directory, the one `$AI_MEMORY_DIR` names: its record with this
-    /// machine's files beside it, and no history.
-    Whole(PathBuf),
-}
+pub struct Site(pub Homes);
 
 impl Site {
-    /// The memory `$AI_MEMORY_DIR` names, else the user's.
-    pub fn env() -> Result<Site> {
-        match std::env::var_os(DIR_VAR).filter(|d| !d.is_empty()) {
-            Some(d) => Ok(Site::Whole(d.into())),
-            None => Ok(Site::User(Homes::user()?)),
-        }
-    }
-
-    pub fn whole(dir: &Path) -> Site {
-        Site::Whole(dir.to_path_buf())
+    /// The user's memory, in the home directory `$HOME` names.
+    pub fn user() -> Result<Site> {
+        Ok(Site(Homes::user()?))
     }
 
     /// The folder of the memory's record: its format, notes, trees and state.
     pub fn root(&self) -> PathBuf {
-        match self {
-            Site::User(homes) => homes.repo.join(RECORD),
-            Site::Whole(dir) => dir.clone(),
-        }
+        self.0.repo.join(RECORD)
     }
 
     /// The directory of this machine's files of the memory: its origin, locks, logs, recorded
     /// calls and usage. None of them is in git.
     pub fn dir(&self) -> PathBuf {
-        match self {
-            Site::User(homes) => homes.machine.join(DIR),
-            Site::Whole(dir) => dir.clone(),
-        }
+        self.0.machine.join(DIR)
     }
 
     /// Where a write makes a file before renaming it into the record: on the record's file
     /// system, outside what any commit holds.
     fn scratch(&self) -> PathBuf {
-        match self {
-            Site::User(homes) => repo::git_dir(&homes.repo),
-            Site::Whole(dir) => dir.clone(),
-        }
+        repo::git_dir(&self.0.repo)
     }
 
-    /// Makes `c`, a run of this program, find this memory as [`Site::env`]'s.
+    /// Makes `c`, a run of this program, find this memory.
     pub fn name_to<'c>(&self, c: &'c mut Command) -> &'c mut Command {
-        match self {
-            Site::User(homes) => c.env_remove(DIR_VAR).env("HOME", &homes.home),
-            Site::Whole(dir) => c.env(DIR_VAR, dir),
-        }
+        c.env("HOME", &self.0.home)
     }
 
     /// Whether the record here holds a note; an error for a record of another format. A folder
@@ -165,9 +139,7 @@ impl Site {
     /// Refuses the user's memory while it has no record and the user's repository holds
     /// [`REF`]: an empty memory started beside the ref would hide every note in it.
     fn refuse_unconverted(&self) -> Result<()> {
-        let Site::User(homes) = self else {
-            return Ok(());
-        };
+        let Site(homes) = self;
         let repo = gix::open(&homes.repo)
             .with_context(|| format!("Cannot open {}.", pretty(&homes.repo)))?;
         if git::tip(&repo, REF)?.is_some() {
@@ -222,10 +194,7 @@ impl Store {
     pub fn open(site: &Site) -> Result<Store> {
         match Store::find(site)? {
             Some(s) => Ok(s),
-            None => bail!(
-                "No memory at {site}.\nTo create one, run: {ME} init\n\
-                 To use an existing one, point {DIR_VAR} at it."
-            ),
+            None => bail!("No memory at {site}.\nTo create one, run: {ME} init"),
         }
     }
 
@@ -238,17 +207,9 @@ impl Store {
         let root = site.root();
         let new = file::format(&root, WHAT)?.is_none();
         if new && fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
-            match site {
-                Site::User(_) => bail!("{} is not a memory, and not empty.", pretty(&root)),
-                Site::Whole(_) => bail!(
-                    "{} is not a memory, and not empty. Point {DIR_VAR} elsewhere.",
-                    pretty(&root)
-                ),
-            }
+            bail!("{} is not a memory, and not empty.", pretty(&root));
         }
-        if let Site::User(homes) = site {
-            repo::ensure(&homes.repo)?;
-        }
+        repo::ensure(&site.0.repo)?;
         file::ensure_format(&root, FORMAT)?;
         let dir = site.dir();
         fs::create_dir_all(&dir).at(&dir)?;
@@ -261,12 +222,10 @@ impl Store {
 
     /// The memory at `site`, set up by [`Store::create`]: its record, and the directory of this
     /// machine's files. A record alone is no memory, so no command but `init` starts a memory,
-    /// or takes up one from another machine. The user's memory needs the user's repository, and
+    /// or takes up one from another machine. The memory needs the user's repository, and
     /// without a record is refused while that repository holds [`REF`].
     fn find(site: &Site) -> Result<Option<Store>> {
-        if let Site::User(homes) = site
-            && !repo::exists(&homes.repo)
-        {
+        if !repo::exists(&site.0.repo) {
             return Ok(None);
         }
         let (root, dir) = (site.root(), site.dir());
@@ -503,12 +462,10 @@ impl Store {
         file::sync_parent(p)
     }
 
-    /// Asks for the user's record to be committed to `~/ai` as `msg`, in the background. The
-    /// record stands whatever happens to its commit, so a problem is only told.
+    /// Asks for the record to be committed to `~/ai` as `msg`, in the background. The record
+    /// stands whatever happens to its commit, so a problem is only told.
     fn commit_later(&self, msg: &str) {
-        let Site::User(homes) = &self.site else {
-            return;
-        };
+        let Site(homes) = &self.site;
         let cwd = std::env::current_dir().unwrap_or_else(|_| homes.home.clone());
         let msg = format!("memory: {msg}");
         if let Err(e) = agent::commit_later(homes, &cwd, Path::new(RECORD), &msg) {
@@ -659,9 +616,7 @@ impl Store {
     /// is found at `site`, and an import cut short is made again whole. It asks for no commit.
     pub fn import(site: &Site, memory: &Import) -> Result<Store> {
         let files = memory.files()?;
-        if let Site::User(homes) = site {
-            repo::ensure(&homes.repo)?;
-        }
+        repo::ensure(&site.0.repo)?;
         let s = Store {
             site: site.clone(),
             root: site.root(),
@@ -1276,7 +1231,7 @@ mod tests {
 
     use super::*;
 
-    /// What `site` sets or removes in the environment of a command it is named to.
+    /// What `site` sets in the environment of a command it is named to.
     fn named(site: &Site) -> Vec<(String, Option<String>)> {
         let mut c = Command::new("ai");
         site.name_to(&mut c);
@@ -1287,22 +1242,15 @@ mod tests {
     #[test]
     fn a_command_named_a_memory_opens_the_same_one() {
         assert_eq!(
-            named(&Site::User(Homes::at(Path::new("/h")))),
-            [
-                (DIR_VAR.to_string(), None),
-                ("HOME".to_string(), Some("/h".to_string()))
-            ]
-        );
-        assert_eq!(
-            named(&Site::whole(Path::new("/m"))),
-            [(DIR_VAR.to_string(), Some("/m".to_string()))]
+            named(&Site(Homes::at(Path::new("/h")))),
+            [("HOME".to_string(), Some("/h".to_string()))]
         );
     }
 
     #[test]
-    fn the_users_memory_keeps_its_record_in_the_repository_and_this_machines_files_in_the_machine_folder()
-     {
-        let site = Site::User(Homes::at(Path::new("/h")));
+    fn the_memory_keeps_its_record_in_the_repository_and_this_machines_files_in_the_machine_folder()
+    {
+        let site = Site(Homes::at(Path::new("/h")));
         assert_eq!(
             (site.root(), site.dir(), site.scratch()),
             (
@@ -1311,8 +1259,6 @@ mod tests {
                 PathBuf::from("/h/ai/.git")
             )
         );
-        let site = Site::whole(Path::new("/m"));
-        assert_eq!((site.root(), site.dir()), ("/m".into(), "/m".into()));
     }
 
     fn old_node(text: &str, stale: bool) -> Node {
@@ -1364,9 +1310,18 @@ mod tests {
     #[test]
     fn an_import_writes_a_memory_whole_into_a_record_holding_no_notes() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let site = Site::whole(tmp.path());
-        let (s, _) = Store::create(&site).unwrap();
-        assert_eq!(s.copy_building(1).unwrap(), 2);
+        let site = Site(Homes::at(tmp.path()));
+        let building = Import {
+            trees: BTreeMap::from([(2, BTreeMap::new())]),
+            state: State {
+                current: 1,
+                building: Some(2),
+                last: 2,
+            },
+            ..Import::default()
+        };
+        let started = Store::import(&site, &building).unwrap();
+        assert!(started.snapshot().unwrap().has_tree(2).unwrap());
         let memory = imported();
 
         let s = Store::import(&site, &memory).unwrap();
@@ -1389,7 +1344,7 @@ mod tests {
             !snap.has_tree(2).unwrap(),
             "a tree the import lacks is dropped"
         );
-        let text = |p: &str| fs::read_to_string(tmp.path().join(p)).unwrap();
+        let text = |p: &str| fs::read_to_string(site.root().join(p)).unwrap();
         assert_eq!(text("format"), "4\n");
         assert_eq!(text("state"), "{\"current\":1,\"building\":3,\"last\":3}\n");
         assert!(text("notes.jsonl").starts_with(
@@ -1400,7 +1355,7 @@ mod tests {
         let e = Store::import(&site, &memory).err().unwrap();
         assert_eq!(
             e.to_string(),
-            format!("{} already holds notes.", pretty(tmp.path()))
+            format!("{} already holds notes.", pretty(&site.root()))
         );
         assert!(site.holds_notes().unwrap());
     }
@@ -1408,7 +1363,7 @@ mod tests {
     #[test]
     fn an_import_refuses_what_the_record_cannot_hold_as_it_is_before_any_write() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let site = Site::whole(&tmp.path().join("m"));
+        let site = Site(Homes::at(tmp.path()));
         let refused = |change: fn(&mut Import)| {
             let mut memory = imported();
             change(&mut memory);
@@ -1435,14 +1390,18 @@ mod tests {
             refused(|m| m.state.current = 4),
             "The memory's state is corrupt."
         );
-        assert!(!site.root().exists());
+        assert_eq!(
+            fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "nothing is written"
+        );
     }
 
     #[test]
     fn the_users_memory_without_a_record_is_refused_while_the_repository_holds_the_ref() {
         let tmp = tempfile::TempDir::new().unwrap();
         let homes = Homes::at(tmp.path());
-        let site = Site::User(homes.clone());
+        let site = Site(homes.clone());
         repo::create(&homes.repo).unwrap();
         let none = Store::open(&site).err().unwrap().to_string();
         assert!(none.starts_with("No memory at"), "{none}");

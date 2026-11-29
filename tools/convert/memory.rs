@@ -83,7 +83,7 @@ pub struct Unread {
 
 /// Converts the memory [`REF`] holds in `homes`' repository into its record there.
 pub fn convert(homes: &Homes, opts: Options) -> Result<Outcome> {
-    let site = Site::User(homes.clone());
+    let site = Site(homes.clone());
     if older(&site.dir())? {
         bail!(
             "{} is still a git repository holding a memory, as ai kept it before 0.19. {STOP} \
@@ -121,7 +121,7 @@ pub fn convert(homes: &Homes, opts: Options) -> Result<Outcome> {
         .prefix("ai-convert-")
         .tempdir()
         .context("Cannot make a temporary directory.")?;
-    Store::import(&Site::whole(rehearsal.path()), &memory)
+    Store::import(&Site(Homes::at(rehearsal.path())), &memory)
         .and_then(|s| check(&s, &memory))
         .with_context(unconverted)?;
     let report = Report {
@@ -646,7 +646,7 @@ mod tests {
         }
 
         fn site(&self) -> Site {
-            Site::User(self.homes.clone())
+            Site(self.homes.clone())
         }
 
         fn git_dir(&self) -> PathBuf {
