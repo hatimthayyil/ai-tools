@@ -35,8 +35,9 @@ impl Stalled {
         s
     }
 
+    /// The git directory of the notes, in `~/.ai/notes` of this sandbox's home.
     fn git_dir(&self) -> PathBuf {
-        self.tmp.path().join("notes/.git")
+        self.tmp.path().join("home/.ai/notes/.git")
     }
 
     fn branch_lock(&self) -> PathBuf {
@@ -59,7 +60,6 @@ impl Stalled {
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_CACHE_HOME", home.join(".cache"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("AI_NOTES_DIR", self.tmp.path().join("notes"))
             .env("AI_NOTES_SUMMARISE", "0")
             .current_dir(self.tmp.path())
             .args(["notes", "add", "a.b", "A claim."])
@@ -168,8 +168,9 @@ fn the_locks_an_ai_killed_mid_commit_left_go_with_the_next_commit_and_git_s_stay
     let said = text(&out);
     for lock in [&index, &s.head_lock()] {
         assert!(!lock.exists(), "{} stayed: {said}", lock.display());
+        let shown = lock.strip_prefix(s.tmp.path().join("home")).unwrap();
         assert!(
-            said.contains(&format!("{}: an ai cut short left it.", lock.display())),
+            said.contains(&format!("~/{}: an ai cut short left it.", shown.display())),
             "{said}"
         );
     }

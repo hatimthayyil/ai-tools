@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand};
 use tracing::{info, info_span};
 
 use crate::{
-    config::{self as settings, Homes, Settings},
+    config::{self as settings, Settings},
     error,
     file::{AtPath, pretty},
     grep::{self as pattern, Trouble},
@@ -340,14 +340,6 @@ pub fn spawn_summariser(
     log::spawn(&log_dir.join(log::SUMMARISE_LOG), |c| {
         name(c.args([tool, "build"]))
     })
-}
-
-/// `$var`, else `~/.ai/<name>`.
-pub fn store_dir(var: &str, name: &str) -> Result<PathBuf> {
-    if let Some(d) = std::env::var_os(var).filter(|d| !d.is_empty()) {
-        return Ok(d.into());
-    }
-    Ok(Homes::user()?.machine.join(name))
 }
 
 impl Cli {

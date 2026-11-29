@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use crate::{
+    config::Homes,
     file::{self, AtPath, pretty},
     notes::{
         leaf::{Leaf, parse_name},
@@ -18,6 +19,8 @@ use crate::{
 
 pub const ME: &str = "ai notes";
 pub const SUMMARY: &str = "_summary.md";
+/// The notes' folder in `~/.ai`.
+const DIR: &str = "notes";
 const GIT: &str = ".git";
 const LOCK: &str = "ai-notes.lock";
 const SUMMARISE_LOCK: &str = "ai-notes-summarise.lock";
@@ -70,14 +73,22 @@ impl Node {
 
 /// The notes: a git repository of Markdown files, one commit per change.
 pub struct Store {
+    homes: Homes,
     dir: PathBuf,
 }
 
 impl Store {
-    pub fn new(dir: &Path) -> Store {
+    /// The notes of `homes`, in `~/.ai/notes`.
+    pub fn of(homes: &Homes) -> Store {
         Store {
-            dir: dir.to_path_buf(),
+            homes: homes.clone(),
+            dir: homes.machine.join(DIR),
         }
+    }
+
+    /// The homes the notes are in.
+    pub fn homes(&self) -> &Homes {
+        &self.homes
     }
 
     pub fn dir(&self) -> &Path {
@@ -156,7 +167,7 @@ impl Store {
         }
         if fs::read_dir(&self.dir).is_ok_and(|mut d| d.next().is_some()) && !self.exists() {
             bail!(
-                "{} holds files but no notes. Point AI_NOTES_DIR elsewhere.",
+                "{} holds files but no notes. Move the files elsewhere: ai keeps the notes there.",
                 pretty(&self.dir)
             );
         }

@@ -24,8 +24,9 @@ impl Sandbox {
         s
     }
 
+    /// The notes, in `~/.ai/notes` of this sandbox's home.
     fn notes(&self) -> PathBuf {
-        self.tmp.path().join("notes")
+        self.tmp.path().join("home/.ai/notes")
     }
 
     /// `ai notes add` of a note `title`.
@@ -38,7 +39,6 @@ impl Sandbox {
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_CACHE_HOME", home.join(".cache"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("AI_NOTES_DIR", self.notes())
             .env("AI_NOTES_SUMMARISE", "0")
             .current_dir(self.tmp.path())
             .args(["notes", "add", "a.b", "A claim."])
