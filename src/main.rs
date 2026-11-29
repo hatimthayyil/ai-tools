@@ -41,7 +41,7 @@ enum Command {
     )]
     Backup(ai_tools::backup::Cli),
     #[command(
-        about = "Convert what an earlier ai kept elsewhere to ~/ai: a project's agents and settings."
+        about = "Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's agents and settings."
     )]
     Convert(convert::Cli),
 }

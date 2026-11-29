@@ -1473,3 +1473,89 @@ fn a_note_from_stdin_is_summarised_in_the_background() {
     assert!(sum.ends_with("---\na fake scope\n\na fake gist\n"), "{sum}");
     assert_eq!(s.git(&notes, &["status", "--porcelain"]), "");
 }
+
+/// A format-3 memory as `refs/ai/memory` of a bundle, written by the format-3 store that
+/// `fixtures/memory-v3.sh` builds.
+const V3: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/memory-v3.bundle"
+);
+
+/// What that store printed from [`V3`]: each a `$ <args of ai memory>` line, then the output.
+const V3_PRINTED: [&str; 6] = [
+    include_str!("fixtures/memory-v3/view"),
+    include_str!("fixtures/memory-v3/grep"),
+    include_str!("fixtures/memory-v3/zoom-note"),
+    include_str!("fixtures/memory-v3/show-note"),
+    include_str!("fixtures/memory-v3/zoom-summary"),
+    include_str!("fixtures/memory-v3/show-summary"),
+];
+
+#[test]
+fn the_memory_converted_from_its_ref_reads_as_the_format_3_store_printed_it() {
+    let s = Sandbox::new();
+    let repo = s.home().join("ai");
+    s.git(s.path(), &["init", "-q", repo.to_str().unwrap()]);
+    s.git(&repo, &["fetch", "-q", V3, "refs/ai/memory:refs/ai/memory"]);
+    let refused = "Your memory is still in refs/ai/memory of ~/ai, where an earlier ai kept it; \
+                   this ai keeps it in ~/ai/memory. To move it there, run: ai convert\n";
+    for args in [&["view"][..], &["init"]] {
+        let r = s.cmd(s.path(), None).args(args).output().unwrap();
+        assert_eq!(
+            (r.status.code(), text(&r.stdout), text(&r.stderr)),
+            (Some(1), String::new(), refused.to_string()),
+            "{args:?}"
+        );
+    }
+    assert!(!repo.join("memory").exists());
+
+    let convert = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ai"));
+        s.isolate(&mut c);
+        c.current_dir(s.path()).arg("convert").output().unwrap()
+    };
+    let r = convert();
+    assert!(r.status.success(), "{}", text(&r.stderr));
+    let said = text(&r.stdout);
+    assert!(
+        said.starts_with(
+            "memory: converted 160 notes and 3 trees (tree 1: 255 summaries, tree 2: 318 \
+             summaries, tree 3: 318 summaries) from refs/ai/memory of ~/ai to ~/ai/memory.\n  \
+             refs/ai/memory is unchanged, and no longer read: its commits keep the memory's \
+             history.\n"
+        ),
+        "{said}"
+    );
+    let tip = s.git(&repo, &["rev-parse", "refs/ai/memory"]);
+    let r = convert();
+    assert_eq!((r.status.code(), text(&r.stderr)), (Some(0), String::new()));
+    let said = text(&r.stdout);
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 2, "{said}");
+    assert_eq!(
+        lines[0],
+        "memory: already converted to ~/ai/memory, which holds notes."
+    );
+    assert!(
+        lines[1].ends_with(": not a project (no ai.toml with a project id), nothing to convert."),
+        "{said}"
+    );
+    assert_eq!(s.git(&repo, &["rev-parse", "refs/ai/memory"]), tip);
+
+    for printed in V3_PRINTED {
+        let (command, want) = printed.split_once('\n').unwrap();
+        let args: Vec<&str> = command.strip_prefix("$ ").unwrap().split(' ').collect();
+        let r = s
+            .cmd(s.path(), None)
+            .env("TZ", "UTC")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            (r.status.code(), text(&r.stderr)),
+            (Some(0), String::new()),
+            "{args:?}"
+        );
+        assert_eq!(text(&r.stdout), want, "{args:?}");
+    }
+}

@@ -91,6 +91,17 @@ pub fn lock(p: &Path) -> Result<Lock> {
     Ok(Lock(f))
 }
 
+/// The lock on the file `p`, waiting for it; `None` with no file there. It makes no file.
+pub fn lock_existing(p: &Path) -> Result<Option<Lock>> {
+    let f = match File::open(p) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).at(p),
+    };
+    f.lock().at(p)?;
+    Ok(Some(Lock(f)))
+}
+
 /// Whether another process holds the lock on the file `p`; `false` with no file there. It makes
 /// no file, and takes a free lock for an instant only.
 pub fn held(p: &Path) -> Result<bool> {
@@ -166,12 +177,17 @@ pub fn check_format(dir: &Path, format: u32, store: &str) -> Result<()> {
     }
 }
 
-/// Makes the store directory `dir` and its format file, naming `format`, before its first write.
+/// Makes the store directory `dir` and its format file, naming `format`, before its first write;
+/// a format file it makes is on disk when it returns.
 pub fn ensure_format(dir: &Path, format: u32) -> Result<()> {
     fs::create_dir_all(dir).at(dir)?;
     let p = dir.join(FORMAT);
     match OpenOptions::new().write(true).create_new(true).open(&p) {
-        Ok(mut f) => f.write_all(format!("{format}\n").as_bytes()).at(&p),
+        Ok(mut f) => {
+            f.write_all(format!("{format}\n").as_bytes()).at(&p)?;
+            f.sync_data().at(&p)?;
+            sync_parent(&p)
+        }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e).at(&p),
     }
@@ -203,6 +219,19 @@ mod tests {
 
         let e = rename_new(&a, &c).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn lock_existing_makes_no_file_and_takes_the_lock_of_one_there() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let p = tmp.path().join("x.lock");
+        assert!(lock_existing(&p).unwrap().is_none());
+        assert!(!p.exists());
+        fs::write(&p, "").unwrap();
+        let held = lock_existing(&p).unwrap().unwrap();
+        assert!(try_lock(&p).unwrap().is_none());
+        drop(held);
+        assert!(try_lock(&p).unwrap().is_some());
     }
 
     #[test]
