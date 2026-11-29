@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::file::AtPath;
+use crate::file::{self, AtPath};
 
 /// The complete lines of `p`, each ending in a newline: an incomplete last line is left out.
 /// Empty if `p` does not exist.
@@ -70,8 +70,8 @@ pub fn encode<T: Serialize>(rows: &[T]) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// Appends `rows` to `p`, one line each, first dropping an incomplete last line a crash left.
-/// The caller holds the file's writer lock.
+/// Appends `rows` to `p`, one line each, first dropping an incomplete last line a crash left,
+/// and returns once they are on disk. The caller holds the file's writer lock.
 pub fn append<T: Serialize>(p: &Path, rows: &[T]) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
@@ -84,7 +84,11 @@ pub fn append<T: Serialize>(p: &Path, rows: &[T]) -> Result<()> {
         .open(p)
         .at(p)?;
     let len = f.metadata().at(p)?.len();
-    if len > 0 {
+    if len == 0 {
+        // The name is synced before the first row is written, so only an empty file can have a
+        // name a crash would lose.
+        file::sync_parent(p)?;
+    } else {
         let mut last = [0];
         f.seek(SeekFrom::Start(len - 1)).at(p)?;
         f.read_exact(&mut last).at(p)?;
@@ -95,7 +99,8 @@ pub fn append<T: Serialize>(p: &Path, rows: &[T]) -> Result<()> {
             f.set_len(complete(&all) as u64).at(p)?;
         }
     }
-    f.write_all(&buf).at(p)
+    f.write_all(&buf).at(p)?;
+    f.sync_data().at(p)
 }
 
 #[cfg(test)]

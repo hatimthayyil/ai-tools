@@ -127,6 +127,15 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
 }
 
+/// Syncs the directory holding `p` to disk, so the name `p` there survives a crash.
+pub fn sync_parent(p: &Path) -> Result<()> {
+    let dir = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    File::open(dir).and_then(|d| d.sync_all()).at(dir)
+}
+
 /// The format the `store` store in `dir` names; `None` without a format file.
 pub fn format(dir: &Path, store: &str) -> Result<Option<u32>> {
     let p = dir.join(FORMAT);
@@ -194,5 +203,17 @@ mod tests {
 
         let e = rename_new(&a, &c).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn sync_parent_syncs_the_working_directory_for_a_bare_name_and_fails_without_a_directory() {
+        sync_parent(Path::new("x.jsonl")).unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        sync_parent(&tmp.path().join("f")).unwrap();
+        let e = sync_parent(&tmp.path().join("gone/f")).unwrap_err();
+        assert!(
+            e.to_string().ends_with("gone: No such file or directory."),
+            "{e}"
+        );
     }
 }
