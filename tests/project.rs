@@ -45,6 +45,7 @@ impl Sandbox {
             .current_dir(dir)
             .args(args)
             .env("HOME", self.root.join("home"))
+            .env_remove("AI_HOME")
             .env_remove("CLAUDECODE")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .output()

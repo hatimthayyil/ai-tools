@@ -20,7 +20,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 /// Variables of the tester's own setup that must not reach a command under test.
-const ISOLATE: [&str; 4] = [
+const ISOLATE: [&str; 5] = [
+    "AI_HOME",
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDECODE",

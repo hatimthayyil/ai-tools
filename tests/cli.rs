@@ -14,7 +14,8 @@ use ai_tools::{
 };
 use tempfile::TempDir;
 
-const ISOLATE: [&str; 19] = [
+const ISOLATE: [&str; 20] = [
+    "AI_HOME",
     "AI_NOTES_DIR",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
@@ -65,11 +66,18 @@ impl Sandbox {
             .env("AI_NOTES_SUMMARISE", "0");
     }
 
-    /// `ai memory` run in `cwd`, on the user's memory in this sandbox's home.
-    fn cmd(&self, cwd: &Path) -> Command {
+    /// `ai` run in `cwd`, with this sandbox's home.
+    fn bin(&self, cwd: &Path) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ai"));
         self.isolate(&mut c);
-        c.current_dir(cwd).arg("memory");
+        c.current_dir(cwd);
+        c
+    }
+
+    /// `ai memory` run in `cwd`, on the user's memory in this sandbox's home.
+    fn cmd(&self, cwd: &Path) -> Command {
+        let mut c = self.bin(cwd);
+        c.arg("memory");
         c
     }
 
@@ -179,18 +187,7 @@ impl Sandbox {
 
     /// Waits until no commit of the user's repository is queued or being made, up to a minute.
     fn committed(&self) {
-        let repo = self.home().join("ai");
-        let queue = repo.join(".git/ai-queue");
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            let waiting = fs::read_dir(&queue).map_or(0, |d| d.count());
-            if waiting == 0 && !repo::committing(&repo).unwrap() {
-                return;
-            }
-            let log = fs::read_to_string(repo.join(".git/ai-committer.log")).unwrap_or_default();
-            assert!(Instant::now() < deadline, "the commits never ended: {log}");
-            thread::sleep(Duration::from_millis(50));
-        }
+        committed(&self.home().join("ai"));
     }
 
     /// The names in `dir`, in order.
@@ -201,6 +198,22 @@ impl Sandbox {
             .collect();
         names.sort();
         names
+    }
+}
+
+/// Waits until no commit of `repo`, a user's repository, is queued or being made, up to a
+/// minute.
+fn committed(repo: &Path) {
+    let queue = repo.join(".git/ai-queue");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let waiting = fs::read_dir(&queue).map_or(0, |d| d.count());
+        if waiting == 0 && !repo::committing(repo).unwrap() {
+            return;
+        }
+        let log = fs::read_to_string(repo.join(".git/ai-committer.log")).unwrap_or_default();
+        assert!(Instant::now() < deadline, "the commits never ended: {log}");
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -824,6 +837,155 @@ fn a_projects_ai_toml_overrides_the_users_key_by_key() {
         "{err}"
     );
     assert_eq!(s.memories().len(), 0);
+}
+
+#[test]
+fn ai_home_moves_the_memory_the_threads_the_notes_and_the_settings_together() {
+    let s = Sandbox::new();
+    let (moved, work) = (s.path().join("moved"), s.path().join("work"));
+    fs::create_dir_all(moved.join(".ai")).unwrap();
+    fs::create_dir(&work).unwrap();
+    fs::write(
+        moved.join(".ai/ai.toml"),
+        "[chat]\nbackground = false\n\n[memory.view]\nlines = 50\n",
+    )
+    .unwrap();
+    let ai = |args: &[&str]| {
+        let r = s
+            .bin(&work)
+            .env("AI_HOME", &moved)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{args:?}: {}", text(&r.stderr));
+        text(&r.stdout)
+    };
+    ai(&["memory", "init"]);
+    assert_eq!(ai(&["memory", "note", "a moved note"]), "Saved as 0.\n");
+    ai(&["init"]);
+    ai(&["agent", "new", "dev"]);
+    let add = ["notes", "add", "a.b", "A claim.", "--title", "T"];
+    ai(&[&add[..], &["--confidence", "verified"]].concat());
+    assert!(ai(&["memory", "config"]).starts_with("view.lines   50 "));
+    let repo = moved.join("ai");
+    committed(&repo);
+
+    assert_eq!(s.names(&repo), [".git", "memory", "projects"]);
+    assert_eq!(s.names(&moved.join(".ai")), ["ai.toml", "memory", "notes"]);
+    assert!(repo.join("projects/work/agents/threads/dev").is_dir());
+    let notes = fs::read_to_string(repo.join("memory/notes.jsonl")).unwrap();
+    assert!(notes.contains("a moved note"), "{notes}");
+    assert_eq!(
+        s.git(&repo, &["show", "HEAD:memory/notes.jsonl"]),
+        notes.trim_end()
+    );
+    let log = s.git(&repo, &["log", "--format=%s"]);
+    assert!(
+        log.contains("memory: note") && log.contains("ai agent new dev"),
+        "{log}"
+    );
+    assert_eq!(
+        s.git(&moved.join(".ai/notes"), &["log", "--format=%s"]),
+        "add a.b"
+    );
+    assert!(!s.home().join("ai").exists() && !s.home().join(".ai").exists());
+}
+
+#[test]
+fn without_ai_home_the_stores_and_the_settings_are_in_home() {
+    let s = Sandbox::new();
+    s.user_toml("[memory.view]\nlines = 50\n");
+    let moved = s.path().join("moved");
+    fs::create_dir_all(moved.join(".ai")).unwrap();
+    fs::write(moved.join(".ai/ai.toml"), "[memory.view]\nlines = 60\n").unwrap();
+    let run = |moves: bool, args: &[&str]| {
+        let mut c = s.cmd(s.path());
+        if moves {
+            c.env("AI_HOME", &moved);
+        }
+        let r = c.args(args).output().unwrap();
+        assert!(r.status.success(), "{args:?}: {}", text(&r.stderr));
+        text(&r.stdout)
+    };
+    run(false, &["init"]);
+    assert_eq!(run(false, &["note", "at home"]), "Saved as 0.\n");
+    assert!(run(false, &["config"]).starts_with("view.lines   50 "));
+    run(true, &["init"]);
+    assert!(run(true, &["config"]).starts_with("view.lines   60 "));
+    s.committed();
+    committed(&moved.join("ai"));
+
+    assert_eq!(s.names(&s.home()), [".ai", "ai"]);
+    assert_eq!(s.names(&s.home().join(".ai")), ["ai.toml", "memory"]);
+    let notes = fs::read_to_string(s.record().join("notes.jsonl")).unwrap();
+    assert!(notes.contains("at home"), "{notes}");
+    assert_eq!(
+        s.names(&moved.join("ai/memory")),
+        ["format"],
+        "the note stays at home"
+    );
+}
+
+#[test]
+fn an_empty_or_relative_ai_home_is_refused_before_anything_is_written() {
+    let s = Sandbox::new();
+    let work = s.path().join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(
+        work.join("ai.toml"),
+        "[project]\nid = \"project_01h455vb4pex5vsknk084sn02q\"\n",
+    )
+    .unwrap();
+    let before = listing(s.path(), &s.path().join("none"));
+    let empty = "AI_HOME is empty: set it to an absolute path, or unset it.\n";
+    let relative = |v: &str| {
+        format!("AI_HOME is '{v}', a relative path: set it to an absolute path, or unset it.\n")
+    };
+    let add = [
+        "notes",
+        "add",
+        "a",
+        "x",
+        "--title",
+        "T",
+        "--confidence",
+        "verified",
+    ];
+    for (value, says) in [
+        ("", empty.to_string()),
+        ("moved", relative("moved")),
+        ("./moved", relative("./moved")),
+    ] {
+        for args in [
+            &["memory", "init"][..],
+            &["memory", "note", "x"],
+            &["memory", "grep", "x"],
+            &["view"],
+            &add,
+            &["notes", "grep", "x"],
+            &["init"],
+            &["agent", "new", "dev"],
+            &["agent", "list"],
+            &["resume", "dev"],
+            &["backup", "status"],
+            &["convert"],
+        ] {
+            let r = s
+                .bin(&work)
+                .env("AI_HOME", value)
+                .args(args)
+                .output()
+                .unwrap();
+            // A grep exits 2 on an error, as grep does.
+            let status = if args.contains(&"grep") { 2 } else { 1 };
+            assert_eq!(
+                (r.status.code(), text(&r.stdout), text(&r.stderr)),
+                (Some(status), String::new(), says.clone()),
+                "AI_HOME={value:?} {args:?}"
+            );
+        }
+    }
+    assert_eq!(listing(s.path(), &s.path().join("none")), before);
 }
 
 fn usage(s: &Sandbox) -> Vec<serde_json::Value> {

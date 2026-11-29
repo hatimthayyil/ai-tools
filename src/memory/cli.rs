@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand};
 use tracing::{info, info_span};
 
 use crate::{
-    config::{self as settings, Settings},
+    config::{self as settings, Homes, Settings},
     error,
     file::{AtPath, pretty},
     grep::{self as pattern, Trouble},
@@ -347,9 +347,7 @@ pub fn store_dir(var: &str, name: &str) -> Result<PathBuf> {
     if let Some(d) = std::env::var_os(var).filter(|d| !d.is_empty()) {
         return Ok(d.into());
     }
-    let home = settings::home()
-        .with_context(|| format!("No home directory. Point {var} at the {name}."))?;
-    Ok(home.join(name))
+    Ok(Homes::user()?.machine.join(name))
 }
 
 impl Cli {
