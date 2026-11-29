@@ -1,0 +1,13 @@
+$ show 150
+150
+ts      20261129T140845Z
+kind    note
+origin  AA811W
+repo    acme/widget
+project project_01jdzc8b3ffy9t2qv6cwnrmxk4
+head    7f5332a29441
+branch  feat/sync-lock
+agent   claude-code
+model   claude-opus-4-1
+session 0b7c1e6a-3f8d-4c2b-9a5e-6d4f2b8c1a90
+text    W-150: The metrics export runs on every tagged commit and blocks the release until each step is ticked. Noted so the next agent need not find it again: read its tests before changing it, since several of them depend on this behaviour and fail without saying why, and ask before changing its defaults.

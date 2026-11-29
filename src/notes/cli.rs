@@ -1,6 +1,5 @@
 use std::{
     io::{self, IsTerminal, Write},
-    path::Path,
     process::{self, ExitCode},
     thread,
     time::Instant,
@@ -11,14 +10,14 @@ use clap::{Args, Parser, Subcommand};
 use tracing::{Span, dispatcher, error, info, info_span, warn};
 
 use crate::{
-    config::Settings,
+    config::{Homes, Settings},
     error,
     file::pretty,
     git::hash,
     grep::{self as pattern, Around, Pattern, Shown, Trouble, passages},
     memory::{
         Backend, CALLS, MakeBackend, PLACEHOLDER, broken_pipe, excerpt, log, plural,
-        spawn_summariser, store_dir,
+        spawn_summariser,
     },
     notes::{
         leaf::{Confidence, Front, Leaf, check_body, check_title, is_id, new_id},
@@ -29,7 +28,6 @@ use crate::{
     page, summariser,
 };
 
-const DIR_VAR: &str = "AI_NOTES_DIR";
 /// The most `view` prints, in bytes.
 pub const VIEW_MAX: usize = 8000;
 
@@ -37,7 +35,7 @@ pub const VIEW_MAX: usize = 8000;
 #[command(
     name = "notes",
     about = "A global knowledge store for AI agents: claims filed in a tree of summarised topics.",
-    after_help = "The notes live in ~/.ai/notes, or in $AI_NOTES_DIR if set."
+    after_help = "The notes live in ~/.ai/notes."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -136,7 +134,7 @@ impl Default for Runtime {
 }
 
 impl Cli {
-    /// Runs against the default store, with the summariser `ai.toml` sets here, printing to
+    /// Runs against the user's notes, with the summariser `ai.toml` sets here, printing to
     /// stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = std::env::current_dir().context("Cannot read the current directory.")?;
@@ -149,20 +147,19 @@ impl Cli {
             ..Runtime::default()
         };
         let grep = matches!(self.command, Some(Command::Grep { .. }));
-        let dir = store_dir(DIR_VAR, "notes");
-        match dir.and_then(|d| self.run_with(&d, &mut io::stdout().lock(), &rt)) {
+        match Homes::user().and_then(|h| self.run_with(&h, &mut io::stdout().lock(), &rt)) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
     }
 
-    pub fn run(self, dir: &Path, out: &mut dyn Write) -> Result<ExitCode> {
-        self.run_with(dir, out, &Runtime::default())
+    pub fn run(self, homes: &Homes, out: &mut dyn Write) -> Result<ExitCode> {
+        self.run_with(homes, out, &Runtime::default())
     }
 
-    pub fn run_with(self, dir: &Path, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
-        let s = Store::new(dir);
+    pub fn run_with(self, homes: &Homes, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
+        let s = Store::of(homes);
         match self.command.unwrap_or(Command::View) {
             Command::View => view(&s.load()?, out),
             Command::Zoom { topic } => zoom(&s.load()?, out, &Topic::parse(&topic)?),
@@ -181,7 +178,7 @@ fn summarise_after(s: &Store, rt: &Runtime) -> Result<()> {
         && !due(&s.load()?)?.is_empty()
         && summariser::usable((rt.summariser)()).is_some()
     {
-        spawn_summariser("notes", &s.git_dir(), |c| c.env(DIR_VAR, s.dir()))?;
+        spawn_summariser("notes", &s.git_dir(), |c| s.homes().name_to(c))?;
     }
     Ok(())
 }

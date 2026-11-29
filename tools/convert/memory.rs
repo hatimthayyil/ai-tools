@@ -1,74 +1,56 @@
-//! Moving the user's memory from where ai kept it before, a bare git repository of its own at
-//! `~/.ai/memory` holding the ref beside this machine's files, into the user's repository,
-//! `~/ai`, as the same ref with its whole history. This machine's files stay in `~/.ai/memory`;
-//! git's move aside to `~/.ai/memory-converted.git`, still a repository, so no older ai finds a
-//! memory at the old place and writes to it.
+//! Moving the user's memory out of [`REF`] of `~/ai`, commits of format 3 as ai 0.19 wrote
+//! them, into the files of its record in `~/ai/memory`, written by the store's own
+//! [`Store::import`]. The ref is only read: it and its commits stay as they are. This machine's
+//! files stay in `~/.ai/memory`. A record that holds notes is taken as converted, and the ref is
+//! left unread.
 //!
-//! The memory is first fetched into a temporary repository and read there through `ai`'s own
-//! reader. Its objects are then fetched into `~/ai` and compared with the old repository's, this
-//! machine's record is written, the ref is made, and the old repository moves aside. A run cut
-//! short before the ref is made has changed no memory, and is made again from the start; one cut
-//! short after it is finished by the next run, which the record lets it recognise.
+//! The ref is read only once a summariser of ai 0.19 still writing to it has finished, holding
+//! that summariser's lock, if this machine has one, so that none starts. The memory is first
+//! imported into a temporary directory and read back there through the store's reader. Only a
+//! memory that reads back as the ref holds it is imported into `~/ai/memory`, read back again,
+//! and committed to `~/ai` once.
 
 use std::{
-    fs,
-    io::{self, Write},
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
 use ai_tools::{
     config::Homes,
-    file::{self, AtPath, pretty},
+    file::{self, pretty},
     git,
-    memory::{REF, Site, Store, plural},
+    memory::{
+        Coord, Import, Kind, LEVELS, Message, Node, REF, Site, State, Store, plural, valid_ts,
+    },
     repo,
 };
 use anyhow::{Context, Result, anyhow, bail};
-use gix::{ObjectId, lock::acquire::Fail};
-use jiff::Timestamp;
+use gix::ObjectId;
 
-use super::{CONVERTED, Options, Record, converted_from, sync, write_record};
+use super::Options;
 
-/// This machine's record of the memory's conversion, in [`CONVERTED`].
-const RECORD: &str = "memory.json";
+/// The one format of [`REF`] this converts.
+const FORMAT: u32 = 3;
 
-/// Where the old repository's own files go, in `~/.ai`.
-const ASIDE: &str = "memory-converted.git";
+/// The nodes in one segment of a level.
+const SEG: u64 = 256;
 
-/// The lock a memory's compactor holds, in the directory of this machine's files.
-const COMPACTOR: &str = "compact.lock";
+/// The columns a segment's nodes are read from.
+const COLUMNS: [&str; 7] = ["ts", "origin", "agent", "model", "session", "stale", "text"];
 
-/// What this writes into the lock of the old repository's ref, so a later run knows a lock an
-/// earlier one left behind from one a writer holds.
-const MARK: &[u8] = b"ai convert\n";
+/// What to do about a memory this cannot convert.
+const STOP: &str = "Install ai 0.19.0 and run its ai convert, then its ai memory view, first.";
 
-/// git's own entries in a bare repository, in the order they move aside: without the first no
-/// program opens the repository, and the refs go last, the ref's lock with them, so a writer
-/// that opened the repository earlier finds the ref locked until it is gone.
-const GIT: [&str; 14] = [
-    "HEAD",
-    "config",
-    "description",
-    "hooks",
-    "info",
-    "branches",
-    "logs",
-    "objects",
-    "packed-refs",
-    "shallow",
-    "FETCH_HEAD",
-    "ORIG_HEAD",
-    "gc.log",
-    "refs",
-];
+/// The lock ai 0.19's summariser holds, among this machine's files of the memory, while it
+/// writes summaries to [`REF`].
+const SUMMARISER: &str = "compact.lock";
 
 /// What converting the memory found to do, or did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// No memory where ai kept it before.
+    /// `~/ai` holds no [`REF`].
     Nothing,
-    /// Converted earlier on this machine; a conversion cut short is finished.
+    /// The record at `to` holds notes, so the memory is converted already.
     Done { to: PathBuf },
     /// Converted, or with `dry_run` would be.
     Converted(Report),
@@ -77,429 +59,621 @@ pub enum Outcome {
 /// What a conversion made of the memory.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
-    pub from: PathBuf,
+    /// `~/ai`, which holds the ref.
+    pub repo: PathBuf,
+    /// The memory's record.
     pub to: PathBuf,
-    /// Where the old repository's own files are now.
-    pub aside: PathBuf,
     pub dry_run: bool,
-    pub messages: u64,
-    /// The commits of the ref's history, all of them carried over.
-    pub commits: u64,
+    pub notes: u64,
+    /// The summaries of each tree, by its number.
+    pub trees: BTreeMap<u64, u64>,
+    pub unread: Unread,
 }
 
-/// The places a conversion reads and writes.
-struct Places {
-    /// `~/.ai/memory`: the old repository, and this machine's files of the memory.
-    old: PathBuf,
-    aside: PathBuf,
-    /// `~/ai`.
-    repo: PathBuf,
-    record: PathBuf,
+/// What the ref holds that no ai reads, so that the record does not keep it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Unread {
+    /// Each header key of the notes, with how many notes hold it.
+    pub headers: BTreeMap<String, u64>,
+    /// Each column of the summaries, with how many summaries hold it.
+    pub columns: BTreeMap<String, u64>,
+    /// The entries at the top of the ref's tree.
+    pub entries: Vec<String>,
 }
 
-impl Places {
-    fn of(homes: &Homes) -> Places {
-        let site = Site::User(homes.clone());
-        Places {
-            old: site.dir(),
-            aside: homes.machine.join(ASIDE),
-            repo: site.repo().to_path_buf(),
-            record: homes.machine.join(CONVERTED).join(RECORD),
-        }
-    }
-}
-
-/// Moves the user's memory into `homes`' repository.
+/// Converts the memory [`REF`] holds in `homes`' repository into its record there.
 pub fn convert(homes: &Homes, opts: Options) -> Result<Outcome> {
-    let p = Places::of(homes);
-    let recorded = converted_from(&p.record, &p.old)?;
-    let new = new_tip(&p.repo)?;
-    if old_tip(&p.old)?.is_none() {
-        return match (new, recorded) {
-            (Some(_), true) => {
-                if !opts.dry_run {
-                    aside(&p)?;
-                }
-                Ok(Outcome::Done { to: p.repo })
-            }
-            (None, true) if GIT.iter().any(|name| p.old.join(name).exists()) => bail!(
-                "{} holds part of the repository a conversion was moving to {}, and {} holds \
-                 no memory. Nothing was changed.",
-                pretty(&p.old),
-                pretty(&p.aside),
-                pretty(&p.repo)
-            ),
-            _ => Ok(Outcome::Nothing),
-        };
+    let site = Site(homes.clone());
+    if older(&site.dir())? {
+        bail!(
+            "{} is still a git repository holding a memory, as ai kept it before 0.19. {STOP} \
+             Nothing was changed.",
+            pretty(&site.dir())
+        );
     }
-    match (new, recorded) {
-        (None, _) => fresh(&p, opts),
-        (Some(_), true) => finish(&p, opts),
-        (Some(_), false) => bail!(
-            "{} already holds a memory, and {} still holds one: a memory moves only into a \
-             repository without one. Neither was changed.",
-            pretty(&p.repo),
-            pretty(&p.old)
-        ),
+    if !repo::exists(&homes.repo) {
+        return Ok(Outcome::Nothing);
     }
-}
-
-/// Converts the memory in the old repository, which `~/ai` holds nothing of.
-fn fresh(p: &Places, opts: Options) -> Result<Outcome> {
-    let _compactor = compactor(&p.old, opts.dry_run)?;
-    let _writer = writer(&p.old, opts.dry_run)?;
-    let tip = old_tip(&p.old)?
-        .with_context(|| format!("{} no longer holds a memory.", pretty(&p.old)))?;
-    repo::ensurable(&p.repo)?;
-    let unconverted = || {
-        format!(
-            "Cannot move the memory in {}; nothing was converted.",
-            pretty(&p.old)
-        )
+    let git =
+        gix::open(&homes.repo).with_context(|| format!("Cannot open {}.", pretty(&homes.repo)))?;
+    if git::tip(&git, REF)?.is_none() {
+        return Ok(Outcome::Nothing);
+    }
+    if site.holds_notes()? {
+        return Ok(Outcome::Done { to: site.root() });
+    }
+    let _summariser = summariser(&site)?;
+    let Some(tip) = git::tip(&git, REF)? else {
+        return Ok(Outcome::Nothing);
     };
-    let (messages, commits) = rehearse(&p.old, tip).with_context(unconverted)?;
+    let held = Held::at(&git, tip)?;
+    let v = held.format()?;
+    if v != FORMAT {
+        bail!(
+            "The memory in {REF} of {} is format {v}, and ai convert reads only format {FORMAT}. \
+             {STOP} Nothing was changed.",
+            pretty(&homes.repo)
+        );
+    }
+    let unconverted = || format!("Cannot convert the memory in {REF}; nothing was converted.");
+    let (memory, unread) = held.read().with_context(unconverted)?;
+    let rehearsal = tempfile::Builder::new()
+        .prefix("ai-convert-")
+        .tempdir()
+        .context("Cannot make a temporary directory.")?;
+    Store::import(&Site(Homes::at(rehearsal.path())), &memory)
+        .and_then(|s| check(&s, &memory))
+        .with_context(unconverted)?;
     let report = Report {
-        from: p.old.clone(),
-        to: p.repo.clone(),
-        aside: p.aside.clone(),
+        repo: homes.repo.clone(),
+        to: site.root(),
         dry_run: opts.dry_run,
-        messages,
-        commits,
+        notes: memory.notes.len() as u64,
+        trees: memory
+            .trees
+            .iter()
+            .map(|(&n, nodes)| (n, nodes.len() as u64))
+            .collect(),
+        unread,
     };
     if opts.dry_run {
         return Ok(Outcome::Converted(report));
     }
-    repo::ensure(&p.repo)?;
-    let git_dir = repo::git_dir(&p.repo);
-    bring(&git_dir, &p.old, tip).with_context(unconverted)?;
-    sync(&git_dir)?;
-    write_record(
-        &p.record,
-        &Record {
-            from: p.old.clone(),
-            to: p.repo.clone(),
-            at: Timestamp::now(),
-        },
-    )?;
-    point(&git_dir, tip).with_context(unconverted)?;
-    aside(p)?;
+    let store = Store::import(&site, &memory)?;
+    check(&store, &memory).with_context(|| {
+        format!(
+            "{} does not read back as {REF} holds the memory",
+            pretty(&site.root())
+        )
+    })?;
+    let rel = site
+        .root()
+        .strip_prefix(&homes.repo)
+        .expect("the user's record is in the user's repository")
+        .to_path_buf();
+    repo::commit_paths(
+        &homes.repo,
+        &[&rel],
+        "ai",
+        &format!("ai convert: the memory from {REF}"),
+    )
+    .with_context(|| {
+        format!(
+            "Converted the memory to {}, but cannot commit it",
+            pretty(&site.root())
+        )
+    })?;
     Ok(Outcome::Converted(report))
 }
 
-/// Finishes a conversion cut short after it made the ref in `~/ai`, while the old repository is
-/// still whole: once `~/ai`'s memory is found to hold every commit of the old one, the old
-/// repository moves aside.
-fn finish(p: &Places, opts: Options) -> Result<Outcome> {
-    let _compactor = compactor(&p.old, opts.dry_run)?;
-    let _writer = writer(&p.old, opts.dry_run)?;
-    let (old, new) = (old_tip(&p.old)?, new_tip(&p.repo)?);
-    let held = match (old, new) {
-        (Some(old), Some(new)) => contains(&repo::git_dir(&p.repo), new, old)?,
-        _ => false,
-    };
-    if !held {
+/// Whether `dir` is a bare git repository holding [`REF`]: where ai kept the memory before 0.19.
+fn older(dir: &Path) -> Result<bool> {
+    match gix::open(dir).ok().filter(|r| r.is_bare()) {
+        Some(r) => Ok(git::tip(&r, REF)?.is_some()),
+        None => Ok(false),
+    }
+}
+
+/// The lock of ai 0.19's summariser on the memory at `site`, taken once a summariser holding it
+/// has finished; `None` with no lock file, which no summariser has made. It makes no file.
+fn summariser(site: &Site) -> Result<Option<file::Lock>> {
+    let lock = site.dir().join(SUMMARISER);
+    if file::held(&lock)? {
+        eprintln!("memory: waiting for the running summariser to finish, to convert the memory.");
+    }
+    file::lock_existing(&lock)
+}
+
+/// Reads the memory `store` holds back, an error naming the first part of it that is not as in
+/// `want`.
+fn check(store: &Store, want: &Import) -> Result<()> {
+    let got = read_back(store)?;
+    if got.state != want.state {
+        bail!("its state reads back otherwise");
+    }
+    if got.notes.len() != want.notes.len() {
         bail!(
-            "{} holds memories that the memory in {} lacks, written since a conversion was cut \
-             short. Neither was changed.",
-            pretty(&p.old),
-            pretty(&p.repo)
+            "{} read back, {} expected",
+            plural(got.notes.len() as u64, "note"),
+            want.notes.len()
         );
     }
-    if !opts.dry_run {
-        aside(p)?;
+    if let Some(i) = (0..got.notes.len()).find(|&i| got.notes[i] != want.notes[i]) {
+        bail!("note {i} reads back otherwise");
     }
-    Ok(Outcome::Done { to: p.repo.clone() })
-}
-
-/// The commit the memory's ref names in the repository `repo`; `None` without the ref.
-fn tip(repo: &gix::Repository) -> Result<Option<ObjectId>> {
-    git::tip(repo, REF)
-}
-
-/// The commit of the memory in the old repository at `old`: a bare repository holding the ref,
-/// which is what ai refuses the user's memory for until it is converted.
-fn old_tip(old: &Path) -> Result<Option<ObjectId>> {
-    match gix::open(old).ok().filter(|r| r.is_bare()) {
-        Some(r) => tip(&r),
-        None => Ok(None),
+    let numbers = |m: &Import| m.trees.keys().copied().collect::<Vec<_>>();
+    if numbers(&got) != numbers(want) {
+        bail!(
+            "trees {:?} read back, {:?} expected",
+            numbers(&got),
+            numbers(want)
+        );
     }
-}
-
-/// The commit of the memory in the user's repository at `repo`; `None` with no repository there.
-fn new_tip(repo: &Path) -> Result<Option<ObjectId>> {
-    if !repo::exists(repo) {
-        return Ok(None);
+    for (n, nodes) in &want.trees {
+        let back = &got.trees[n];
+        let places: BTreeSet<&Coord> = nodes.keys().chain(back.keys()).collect();
+        if let Some(c) = places.into_iter().find(|&c| nodes.get(c) != back.get(c)) {
+            bail!("summary {c} of tree {n} reads back otherwise");
+        }
     }
-    tip(&gix::open(repo).with_context(|| format!("Cannot open {}.", pretty(repo)))?)
+    Ok(())
 }
 
-/// The compactor's lock of the memory at `old`, held so none summarises while it moves; an error
-/// while a compactor holds it. With `dry_run` it is only looked at.
-fn compactor(old: &Path, dry_run: bool) -> Result<Option<file::Lock>> {
-    let lock = old.join(COMPACTOR);
-    let free = match dry_run {
-        true => (!file::held(&lock)?).then_some(None),
-        false => file::try_lock(&lock)?.map(Some),
-    };
-    free.with_context(|| {
-        format!(
-            "An ai is summarising your memory ({} is held). Let it finish, then try again.",
-            pretty(&lock)
-        )
+/// The whole memory `store` holds, as its reader reads it.
+fn read_back(store: &Store) -> Result<Import> {
+    let snap = store.snapshot()?;
+    let mut notes = Vec::new();
+    snap.scan(snap.log_len()?, |_, m| {
+        notes.push(m);
+        Ok(())
+    })?;
+    let state = snap.state();
+    let mut trees = BTreeMap::new();
+    for n in 1..=state.last {
+        if !snap.has_tree(n)? {
+            continue;
+        }
+        let tree = store.snapshot()?.tree(n)?;
+        let mut nodes = BTreeMap::new();
+        for l in 0..LEVELS {
+            for (i, node) in tree.level(l)?.into_iter().enumerate() {
+                if let Some(node) = node {
+                    nodes.insert(Coord::new(l, i as u64), node);
+                }
+            }
+        }
+        trees.insert(n, nodes);
+    }
+    Ok(Import {
+        notes,
+        trees,
+        state,
     })
 }
 
-/// git's lock of the old repository's ref, held so no ai moves the ref while its memory moves;
-/// an error while a writer holds it. A lock an earlier run of this left behind is taken over:
-/// the compactor's lock, held by now, shows that run is over. With `dry_run` the lock is only
-/// looked at.
-fn writer(old: &Path, dry_run: bool) -> Result<Option<gix::lock::File>> {
-    let at = old.join(REF);
-    let lock = old.join(format!("{REF}.lock"));
-    let ours = fs::read(&lock).is_ok_and(|b| b == MARK);
-    let held = || {
-        anyhow!(
-            "An ai is writing your memory ({} is held). Let it finish, then try again.",
-            pretty(&lock)
-        )
-    };
-    if dry_run {
-        return match lock.exists() && !ours {
-            true => Err(held()),
-            false => Ok(None),
+/// The memory [`REF`] holds as of one commit, read as ai 0.19 read it: `format`; `state`;
+/// `log/<hi>/<lo>`, note `hi·256 + lo` in hex; and `trees/<n>/<level>/<hi>/<lo>`, segment
+/// `hi·256 + lo` of a level of tree `n`, its nodes one per line.
+struct Held<'r> {
+    repo: &'r gix::Repository,
+    root: ObjectId,
+}
+
+impl<'r> Held<'r> {
+    fn at(repo: &'r gix::Repository, tip: ObjectId) -> Result<Held<'r>> {
+        let root = repo.find_commit(tip)?.tree_id()?.detach();
+        Ok(Held { repo, root })
+    }
+
+    fn entry(&self, path: &str) -> Result<Option<ObjectId>> {
+        let root = self.repo.find_tree(self.root)?;
+        Ok(root.lookup_entry_by_path(path)?.map(|e| e.object_id()))
+    }
+
+    fn blob(&self, id: ObjectId) -> Result<Vec<u8>> {
+        Ok(self.repo.find_blob(id)?.take_data())
+    }
+
+    /// The blob at `path`, empty if absent.
+    fn read_at(&self, path: &str) -> Result<Vec<u8>> {
+        match self.entry(path)? {
+            Some(id) => self.blob(id),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The entries of the tree `tree`, by name, in order.
+    fn named(&self, tree: ObjectId) -> Result<Vec<(String, ObjectId)>> {
+        let t = self.repo.find_tree(tree)?;
+        Ok(t.decode()?
+            .entries
+            .iter()
+            .map(|e| (e.filename.to_string(), e.oid.to_owned()))
+            .collect())
+    }
+
+    /// The entries of the tree `tree`, by the numbers their names give in `radix`.
+    fn numbered(&self, tree: ObjectId, radix: u32) -> Result<BTreeMap<u64, ObjectId>> {
+        self.named(tree)?
+            .into_iter()
+            .map(|(name, id)| {
+                let n = u64::from_str_radix(&name, radix)
+                    .with_context(|| format!("An entry of {REF} is misnamed: {name}."))?;
+                Ok((n, id))
+            })
+            .collect()
+    }
+
+    /// Every blob under the fanned-out tree `tree`, by its number.
+    fn fanned(&self, tree: ObjectId) -> Result<BTreeMap<u64, ObjectId>> {
+        let mut out = BTreeMap::new();
+        for (hi, sub) in self.numbered(tree, 16)? {
+            for (lo, id) in self.numbered(sub, 16)? {
+                out.insert(hi << 8 | lo, id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The format its `format` blob names; none is format 1.
+    fn format(&self) -> Result<u32> {
+        let b = self.read_at("format")?;
+        if b.is_empty() {
+            return Ok(1);
+        }
+        match std::str::from_utf8(&b)
+            .ok()
+            .and_then(|s| s.trim_end().parse().ok())
+        {
+            Some(v) if v > 0 => Ok(v),
+            _ => bail!("The format blob of {REF} is corrupt."),
+        }
+    }
+
+    /// The whole memory, and what of it no ai reads.
+    fn read(&self) -> Result<(Import, Unread)> {
+        let mut unread = Unread::default();
+        for (name, _) in self.named(self.root)? {
+            if !["format", "log", "state", "trees"].contains(&name.as_str()) {
+                unread.entries.push(name);
+            }
+        }
+        let state = state(&self.read_at("state")?)?;
+        let mut notes = Vec::new();
+        if let Some(log) = self.entry("log")? {
+            for (i, id) in self.fanned(log)? {
+                if i != notes.len() as u64 {
+                    bail!("Note {} is missing from {REF}.", notes.len());
+                }
+                notes.push(note(i, &self.blob(id)?, &mut unread.headers)?);
+            }
+        }
+        let mut trees = BTreeMap::new();
+        if let Some(top) = self.entry("trees")? {
+            for (n, tree) in self.numbered(top, 10)? {
+                trees.insert(n, self.tree(n, tree, &mut unread.columns)?);
+            }
+        }
+        let memory = Import {
+            notes,
+            trees,
+            state,
         };
+        Ok((memory, unread))
     }
-    if ours {
-        fs::remove_file(&lock).at(&lock)?;
-    }
-    match gix::lock::File::acquire_to_update_resource(
-        &at,
-        Fail::Immediately,
-        Some(old.to_path_buf()),
-    ) {
-        Ok(mut l) => {
-            l.with_mut(|f| f.write_all(MARK)).at(&lock)?;
-            Ok(Some(l))
+
+    /// The nodes of tree `n`, held in `tree`, by place; each column no ai reads counted in
+    /// `unread` once per node holding it.
+    fn tree(
+        &self,
+        n: u64,
+        tree: ObjectId,
+        unread: &mut BTreeMap<String, u64>,
+    ) -> Result<BTreeMap<Coord, Node>> {
+        let mut nodes = BTreeMap::new();
+        for (l, level) in self.numbered(tree, 10)? {
+            let l = u32::try_from(l).with_context(|| format!("Tree {n} of {REF} is misnamed."))?;
+            for (s, id) in self.fanned(level)? {
+                let b = self.blob(id)?;
+                let (cols, lines) = segment(&b).with_context(|| {
+                    format!("Segment {s} of level {l} of tree {n} in {REF} is corrupt.")
+                })?;
+                for (k, line) in lines.into_iter().enumerate() {
+                    let Some(node) = node(line, &cols) else {
+                        continue;
+                    };
+                    for c in cols.iter().filter(|c| !COLUMNS.contains(&c.as_str())) {
+                        *unread.entry(c.clone()).or_default() += 1;
+                    }
+                    nodes.insert(Coord::new(l, s * SEG + k as u64), node);
+                }
+            }
         }
-        Err(_) if lock.exists() => Err(held()),
-        Err(e) => bail!("Cannot lock {}: {e}", pretty(&at)),
+        Ok(nodes)
     }
 }
 
-/// Fetches the memory ending at `tip` from `old` into a temporary repository and reads it there
-/// as `ai memory` will; its messages and commits.
-fn rehearse(old: &Path, tip: ObjectId) -> Result<(u64, u64)> {
-    let tmp = tempfile::Builder::new()
-        .prefix("ai-convert-")
-        .tempdir()
-        .context("Cannot make a temporary directory.")?;
-    gix::init_bare(tmp.path())?;
-    bring(tmp.path(), old, tip)?;
-    point(tmp.path(), tip)?;
-    let messages = Store::open(&Site::whole(tmp.path()))?
-        .snapshot()?
-        .log_len()?;
-    let count = run(
-        repo::git(tmp.path()).args(["rev-list", "--count", &tip.to_string()]),
-        "rev-list",
-    )?;
-    let commits = String::from_utf8_lossy(&count)
-        .trim()
-        .parse()
-        .context("git rev-list --count printed no number.")?;
-    Ok((messages, commits))
-}
-
-/// Fetches the memory's ref from the repository `old` into the git directory `git_dir`, naming
-/// no ref there, and checks that `git_dir` then holds every object `tip` reaches in `old`.
-fn bring(git_dir: &Path, old: &Path, tip: ObjectId) -> Result<()> {
-    run(
-        repo::git(git_dir)
-            .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"])
-            .arg(old)
-            .arg(REF),
-        "fetch",
-    )?;
-    if objects(git_dir, tip)? != objects(old, tip)? {
-        bail!(
-            "{} does not hold every object of the memory in {}.",
-            pretty(git_dir),
-            pretty(old)
-        );
-    }
-    Ok(())
-}
-
-/// Every object `tip` reaches in the git directory `git_dir`, as `git rev-list` lists them; an
-/// error if one is missing.
-fn objects(git_dir: &Path, tip: ObjectId) -> Result<Vec<u8>> {
-    run(
-        repo::git(git_dir).args(["rev-list", "--objects", &tip.to_string()]),
-        "rev-list",
-    )
-}
-
-/// Makes the memory's ref in the git directory `git_dir`, at `tip`; an error if it has one.
-fn point(git_dir: &Path, tip: ObjectId) -> Result<()> {
-    let none = ObjectId::null(tip.kind()).to_string();
-    run(
-        repo::git(git_dir).args(["update-ref", REF, &tip.to_string(), &none]),
-        "update-ref",
-    )?;
-    let made = tip_at(git_dir)?;
-    if made != Some(tip) {
-        bail!(
-            "{REF} in {} is not the commit it was made at.",
-            pretty(git_dir)
-        );
-    }
-    Ok(())
-}
-
-/// The commit the memory's ref names in the git directory `git_dir`.
-fn tip_at(git_dir: &Path) -> Result<Option<ObjectId>> {
-    tip(&gix::open(git_dir).with_context(|| format!("Cannot open {}.", pretty(git_dir)))?)
-}
-
-/// Whether the history of `new` in the git directory `git_dir` holds the commit `old`.
-fn contains(git_dir: &Path, new: ObjectId, old: ObjectId) -> Result<bool> {
-    let status = repo::git(git_dir)
-        .args(["merge-base", "--is-ancestor"])
-        .args([old.to_string(), new.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(no_git)?;
-    Ok(status.success())
-}
-
-/// Runs the git command `c`, `what` by name; what it printed, or what it said in failing.
-fn run(c: &mut Command, what: &str) -> Result<Vec<u8>> {
-    let out = c.stdin(Stdio::null()).output().map_err(no_git)?;
-    if !out.status.success() {
-        let said: Vec<&str> = std::str::from_utf8(&out.stderr)
-            .unwrap_or_default()
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-        bail!("git {what} failed: {}", said.join(" "));
-    }
-    Ok(out.stdout)
-}
-
-/// Why git could not start.
-fn no_git(e: io::Error) -> anyhow::Error {
-    match e.kind() {
-        io::ErrorKind::NotFound => {
-            anyhow!("Moving a memory needs git, and no git program was found.")
+/// The state `b` names, as `key value` lines; none is the first tree's, current.
+fn state(b: &[u8]) -> Result<State> {
+    let corrupt = || anyhow!("The state of {REF} is corrupt.");
+    let s = std::str::from_utf8(b).map_err(|_| corrupt())?;
+    let mut st = State::default();
+    for line in s.lines() {
+        let (k, v) = line.split_once(' ').ok_or_else(corrupt)?;
+        let v: u64 = v.parse().map_err(|_| corrupt())?;
+        match k {
+            "current" => st.current = v,
+            "building" => st.building = Some(v),
+            "last" => st.last = v,
+            _ => return Err(corrupt()),
         }
-        _ => anyhow!("Cannot start git: {e}"),
     }
+    Ok(st)
 }
 
-/// Moves git's own entries of the old repository aside, those still there, and removes this
-/// conversion's lock of its ref, which went with them. What is left in `~/.ai/memory` is this
-/// machine's files, and no repository.
-fn aside(p: &Places) -> Result<()> {
-    let mut moved = false;
-    for name in GIT {
-        let from = p.old.join(name);
-        if fs::symlink_metadata(&from).is_err() {
-            continue;
+/// Note `i` as its blob `b` holds it: `key value` header lines, a blank line, then its text
+/// verbatim. It needs `ts`, `kind` and `origin`; a field absent is empty, and a key no ai reads
+/// is counted in `unread`.
+fn note(i: u64, b: &[u8], unread: &mut BTreeMap<String, u64>) -> Result<Message> {
+    let corrupt = || anyhow!("Note {i} of {REF} is corrupt.");
+    let s = std::str::from_utf8(b).map_err(|_| corrupt())?;
+    let (head, text) = match s.strip_prefix('\n') {
+        Some(text) => ("", text),
+        None => s.split_once("\n\n").ok_or_else(corrupt)?,
+    };
+    let mut m = Message::new(Kind::Note, text);
+    let mut kind = None;
+    let mut others = BTreeSet::new();
+    for line in head.split('\n').filter(|_| !head.is_empty()) {
+        let (k, v) = line.split_once(' ').ok_or_else(corrupt)?;
+        let (p, w) = (&mut m.place, &mut m.who);
+        let slot = match k {
+            "kind" => {
+                let new = [Kind::User, Kind::Ai, Kind::Tool, Kind::Note]
+                    .into_iter()
+                    .find(|kind| kind.name() == v)
+                    .ok_or_else(corrupt)?;
+                if kind.replace(new).is_some() {
+                    return Err(corrupt());
+                }
+                continue;
+            }
+            "ts" => &mut m.ts,
+            "origin" => &mut m.origin,
+            "repo" => &mut p.repo,
+            "project" => &mut p.project,
+            "head" => &mut p.head,
+            "branch" => &mut p.branch,
+            "agent" => &mut w.agent,
+            "model" => &mut w.model,
+            "session" => &mut w.session,
+            _ => {
+                others.insert(k);
+                continue;
+            }
+        };
+        if !slot.is_empty() {
+            return Err(corrupt());
         }
-        fs::create_dir_all(&p.aside).at(&p.aside)?;
-        let to = p.aside.join(name);
-        file::rename_new(&from, &to)
-            .with_context(|| format!("Cannot move {} to {}.", pretty(&from), pretty(&to)))?;
-        moved = true;
+        *slot = v.into();
     }
-    let lock = p.aside.join(format!("{REF}.lock"));
-    match fs::remove_file(&lock) {
-        Ok(()) => moved = true,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).at(&lock),
+    m.kind = kind.ok_or_else(corrupt)?;
+    if !valid_ts(&m.ts) || m.origin.is_empty() {
+        return Err(corrupt());
     }
-    match moved {
-        true => sync(&p.aside),
-        false => Ok(()),
+    for k in others {
+        *unread.entry(k.into()).or_default() += 1;
     }
+    Ok(m)
+}
+
+/// The columns and lines of the segment `b`: a column row ending in `text` and holding `ts`,
+/// then one node per line, empty where not built. None is an empty one under [`COLUMNS`].
+fn segment(b: &[u8]) -> Result<(Vec<String>, Vec<&str>)> {
+    if b.is_empty() {
+        return Ok((COLUMNS.map(String::from).to_vec(), Vec::new()));
+    }
+    let s = std::str::from_utf8(b).context("It is not UTF-8.")?;
+    let mut lines = s.strip_suffix('\n').unwrap_or(s).split('\n');
+    let cols: Vec<String> = lines
+        .next()
+        .unwrap_or("")
+        .split(' ')
+        .map(String::from)
+        .collect();
+    if cols.last().is_none_or(|c| c != "text") || !cols.iter().any(|c| c == "ts") {
+        bail!("Its columns are {cols:?}.");
+    }
+    Ok((cols, lines.collect()))
+}
+
+/// The node on `line` under the column row `cols`, each value up to a space and the last the
+/// rest of the line; `None` if it is not built.
+fn node(line: &str, cols: &[String]) -> Option<Node> {
+    let mut n = Node::default();
+    let mut vs = line.splitn(cols.len(), ' ');
+    for c in cols {
+        let v = vs.next()?;
+        let w = &mut n.who;
+        let slot = match c.as_str() {
+            "stale" => {
+                n.stale = v == "1";
+                continue;
+            }
+            "ts" => &mut n.ts,
+            "origin" => &mut n.origin,
+            "agent" => &mut w.agent,
+            "model" => &mut w.model,
+            "session" => &mut w.session,
+            "text" => &mut n.text,
+            _ => continue,
+        };
+        *slot = v.into();
+    }
+    valid_ts(&n.ts).then_some(n)
 }
 
 /// The lines `ai convert` prints of the memory; none when there was nothing to convert.
 pub fn describe(outcome: &Outcome) -> Vec<String> {
-    match outcome {
-        Outcome::Nothing => Vec::new(),
-        Outcome::Done { to } => vec![format!("memory: already converted to {}.", pretty(to))],
-        Outcome::Converted(r) => {
-            let mut out = vec![format!(
-                "memory: {} {} ({}) from {} to {}.",
-                match r.dry_run {
-                    true => "would convert",
-                    false => "converted",
-                },
-                plural(r.messages, "message"),
-                plural(r.commits, "commit"),
-                pretty(&r.from),
-                pretty(&r.to),
+    let r = match outcome {
+        Outcome::Nothing => return Vec::new(),
+        Outcome::Done { to } => {
+            return vec![format!(
+                "memory: already converted to {}, which holds notes.",
+                pretty(to)
             )];
-            if !r.dry_run {
-                out.push(format!(
-                    "  {} keeps this machine's files; the old repository is now {}, no longer \
-                     read, and once you have checked the conversion, yours to delete.",
-                    pretty(&r.from),
-                    pretty(&r.aside)
-                ));
-            }
-            out
         }
+        Outcome::Converted(r) => r,
+    };
+    let trees: Vec<String> = r
+        .trees
+        .iter()
+        .map(|(n, s)| format!("tree {n}: {}", plural(*s, "summary")))
+        .collect();
+    let trees = match trees.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", trees.join(", ")),
+    };
+    let mut out = vec![format!(
+        "memory: {} {} and {}{trees} from {REF} of {} to {}.",
+        match r.dry_run {
+            true => "would convert",
+            false => "converted",
+        },
+        plural(r.notes, "note"),
+        plural(r.trees.len() as u64, "tree"),
+        pretty(&r.repo),
+        pretty(&r.to),
+    )];
+    let u = &r.unread;
+    let left: Vec<String> = u
+        .headers
+        .iter()
+        .map(|(k, n)| format!("the header {k} of {}", plural(*n, "note")))
+        .chain(
+            u.columns
+                .iter()
+                .map(|(c, n)| format!("the column {c} of {}", plural(*n, "summary"))),
+        )
+        .chain(u.entries.iter().map(|e| format!("the entry {e}")))
+        .collect();
+    if !left.is_empty() {
+        out.push(format!(
+            "  {} out, as no ai reads them: {}.",
+            match r.dry_run {
+                true => "Would leave",
+                false => "Left",
+            },
+            left.join(", ")
+        ));
     }
+    if !r.dry_run {
+        out.push(format!(
+            "  {REF} is unchanged, and no longer read: its commits keep the memory's history."
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use ai_tools::memory::{Kind, Message};
+    use std::{fs, thread, time::Duration};
+
+    use ai_tools::{error, file::sha256, memory::Kind};
+    use gix::objs::tree::EntryKind;
     use tempfile::TempDir;
 
     use super::*;
 
-    /// A home directory of its own, with the places a conversion reads and writes there.
+    /// A format-3 memory, written by the format-3 store that `memory-v3.sh` builds: 160 notes,
+    /// tree 1 saved, tree 2 current and tree 3 being built, with one stale mark, on 0+128.
+    const V3: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/memory-v3.bundle"
+    );
+
+    /// `git` on the git directory `git_dir`; what it printed.
+    fn git(git_dir: &Path, args: &[&str]) -> String {
+        let out = repo::git(git_dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgSign=false", "-c", "maintenance.auto=false"])
+            .args(["-c", "gc.auto=0"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .trim_end()
+            .to_string()
+    }
+
+    /// Fetches the fixture's ref into the git directory `git_dir`; its commit.
+    fn fetch(git_dir: &Path) -> String {
+        git(git_dir, &["fetch", "-q", V3, &format!("{REF}:{REF}")]);
+        git(git_dir, &["rev-parse", REF])
+    }
+
+    /// Every file under `dir` with the SHA-256 of its bytes, by its path.
+    fn files(dir: &Path) -> Vec<(PathBuf, String)> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            match p.is_dir() {
+                true => out.extend(files(&p)),
+                false => out.push((p.clone(), sha256(&fs::read(&p).unwrap()))),
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// A home directory of its own.
     struct Home {
-        _dir: TempDir,
+        dir: TempDir,
         homes: Homes,
-        p: Places,
     }
 
     impl Home {
         fn new() -> Home {
             let dir = TempDir::new().unwrap();
             let homes = Homes::at(dir.path());
-            let p = Places::of(&homes);
-            Home {
-                _dir: dir,
-                homes,
-                p,
-            }
+            Home { dir, homes }
         }
 
-        /// The user's memory, in `~/ai`.
-        fn user(&self) -> Site {
-            Site::User(self.homes.clone())
+        fn site(&self) -> Site {
+            Site(self.homes.clone())
         }
 
-        /// Makes a memory as ai kept it before, a repository at `~/.ai/memory` with this machine's
-        /// files beside git's, holding `notes`; its ref's commit.
-        fn old(&self, notes: &[&str]) -> ObjectId {
-            let (store, _) = Store::create(&Site::whole(&self.p.old)).unwrap();
-            for n in notes {
-                note(&store, n);
-            }
-            fs::create_dir(self.p.old.join("calls")).unwrap();
-            for (name, bytes) in MACHINE {
-                fs::write(self.p.old.join(name), bytes).unwrap();
-            }
-            store.head().unwrap().unwrap()
+        fn git_dir(&self) -> PathBuf {
+            repo::git_dir(&self.homes.repo)
+        }
+
+        /// Makes `~/ai` a repository holding the fixture's ref; its commit.
+        fn with_ref(&self) -> String {
+            repo::create(&self.homes.repo).unwrap();
+            fetch(&self.git_dir())
+        }
+
+        /// Commits `bytes` at `path` of the ref's tree onto its tip, as ai 0.19 wrote to it.
+        fn put(&self, path: &str, bytes: &[u8]) {
+            let repo = gix::open(&self.homes.repo).unwrap();
+            let tip = git::tip(&repo, REF).unwrap().unwrap();
+            let blob = repo.write_blob(bytes).unwrap().detach();
+            let base = repo.find_commit(tip).unwrap().tree_id().unwrap().detach();
+            let mut ed = repo.edit_tree(base).unwrap();
+            ed.upsert(path, EntryKind::Blob, blob).unwrap();
+            let tree = ed.write().unwrap().detach().to_string();
+            let tip = tip.to_string();
+            let next = git(
+                &self.git_dir(),
+                &["commit-tree", &tree, "-p", &tip, "-m", path],
+            );
+            git(&self.git_dir(), &["update-ref", REF, &next]);
         }
 
         fn convert(&self) -> Result<Outcome> {
@@ -510,447 +684,358 @@ mod tests {
             convert(&self.homes, Options { dry_run: true })
         }
 
-        /// The steps of a conversion up to its record, as a run cut short there leaves them: the
-        /// objects in `~/ai`, the record, and its lock of the old ref.
-        fn cut_short_before_the_ref(&self, tip: ObjectId) {
-            repo::ensure(&self.p.repo).unwrap();
-            bring(&repo::git_dir(&self.p.repo), &self.p.old, tip).unwrap();
-            let record = Record {
-                from: self.p.old.clone(),
-                to: self.p.repo.clone(),
-                at: Timestamp::now(),
-            };
-            write_record(&self.p.record, &record).unwrap();
-            fs::write(self.p.old.join(format!("{REF}.lock")), MARK).unwrap();
+        /// Every file of the home directory.
+        fn files(&self) -> Vec<(PathBuf, String)> {
+            files(self.dir.path())
         }
 
-        /// As [`Home::cut_short_before_the_ref`], with the ref made in `~/ai`.
-        fn cut_short_after_the_ref(&self, tip: ObjectId) {
-            self.cut_short_before_the_ref(tip);
-            point(&repo::git_dir(&self.p.repo), tip).unwrap();
+        /// The memory the fixture's ref holds, as this reads it.
+        fn held(&self) -> (Import, Unread) {
+            let repo = gix::open(&self.homes.repo).unwrap();
+            let tip = git::tip(&repo, REF).unwrap().unwrap();
+            Held::at(&repo, tip).unwrap().read().unwrap()
         }
-
-        /// Checks the memory is converted whole: `~/ai` holds `notes` and takes another, this
-        /// machine's files are as [`Home::old`] wrote them, and the old repository is aside,
-        /// ending at `tip`, with nothing of git's left where an older ai looks.
-        fn assert_converted(&self, tip: ObjectId, notes: &[&str]) {
-            let store = Store::open(&self.user()).unwrap();
-            assert_eq!(texts(&store), notes);
-            assert!(
-                contains(
-                    &repo::git_dir(&self.p.repo),
-                    store.head().unwrap().unwrap(),
-                    tip
-                )
-                .unwrap()
-            );
-            note(&store, "one more");
-            assert_eq!(texts(&store).len(), notes.len() + 1);
-            for (name, bytes) in MACHINE {
-                assert_eq!(fs::read(self.p.old.join(name)).unwrap(), bytes, "{name}");
-            }
-            assert!(self.p.old.join("origin").is_file());
-            for name in GIT {
-                assert!(!self.p.old.join(name).exists(), "{name} is still there");
-            }
-            let older = Store::open(&Site::whole(&self.p.old)).err().unwrap();
-            assert!(older.to_string().starts_with("No memory at"), "{older}");
-            assert_eq!(old_tip(&self.p.aside).unwrap(), Some(tip));
-            assert_eq!(names(&self.p.aside.join("refs/ai")), ["memory"]);
-        }
-
-        /// Checks nothing was converted: the old repository is a memory ending at `tip`, with
-        /// no lock of this left on its ref.
-        fn assert_unconverted(&self, tip: ObjectId) {
-            assert_eq!(old_tip(&self.p.old).unwrap(), Some(tip));
-            assert!(!self.p.old.join(format!("{REF}.lock")).exists());
-            assert!(!self.p.aside.exists());
-        }
-    }
-
-    /// This machine's files of a memory, besides its origin, with what [`Home::old`] writes in them.
-    const MACHINE: [(&str, &[u8]); 4] = [
-        ("calls/1.json", b"{}\n"),
-        ("usage.jsonl", b"{\"cmd\":\"note\"}\n"),
-        ("summarise.log", b"built\n"),
-        ("nap.log", b"napped\n"),
-    ];
-
-    fn note(store: &Store, text: &str) {
-        store
-            .append("note", &[Message::new(Kind::Note, text)])
-            .unwrap();
-    }
-
-    fn texts(store: &Store) -> Vec<String> {
-        let mut out = Vec::new();
-        let snap = store.snapshot().unwrap();
-        snap.scan(u64::MAX, |_, m| {
-            out.push(m.text);
-            Ok(())
-        })
-        .unwrap();
-        out
-    }
-
-    fn names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
-
-    /// Every file under `dir` with its bytes, by its path.
-    fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut out = Vec::new();
-        for e in fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            match p.is_dir() {
-                true => out.extend(files(&p)),
-                false => out.push((p.clone(), fs::read(&p).unwrap())),
-            }
-        }
-        out.sort();
-        out
-    }
-
-    fn commits(git_dir: &Path, tip: ObjectId) -> u64 {
-        let out = run(
-            repo::git(git_dir).args(["rev-list", "--count", &tip.to_string()]),
-            "rev-list",
-        )
-        .unwrap();
-        String::from_utf8(out).unwrap().trim().parse().unwrap()
     }
 
     fn said(r: Result<Outcome>) -> String {
-        ai_tools::error::line(&r.unwrap_err())
+        error::line(&r.unwrap_err())
+    }
+
+    fn fixture_report(h: &Home, dry_run: bool) -> Outcome {
+        Outcome::Converted(Report {
+            repo: h.homes.repo.clone(),
+            to: h.site().root(),
+            dry_run,
+            notes: 160,
+            trees: BTreeMap::from([(1, 255), (2, 318), (3, 318)]),
+            unread: Unread::default(),
+        })
     }
 
     #[test]
-    fn a_memory_moves_into_the_users_repository_with_its_whole_history() {
+    fn the_ref_becomes_the_records_files_committed_once_and_stays_as_it_was() {
         let h = Home::new();
-        let tip = h.old(&["one", "two", "three"]);
-        let history = commits(&h.p.old, tip);
-        assert!(history >= 3);
-
-        let Outcome::Converted(r) = h.convert().unwrap() else {
-            panic!("not converted");
-        };
+        let tip = h.with_ref();
+        let (want, _) = h.held();
+        assert_eq!(want.notes.len(), 160);
         assert_eq!(
-            r,
-            Report {
-                from: h.p.old.clone(),
-                to: h.p.repo.clone(),
-                aside: h.p.aside.clone(),
-                dry_run: false,
-                messages: 3,
-                commits: history,
+            want.state,
+            State {
+                current: 2,
+                building: Some(3),
+                last: 3
             }
         );
-        assert_eq!(new_tip(&h.p.repo).unwrap(), Some(tip));
-        assert_eq!(commits(&repo::git_dir(&h.p.repo), tip), history);
-        let origin = fs::read(h.p.old.join("origin")).unwrap();
-        h.assert_converted(tip, &["one", "two", "three"]);
-        assert_eq!(fs::read(h.p.old.join("origin")).unwrap(), origin);
+        let stale = |tree: u64| want.trees[&tree][&Coord::new(7, 0)].stale;
+        assert_eq!((stale(2), stale(3)), (false, true));
+
+        assert_eq!(h.convert().unwrap(), fixture_report(&h, false));
+        assert_eq!(git(&h.git_dir(), &["rev-parse", REF]), tip);
+        let store = Store::open(&h.site()).unwrap();
+        assert_eq!(read_back(&store).unwrap(), want);
+        let root = h.site().root();
+        assert_eq!(fs::read_to_string(root.join("format")).unwrap(), "4\n");
+        let notes = fs::read_to_string(root.join("notes.jsonl")).unwrap();
+        for (i, line) in notes.lines().enumerate() {
+            assert!(line.starts_with(&format!("{{\"n\":{i},")), "{line}");
+        }
         assert_eq!(
-            Store::open(&h.user()).unwrap().origin().as_bytes(),
-            origin.trim_ascii()
+            git(&h.git_dir(), &["log", "--format=%s", "--name-only", "HEAD"]),
+            "ai convert: the memory from refs/ai/memory\n\nmemory/format\nmemory/notes.jsonl\n\
+             memory/state\nmemory/trees/1.jsonl\nmemory/trees/2.jsonl\nmemory/trees/3.jsonl"
         );
+        let dir = h.site().dir();
+        assert!(!dir.join(".git").exists() && dir.join("origin").is_file());
+
+        let before = h.files();
+        let done = Outcome::Done { to: root };
+        assert_eq!(h.dry_run().unwrap(), done);
+        assert_eq!(h.convert().unwrap(), done);
+        assert_eq!(h.files(), before);
+        assert_eq!(git(&h.git_dir(), &["rev-parse", REF]), tip);
     }
 
     #[test]
-    fn a_dry_run_changes_nothing_and_tells_what_would_move() {
+    fn the_ref_is_read_once_a_running_summariser_has_finished() {
         let h = Home::new();
-        let tip = h.old(&["one", "two"]);
-        let before = files(&h.homes.home);
+        h.with_ref();
+        let dir = h.site().dir();
+        fs::create_dir_all(&dir).unwrap();
+        let summariser = file::lock(&dir.join(SUMMARISER)).unwrap();
+        let homes = h.homes.clone();
+        let converting = thread::spawn(move || convert(&homes, Options { dry_run: false }));
+        thread::sleep(Duration::from_millis(100));
+        assert!(!converting.is_finished());
+        assert!(!h.site().root().exists());
 
-        let Outcome::Converted(r) = h.dry_run().unwrap() else {
-            panic!("no conversion told of");
+        let built = State {
+            current: 3,
+            building: None,
+            last: 3,
         };
-        assert!(r.dry_run);
-        assert_eq!((r.messages, r.commits), (2, commits(&h.p.old, tip)));
-        assert_eq!(files(&h.homes.home), before);
-        assert!(!h.p.repo.exists());
-        h.assert_unconverted(tip);
+        h.put("state", b"current 3\nlast 3\n");
+        drop(summariser);
+        assert_eq!(
+            converting.join().unwrap().unwrap(),
+            fixture_report(&h, false)
+        );
+        let (want, _) = h.held();
+        assert_eq!(want.state, built);
+        assert_eq!(read_back(&Store::open(&h.site()).unwrap()).unwrap(), want);
     }
 
     #[test]
-    fn a_converted_memory_is_found_converted_and_left_as_it_is() {
+    fn a_dry_run_reads_and_checks_the_memory_and_changes_nothing() {
         let h = Home::new();
-        h.old(&["one"]);
-        h.convert().unwrap();
-        let before = files(&h.homes.home);
+        h.with_ref();
+        let before = h.files();
+        assert_eq!(h.dry_run().unwrap(), fixture_report(&h, true));
+        assert_eq!(h.files(), before);
+        assert!(!h.site().root().exists() && !h.site().dir().exists());
+    }
 
+    #[test]
+    fn a_record_holding_notes_is_taken_as_converted_and_left_as_it_is() {
+        let h = Home::new();
+        let made = Message {
+            ts: "20261129T120000Z".into(),
+            origin: "NEW".into(),
+            ..Message::new(Kind::Note, "made here")
+        };
+        let memory = Import {
+            notes: vec![made],
+            ..Import::default()
+        };
+        Store::import(&h.site(), &memory).unwrap();
+        fetch(&h.git_dir());
+        let before = h.files();
         let done = Outcome::Done {
-            to: h.p.repo.clone(),
+            to: h.site().root(),
         };
         assert_eq!(h.dry_run().unwrap(), done);
         assert_eq!(h.convert().unwrap(), done);
-        assert_eq!(files(&h.homes.home), before);
+        assert_eq!(h.files(), before);
     }
 
     #[test]
-    fn a_home_without_a_memory_where_ai_kept_it_has_nothing_to_convert() {
+    fn a_record_holding_no_notes_takes_the_memory() {
         let h = Home::new();
+        Store::import(&h.site(), &Import::default()).unwrap();
+        fetch(&h.git_dir());
+        assert_eq!(h.convert().unwrap(), fixture_report(&h, false));
+        let (want, _) = h.held();
+        assert_eq!(read_back(&Store::open(&h.site()).unwrap()).unwrap(), want);
+    }
+
+    #[test]
+    fn a_ref_of_another_format_is_refused_naming_the_way_to_format_3() {
+        let h = Home::new();
+        h.with_ref();
+        h.put("format", b"2\n");
+        let before = h.files();
+        let refused = format!(
+            "The memory in refs/ai/memory of {} is format 2, and ai convert reads only format 3. \
+             Install ai 0.19.0 and run its ai convert, then its ai memory view, first. Nothing \
+             was changed.",
+            pretty(&h.homes.repo)
+        );
+        assert_eq!(said(h.dry_run()), refused);
+        assert_eq!(said(h.convert()), refused);
+        assert_eq!(h.files(), before);
+    }
+
+    #[test]
+    fn a_memory_where_ai_kept_it_before_0_19_is_refused_naming_the_way_to_format_3() {
+        let h = Home::new();
+        let old = h.site().dir();
+        fs::create_dir_all(&old).unwrap();
+        gix::init_bare(&old).unwrap();
+        fetch(&old);
+        let before = h.files();
+        let refused = format!(
+            "{} is still a git repository holding a memory, as ai kept it before 0.19. Install \
+             ai 0.19.0 and run its ai convert, then its ai memory view, first. Nothing was \
+             changed.",
+            pretty(&old)
+        );
+        assert_eq!(said(h.dry_run()), refused);
+        assert_eq!(said(h.convert()), refused);
+        assert_eq!(h.files(), before);
+        h.with_ref();
+        let before = h.files();
+        assert_eq!(said(h.convert()), refused);
+        assert_eq!(h.files(), before);
+    }
+
+    #[test]
+    fn a_home_without_the_ref_has_nothing_to_convert() {
+        let h = Home::new();
+        assert_eq!(h.convert().unwrap(), Outcome::Nothing);
+        repo::create(&h.homes.repo).unwrap();
+        fs::create_dir_all(h.site().dir()).unwrap();
+        gix::init_bare(h.site().dir()).unwrap();
+        let before = h.files();
         assert_eq!(h.dry_run().unwrap(), Outcome::Nothing);
         assert_eq!(h.convert().unwrap(), Outcome::Nothing);
-        assert_eq!(names(&h.homes.home), [] as [&str; 0]);
-
-        let (store, _) = Store::create(&h.user()).unwrap();
-        note(&store, "made here");
-        assert_eq!(h.convert().unwrap(), Outcome::Nothing);
-        assert_eq!(texts(&store), ["made here"]);
+        assert_eq!(h.files(), before);
     }
 
     #[test]
-    fn a_memory_being_summarised_is_refused() {
+    fn an_import_cut_short_is_made_again_whole() {
         let h = Home::new();
-        let tip = h.old(&["one"]);
-        let lock = h.p.old.join(COMPACTOR);
-        let held = file::try_lock(&lock).unwrap().unwrap();
-        let refused = format!(
-            "An ai is summarising your memory ({} is held). Let it finish, then try again.",
-            pretty(&lock)
-        );
-
-        assert_eq!(said(h.dry_run()), refused);
-        assert_eq!(said(h.convert()), refused);
-        h.assert_unconverted(tip);
-        assert!(!h.p.repo.exists());
-
-        drop(held);
-        assert!(matches!(h.convert().unwrap(), Outcome::Converted(_)));
-    }
-
-    #[test]
-    fn a_memory_being_written_is_refused_and_a_lock_of_a_run_cut_short_is_taken_over() {
-        let h = Home::new();
-        let tip = h.old(&["one"]);
-        let lock = h.p.old.join(format!("{REF}.lock"));
-        fs::write(&lock, "").unwrap();
-        let refused = format!(
-            "An ai is writing your memory ({} is held). Let it finish, then try again.",
-            pretty(&lock)
-        );
-
-        assert_eq!(said(h.dry_run()), refused);
-        assert_eq!(said(h.convert()), refused);
-        assert_eq!(fs::read(&lock).unwrap(), b"");
-        assert_eq!(old_tip(&h.p.old).unwrap(), Some(tip));
-        assert!(!h.p.repo.exists());
-
-        fs::write(&lock, MARK).unwrap();
-        assert!(matches!(h.dry_run().unwrap(), Outcome::Converted(_)));
-        assert_eq!(fs::read(&lock).unwrap(), MARK);
-        assert!(matches!(h.convert().unwrap(), Outcome::Converted(_)));
-        h.assert_converted(tip, &["one"]);
-    }
-
-    #[test]
-    fn a_repository_that_already_holds_a_memory_is_refused_naming_both() {
-        let h = Home::new();
-        let (new, _) = Store::create(&h.user()).unwrap();
-        note(&new, "made here");
-        let new_tip = new.head().unwrap().unwrap();
-        fs::remove_dir_all(&h.p.old).unwrap();
-        let tip = h.old(&["an old one"]);
-        let refused = format!(
-            "{} already holds a memory, and {} still holds one: a memory moves only into a \
-             repository without one. Neither was changed.",
-            pretty(&h.p.repo),
-            pretty(&h.p.old)
-        );
-
-        assert_eq!(said(h.dry_run()), refused);
-        assert_eq!(said(h.convert()), refused);
-        h.assert_unconverted(tip);
-        assert_eq!(super::new_tip(&h.p.repo).unwrap(), Some(new_tip));
-        assert!(!h.p.record.exists());
-    }
-
-    #[test]
-    fn the_users_repository_keeps_what_it_holds_and_a_folder_that_is_none_is_refused() {
-        let h = Home::new();
-        let tip = h.old(&["one"]);
-        fs::create_dir_all(h.p.repo.join("projects")).unwrap();
-        fs::write(h.p.repo.join("projects/thread"), "a thread\n").unwrap();
-        let refused = said(h.dry_run());
+        h.with_ref();
+        h.convert().unwrap();
+        let root = h.site().root();
+        fs::remove_file(root.join("format")).unwrap();
+        let tree = root.join("trees/2.jsonl");
+        let half = fs::read(&tree).unwrap().len() / 2;
+        fs::write(&tree, &fs::read(&tree).unwrap()[..half]).unwrap();
+        fs::write(root.join("trees/4.jsonl"), "").unwrap();
+        fs::write(root.join("state"), "{\"current\":1,\"last\":1}\n").unwrap();
+        let refused = Store::open(&h.site()).err().unwrap().to_string();
         assert!(
-            refused.contains("holds files but is not a git repository"),
+            refused.ends_with("To move it there, run: ai convert"),
             "{refused}"
         );
-        assert_eq!(said(h.convert()), refused);
-        h.assert_unconverted(tip);
-        assert!(!repo::exists(&h.p.repo));
 
-        repo::create(&h.p.repo).unwrap();
-        repo::commit(&h.p.repo, "ai", "a thread").unwrap();
-        let head = gix::open(&h.p.repo).unwrap().head_id().unwrap().detach();
-        assert!(matches!(h.convert().unwrap(), Outcome::Converted(_)));
-        h.assert_converted(tip, &["one"]);
+        assert_eq!(h.convert().unwrap(), fixture_report(&h, false));
+        let (want, _) = h.held();
+        assert_eq!(read_back(&Store::open(&h.site()).unwrap()).unwrap(), want);
         assert_eq!(
-            gix::open(&h.p.repo).unwrap().head_id().unwrap().detach(),
-            head
+            fs::read_to_string(root.join("trees/4.jsonl")).unwrap(),
+            "{\"op\":\"drop\"}\n"
         );
+    }
+
+    #[test]
+    fn a_note_is_read_as_ai_0_19_read_it_and_a_key_no_ai_reads_is_counted() {
+        let mut unread = BTreeMap::new();
+        let b = b"ts 20261003T142233Z\nkind ai\norigin O\nroot abc\nroot def\nrepo acme/w\n\n\
+                  text\n\nverbatim\n";
+        let m = note(7, b, &mut unread).unwrap();
         assert_eq!(
-            fs::read(h.p.repo.join("projects/thread")).unwrap(),
-            b"a thread\n"
+            (
+                m.kind,
+                m.origin.as_str(),
+                m.place.repo.as_str(),
+                m.text.as_str()
+            ),
+            (Kind::Ai, "O", "acme/w", "text\n\nverbatim\n")
         );
-    }
-
-    #[test]
-    fn a_run_cut_short_before_the_ref_is_made_starts_again() {
-        let h = Home::new();
-        let tip = h.old(&["one", "two"]);
-        h.cut_short_before_the_ref(tip);
-
-        assert!(matches!(h.dry_run().unwrap(), Outcome::Converted(_)));
-        assert_eq!(new_tip(&h.p.repo).unwrap(), None);
-        assert!(matches!(h.convert().unwrap(), Outcome::Converted(_)));
-        h.assert_converted(tip, &["one", "two"]);
-    }
-
-    #[test]
-    fn a_run_cut_short_after_the_ref_is_made_is_finished() {
-        let done = |h: &Home| Outcome::Done {
-            to: h.p.repo.clone(),
-        };
-
-        let h = Home::new();
-        let tip = h.old(&["one", "two"]);
-        h.cut_short_after_the_ref(tip);
-        let before = files(&h.homes.home);
-        assert_eq!(h.dry_run().unwrap(), done(&h));
-        assert_eq!(files(&h.homes.home), before);
-        assert_eq!(h.convert().unwrap(), done(&h));
-        h.assert_converted(tip, &["one", "two"]);
-
-        let h = Home::new();
-        let tip = h.old(&["one", "two"]);
-        h.cut_short_after_the_ref(tip);
-        fs::create_dir(&h.p.aside).unwrap();
-        for name in ["HEAD", "objects"] {
-            fs::rename(h.p.old.join(name), h.p.aside.join(name)).unwrap();
-        }
-        assert_eq!(h.convert().unwrap(), done(&h));
-        h.assert_converted(tip, &["one", "two"]);
-
-        let h = Home::new();
-        let tip = h.old(&["one", "two"]);
-        h.cut_short_after_the_ref(tip);
-        note(&Store::open(&h.user()).unwrap(), "written since");
-        assert_eq!(h.convert().unwrap(), done(&h));
-        h.assert_converted(tip, &["one", "two", "written since"]);
-    }
-
-    #[test]
-    fn a_repository_half_moved_aside_whose_memory_is_gone_from_the_users_is_refused() {
-        let h = Home::new();
-        let tip = h.old(&["one"]);
-        h.cut_short_after_the_ref(tip);
-        fs::create_dir(&h.p.aside).unwrap();
-        fs::rename(h.p.old.join("HEAD"), h.p.aside.join("HEAD")).unwrap();
-        let git_dir = repo::git_dir(&h.p.repo);
-        run(
-            repo::git(&git_dir).args(["update-ref", "-d", REF]),
-            "update-ref",
-        )
-        .unwrap();
-        let before = files(&h.homes.home);
-
-        let refused = format!(
-            "{} holds part of the repository a conversion was moving to {}, and {} holds no \
-             memory. Nothing was changed.",
-            pretty(&h.p.old),
-            pretty(&h.p.aside),
-            pretty(&h.p.repo)
-        );
-        assert_eq!(said(h.dry_run()), refused);
-        assert_eq!(said(h.convert()), refused);
-        assert_eq!(files(&h.homes.home), before);
-    }
-
-    #[test]
-    fn an_old_memory_written_since_a_run_was_cut_short_is_refused() {
-        let h = Home::new();
-        let tip = h.old(&["one"]);
-        h.cut_short_after_the_ref(tip);
-        fs::remove_file(h.p.old.join(format!("{REF}.lock"))).unwrap();
-        let old = Store::open(&Site::whole(&h.p.old)).unwrap();
-        note(&old, "written by an older ai");
-        let newer = old.head().unwrap().unwrap();
-        let refused = format!(
-            "{} holds memories that the memory in {} lacks, written since a conversion was cut \
-             short. Neither was changed.",
-            pretty(&h.p.old),
-            pretty(&h.p.repo)
-        );
-
-        assert_eq!(said(h.dry_run()), refused);
-        assert_eq!(said(h.convert()), refused);
-        h.assert_unconverted(newer);
-        assert_eq!(new_tip(&h.p.repo).unwrap(), Some(tip));
-    }
-
-    #[test]
-    fn a_memory_missing_an_object_is_not_converted() {
-        let h = Home::new();
-        let tip = h.old(&["one", "two"]);
-        let tree = run(
-            repo::git(&h.p.old).args(["rev-parse", &format!("{tip}^{{tree}}")]),
-            "rev-parse",
-        )
-        .unwrap();
-        let tree = String::from_utf8(tree).unwrap();
-        let (fan, rest) = tree.trim().split_at(2);
-        fs::remove_file(h.p.old.join("objects").join(fan).join(rest)).unwrap();
-
-        for r in [h.dry_run(), h.convert()] {
-            let refused = said(r);
-            assert!(
-                refused.starts_with(&format!(
-                    "Cannot move the memory in {}; nothing was converted.",
-                    pretty(&h.p.old)
-                )),
-                "{refused}"
+        assert_eq!(unread, BTreeMap::from([("root".to_string(), 1)]));
+        for bad in [
+            &b"ts 20261003T142233Z\norigin O\n\nx"[..],
+            b"ts 20261003T142233Z\nkind note\n\nx",
+            b"ts 2026\nkind note\norigin O\n\nx",
+            b"ts 20261003T142233Z\nkind chat\norigin O\n\nx",
+            b"ts 20261003T142233Z\nkind note\nkind note\norigin O\n\nx",
+            b"ts 20261003T142233Z\nkind note\norigin O\norigin P\n\nx",
+            b"ts 20261003T142233Z\nkind note\norigin O\nrepo\n\nx",
+            b"ts 20261003T142233Z\nkind note\norigin O\nx",
+            b"\nx",
+            &[0xff, b'\n', b'\n'],
+        ] {
+            let e = note(3, bad, &mut unread).unwrap_err().to_string();
+            assert_eq!(
+                e,
+                "Note 3 of refs/ai/memory is corrupt.",
+                "{}",
+                String::from_utf8_lossy(bad)
             );
         }
-        h.assert_unconverted(tip);
-        assert!(!h.p.repo.exists());
-        assert!(!h.p.record.exists());
+    }
+
+    #[test]
+    fn a_segment_holds_one_node_a_line_under_its_columns() {
+        let b = b"ts origin agent later model session stale text\n\
+                  20261003T142233Z O claude-code x haiku s 1 a b  c\n\
+                  \n\
+                  20261003T142234Z P      \n";
+        let (cols, lines) = segment(b).unwrap();
+        assert_eq!(lines.len(), 3);
+        let n = node(lines[0], &cols).unwrap();
+        assert_eq!(
+            (
+                n.who.agent.as_str(),
+                n.who.model.as_str(),
+                n.stale,
+                n.text.as_str()
+            ),
+            ("claude-code", "haiku", true, "a b  c")
+        );
+        assert_eq!(node(lines[1], &cols), None);
+        let free = node(lines[2], &cols).unwrap();
+        assert_eq!(
+            (free.origin.as_str(), free.stale, free.text.as_str()),
+            ("P", false, "")
+        );
+        assert_eq!(
+            segment(b"").unwrap(),
+            (COLUMNS.map(String::from).to_vec(), vec![])
+        );
+        for bad in [&b"ts origin\nx\n"[..], b"origin text\n", &[0xff]] {
+            assert!(segment(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
     }
 
     #[test]
     fn each_outcome_is_told_in_its_own_words() {
         let r = |dry_run| {
             Outcome::Converted(Report {
-                from: "/h/.ai/memory".into(),
-                to: "/h/ai".into(),
-                aside: "/h/.ai/memory-converted.git".into(),
+                repo: "/h/ai".into(),
+                to: "/h/ai/memory".into(),
                 dry_run,
-                messages: 2039,
-                commits: 1,
+                notes: 2444,
+                trees: BTreeMap::from([(1, 1923), (2, 1)]),
+                unread: Unread {
+                    headers: BTreeMap::from([("root".into(), 264)]),
+                    columns: BTreeMap::from([("later".into(), 1)]),
+                    entries: vec!["tree".into()],
+                },
             })
         };
         assert_eq!(describe(&Outcome::Nothing), [] as [&str; 0]);
         assert_eq!(
-            describe(&Outcome::Done { to: "/h/ai".into() }),
-            ["memory: already converted to /h/ai."]
+            describe(&Outcome::Done {
+                to: "/h/ai/memory".into()
+            }),
+            ["memory: already converted to /h/ai/memory, which holds notes."]
         );
+        let unread = "the header root of 264 notes, the column later of 1 summary, the entry tree.";
         assert_eq!(
             describe(&r(true)),
-            ["memory: would convert 2039 messages (1 commit) from /h/.ai/memory to /h/ai."]
+            [
+                "memory: would convert 2444 notes and 2 trees (tree 1: 1923 summaries, tree 2: 1 \
+                 summary) from refs/ai/memory of /h/ai to /h/ai/memory."
+                    .to_string(),
+                format!("  Would leave out, as no ai reads them: {unread}"),
+            ]
         );
         assert_eq!(
             describe(&r(false)),
             [
-                "memory: converted 2039 messages (1 commit) from /h/.ai/memory to /h/ai.",
-                "  /h/.ai/memory keeps this machine's files; the old repository is now \
-                 /h/.ai/memory-converted.git, no longer read, and once you have checked the \
-                 conversion, yours to delete."
+                "memory: converted 2444 notes and 2 trees (tree 1: 1923 summaries, tree 2: 1 \
+                 summary) from refs/ai/memory of /h/ai to /h/ai/memory."
+                    .to_string(),
+                format!("  Left out, as no ai reads them: {unread}"),
+                "  refs/ai/memory is unchanged, and no longer read: its commits keep the \
+                 memory's history."
+                    .to_string(),
+            ]
+        );
+        let empty = Outcome::Converted(Report {
+            repo: "/h/ai".into(),
+            to: "/h/ai/memory".into(),
+            dry_run: true,
+            notes: 0,
+            trees: BTreeMap::new(),
+            unread: Unread::default(),
+        });
+        assert_eq!(
+            describe(&empty),
+            [
+                "memory: would convert 0 notes and 0 trees from refs/ai/memory of /h/ai to \
+              /h/ai/memory."
             ]
         );
     }

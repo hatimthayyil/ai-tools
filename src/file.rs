@@ -91,6 +91,17 @@ pub fn lock(p: &Path) -> Result<Lock> {
     Ok(Lock(f))
 }
 
+/// The lock on the file `p`, waiting for it; `None` with no file there. It makes no file.
+pub fn lock_existing(p: &Path) -> Result<Option<Lock>> {
+    let f = match File::open(p) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).at(p),
+    };
+    f.lock().at(p)?;
+    Ok(Some(Lock(f)))
+}
+
 /// Whether another process holds the lock on the file `p`; `false` with no file there. It makes
 /// no file, and takes a free lock for an instant only.
 pub fn held(p: &Path) -> Result<bool> {
@@ -127,6 +138,15 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
 }
 
+/// Syncs the directory holding `p` to disk, so the name `p` there survives a crash.
+pub fn sync_parent(p: &Path) -> Result<()> {
+    let dir = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    File::open(dir).and_then(|d| d.sync_all()).at(dir)
+}
+
 /// The format the `store` store in `dir` names; `None` without a format file.
 pub fn format(dir: &Path, store: &str) -> Result<Option<u32>> {
     let p = dir.join(FORMAT);
@@ -157,12 +177,17 @@ pub fn check_format(dir: &Path, format: u32, store: &str) -> Result<()> {
     }
 }
 
-/// Makes the store directory `dir` and its format file, naming `format`, before its first write.
+/// Makes the store directory `dir` and its format file, naming `format`, before its first write;
+/// a format file it makes is on disk when it returns.
 pub fn ensure_format(dir: &Path, format: u32) -> Result<()> {
     fs::create_dir_all(dir).at(dir)?;
     let p = dir.join(FORMAT);
     match OpenOptions::new().write(true).create_new(true).open(&p) {
-        Ok(mut f) => f.write_all(format!("{format}\n").as_bytes()).at(&p),
+        Ok(mut f) => {
+            f.write_all(format!("{format}\n").as_bytes()).at(&p)?;
+            f.sync_data().at(&p)?;
+            sync_parent(&p)
+        }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e).at(&p),
     }
@@ -194,5 +219,30 @@ mod tests {
 
         let e = rename_new(&a, &c).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn lock_existing_makes_no_file_and_takes_the_lock_of_one_there() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let p = tmp.path().join("x.lock");
+        assert!(lock_existing(&p).unwrap().is_none());
+        assert!(!p.exists());
+        fs::write(&p, "").unwrap();
+        let held = lock_existing(&p).unwrap().unwrap();
+        assert!(try_lock(&p).unwrap().is_none());
+        drop(held);
+        assert!(try_lock(&p).unwrap().is_some());
+    }
+
+    #[test]
+    fn sync_parent_syncs_the_working_directory_for_a_bare_name_and_fails_without_a_directory() {
+        sync_parent(Path::new("x.jsonl")).unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        sync_parent(&tmp.path().join("f")).unwrap();
+        let e = sync_parent(&tmp.path().join("gone/f")).unwrap_err();
+        assert!(
+            e.to_string().ends_with("gone: No such file or directory."),
+            "{e}"
+        );
     }
 }

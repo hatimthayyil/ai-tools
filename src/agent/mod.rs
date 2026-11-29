@@ -20,7 +20,7 @@ pub use rollup::{Branch, Part, Rollup, Source};
 pub use source::{Version, everywhere, restore};
 pub use store::{
     AGENTS, ATTACHMENTS, Added, DIR, FORMAT, ITEMS, LINES, Mark, SESSIONS, SOURCES, Snapshot,
-    Store, THREADS, Thread, ThreadInfo, Transcript, check_name,
+    Store, THREADS, Thread, ThreadInfo, Transcript, check_name, commit_later,
 };
 pub use summarise::{
     Built, Config, OnFail, Preview, PreviewLine, Rewrote, build, plan, preview, rebuild, rewrite,

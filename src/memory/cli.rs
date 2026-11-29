@@ -91,7 +91,7 @@ subagent. Don't run {memo}.`";
 #[command(
     name = "memory",
     about = "A permanent, append-only memory for AI agents.",
-    after_help = "The memories live in your git repository ~/ai, under refs/ai/memory, with this machine's logs in ~/.ai/memory. $AI_MEMORY_DIR, if set, names a memory whole in one directory instead."
+    after_help = "The memories live in ~/ai/memory, files your git repository ~/ai keeps the history of, with this machine's logs in ~/.ai/memory."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -342,16 +342,6 @@ pub fn spawn_summariser(
     })
 }
 
-/// `$var`, else `~/.ai/<name>`.
-pub fn store_dir(var: &str, name: &str) -> Result<PathBuf> {
-    if let Some(d) = std::env::var_os(var).filter(|d| !d.is_empty()) {
-        return Ok(d.into());
-    }
-    let home = settings::home()
-        .with_context(|| format!("No home directory. Point {var} at the {name}."))?;
-    Ok(home.join(name))
-}
-
 impl Cli {
     /// `view --whole`: the whole view, read and recorded as any view.
     pub fn view_whole() -> Cli {
@@ -364,7 +354,7 @@ impl Cli {
         }
     }
 
-    /// Runs against [`Site::env`]'s memory, with the sizes `ai.toml` sets here, printing to stdout.
+    /// Runs against the user's memory, with the sizes `ai.toml` sets here, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = std::env::current_dir().context("Cannot read the current directory.")?;
         let settings = Settings::find(&cwd);
@@ -378,7 +368,7 @@ impl Cli {
             ..Runtime::default()
         };
         let grep = matches!(self.command, Some(Command::Grep(_)));
-        match Site::env().and_then(|site| self.run_with(&site, &mut io::stdout().lock(), &rt)) {
+        match Site::user().and_then(|site| self.run_with(&site, &mut io::stdout().lock(), &rt)) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
@@ -542,7 +532,7 @@ fn view(
     Ok(ExitCode::SUCCESS)
 }
 
-/// The memory as of the latest commit, reading tree `n` if given, else the current one.
+/// The memory as it is now, reading tree `n` if given, else the current one.
 fn read_tree(s: &Store, n: Option<u64>) -> Result<Snapshot<'_>> {
     let snap = s.snapshot()?;
     match n {

@@ -1,0 +1,8 @@
+$ show 32+32
+32+32
+ts      20261129T140843Z
+origin  AA811W
+agent   claude-code
+model   haiku
+session f3af965f-81af-4e69-9832-b8531abec0c4
+text    W-32..W-63 (haiku): the widget team's notes on its cache, retries, release steps and review rota; each decision names its owner and reason, later notes overrule earlier ones where they disagree, and the open questions on defaults and timeouts are left for the next session.

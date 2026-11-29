@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const ISOLATE: [&str; 6] = [
-    "AI_MEMORY_DIR",
+    "AI_HOME",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDECODE",
     "GIT_DIR",

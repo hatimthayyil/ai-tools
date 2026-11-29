@@ -484,7 +484,8 @@ pub fn at_session_end(homes: &Homes) -> Result<()> {
         return Ok(());
     }
     let ai = std::env::current_exe().context("Cannot find this ai to start a backup run.")?;
-    process::Command::new(ai)
+    homes
+        .name_to(&mut process::Command::new(ai))
         .args(["backup", "run"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
