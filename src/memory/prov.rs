@@ -7,8 +7,8 @@ use std::{
 use gix::bstr::ByteSlice;
 
 use crate::{
-    agent::claude,
     memory::record::{Place, Who},
+    thread::claude,
 };
 
 const CODEX: [&str; 3] = [

@@ -5,10 +5,10 @@ use std::{
 
 use super::{Options, Outcome, Report, convert, describe, kept, skipped};
 use ai_tools::{
-    agent::{Store, Synced},
     config::Homes,
     error,
     project::Project,
+    thread::{Store, Synced},
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;

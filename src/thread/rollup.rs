@@ -1,13 +1,13 @@
 use std::{collections::BTreeMap, ops::Range};
 
 use crate::{
-    agent::{
+    memory::{WORDS, flat, limit, ruler},
+    thread::{
         id::Id,
         model::{Item, Kind, Place, Tree, Turn, turns},
         record::{Key, LineKind},
         render::{Cut, clip, item_text},
     },
-    memory::{WORDS, flat, limit, ruler},
 };
 
 /// The system prompt of every roll-up call.
@@ -512,7 +512,7 @@ impl Rollup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::model::SourceId;
+    use crate::thread::model::SourceId;
     use jiff::Timestamp;
 
     fn item(kind: Kind) -> Item {

@@ -25,12 +25,12 @@ use std::{
 };
 
 use ai_tools::{
-    agent::{AGENTS, DIR, ITEMS, LINES, Store, THREADS},
     config::{FILE, Homes},
     error,
     file::{self, AtPath, pretty, sha256},
     project::{OLD_STORE, PROJECTS, Project},
     repo,
+    thread::{AGENTS, DIR, ITEMS, LINES, Store, THREADS},
 };
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;

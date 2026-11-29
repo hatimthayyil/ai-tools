@@ -21,9 +21,9 @@ enum Command {
     #[command(about = "A global knowledge store for AI agents.")]
     Notes(ai_tools::notes::Cli),
     #[command(about = "Agents: named threads that span harness sessions, kept in this project.")]
-    Agent(ai_tools::agent::Cli),
+    Agent(ai_tools::thread::Cli),
     #[command(about = "Continue an agent's newest session, else start one: ai agent resume.")]
-    Resume(ai_tools::agent::Resume),
+    Resume(ai_tools::thread::Resume),
     #[command(about = "Your whole memory, then a thread's view: one read to wake on.")]
     View(ai_tools::view::Cli),
     #[command(
@@ -33,7 +33,7 @@ enum Command {
     #[command(
         about = "Quote an answer to one of your messages, each line after '> ', to reply inline."
     )]
-    Reply(ai_tools::agent::Reply),
+    Reply(ai_tools::thread::Reply),
     #[command(about = "Make this directory a project: mint its id into its ai.toml, once.")]
     Init(ai_tools::project::Init),
     #[command(

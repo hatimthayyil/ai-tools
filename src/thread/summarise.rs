@@ -16,16 +16,16 @@ use serde::Deserialize;
 use tracing::{Span, dispatcher, info, info_span, warn};
 
 use crate::{
-    agent::{
-        record::{Key, Line},
-        rollup::{PROMPT, Rollup},
-        store::{Mark, Snapshot, Store, Thread},
-    },
     config::Settings,
     error,
     memory::{Backend, Block, JOBS, Spend, TRIES, Who, limit, log, write_line},
     progress::{Level, Progress},
     summariser,
+    thread::{
+        record::{Key, Line},
+        rollup::{PROMPT, Rollup},
+        store::{Mark, Snapshot, Store, Thread},
+    },
 };
 
 /// `[chat]` in `ai.toml`.

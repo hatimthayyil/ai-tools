@@ -13,12 +13,12 @@ use std::{
 };
 
 use ai_tools::{
-    agent::{Key, LineKind, NOT_ATTACHED, Store, Tree, claude, turns},
     config::Homes,
     file::human,
     memory::Who,
     project::Project,
     repo,
+    thread::{Key, LineKind, NOT_ATTACHED, Store, Tree, claude, turns},
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -942,7 +942,7 @@ fn compact_session_fails_with_its_reason() {
 /// What `ai reply` adds to the error of a reference that fails.
 const PART: &str = "To quote part of an answer, select it and run /reply.";
 
-/// `reply.jsonl`'s turns are listed in `src/agent/reply.rs`'s tests: 7 "Tell me when they finish."
+/// `reply.jsonl`'s turns are listed in `src/thread/reply.rs`'s tests: 7 "Tell me when they finish."
 /// opens the latest answer.
 #[test]
 fn reply_quotes_answers_from_an_unattached_session_s_transcript_anywhere() {

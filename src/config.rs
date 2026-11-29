@@ -15,11 +15,11 @@ use serde::{
 use toml::Spanned;
 
 use crate::{
-    agent, backup,
+    backup,
     file::{AtPath, pretty},
     memory,
     project::{self, CONVERTER, Project},
-    summariser,
+    summariser, thread,
 };
 
 /// The settings file: the user's in `~/.ai`, a project's at or above where `ai` runs.
@@ -219,12 +219,12 @@ fn paths<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
     Ok(path(d)?.into_iter().collect())
 }
 
-/// Agent names, each a [thread name](agent::check_name), none twice.
+/// Agent names, each a [thread name](thread::check_name), none twice.
 fn superiors<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
     let names = Vec::<String>::deserialize(d)?;
     let mut seen = BTreeSet::new();
     for n in &names {
-        agent::check_name(n).map_err(D::Error::custom)?;
+        thread::check_name(n).map_err(D::Error::custom)?;
         if !seen.insert(n) {
             return Err(D::Error::custom(format!("names {n} twice")));
         }
@@ -411,13 +411,13 @@ impl Settings {
     }
 
     /// `[chat]`.
-    pub fn chat(&self) -> Result<agent::Config> {
-        self.part("chat", agent::Config::over)
+    pub fn chat(&self) -> Result<thread::Config> {
+        self.part("chat", thread::Config::over)
     }
 
     /// `[agent]`.
-    pub fn agent_table(&self) -> Result<agent::Table> {
-        self.part("agent", agent::Table::over)
+    pub fn agent_table(&self) -> Result<thread::Table> {
+        self.part("agent", thread::Table::over)
     }
 
     /// `[memory]`.

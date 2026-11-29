@@ -5,12 +5,12 @@ use std::{
 };
 
 use ai_tools::{
-    agent::Counts,
     config::{Agent, Homes, Mention, Settings},
     file::pretty,
     memory::Knob,
     project::Project,
     summariser::{self, Kind},
+    thread::Counts,
 };
 use mti::prelude::*;
 use tempfile::TempDir;
