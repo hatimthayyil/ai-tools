@@ -1,5 +1,148 @@
 # Changelog
 
+## v0.20.0 - 2026-11-30
+
+### Upgrading
+
+From 0.19, for anyone, script or agent instructions that run `ai memory grep`, `ai notes grep` or `ai agent grep`.
+
+1. **Write patterns as basic regexes, or pass `-E`.** A pattern is read as GNU grep reads one: a bare `|`, `(`, `)`, `{`, `}`, `+` or `?` matches itself, and `\|`, `\(…\)`, `\{m,n\}`, `\+` and `\?` are the operators. `-E` keeps an extended regex as before. Back-references and `-P` are refused, with exit status 2.
+
+2. **Add `-i` where case should not matter.** Case matters unless `-i`; smart case and `-s` are gone.
+
+3. **Write `--fields` in full.** Its short form `-o`, on `ai memory view`, `zoom` and `grep`, is gone.
+
+4. **Read the exit status as grep's.** A grep that finds nothing prints "No match." and exits 1; one that fails exits 2.
+
+5. **Add the new paragraph to your agent instructions.** The block `ai memory init` prints now says, after "The user's latest words override it.":
+
+   ```
+   Search it with `ai memory grep <pattern>`, which takes grep's patterns
+   and flags. Its output is bounded; don't pipe it through head, tail or
+   grep.
+   ```
+
+From 0.19, once on each machine, before agents run on this release.
+
+1. **Run `ai convert`.** This release keeps the memory as files in `~/ai/memory` and no longer reads `refs/ai/memory` of `~/ai`, where 0.19 kept it. Until the memory is converted, every `ai memory` command and `ai view` refuse, naming `ai convert`. Every run converts the memory first, whatever directory it is given, waiting for a summariser of 0.19 still running to finish, and commits `~/ai/memory` to `~/ai`.
+
+2. **Keep the ref, or delete it.** `refs/ai/memory` stays in `~/ai` unchanged, its commits the memory's history, and `ai` never deletes it. Once you have checked the conversion, deleting it is your choice: `git -C ~/ai update-ref -d refs/ai/memory`.
+
+3. **Upgrade any older `ai`.** An ai 0.19 pinned in a project still reads and writes `refs/ai/memory`; once `~/ai/memory` holds notes, this release reads nothing it writes there.
+
+4. **Drop `$AI_MEMORY_DIR` and `$AI_NOTES_DIR`.** `ai` no longer reads either: every command uses the memory in `~/ai/memory` and the notes in `~/.ai/notes`. A memory or notes kept in a folder they named are not found, and `ai convert` converts neither. `$AI_HOME` moves `~/ai` and `~/.ai` instead: set to an absolute path, `ai` uses `$AI_HOME/ai` and `$AI_HOME/.ai` in their place.
+
+From 0.15 to 0.18, first install 0.19.0 and follow the Upgrading steps of each release after yours up to 0.19.0, `ai convert` included. Then run 0.19.0's `ai memory view` once, which brings an older memory to format 3: this release's `ai convert` reads only a format-3 memory in `~/ai`, and refuses, changing nothing, one of another format or one still in `~/.ai/memory`. Then upgrade as from 0.19.
+
+From 0.14 or earlier, first install a release from 0.15 to 0.17 and follow the Upgrading steps of each release after yours up to it: `ai convert` reads a project's agents only as those releases keep them. Then upgrade as from 0.15 to 0.18.
+
+From 0.19, for anyone, script or agent instructions that read `ai view` or `ai thread view` inside a session attached to a thread.
+
+1. **Expect the view to end at the last turn that ended.** A view only reads the thread now. The plugin copies each turn into the thread when it ends, so the turn in progress, the one that runs the view, is not in it.
+
+2. **Run `ai thread sync-session` first where you need the turn in progress.** It copies the session's new entries into its thread, as the view did before. That matters after Claude Code compacts a session mid-turn, and in a session whose turn ends the plugin does not see, as under managed settings that withhold them: there the thread grows only when something syncs it.
+
+3. **Convert nothing.** The threads are stored as before.
+
+From 0.19, for anyone, script or agent instructions that run `ai agent`, for every `ai.toml`, and once on each machine, before agents run on this release.
+
+1. **Call `ai thread` where you called `ai agent`.** `ai agent …` is now `ai thread …`, its `-a/--agent NAME` is now `-t/--thread NAME`, and `ai agent commit` is now `ai commit`. This release has no `ai agent`: change every script, alias and agent instruction that calls it.
+
+2. **Rename the old tables in every `ai.toml`:** your own `~/.ai/ai.toml`, each project's `ai.toml`, and each project's private settings, `~/ai/projects/<project>/ai.toml`.
+   - `[agent]` becomes `[thread]`;
+   - `[agent.view]` becomes `[thread.view]`;
+   - each `[agents.<name>]` becomes `[threads.<name>]`;
+   - `background` moves from `[chat]` into `[thread]`, and `[chat]` goes.
+
+   This lists each line that still opens or sets an old table, with your projects' own files in place of `~/code/*/ai.toml`:
+
+   ```
+   grep -nsE '^[[:space:]]*(\[[[:space:]]*)?(agents?|chat)[[:space:]]*[].=]' ~/.ai/ai.toml ~/ai/projects/*/ai.toml ~/code/*/ai.toml
+   ```
+
+3. **Run `ai convert` on each machine, then restart its Claude Code sessions.** After converting the memory, it moves every project's threads from `~/ai/projects/<project>/agents/threads/` to `~/ai/projects/<project>/threads/`, and this machine's files for them from `~/.ai/agents/<project id>/` to `~/.ai/projects/<project id>/`. Until it runs, every command that opens a project's threads refuses, naming `ai convert`. On a second machine, pull the converted `~/ai` first, then run `ai convert`. A session started before the upgrade still runs the 0.19 plugin, which calls `ai agent`.
+
+4. **Restore a thread from an older commit by hand.** `ai thread restore <name> --commit <commit>` refuses a commit from before this release. Put the thread's folder back where that commit holds it, then have `ai convert` move it:
+
+   ```
+   git -C ~/ai restore --source=<commit> -- projects/<project>/agents/threads/<name>
+   ai convert
+   ```
+
+   If a thread of the project already has the name, move the restored folder to a free name in `agents/threads/` before running `ai convert`.
+
+5. **Commit in `~/ai` only through `ai`.** `~/ai` now refuses `git commit` and merge commits made by hand. Change any script that commits there.
+
+### Breaking changes
+
+- **grep:** read patterns and flags as GNU grep does
+
+> a grep's pattern is a basic regex, as grep's: write `a\|b`, `\(…\)`, `\+` and `\?`, or pass -E. Case matters unless -i; smart case and -s are gone. --fields, on view, zoom and grep, lost its short form -o. A grep that finds nothing exits 1, and one that fails exits 2.
+
+- **memory:** keep the memory in files
+
+> this ai reads no refs/ai/memory. A memory kept there is
+refused, by every ai memory command, init among them, until ai convert moves
+it into ~/ai/memory. ai convert no longer moves a memory from ~/.ai/memory.
+
+- **memory:** drop AI_MEMORY_DIR
+
+> ai no longer reads AI_MEMORY_DIR. A memory kept in the
+folder it named is not found: every command uses the one in
+~/ai/memory.
+
+- **notes:** drop AI_NOTES_DIR
+
+> ai no longer reads AI_NOTES_DIR. Notes kept in the
+folder it named are not found: every command uses ~/.ai/notes. AI_HOME
+moves ~/ai and ~/.ai, the notes with them, instead.
+
+- **repo:** ai commit commits ~/ai
+
+> `ai agent commit` is now `ai commit`.
+
+- **thread:** ai agent becomes ai thread
+
+> `ai agent` is now `ai thread`, and its `-a/--agent`
+flag is now `-t/--thread`. In every ai.toml, rename `[agent]` to
+`[thread]`, `[agent.view]` to `[thread.view]` and `[agents.<name>]` to
+`[threads.<name>]`, and move `[chat] background` into `[thread]`; a
+file that still holds an old table fails every command that reads
+settings.
+
+- **repo:** refuse hand commits in ~/ai
+
+> git commit, and git merge's merge commits, are refused in ~/ai; only ai commits there.
+
+- **thread:** read a view without syncing the session
+
+> ai view and ai thread view no longer show a turn that has not been synced. Mid-turn, the turn in progress is missing from the view until it ends; run `ai thread sync-session` first to read it there.
+
+- **thread:** keep threads in `projects/<p>/threads`
+
+> a thread store of format 6, in
+`~/ai/projects/<project>/agents` and `~/.ai/agents/<project id>`, is
+refused until `ai convert` converts it.
+
+### Bug fixes
+
+- **agent:** refuse a session resume can't continue, and restore only when asked
+- **git:** remove the git locks an ai cut short left, and no other
+- **repo:** move HEAD only once the index matches it, so a git commit by hand never takes back ai's
+- **memory:** list grep's matches newest first
+- **agent:** print grep's newest match first
+- **jsonl:** sync each append to disk
+- **config:** read the user's settings from the homes in use
+- **thread:** use the homes a command is given
+- **eval:** read the compactor eval's notes and trees from the memory's files
+
+### Features
+
+- **convert:** convert the memory ref to files
+- **config:** AI_HOME moves ~/ai and ~/.ai
+- **thread:** resume a default thread, main unless ai.toml says otherwise
+- **convert:** move threads into `projects/<p>/threads`
+
 ## v0.19.0 - 2026-11-24
 
 ### Upgrading
