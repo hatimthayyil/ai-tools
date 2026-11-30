@@ -1,8 +1,9 @@
 """Blind judge: for every node either run built with the model, one judge call compares the two
 runs' lines, each against its own two sources, in random order.
 
-Usage: judge.py <tree-x> <tree-y> <out> [--judge opus|deepseek-v4-pro] [--seed <n>] [--order <dir>]:
-two trees extracted with `git archive`; verdicts, tallies and the spot-check file go in <out>.
+Usage: judge.py <home-x> <home-y> <out> [--judge opus|deepseek-v4-pro] [--seed <n>] [--order <dir>]:
+two runs' `AI_HOME`s, each run named by its directory and its tree the current one; verdicts,
+tallies and the spot-check file go in <out>.
 `--seed` picks the random A/B order (default the first runs'); `--order` gives each node the
 A/B order another judge's verdicts in <dir> used. deepseek-v4-pro reads
 DEEPSEEK_API_KEY.
@@ -33,12 +34,12 @@ CATS = ["unsupported", "contradictions", "meaning_changed", "dropped_negations_o
 FAILED = threading.Event()
 
 
-def name(t):
-    return Path(t).name.removeprefix("t-")
+def name(home):
+    return Path(home).name
 
 
-def sources(tree, l, i):
-    below = level(tree, l - 1)
+def sources(home, l, i):
+    below = level(home, l - 1)
     return [below[2 * i][1], below[2 * i + 1][1]]
 
 

@@ -1,7 +1,7 @@
 """What one summariser run took and how its lines came out.
 
-Usage: stats.py <store> <tree>: <store> is the memory copy the run built (its calls/), <tree>
-the same store's tree extracted with `git archive`.
+Usage: stats.py <home>: <home> is the `AI_HOME` the run built, its calls/ and summarise.log in
+<home>/.ai/memory, its tree the current one.
 """
 
 import glob
@@ -13,6 +13,8 @@ import prices
 from keep import level, levels
 
 LIMIT = 512
+# In an `AI_HOME`: this machine's files of the memory, among them calls/ and summarise.log.
+LOCAL = ".ai/memory"
 FILLER = {"lorem", "ipsum", "dolor", "consectetur", "adipiscing", "eiusmod", "tempor", "incididunt", "aliqua", "nostrud", "ullamco", "reprehenderit", "voluptate", "cillum"}
 
 
@@ -21,11 +23,11 @@ def role(call):
     return "witness" if call.get("system", "").startswith("Salam. Your task is to witness") else "summariser"
 
 
-def calls(store):
-    """What the calls in `store`'s calls/ took, per role. `retries` counts every request after a
+def calls(home):
+    """What the calls in `home`'s calls/ took, per role. `retries` counts every request after a
     conversation's first: a summariser's length retries and its answers to a witness."""
     out = {}
-    for p in glob.glob(f"{store}/calls/*.jsonl"):
+    for p in glob.glob(f"{home}/{LOCAL}/calls/*.jsonl"):
         n = 0
         session_cost = 0.0
         s = None
@@ -62,11 +64,11 @@ def calls(store):
     return out
 
 
-def witness(store):
+def witness(home):
     """The witness's rounds per line, from summarise.log: how many lines took each number of
     rounds of findings, the findings, and the answers that contested one."""
     rounds, findings, contested, answers = {}, 0, 0, 0
-    for line in open(f"{store}/summarise.log"):
+    for line in open(f"{home}/{LOCAL}/summarise.log"):
         if " witnessed " in line:
             r = int(re.search(r" rounds=(\d+)", line).group(1))
             rounds[r] = rounds.get(r, 0) + 1
@@ -78,11 +80,11 @@ def witness(store):
     return dict(lines_by_rounds=dict(sorted(rounds.items())), findings=findings, answers=answers, contested=contested)
 
 
-def lines(tree):
-    leaves = level(tree, 0)
+def lines(home):
+    leaves = level(home, 0)
     s = dict(lines=0, over=0, longest=0, unpunctuated=0, filler=0)
-    for l in levels(tree)[1:]:
-        for i, (model, text) in level(tree, l).items():
+    for l in levels(home)[1:]:
+        for i, (model, text) in level(home, l).items():
             if not model:
                 continue
             src = " ".join(leaves[j][1] for j in range(i << l, (i + 1) << l) if j in leaves).lower()
@@ -97,8 +99,8 @@ def lines(tree):
 
 
 if __name__ == "__main__":
-    store, tree = sys.argv[1:3]
-    out = {"calls": calls(store), "lines": lines(tree)}
+    home = sys.argv[1]
+    out = {"calls": calls(home), "lines": lines(home)}
     if "witness" in out["calls"]:
-        out["witness"] = witness(store)
+        out["witness"] = witness(home)
     print(json.dumps(out, indent=1))
