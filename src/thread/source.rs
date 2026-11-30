@@ -221,9 +221,9 @@ pub fn restore(
     Ok((aside, files.len()))
 }
 
-/// The versions of every thread in `homes`' repository, by its agent's address: every project's
-/// folder under `~/ai/projects/`, every thread of its agents. A thread whose records can't be
-/// read has the error in their place.
+/// The versions of every thread in `homes`' repository, by the thread's address: every thread of
+/// every project's folder under `~/ai/projects/`. A thread whose records can't be read has the
+/// error in their place.
 pub fn everywhere(homes: &Homes) -> Result<Vec<(String, Result<Vec<Version>>)>> {
     let mut out = Vec::new();
     for (project, dir) in folders(&homes.repo.join(PROJECTS))? {

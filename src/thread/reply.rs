@@ -72,7 +72,7 @@ impl FromStr for Ref {
             None => match count(answer) {
                 Some(n) => Which::Turn(n),
                 None if pick.is_none() && Id::parse(s).is_some() => bail!(
-                    "{s} names items or turns as ai agent zoom does; ai reply takes a turn's number, N, or N#k for one reply in its answer."
+                    "{s} names items or turns as ai thread zoom does; ai reply takes a turn's number, N, or N#k for one reply in its answer."
                 ),
                 None => return Err(malformed()),
             },
@@ -376,7 +376,7 @@ mod tests {
             assert_eq!(
                 e(s),
                 format!(
-                    "{s} names items or turns as ai agent zoom does; ai reply takes a turn's \
+                    "{s} names items or turns as ai thread zoom does; ai reply takes a turn's \
                      number, N, or N#k for one reply in its answer."
                 )
             );

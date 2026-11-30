@@ -283,11 +283,12 @@ fn spawn_committer(homes: &Homes, cwd: &Path) -> Result<()> {
 }
 
 /// After a commit to `~/ai`, starts `git gc` on it once the loose objects written since the last
-/// one pass `[agent] gc-after-mib` as `settings` read it. The commit stands whatever happens here,
-/// so a problem is only told: a bad `[agent]` table each time, a missing `git` once per process.
+/// one pass `[thread] gc-after-mib` as `settings` read it. The commit stands whatever happens
+/// here, so a problem is only told: a bad `[thread]` table each time, a missing `git` once per
+/// process.
 fn pack(homes: &Homes, settings: &Settings) {
     static NO_GIT: AtomicBool = AtomicBool::new(false);
-    let limit = match settings.agent_table() {
+    let limit = match settings.thread_table() {
         Ok(t) => t.gc_after(),
         Err(e) => {
             eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e));
@@ -300,7 +301,7 @@ fn pack(homes: &Homes, settings: &Settings) {
             if !NO_GIT.swap(true, Ordering::Relaxed) {
                 eprintln!(
                     "Cannot pack {}: no git program on PATH. Install git: ai runs git gc on it \
-                     once more than [agent] gc-after-mib of loose objects have been written \
+                     once more than [thread] gc-after-mib of loose objects have been written \
                      since its last one.",
                     pretty(&homes.repo)
                 );

@@ -29,7 +29,7 @@ pub fn session_name(address: &str) -> Result<&str> {
     if n > NAME_MAX {
         bail!(
             "Claude Code cuts a session's name at {NAME_MAX} characters, and {address} has {n}. \
-             Give the agent, or the project's folder, a shorter name."
+             Give the thread, or the project's folder, a shorter name."
         );
     }
     Ok(address)

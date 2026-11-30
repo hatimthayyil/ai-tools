@@ -75,12 +75,12 @@ pub fn read(harness: &str, session: &str, path: Option<&Path>) -> Result<Transcr
                 main: name.to_path_buf(),
             })
         }
-        _ => bail!("ai agent cannot read {harness} sessions."),
+        _ => bail!("ai thread cannot read {harness} sessions."),
     }
 }
 
 /// Ingests the new entries of an attached session; a session attached to no thread of the
-/// project at `dir`, its agents in `homes`, is [`Synced::NotAttached`].
+/// project at `dir`, its threads in `homes`, is [`Synced::NotAttached`].
 pub fn sync(
     homes: &Homes,
     dir: &Path,
@@ -178,7 +178,7 @@ impl Store {
         Ok(added)
     }
 
-    /// Attaches a session to agent `name`'s thread and ingests its whole
+    /// Attaches a session to thread `name` and ingests its whole
     /// history. A new binding grafts the session's roots onto the thread's newest item; a
     /// session attached to another thread must be detached explicitly first.
     pub fn attach(
@@ -222,7 +222,7 @@ impl Store {
         let owner = self.owner(harness, session)?;
         if let Some(current) = owner.as_deref().filter(|&o| o != name) {
             bail!(
-                "Session {harness} {session} is attached to {current}. Run ai agent detach --harness {harness} --session {session} before attaching to {name}."
+                "Session {harness} {session} is attached to {current}. Run ai thread detach --harness {harness} --session {session} before attaching to {name}."
             );
         }
         let bound = target.snapshot()?.track(harness, session)?;
@@ -346,15 +346,15 @@ mod tests {
 
     use super::*;
 
-    /// A project at `dir` with `agents`.
-    fn init(dir: &Path, agents: &[&str]) {
+    /// A project at `dir` with `threads`.
+    fn init(dir: &Path, threads: &[&str]) {
         crate::project::Project::init_in(dir, &homes(dir)).unwrap();
-        for a in agents {
-            open(dir).create(a).unwrap();
+        for t in threads {
+            open(dir).create(t).unwrap();
         }
     }
 
-    /// The agent store of the project at `dir`.
+    /// The thread store of the project at `dir`.
     fn open(dir: &Path) -> Store {
         Store::find_in(&homes(dir), dir).unwrap().unwrap()
     }
@@ -503,7 +503,7 @@ mod tests {
             .collect();
         assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
         let error = results.into_iter().find_map(Result::err).unwrap();
-        assert!(error.to_string().contains("Run ai agent detach"));
+        assert!(error.to_string().contains("Run ai thread detach"));
 
         let store = open(dir.path());
         let (owner, binding) = store.attached("claude", "s-1").unwrap().unwrap();
@@ -579,14 +579,14 @@ mod tests {
     }
 
     #[test]
-    fn only_create_makes_an_agent() {
+    fn only_create_makes_a_thread() {
         let dir = tempfile::TempDir::new().unwrap();
         init(dir.path(), &[]);
         let store = open(dir.path());
         let e = store.attach("dev", "claude", "s-1", None).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "No agent dev in this project. Create it: ai agent new dev"
+            "No thread dev in this project. Create it: ai thread new dev"
         );
         assert!(store.threads().unwrap().is_empty());
         assert!(store.attached("claude", "s-1").unwrap().is_none());
@@ -594,7 +594,7 @@ mod tests {
         let Err(e) = store.create("dev") else {
             panic!("created twice")
         };
-        assert_eq!(e.to_string(), "Agent dev already exists in this project.");
+        assert_eq!(e.to_string(), "Thread dev already exists in this project.");
         store.attach("dev", "claude", "s-1", None).unwrap();
     }
 
@@ -747,7 +747,7 @@ mod tests {
         two.put_event("claude", "s-1", State::Attached).unwrap();
 
         let told = "Session claude s-1 is attached to one and two. Detach it, which detaches it \
-                    from each (ai agent detach --harness claude --session s-1), then attach it \
+                    from each (ai thread detach --harness claude --session s-1), then attach it \
                     to one.";
         assert_eq!(
             store.sync("claude", "s-1", None).unwrap_err().to_string(),

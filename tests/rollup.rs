@@ -133,7 +133,7 @@ impl Repo {
         Homes::at(&self.dir.path().join("home"))
     }
 
-    /// The new agent `t`, with `s` attached as session `s1`.
+    /// The new thread `t`, with `s` attached as session `s1`.
     fn thread(&self, s: &Script) -> Thread {
         let p = self.dir.path().join("s1.jsonl");
         fs::write(&p, s.lines.concat()).unwrap();
@@ -1113,7 +1113,7 @@ fn ai_toml_sets_the_model_and_switches_the_summariser_off() {
     let project = fs::read_to_string(&toml).unwrap();
     fs::write(
         &toml,
-        format!("{project}\n[chat]\nbackground = false\n\n[summariser]\nmodel = \"haiku\"\n"),
+        format!("{project}\n[thread]\nbackground = false\n\n[summariser]\nmodel = \"haiku\"\n"),
     )
     .unwrap();
     let sub = r.path().join("src");
@@ -1123,7 +1123,7 @@ fn ai_toml_sets_the_model_and_switches_the_summariser_off() {
     assert_eq!(
         (
             s.summariser().unwrap().model().as_str(),
-            s.chat().unwrap().background()
+            s.thread_table().unwrap().background()
         ),
         ("haiku", false)
     );
@@ -1136,10 +1136,10 @@ fn ai_toml_sets_the_model_and_switches_the_summariser_off() {
     );
     fs::write(
         &toml,
-        format!("{project}\n[chat]\nbackground = \"maybe\"\n"),
+        format!("{project}\n[thread]\nbackground = \"maybe\"\n"),
     )
     .unwrap();
-    let err = ai_tools::error::line(&store.config().unwrap_err());
+    let err = ai_tools::error::line(&store.settings().thread_table().unwrap_err());
     assert!(
         err.contains("ai.toml: ") && err.contains("background = \"maybe\""),
         "{err}"

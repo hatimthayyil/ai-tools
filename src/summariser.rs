@@ -32,7 +32,7 @@ pub fn usable(read: Result<Config>) -> Option<Config> {
     }
 }
 
-/// `[summariser]` in `ai.toml`: what writes every summary, for agents, memory and notes.
+/// `[summariser]` in `ai.toml`: what writes every summary, for threads, memory and notes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {

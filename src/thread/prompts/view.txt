@@ -23,9 +23,9 @@ turn: [3] in the line for turn 12 points to `12.3`. Lines that cover
 several turns carry no citations. A line marked `(not summarised yet)`
 has no summary built; zoom it to read what it covers.
 
-Zoom a line to see what it was made from: `ai agent zoom 8+4`. You can
+Zoom a line to see what it was made from: `ai thread zoom 8+4`. You can
 zoom any turn, item or range. Zoom lists tool calls without their
-output; add `--tool-output` to include it. `ai agent grep <pattern>`
+output; add `--tool-output` to include it. `ai thread grep <pattern>`
 searches the thread as grep would and takes the same flag. Long output
 comes in parts, and each part ends with the command for the next, so
 don't pipe it.

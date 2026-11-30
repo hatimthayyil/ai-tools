@@ -31,7 +31,7 @@ pub struct Table {
 }
 
 /// A project: the directory of the nearest `ai.toml` at or above where `ai` runs, never the
-/// user's, holding the id `ai init` minted. Its agents and private settings live in its
+/// user's, holding the id `ai init` minted. Its threads and private settings live in its
 /// [folder](Project::folder) of the user's repository, `~/ai`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
@@ -174,15 +174,15 @@ impl Project {
         Ok(self.held(homes)?.map(|f| f.join(FILE)))
     }
 
-    /// Where ai 0.17 kept this project's agents or private settings, while they await the
-    /// [converter](CONVERTER): its home's [`OLD_STORE`] holds agents or settings and `homes.repo`
+    /// Where ai 0.17 kept this project's threads or private settings, while they await the
+    /// [converter](CONVERTER): its home's [`OLD_STORE`] holds threads or settings and `homes.repo`
     /// holds no folder of the project. Once the project holds a folder, what [`OLD_STORE`] still
     /// holds is the user's to keep or delete, and `ai` reads none of it.
     pub fn unconverted(&self, homes: &Homes) -> Result<Option<PathBuf>> {
         let old = self.home.join(OLD_STORE);
-        let agents = old.join("agents");
+        let store = old.join("agents");
         let settings = old.join(FILE);
-        let holds = agents.exists()
+        let holds = store.exists()
             || match fs::metadata(&settings) {
                 Ok(m) => m.len() > 0,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -195,7 +195,7 @@ impl Project {
     pub fn refuse_unconverted(&self, homes: &Homes) -> Result<()> {
         match self.unconverted(homes)? {
             Some(old) => bail!(
-                "This project's agents and private settings are still in {}, where ai 0.17 kept \
+                "This project's threads and private settings are still in {}, where ai 0.17 kept \
                  them. Convert them to {} with `{CONVERTER} {}`.",
                 pretty(&old),
                 pretty(&homes.repo.join(PROJECTS)),
@@ -264,8 +264,8 @@ fn name_of(dir: &Path, name: Option<String>) -> String {
     })
 }
 
-/// Where ai 0.17 kept a project's agents and private settings, in its [home](Project::home); now the
-/// project's private working data alone.
+/// Where ai 0.17 kept a project's threads and private settings, in its [home](Project::home); now
+/// the project's private working data alone.
 pub const OLD_STORE: &str = ".ai/local";
 
 /// The command that converts what ai 0.17 kept in [`OLD_STORE`] to the project's folder of `~/ai`.

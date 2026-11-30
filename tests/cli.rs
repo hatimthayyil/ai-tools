@@ -785,8 +785,8 @@ fn a_broken_setting_stops_only_the_commands_that_read_it() {
     ];
 
     s.user_toml(
-        "[agents.a]\nreports-to = [\"b\"]\n\n[agents.b]\nreports-to = [\"a\"]\n\n\
-         [agents.c]\nreports-to = [\"nobody\"]\nworktree = \"\"\n",
+        "[threads.a]\nreports-to = [\"b\"]\n\n[threads.b]\nreports-to = [\"a\"]\n\n\
+         [threads.c]\nreports-to = [\"nobody\"]\nworktree = \"\"\n",
     );
     reads.into_iter().for_each(works);
 
@@ -846,7 +846,7 @@ fn ai_home_moves_the_memory_the_threads_the_notes_and_the_settings_together() {
     fs::create_dir(&work).unwrap();
     fs::write(
         moved.join(".ai/ai.toml"),
-        "[chat]\nbackground = false\n\n[memory.view]\nlines = 50\n",
+        "[thread]\nbackground = false\n\n[memory.view]\nlines = 50\n",
     )
     .unwrap();
     let ai = |args: &[&str]| {
@@ -862,7 +862,7 @@ fn ai_home_moves_the_memory_the_threads_the_notes_and_the_settings_together() {
     ai(&["memory", "init"]);
     assert_eq!(ai(&["memory", "note", "a moved note"]), "Saved as 0.\n");
     ai(&["init"]);
-    ai(&["agent", "new", "dev"]);
+    ai(&["thread", "new", "dev"]);
     let add = ["notes", "add", "a.b", "A claim.", "--title", "T"];
     ai(&[&add[..], &["--confidence", "verified"]].concat());
     assert!(ai(&["memory", "config"]).starts_with("view.lines   50 "));
@@ -880,7 +880,7 @@ fn ai_home_moves_the_memory_the_threads_the_notes_and_the_settings_together() {
     );
     let log = s.git(&repo, &["log", "--format=%s"]);
     assert!(
-        log.contains("memory: note") && log.contains("ai agent new dev"),
+        log.contains("memory: note") && log.contains("ai thread new dev"),
         "{log}"
     );
     assert_eq!(
@@ -963,8 +963,8 @@ fn an_empty_or_relative_ai_home_is_refused_before_anything_is_written() {
             &add,
             &["notes", "grep", "x"],
             &["init"],
-            &["agent", "new", "dev"],
-            &["agent", "list"],
+            &["thread", "new", "dev"],
+            &["thread", "list"],
             &["resume", "dev"],
             &["backup", "status"],
             &["convert"],
@@ -1163,7 +1163,7 @@ fn grep_reads_patterns_and_flags_as_gnu_grep() {
     assert_eq!(s.ai(&["grep", "-E", "-F", "x"]).status.code(), Some(2));
     let r = s.ai(&["grep", r"\d"]);
     assert_eq!(text(&r.stderr), "warning: stray \\ before d\n");
-    for cmd in ["memory", "notes", "agent"] {
+    for cmd in ["memory", "notes", "thread"] {
         let help = Command::new(env!("CARGO_BIN_EXE_ai"))
             .args([cmd, "grep", "--help"])
             .output()

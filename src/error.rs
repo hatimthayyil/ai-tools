@@ -102,8 +102,8 @@ mod tests {
     #[test]
     fn an_error_without_causes_is_its_message() {
         assert_eq!(
-            line(&anyhow!("Agent dev already exists.")),
-            "Agent dev already exists."
+            line(&anyhow!("Thread dev already exists.")),
+            "Thread dev already exists."
         );
     }
 }

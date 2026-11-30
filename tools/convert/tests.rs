@@ -74,8 +74,8 @@ fn rows(p: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// A project `repo` whose agents an older ai kept in `.ai/local` (format 4): agent dev with
-/// sessions s-1 and s-2, s-2 since detached and attached to agent other; private settings and
+/// A project `repo` whose threads an older ai kept in `.ai/local` (format 4): thread dev with
+/// sessions s-1 and s-2, s-2 since detached and attached to thread other; private settings and
 /// evals beside them; the transcripts in a Claude Code home of the temporary directory.
 struct Old {
     dir: TempDir,
@@ -121,14 +121,14 @@ impl Old {
         fs::write(local.join("ai.toml"), "[summariser]\nmodel = \"opus\"\n").unwrap();
         fs::create_dir_all(local.join("evals/run")).unwrap();
         fs::write(local.join("evals/run/result.json"), "{}\n").unwrap();
-        let agents = local.join("agents");
-        fs::create_dir_all(&agents).unwrap();
-        fs::write(agents.join("format"), "4\n").unwrap();
-        fs::write(agents.join("dev.log"), "a log\n").unwrap();
+        let old_store = local.join("agents");
+        fs::create_dir_all(&old_store).unwrap();
+        fs::write(old_store.join("format"), "4\n").unwrap();
+        fs::write(old_store.join("dev.log"), "a log\n").unwrap();
         let mut events = Vec::new();
         let threads = built.repo.join("projects/build/agents/threads");
         for name in ["dev", "other"] {
-            let (from, to) = (threads.join(name), agents.join("threads").join(name));
+            let (from, to) = (threads.join(name), old_store.join("threads").join(name));
             let items = fs::read(from.join("items.jsonl")).unwrap();
             segmented(&to.join("items.jsonl"), &items, 512);
             let mut tracks = Vec::new();
@@ -160,7 +160,7 @@ impl Old {
             serde_json::to_writer(&mut all, e).unwrap();
             all.push(b'\n');
         }
-        segmented(&agents.join("sessions.jsonl"), &all, 512);
+        segmented(&old_store.join("sessions.jsonl"), &all, 512);
         o
     }
 
@@ -306,7 +306,7 @@ fn a_conversion_keeps_every_thread_and_points_at_the_harness_files() {
     assert!(!folder.join(".git").exists() && !folder.join(".gitignore").exists());
     assert_eq!(
         head_summary(&o.homes().repo),
-        "ai convert: repo's agents and private settings from .ai/local"
+        "ai convert: repo's threads and private settings from .ai/local"
     );
     let building = o.homes().repo.join(".git/ai-convert");
     assert_eq!(
@@ -398,7 +398,7 @@ fn a_dry_run_changes_nothing_and_tells_what_would_happen() {
     let said = describe(&o.repo(), &Outcome::Converted(r)).join("\n");
     let first = said.lines().next().unwrap();
     assert!(
-        first.contains("would convert 2 agents") && first.ends_with(&format!(". {stay}")),
+        first.contains("would convert 2 threads") && first.ends_with(&format!(". {stay}")),
         "{said}"
     );
     assert!(said.contains("Would restore"), "{said}");
@@ -480,7 +480,7 @@ fn a_folder_another_checkout_converted_is_not_overwritten() {
     let e = o.convert(false).unwrap_err();
     assert!(
         e.to_string()
-            .contains("already holds this project's agents"),
+            .contains("already holds this project's threads"),
         "{e}"
     );
     assert_eq!(o.everything(), before);
@@ -504,7 +504,7 @@ fn a_store_of_another_format_is_not_converted() {
     let e = o.convert(false).unwrap_err();
     assert!(
         e.to_string()
-            .contains("its agents are format 5; this converts format 4"),
+            .contains("its threads are format 5; this converts format 4"),
         "{e}"
     );
     assert!(!o.folder().exists());

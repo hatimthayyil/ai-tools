@@ -5,7 +5,7 @@ use std::{
 };
 
 use ai_tools::{
-    config::{Agent, Homes, Mention, Settings},
+    config::{Homes, Mention, Settings, Thread},
     file::pretty,
     memory::Knob,
     project::Project,
@@ -85,15 +85,14 @@ fn without_a_file_every_key_has_its_default() {
     let s = t.load();
     assert_eq!(s.summariser().unwrap(), Default::default());
     assert_eq!(s.memory().unwrap(), Default::default());
-    assert_eq!(s.chat().unwrap(), Default::default());
-    assert_eq!(s.agent_table().unwrap(), Default::default());
+    assert_eq!(s.thread_table().unwrap(), Default::default());
     assert_eq!(s.hierarchy().unwrap(), Default::default());
-    assert_eq!(s.agent("developer").unwrap(), None);
+    assert_eq!(s.thread("developer").unwrap(), None);
     assert_eq!(
         (
             s.summariser().unwrap().kind(),
             s.summariser().unwrap().model(),
-            s.chat().unwrap().background()
+            s.thread_table().unwrap().background()
         ),
         (Kind::Claude, "sonnet".to_string(), true)
     );
@@ -105,7 +104,7 @@ fn without_a_file_every_key_has_its_default() {
         (96, 280)
     );
     assert_eq!(
-        s.agent_table().unwrap().view.counts().unwrap(),
+        s.thread_table().unwrap().view.counts().unwrap(),
         Counts::default()
     );
 }
@@ -304,8 +303,7 @@ fn only_the_users_file_sets_the_keys() {
             )
         );
         s.memory().unwrap();
-        s.chat().unwrap();
-        s.agent_table().unwrap();
+        s.thread_table().unwrap();
     }
     fs::write(&project, &base).unwrap();
     fs::write(&private, "").unwrap();
@@ -472,20 +470,20 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[chat]\nbackground = false\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[agent.view]\ntotal = 20\nrecent = 5\n",
+        "[thread]\nbackground = false\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\ntotal = 20\nrecent = 5\n",
     )
     .unwrap();
     fs::write(t.outer().join("ai.toml"), "[memory.view]\nlines = 10\n").unwrap();
     fs::write(
         t.inner().join("ai.toml"),
-        "[summariser]\nmodel = \"haiku\"\n\n[memory]\nentry-chars = 100\n\n[agent.view]\ntotal = 16\n",
+        "[summariser]\nmodel = \"haiku\"\n\n[memory]\nentry-chars = 100\n\n[thread.view]\ntotal = 16\n",
     )
     .unwrap();
     let s = t.load();
     assert_eq!(
         (
             s.summariser().unwrap().model(),
-            s.chat().unwrap().background()
+            s.thread_table().unwrap().background()
         ),
         ("haiku".into(), false)
     );
@@ -498,7 +496,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
         "only the nearest project file counts"
     );
     assert_eq!(
-        s.agent_table().unwrap().view.counts().unwrap(),
+        s.thread_table().unwrap().view.counts().unwrap(),
         Counts {
             total: 16,
             recent: 5,
@@ -508,12 +506,11 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
 }
 
 /// The parts of the settings, by name.
-const PARTS: [&str; 7] = [
+const PARTS: [&str; 6] = [
     "summariser",
     "memory",
-    "chat",
-    "agent",
-    "agents.a",
+    "thread",
+    "threads.a",
     "hierarchy",
     "mentions.a",
 ];
@@ -523,9 +520,8 @@ fn read(s: &Settings, name: &str) -> anyhow::Result<()> {
     match name {
         "summariser" => s.summariser().map(drop),
         "memory" => s.memory().map(drop),
-        "chat" => s.chat().map(drop),
-        "agent" => s.agent_table().map(drop),
-        "agents.a" => s.agent("a").map(drop),
+        "thread" => s.thread_table().map(drop),
+        "threads.a" => s.thread("a").map(drop),
         "hierarchy" => s.hierarchy().map(drop),
         "mentions.a" => s.mentions("a").map(drop),
         _ => unreachable!(),
@@ -549,6 +545,24 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             &PARTS[..],
         ),
         (
+            "[agent]\ngc-after-mib = 1\n",
+            "agent",
+            "unknown field",
+            &PARTS[..],
+        ),
+        (
+            "[agents.a]\nworktree = \"w\"\n",
+            "agents",
+            "unknown field",
+            &PARTS[..],
+        ),
+        (
+            "[chat]\nbackground = false\n",
+            "chat",
+            "unknown field",
+            &PARTS[..],
+        ),
+        (
             "[memory\nview = 3\n",
             "[memory",
             "unclosed table",
@@ -561,10 +575,10 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             &["memory"],
         ),
         (
-            "[chat]\nbackground = \"maybe\"\n",
+            "[thread]\nbackground = \"maybe\"\n",
             "background",
             "expected a boolean",
-            &["chat"],
+            &["thread"],
         ),
         (
             "[summariser]\nmodel = \" \"\n",
@@ -579,10 +593,10 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             summariser,
         ),
         (
-            "[chat]\nmodel = \"haiku\"\n",
+            "[thread]\nmodel = \"haiku\"\n",
             "model",
             "unknown field",
-            &["chat"],
+            &["thread"],
         ),
         (
             "[summariser]\neffort = \"hard\"\n",
@@ -609,53 +623,58 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             summariser,
         ),
         (
-            "[agents.a]\nharness = \"pi\"\n",
+            "[threads.a]\nharness = \"pi\"\n",
             "harness",
             "unknown field",
-            &["agents.a", "hierarchy"],
+            &["threads.a", "hierarchy"],
         ),
         (
-            "[agents.a]\nworktree = \"\"\n",
+            "[threads.a]\nworktree = \"\"\n",
             "worktree",
             "is empty",
-            &["agents.a"],
+            &["threads.a"],
         ),
         (
-            "[agents.a]\nreports-to = \"b\"\n",
+            "[threads.a]\nreports-to = \"b\"\n",
             "reports-to",
             "expected a sequence",
             &["hierarchy"],
         ),
         (
-            "[agents.a]\nreports-to = [\"lead@quran\"]\n",
+            "[threads.a]\nreports-to = [\"lead@quran\"]\n",
             "reports-to",
             "'lead@quran' is not a thread name",
             &["hierarchy"],
         ),
         (
-            "[agents.a]\nreports-to = [\"b\", \"c\", \"b\"]\n",
+            "[threads.a]\nreports-to = [\"b\", \"c\", \"b\"]\n",
             "reports-to",
             "names b twice",
             &["hierarchy"],
         ),
-        ("[agents.b]\nworktree = \"\"\n", "worktree", "is empty", &[]),
         (
-            "[agent.view]\nlines = 3\n",
+            "[threads.b]\nworktree = \"\"\n",
+            "worktree",
+            "is empty",
+            &[],
+        ),
+        (
+            "[thread.view]\nlines = 3\n",
             "lines",
             "unknown field",
-            &["agent"],
+            &["thread"],
         ),
         (
-            "[agent.view]\ntotal = 0\n",
+            "[thread.view]\ntotal = 0\n",
             "total",
             "positive whole number",
-            &["agent"],
+            &["thread"],
         ),
         (
-            "[agent.view]\nlatest = 0\n",
+            "[thread.view]\nlatest = 0\n",
             "latest",
             "positive whole number",
-            &["agent"],
+            &["thread"],
         ),
         (
             "[memory.view]\nlines = 0\n",
@@ -708,7 +727,7 @@ fn a_project_is_found_whatever_its_files_other_tables_hold() {
     fs::write(
         &p,
         "[project]\nid = \"project_01m5h1sxw1eh2rcnjyd5hb8fy4\"\n\n[summariser]\nmodle = \"x\"\n\n\
-         [agents.a]\nreports-to = [\"a\"]\n",
+         [threads.a]\nreports-to = [\"a\"]\n",
     )
     .unwrap();
     let found = Project::find(&t.cwd()).unwrap().unwrap();
@@ -731,7 +750,7 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[chat]\nbackground = false\n\n[memory.view]\nlines = 50\n",
+        "[thread]\nbackground = false\n\n[memory.view]\nlines = 50\n",
     )
     .unwrap();
     fs::write(
@@ -748,7 +767,7 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     assert_eq!(
         (
             s.summariser().unwrap().model(),
-            s.chat().unwrap().background()
+            s.thread_table().unwrap().background()
         ),
         ("opus".into(), false)
     );
@@ -797,27 +816,27 @@ fn a_project_without_an_id_has_no_private_settings() {
 }
 
 #[test]
-fn an_agent_adds_up_instructions_and_overrides_its_worktree() {
+fn a_thread_adds_up_instructions_and_overrides_its_worktree() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[agents.stabiliser]\ninstructions = \"/home/me/stabiliser.md\"\nworktree = \"../mine\"\n\n[agents.solo]\nworktree = \"/w\"\n",
+        "[threads.stabiliser]\ninstructions = \"/home/me/stabiliser.md\"\nworktree = \"../mine\"\n\n[threads.solo]\nworktree = \"/w\"\n",
     )
     .unwrap();
     fs::write(
         t.inner().join("ai.toml"),
-        "[agents.stabiliser]\ninstructions = \"ai/agents/stabiliser.md\"\nworktree = \"../ai-tools-stabiliser\"\n",
+        "[threads.stabiliser]\ninstructions = \"ai/agents/stabiliser.md\"\nworktree = \"../ai-tools-stabiliser\"\n",
     )
     .unwrap();
     fs::write(
         t.private(&t.inner()),
-        "[agents.stabiliser]\ninstructions = \"mine.md\"\nworktree = \"../my-stabiliser\"\n",
+        "[threads.stabiliser]\ninstructions = \"mine.md\"\nworktree = \"../my-stabiliser\"\n",
     )
     .unwrap();
     let s = t.load();
     assert_eq!(
-        s.agent("stabiliser").unwrap(),
-        Some(Agent {
+        s.thread("stabiliser").unwrap(),
+        Some(Thread {
             instructions: vec![
                 "/home/me/stabiliser.md".into(),
                 t.inner().join("ai/agents/stabiliser.md"),
@@ -827,27 +846,27 @@ fn an_agent_adds_up_instructions_and_overrides_its_worktree() {
         })
     );
     assert_eq!(
-        s.agent("solo").unwrap(),
-        Some(Agent {
+        s.thread("solo").unwrap(),
+        Some(Thread {
             instructions: vec![],
             worktree: Some("/w".into()),
         })
     );
-    assert_eq!(s.agent("developer").unwrap(), None);
+    assert_eq!(s.thread("developer").unwrap(), None);
 }
 
 #[test]
-fn a_users_agent_takes_its_instructions_from_beside_the_users_file() {
+fn a_users_thread_takes_its_instructions_from_beside_the_users_file() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[agents.reviewer]\ninstructions = \"agents/reviewer.md\"\nworktree = \"../review\"\n",
+        "[threads.reviewer]\ninstructions = \"agents/reviewer.md\"\nworktree = \"../review\"\n",
     )
     .unwrap();
     fs::write(t.inner().join("ai.toml"), "").unwrap();
     assert_eq!(
-        t.load().agent("reviewer").unwrap(),
-        Some(Agent {
+        t.load().thread("reviewer").unwrap(),
+        Some(Thread {
             instructions: vec![t.tmp.path().join("agents/reviewer.md")],
             worktree: Some(t.inner().join("../review")),
         })
@@ -859,12 +878,12 @@ fn outside_a_project_a_relative_worktree_stays_as_written() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[agents.helper]\ninstructions = \"helper.md\"\nworktree = \"w\"\n",
+        "[threads.helper]\ninstructions = \"helper.md\"\nworktree = \"w\"\n",
     )
     .unwrap();
     assert_eq!(
-        t.load().agent("helper").unwrap(),
-        Some(Agent {
+        t.load().thread("helper").unwrap(),
+        Some(Thread {
             instructions: vec![t.tmp.path().join("helper.md")],
             worktree: Some("w".into()),
         })
@@ -971,14 +990,14 @@ fn a_linked_worktree_shares_the_main_checkouts_private_file() {
 }
 
 #[test]
-fn a_linked_worktree_finds_an_agents_worktree_where_the_main_checkout_does() {
+fn a_linked_worktree_finds_a_threads_worktree_where_the_main_checkout_does() {
     let tmp = TempDir::new().unwrap();
     let main = fs::canonicalize(tmp.path()).unwrap().join("main");
     let sub = main.join("sub");
     fs::create_dir_all(&sub).unwrap();
     fs::write(
         sub.join("ai.toml"),
-        "[project]\nid = \"project_01m5h1sxw1eh2rcnjyd5hb8fy4\"\n\n[agents.dev]\nworktree = \"../dev\"\n",
+        "[project]\nid = \"project_01m5h1sxw1eh2rcnjyd5hb8fy4\"\n\n[threads.dev]\nworktree = \"../dev\"\n",
     )
     .unwrap();
     git(&main, &["init", "-q"]);
@@ -989,7 +1008,7 @@ fn a_linked_worktree_finds_an_agents_worktree_where_the_main_checkout_does() {
 
     let from = |dir: &Path| {
         Settings::load(None, None, dir)
-            .agent("dev")
+            .thread("dev")
             .unwrap()
             .unwrap()
             .worktree
@@ -1003,12 +1022,12 @@ fn reports_to_is_overridden_key_by_key() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[agents.lead]\n\n[agents.engineer]\n\n[agents.developer]\nreports-to = [\"lead\"]\n",
+        "[threads.lead]\n\n[threads.engineer]\n\n[threads.developer]\nreports-to = [\"lead\"]\n",
     )
     .unwrap();
     fs::write(
         t.inner().join("ai.toml"),
-        "[agents.developer]\nreports-to = [\"lead\", \"engineer\"]\nworktree = \"../dev\"\n",
+        "[threads.developer]\nreports-to = [\"lead\", \"engineer\"]\nworktree = \"../dev\"\n",
     )
     .unwrap();
     let s = t.load();
@@ -1016,13 +1035,13 @@ fn reports_to_is_overridden_key_by_key() {
     assert_eq!(h.superiors("developer"), ["lead", "engineer"]);
     assert_eq!(h.superiors("lead"), [] as [&str; 0]);
     assert_eq!(
-        s.agent("developer").unwrap().unwrap().worktree,
+        s.thread("developer").unwrap().unwrap().worktree,
         Some(t.inner().join("../dev"))
     );
 
     fs::write(
         t.private(&t.inner()),
-        "[agents.developer]\nreports-to = []\n",
+        "[threads.developer]\nreports-to = []\n",
     )
     .unwrap();
     let h = t.load().hierarchy().unwrap();
@@ -1034,28 +1053,28 @@ fn reports_to_is_overridden_key_by_key() {
 fn a_bad_hierarchy_stops_the_hierarchy_alone() {
     for (user, project, err) in [
         (
-            "[agents.lead]\nreports-to = [\"lead\"]\n",
+            "[threads.lead]\nreports-to = [\"lead\"]\n",
             "",
-            "Agent lead reports to itself. Take lead out of its reports-to.",
+            "Thread lead reports to itself. Take lead out of its reports-to.",
         ),
         (
-            "[agents.developer]\nreports-to = [\"lead\"]\n",
+            "[threads.developer]\nreports-to = [\"lead\"]\n",
             "",
-            "Agent developer reports to lead, which no [agents.lead] table defines. Add the \
+            "Thread developer reports to lead, which no [threads.lead] table defines. Add the \
              table to an ai.toml, or take lead out of developer's reports-to.",
         ),
         (
-            "[agents.a]\nreports-to = [\"b\"]\n\n[agents.b]\nreports-to = [\"c\"]\n\n\
-             [agents.c]\nreports-to = [\"a\"]\n",
+            "[threads.a]\nreports-to = [\"b\"]\n\n[threads.b]\nreports-to = [\"c\"]\n\n\
+             [threads.c]\nreports-to = [\"a\"]\n",
             "",
-            "Agents report to each other in a cycle: a -> b -> c -> a. Take one name out of a \
+            "Threads report to each other in a cycle: a -> b -> c -> a. Take one name out of a \
              reports-to.",
         ),
         (
-            "[agents.main]\n\n[agents.lead]\nreports-to = [\"main\"]\n\n[agents.developer]\n\
+            "[threads.main]\n\n[threads.lead]\nreports-to = [\"main\"]\n\n[threads.developer]\n\
              reports-to = [\"lead\"]\n",
-            "[agents.lead]\nreports-to = [\"main\", \"developer\"]\n",
-            "Agents report to each other in a cycle: developer -> lead -> developer. Take one \
+            "[threads.lead]\nreports-to = [\"main\", \"developer\"]\n",
+            "Threads report to each other in a cycle: developer -> lead -> developer. Take one \
              name out of a reports-to.",
         ),
     ] {
@@ -1076,16 +1095,16 @@ fn a_bad_hierarchy_stops_the_hierarchy_alone() {
 
 /// `main` over `quran` and `linguist`; `quran` over `lead`; `lead` over `developer` and
 /// `reviewer`; `engineer`, under `main`, also over `developer`.
-const TEAM: &str = "[agents.main]\n\n\
-    [agents.quran]\nreports-to = [\"main\"]\n\n\
-    [agents.linguist]\nreports-to = [\"main\"]\n\n\
-    [agents.engineer]\nreports-to = [\"main\"]\n\n\
-    [agents.lead]\nreports-to = [\"quran\"]\n\n\
-    [agents.developer]\nreports-to = [\"lead\", \"engineer\"]\n\n\
-    [agents.reviewer]\nreports-to = [\"lead\"]\n";
+const TEAM: &str = "[threads.main]\n\n\
+    [threads.quran]\nreports-to = [\"main\"]\n\n\
+    [threads.linguist]\nreports-to = [\"main\"]\n\n\
+    [threads.engineer]\nreports-to = [\"main\"]\n\n\
+    [threads.lead]\nreports-to = [\"quran\"]\n\n\
+    [threads.developer]\nreports-to = [\"lead\", \"engineer\"]\n\n\
+    [threads.reviewer]\nreports-to = [\"lead\"]\n";
 
 #[test]
-fn an_agent_reads_every_agent_below_it_through_any_number_of_levels() {
+fn a_thread_reads_every_thread_below_it_through_any_number_of_levels() {
     let t = Tree::new();
     fs::write(t.user(), TEAM).unwrap();
     let h = t.load().hierarchy().unwrap();
@@ -1112,7 +1131,7 @@ fn an_agent_reads_every_agent_below_it_through_any_number_of_levels() {
 }
 
 #[test]
-fn an_agent_with_several_superiors_is_below_each_of_them() {
+fn a_thread_with_several_superiors_is_below_each_of_them() {
     let t = Tree::new();
     fs::write(t.user(), TEAM).unwrap();
     let h = t.load().hierarchy().unwrap();
@@ -1130,25 +1149,25 @@ fn an_agent_with_several_superiors_is_below_each_of_them() {
 }
 
 #[test]
-fn mentions_name_each_table_and_reports_to_of_an_agent_by_file_and_line() {
+fn mentions_name_each_table_and_reports_to_of_a_thread_by_file_and_line() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[chat]\nbackground = false\n\n[agents.dev]\ninstructions = \"dev.md\"\n",
+        "[thread]\nbackground = false\n\n[threads.dev]\ninstructions = \"dev.md\"\n",
     )
     .unwrap();
     let project = t.inner().join("ai.toml");
     fs::write(
         &project,
         "[summariser]\nmodle = \"bad, but not read\"\n\n\
-         [agents.lead]\nharness = \"bad too\"\nreports-to = [\"main\", \"dev\"]\n\n\
-         [agents.qa]\nreports-to = [\n  \"dev\",\n]\n\n\
-         [agents.ops]\nreports-to = \"dev\"\n\n\
-         [agents]\nreviewer = { reports-to = [\"dev\"] }\ndevops = { reports-to = [\"lead\"] }\n",
+         [threads.lead]\nharness = \"bad too\"\nreports-to = [\"main\", \"dev\"]\n\n\
+         [threads.qa]\nreports-to = [\n  \"dev\",\n]\n\n\
+         [threads.ops]\nreports-to = \"dev\"\n\n\
+         [threads]\nreviewer = { reports-to = [\"dev\"] }\ndevops = { reports-to = [\"lead\"] }\n",
     )
     .unwrap();
     let local = t.private(&t.inner());
-    fs::write(&local, "agents.dev.worktree = \"../dev\"\n").unwrap();
+    fs::write(&local, "threads.dev.worktree = \"../dev\"\n").unwrap();
     let at = |path: &Path, line, by: Option<&str>| Mention {
         path: path.to_path_buf(),
         line,
@@ -1160,7 +1179,7 @@ fn mentions_name_each_table_and_reports_to_of_an_agent_by_file_and_line() {
     };
     let lines = [
         line_of(&project, "\"main\", \"dev\""),
-        line_of(&project, "[agents.qa]") + 1,
+        line_of(&project, "[threads.qa]") + 1,
         line_of(&project, "reviewer = "),
     ];
     let project = fs::canonicalize(&project).unwrap();
