@@ -165,7 +165,7 @@ fn init_keeps_what_the_file_already_says() {
         fs::read_to_string(&toml).unwrap(),
         format!("{before}id = \"{}\"\n", id.trim_end())
     );
-    let p = Project::find(&s.work()).unwrap().unwrap();
+    let p = Project::find(&s.homes(), &s.work()).unwrap().unwrap();
     assert_eq!(
         (p.name.as_str(), p.dir.as_path()),
         ("widget", s.work().as_path())
@@ -178,7 +178,7 @@ fn a_project_is_found_from_below_and_named_by_its_directory() {
     let id = Project::init_in(&s.work(), &s.homes()).unwrap().id;
     let deep = s.work().join("a/b");
     fs::create_dir_all(&deep).unwrap();
-    let p = Project::find(&deep).unwrap().unwrap();
+    let p = Project::find(&s.homes(), &deep).unwrap().unwrap();
     assert_eq!(
         (p.id.as_str(), p.name.as_str(), p.dir.as_path()),
         (id.as_str(), "work", s.work().as_path())
@@ -189,7 +189,7 @@ fn a_project_is_found_from_below_and_named_by_its_directory() {
     )
     .unwrap();
     assert_eq!(
-        Project::find(&deep).unwrap(),
+        Project::find(&s.homes(), &deep).unwrap(),
         None,
         "the nearest file has no id"
     );
@@ -204,7 +204,9 @@ fn a_bad_id_names_its_file() {
         ("project_nope", "is not a TypeID"),
     ] {
         fs::write(&toml, format!("[project]\nid = \"{id}\"\n")).unwrap();
-        let err = Project::find(&s.work()).unwrap_err().to_string();
+        let err = Project::find(&s.homes(), &s.work())
+            .unwrap_err()
+            .to_string();
         assert!(
             err.starts_with(&format!("{}: [project] id: '{id}' ", toml.display()))
                 && err.contains(why),

@@ -225,7 +225,7 @@ impl Commit {
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let homes = Homes::user()?;
-        let n = commit_asked(&homes, &Settings::find_in(&homes, &cwd))?;
+        let n = commit_asked(&homes, &Settings::find(&homes, &cwd))?;
         let mut out = io::stdout().lock();
         match n {
             0 => writeln!(out, "Nothing waits to be committed to ~/ai.")?,

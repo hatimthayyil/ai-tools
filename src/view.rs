@@ -51,7 +51,7 @@ impl Cli {
         terminal: bool,
     ) -> Result<ExitCode> {
         let thread = thread::thread_view(cwd, self.thread, self.session)?;
-        let settings = Settings::find(cwd);
+        let settings = Settings::find(&memory.0, cwd);
         let rt = memory::Runtime {
             config: Box::new(move || settings.memory()),
             ..memory::Runtime::default()

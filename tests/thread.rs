@@ -155,7 +155,10 @@ impl Repo {
 
     /// This machine's files for the project's threads: their locks and logs.
     fn local_dir(&self) -> PathBuf {
-        let id = Project::find(&self.path()).unwrap().unwrap().id;
+        let id = Project::find(&self.homes(), &self.path())
+            .unwrap()
+            .unwrap()
+            .id;
         self.homes().machine.join("agents").join(id)
     }
 }

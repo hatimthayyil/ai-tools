@@ -51,20 +51,21 @@ pub const PROJECTS: &str = "projects";
 const ID: &str = "id";
 
 impl Project {
-    /// The project at or above `dir`; `None` without an `ai.toml` holding an id.
-    pub fn find(dir: &Path) -> Result<Option<Project>> {
-        match config::project_file(dir)? {
+    /// The project at or above `dir`; `None` without an `ai.toml` holding an id. The user's own
+    /// `ai.toml` in `homes` is never a project's.
+    pub fn find(homes: &Homes, dir: &Path) -> Result<Option<Project>> {
+        match config::project_file(homes, dir) {
             Some(p) => Project::at(&p),
             None => Ok(None),
         }
     }
 
     /// [`Project::find`], else an error saying how to make one.
-    pub fn require(dir: &Path) -> Result<Project> {
-        if let Some(p) = Project::find(dir)? {
+    pub fn require(homes: &Homes, dir: &Path) -> Result<Project> {
+        if let Some(p) = Project::find(homes, dir)? {
             return Ok(p);
         }
-        match config::project_file(dir)? {
+        match config::project_file(homes, dir) {
             Some(p) => bail!(
                 "{} has no project id. Run `ai init` in {}.",
                 pretty(&p),
@@ -104,7 +105,7 @@ impl Project {
     /// settings made there and linked from its `ai.local.toml`, that link in its `.gitignore`.
     pub fn init_in(dir: &Path, homes: &Homes) -> Result<Project> {
         let p = dir.join(FILE);
-        if config::is_user(&p)? {
+        if config::is_user(homes, &p) {
             bail!(
                 "{} holds your own settings; a project's {FILE} sits in its top directory.",
                 pretty(&p)

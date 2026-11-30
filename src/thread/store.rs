@@ -173,15 +173,12 @@ impl Store {
     /// project. A store of another format, or threads ai 0.17 kept and [`Project::unconverted`]
     /// finds, are refused.
     pub fn find(dir: &Path) -> Result<Option<Store>> {
-        match Project::find(dir)? {
-            Some(p) => Ok(Some(Store::of(p, &Homes::user()?, dir)?)),
-            None => Ok(None),
-        }
+        Store::find_in(&Homes::user()?, dir)
     }
 
     /// [`Store::find`] in `homes`.
     pub fn find_in(homes: &Homes, dir: &Path) -> Result<Option<Store>> {
-        Project::find(dir)?
+        Project::find(homes, dir)?
             .map(|p| Store::of(p, homes, dir))
             .transpose()
     }
@@ -193,7 +190,7 @@ impl Store {
 
     /// [`Store::open`] in `homes`.
     pub fn open_in(homes: &Homes, dir: &Path) -> Result<Store> {
-        Store::of(Project::require(dir)?, homes, dir)
+        Store::of(Project::require(homes, dir)?, homes, dir)
     }
 
     /// Where the threads of `project` live: `agents` in its [folder](Project::folder) of
@@ -651,7 +648,7 @@ impl Store {
     /// Whether `dir` shares this store: an existing directory of this project, in any checkout or
     /// clone of it.
     pub fn holds(&self, dir: &Path) -> bool {
-        Project::find(dir).is_ok_and(|p| p.is_some_and(|p| p.id == self.project.id))
+        Project::find(&self.homes, dir).is_ok_and(|p| p.is_some_and(|p| p.id == self.project.id))
     }
 }
 
