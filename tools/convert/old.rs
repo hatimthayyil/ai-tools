@@ -16,7 +16,8 @@ use ai_tools::{
     file::{self, AtPath, pretty, sha256},
     jsonl,
     thread::{
-        AGENTS, ATTACHMENTS, FORMAT, ITEMS, LINES, SESSIONS, SOURCES, THREADS, check_name,
+        ATTACHMENTS, FORMAT, ITEMS, LINES, SESSIONS, SOURCES, SUBAGENT_ITEMS, SUBAGENTS, THREADS,
+        check_name,
         record::{Event, Pointer, State, Track},
         source,
     },
@@ -27,6 +28,15 @@ use serde::Deserialize;
 
 /// The thread store format ai 0.17 wrote, the one this converts.
 pub const FROM: u32 = 4;
+
+/// The directory of the format-4 store in a project's `.ai/local`.
+pub const DIR: &str = "agents";
+
+/// A format-4 thread's subagents.
+pub const FROM_SUBAGENTS: &str = "agents.jsonl";
+
+/// A format-4 thread's directory of its subagents' items.
+const FROM_SUBAGENT_ITEMS: &str = "agents";
 
 /// A change of a session's attachment as format 4 kept it, for every thread in one file.
 #[derive(Deserialize)]
@@ -188,10 +198,13 @@ fn thread(src: &Path, dst: &Path, restore: bool, built: &mut Built) -> Result<u6
     for (name, from, _) in entries(src)? {
         match name.as_str() {
             ITEMS => items = jsonl::count(&join(&from, &dst.join(&name))?),
-            LINES | AGENTS => {
+            LINES => {
                 join(&from, &dst.join(&name))?;
             }
-            "agents" => join_subagents(&from, &dst.join(&name))?,
+            FROM_SUBAGENTS => {
+                join(&from, &dst.join(SUBAGENTS))?;
+            }
+            FROM_SUBAGENT_ITEMS => join_subagents(&from, &dst.join(SUBAGENT_ITEMS))?,
             "calls" => copy_tree(&from, &dst.join(&name))?,
             SESSIONS => {
                 let b = complete(joined(&from)?);

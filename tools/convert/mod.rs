@@ -30,7 +30,7 @@ use ai_tools::{
     file::{self, AtPath, pretty, sha256},
     project::{OLD_STORE, PROJECTS, Project},
     repo,
-    thread::{AGENTS, DIR, ITEMS, LINES, Store, THREADS},
+    thread::{ITEMS, LINES, SUBAGENTS, Store, THREADS},
 };
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
@@ -172,7 +172,7 @@ pub fn convert(dir: &Path, homes: &Homes, opts: Options) -> Result<Outcome> {
         return Ok(Outcome::NotAProject);
     };
     let from = project.home.join(OLD_STORE);
-    let old_store = from.join(DIR);
+    let old_store = from.join(old::DIR);
     let settings = from.join(FILE);
     let have_settings = fs::metadata(&settings).is_ok_and(|m| m.len() > 0);
     if !old_store.exists() && !have_settings {
@@ -220,7 +220,7 @@ pub fn convert(dir: &Path, homes: &Homes, opts: Options) -> Result<Outcome> {
         Err(e) => return Err(e).at(&settings),
     }
     let built = match old_store.exists() {
-        true => old::build(&old_store, &staged.join(DIR), !opts.dry_run)?,
+        true => old::build(&old_store, &staged, !opts.dry_run)?,
         false => old::Built::default(),
     };
     check(&project, homes, &old_store, work.path(), &built, opts)?;
@@ -309,19 +309,23 @@ fn check(
     built: &old::Built,
     opts: Options,
 ) -> Result<()> {
-    let staged = work.join(PROJECTS).join(&project.name).join(DIR);
+    let staged = work.join(PROJECTS).join(&project.name);
     for t in &built.threads {
         let (src, dst) = (
             old_store.join(THREADS).join(&t.name),
             staged.join(THREADS).join(&t.name),
         );
-        for f in [ITEMS, LINES, AGENTS] {
+        for (f, was) in [
+            (ITEMS, ITEMS),
+            (LINES, LINES),
+            (SUBAGENTS, old::FROM_SUBAGENTS),
+        ] {
             let have = match fs::read(dst.join(f)) {
                 Ok(b) => b,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
                 Err(e) => return Err(e).at(&dst.join(f)),
             };
-            if have != old::joined(&src.join(f))? {
+            if have != old::joined(&src.join(was))? {
                 bail!(
                     "Converting thread {}: {f} does not hold the old store's bytes. Nothing was \
                      converted.",

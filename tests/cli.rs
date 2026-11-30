@@ -936,7 +936,7 @@ fn ai_home_moves_the_memory_the_threads_the_notes_and_the_settings_together() {
 
     assert_eq!(s.names(&repo), [".git", "memory", "projects"]);
     assert_eq!(s.names(&moved.join(".ai")), ["ai.toml", "memory", "notes"]);
-    assert!(repo.join("projects/work/agents/threads/dev").is_dir());
+    assert!(repo.join("projects/work/threads/dev").is_dir());
     let notes = fs::read_to_string(repo.join("memory/notes.jsonl")).unwrap();
     assert!(notes.contains("a moved note"), "{notes}");
     assert_eq!(

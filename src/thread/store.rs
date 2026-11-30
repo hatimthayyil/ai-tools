@@ -17,7 +17,7 @@ use crate::{
     file::{self, AtPath, human, pretty},
     jsonl,
     memory::{CALLS, Who},
-    project::Project,
+    project::{PROJECTS, Project},
     repo,
     thread::{
         claude::Subagent,
@@ -30,12 +30,15 @@ use crate::{
     },
 };
 
-/// The thread store format this ai reads and writes.
-pub const FORMAT: u32 = 6;
-/// The thread store's directory in a project's folder of `~/ai`, and of this machine's files for
-/// the project in `~/.ai`.
-pub const DIR: &str = "agents";
-/// The store's directory of threads, one directory each.
+/// The thread store format this ai reads and writes, named by the `format` file of a project's
+/// folder of `~/ai`.
+pub const FORMAT: u32 = 7;
+/// The directory of the thread store of format 6, which `ai convert` converts: in a project's
+/// folder of `~/ai`, its threads and format; in `~/.ai`, this machine's files for each project's
+/// threads, by the project's id.
+pub const OLD_DIR: &str = "agents";
+/// The directory of threads, one directory each, in a project's folder of `~/ai` and in this
+/// machine's files for the project.
 pub const THREADS: &str = "threads";
 /// A thread's items.
 pub const ITEMS: &str = "items.jsonl";
@@ -46,7 +49,9 @@ pub const SESSIONS: &str = "sessions.jsonl";
 /// A thread's attachment [changes](super::record::Event).
 pub const ATTACHMENTS: &str = "attachments.jsonl";
 /// A thread's subagents.
-pub const AGENTS: &str = "agents.jsonl";
+pub const SUBAGENTS: &str = "subagents.jsonl";
+/// A thread's directory of its subagents' items: `<harness>/<agent>.jsonl` each.
+pub const SUBAGENT_ITEMS: &str = "subagents";
 /// What a thread read of its sessions' files: [records](super::record::Pointer).
 pub const SOURCES: &str = "sources.jsonl";
 /// The lock every writer of a thread's files takes.
@@ -155,10 +160,44 @@ pub struct Mark {
     sessions: u64,
 }
 
+/// This machine's files for the threads of the project with id `id`: `projects/<id>` in `~/.ai`.
+pub fn local(homes: &Homes, id: &str) -> PathBuf {
+    homes.machine.join(PROJECTS).join(id)
+}
+
+/// Refuses the threads of the project folder `folder` of `homes.repo`, whose id is `id`, while
+/// the folder, or this machine's files for the project, are still as the store of format 6 kept
+/// them, in [`OLD_DIR`]: a store started beside them would leave every thread there unread.
+pub fn refuse_old(homes: &Homes, folder: &Path, id: Option<&str>) -> Result<()> {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    let old = folder.join(OLD_DIR);
+    if old.exists() {
+        bail!(
+            "The threads of project {name} are still in {}, where an earlier ai kept them; this \
+             ai keeps them in {}. To move them there, run: ai convert",
+            pretty(&old),
+            pretty(&folder.join(THREADS))
+        );
+    }
+    if let Some(id) = id {
+        let old = homes.machine.join(OLD_DIR).join(id);
+        if old.exists() {
+            bail!(
+                "This machine's files for the threads of project {name} are still in {}, where \
+                 an earlier ai kept them; this ai keeps them in {}. To move them there, run: ai \
+                 convert",
+                pretty(&old),
+                pretty(&local(homes, id))
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The threads of one project, shared by its checkouts: a directory of [threads](Thread) in the
-/// project's [folder](Project::folder) of the user's repository `~/ai`, which `ai` commits;
-/// beside them the store's format. The threads' locks and logs and the sessions' locks are this
-/// machine's, in `~/.ai`.
+/// project's [folder](Project::folder) of the user's repository `~/ai`, which `ai` commits, and
+/// the store's format in the folder's `format`. The threads' locks and logs and the sessions'
+/// locks are this machine's, in [`local`].
 pub struct Store {
     project: Project,
     homes: Homes,
@@ -170,8 +209,8 @@ pub struct Store {
 
 impl Store {
     /// The threads of the project at or above `dir`, in `homes`; `None` outside a project. A
-    /// store of another format, or threads ai 0.17 kept and [`Project::unconverted`] finds, are
-    /// refused.
+    /// store of another format, threads ai 0.17 kept and [`Project::unconverted`] finds, and
+    /// threads still where [`refuse_old`] looks are refused.
     pub fn find_in(homes: &Homes, dir: &Path) -> Result<Option<Store>> {
         Project::find(homes, dir)?
             .map(|p| Store::of(p, homes, dir))
@@ -183,18 +222,18 @@ impl Store {
         Store::of(Project::require(homes, dir)?, homes, dir)
     }
 
-    /// Where the threads of `project` live: `agents` in its [folder](Project::folder) of
-    /// `homes.repo`.
+    /// Where the threads of `project` live: its [folder](Project::folder) of `homes.repo`.
     pub fn root(homes: &Homes, project: &Project) -> Result<PathBuf> {
-        Ok(project.folder(homes)?.join(DIR))
+        project.folder(homes)
     }
 
     fn of(project: Project, homes: &Homes, cwd: &Path) -> Result<Store> {
         project.refuse_unconverted(homes)?;
         let root = Store::root(homes, &project)?;
+        refuse_old(homes, &root, Some(&project.id))?;
         file::check_format(&root, FORMAT, "thread")?;
         Ok(Store {
-            local: homes.machine.join(DIR).join(&project.id),
+            local: local(homes, &project.id),
             project,
             homes: homes.clone(),
             root,
@@ -216,13 +255,13 @@ impl Store {
         &self.cwd
     }
 
-    /// The store's directory.
+    /// The store's directory: the project's folder of `~/ai`.
     pub fn dir(&self) -> &Path {
         &self.root
     }
 
-    /// Claims the project's folder and makes the store's directory and format file, before its
-    /// first write.
+    /// Claims the project's folder and makes the store's format file there, before its first
+    /// write.
     fn ensure(&self) -> Result<()> {
         self.project.claim(&self.homes)?;
         file::ensure_format(&self.root, FORMAT)
@@ -298,7 +337,7 @@ impl Store {
     /// character an address can't.
     pub fn address(&self, name: &str) -> Result<String> {
         check_name(name)?;
-        let folder = self.root.parent().unwrap_or(&self.root);
+        let folder = &self.root;
         let project = folder
             .file_name()
             .and_then(|n| n.to_str())
@@ -713,7 +752,7 @@ impl Thread {
         let tracks = jsonl::read(&self.dir.join(SESSIONS))?;
         let sources = jsonl::read(&self.dir.join(SOURCES))?;
         let lines = jsonl::read(&self.dir.join(LINES))?;
-        let agents = jsonl::read(&self.dir.join(AGENTS))?;
+        let agents = jsonl::read(&self.dir.join(SUBAGENTS))?;
         let s = Snapshot {
             name: self.name.clone(),
             dir: self.dir.clone(),
@@ -1208,7 +1247,11 @@ impl Snapshot {
 
     fn agent_path(&self, harness: &str, agent: &str) -> Result<PathBuf> {
         let (h, a) = (check_id(harness, "harness")?, check_id(agent, "agent")?);
-        Ok(self.dir.join("agents").join(h).join(format!("{a}.jsonl")))
+        Ok(self
+            .dir
+            .join(SUBAGENT_ITEMS)
+            .join(h)
+            .join(format!("{a}.jsonl")))
     }
 
     /// A subagent's items, in order; its roots follow its [`Agent::call`].
@@ -1405,7 +1448,7 @@ impl Snapshot {
         }
         let added = first..main.len();
         thread.append(ITEMS, &main.rows)?;
-        thread.append(AGENTS, &records)?;
+        thread.append(SUBAGENTS, &records)?;
         Ok(Added {
             items: added,
             agent_items,
