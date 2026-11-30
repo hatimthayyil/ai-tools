@@ -30,9 +30,9 @@ use crate::{
     },
 };
 
-/// The agent store format this ai reads and writes.
+/// The thread store format this ai reads and writes.
 pub const FORMAT: u32 = 6;
-/// The agent store's directory in a project's folder of `~/ai`, and of this machine's files for
+/// The thread store's directory in a project's folder of `~/ai`, and of this machine's files for
 /// the project in `~/.ai`.
 pub const DIR: &str = "agents";
 /// The store's directory of threads, one directory each.
@@ -155,7 +155,7 @@ pub struct Mark {
     sessions: u64,
 }
 
-/// The agents of one project, shared by its checkouts: a directory of [threads](Thread) in the
+/// The threads of one project, shared by its checkouts: a directory of [threads](Thread) in the
 /// project's [folder](Project::folder) of the user's repository `~/ai`, which `ai` commits;
 /// beside them the store's format. The threads' locks and logs and the sessions' locks are this
 /// machine's, in `~/.ai`.
@@ -163,15 +163,15 @@ pub struct Store {
     project: Project,
     homes: Homes,
     root: PathBuf,
-    /// This machine's files for the project's agents.
+    /// This machine's files for the project's threads.
     local: PathBuf,
     cwd: PathBuf,
 }
 
 impl Store {
-    /// The agents of the project at or above `dir`, in the user's `~/ai`; `None` outside a
-    /// project. A store of another format, or agents ai 0.17 kept and [`Project::unconverted`] finds, are
-    /// refused.
+    /// The threads of the project at or above `dir`, in the user's `~/ai`; `None` outside a
+    /// project. A store of another format, or threads ai 0.17 kept and [`Project::unconverted`]
+    /// finds, are refused.
     pub fn find(dir: &Path) -> Result<Option<Store>> {
         match Project::find(dir)? {
             Some(p) => Ok(Some(Store::of(p, &Homes::user()?, dir)?)),
@@ -196,7 +196,7 @@ impl Store {
         Store::of(Project::require(dir)?, homes, dir)
     }
 
-    /// Where the agents of `project` live: `agents` in its [folder](Project::folder) of
+    /// Where the threads of `project` live: `agents` in its [folder](Project::folder) of
     /// `homes.repo`.
     pub fn root(homes: &Homes, project: &Project) -> Result<PathBuf> {
         Ok(project.folder(homes)?.join(DIR))
@@ -205,7 +205,7 @@ impl Store {
     fn of(project: Project, homes: &Homes, cwd: &Path) -> Result<Store> {
         project.refuse_unconverted(homes)?;
         let root = Store::root(homes, &project)?;
-        file::check_format(&root, FORMAT, "agent")?;
+        file::check_format(&root, FORMAT, "thread")?;
         Ok(Store {
             local: homes.machine.join(DIR).join(&project.id),
             project,
@@ -258,7 +258,7 @@ impl Store {
             0 | 1 => Ok(owners.pop()),
             _ => bail!(
                 "Session {harness} {session} is attached to {}. Detach it, which detaches it \
-                 from each (ai agent detach --harness {harness} --session {session}), then \
+                 from each (ai thread detach --harness {harness} --session {session}), then \
                  attach it to one.",
                 owners.join(" and ")
             ),
@@ -286,7 +286,7 @@ impl Store {
         Ok(owners)
     }
 
-    /// The thread of agent `name`; it exists once [`Store::create`] makes it.
+    /// Thread `name`; it exists once [`Store::create`] makes it.
     pub fn thread(&self, name: &str) -> Result<Thread> {
         check_name(name)?;
         Ok(Thread {
@@ -296,17 +296,17 @@ impl Store {
         })
     }
 
-    /// Agent `name`'s thread; an error if there is no such agent.
+    /// Thread `name`; an error if there is no such thread.
     pub fn existing(&self, name: &str) -> Result<Thread> {
         let t = self.thread(name)?;
         if !t.exists()? {
-            bail!("No agent {name} in this project. Create it: ai agent new {name}");
+            bail!("No thread {name} in this project. Create it: ai thread new {name}");
         }
         Ok(t)
     }
 
-    /// Agent `name`'s address, `<project>.<name>`: the name of the project's folder in `~/ai`,
-    /// which every checkout and clone shares, a dot, then the agent's name. An agent's name holds
+    /// Thread `name`'s address, `<project>.<name>`: the name of the project's folder in `~/ai`,
+    /// which every checkout and clone shares, a dot, then the thread's name. A thread's name holds
     /// no dot, so an address splits at its last dot. An error if the folder's name holds a
     /// character an address can't.
     pub fn address(&self, name: &str) -> Result<String> {
@@ -322,7 +322,7 @@ impl Store {
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
         if !ok {
             bail!(
-                "The project's folder {} has a name an agent's address can't begin with: use \
+                "The project's folder {} has a name a thread's address can't begin with: use \
                  letters, digits, '.', '-' and '_'. Rename the folder; ai finds it by its id.",
                 pretty(folder)
             );
@@ -330,9 +330,9 @@ impl Store {
         Ok(format!("{project}.{name}"))
     }
 
-    /// Creates agent `name` with an empty thread; an error if it exists. A summariser's log
-    /// left on this machine under the name, a former agent's, first moves aside, so the new
-    /// agent starts a log of its own.
+    /// Creates thread `name`, empty; an error if it exists. A summariser's log left on this
+    /// machine under the name, a former thread's, first moves aside, so the new thread starts a
+    /// log of its own.
     pub fn create(&self, name: &str) -> Result<Thread> {
         let t = self.thread(name)?;
         self.ensure()?;
@@ -344,7 +344,7 @@ impl Store {
         match fs::create_dir(&t.dir) {
             Ok(()) => Ok(t),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                bail!("Agent {name} already exists in this project.")
+                bail!("Thread {name} already exists in this project.")
             }
             Err(e) => Err(e).at(&t.dir),
         }
@@ -390,37 +390,37 @@ impl Store {
         }
     }
 
-    /// Renames agent `old` to `new`, a name no agent has: its thread moves to `threads/<new>`,
+    /// Renames thread `old` to `new`, a name no thread has: it moves to `threads/<new>`,
     /// and its sessions stay attached, since a thread holds its sessions' attachments.
     /// `waiting` hears the name of each compactor it waits for.
     ///
     /// Both threads are [still](Store::still) meanwhile. The move is one rename that never
     /// replaces, under `~/ai`'s commit lock, so a crash leaves the thread whole under one name.
-    /// This machine's compactor log then follows it; the agent is renamed whether or not the
+    /// This machine's compactor log then follows it; the thread is renamed whether or not the
     /// log could move, which a warning tells. `old`'s lock files stay where they are: a process
     /// may still wait on one, and a new file in its place would let a second process hold it.
     pub fn rename(&self, old: &str, new: &str, waiting: impl Fn(&str)) -> Result<Thread> {
         let from = self.existing(old)?;
         let to = self.thread(new)?;
         if old == new {
-            bail!("Agent {old} is already called {new}.");
+            bail!("Thread {old} is already called {new}.");
         }
         if to.exists()? {
-            bail!("Agent {new} already exists in this project.");
+            bail!("Thread {new} already exists in this project.");
         }
         let _still = self.still(&from, Some(&to), waiting)?;
         {
             let _commits = repo::lock(&self.homes.repo)?;
             match file::rename_new(&from.dir, &to.dir) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    bail!("Agent {new} already exists in this project.")
+                    bail!("Thread {new} already exists in this project.")
                 }
                 r => r.at(&from.dir)?,
             }
         }
         if let Err(e) = from.move_log(&to) {
             eprintln!(
-                "Agent {old} is now {new}, but its summariser's log stayed at {}: {}",
+                "Thread {old} is now {new}, but its summariser's log stayed at {}: {}",
                 pretty(&from.log_path()),
                 error::line(&e)
             );
@@ -428,7 +428,7 @@ impl Store {
         Ok(to)
     }
 
-    /// Removes agent `name`: its thread leaves the store and `~/ai`'s history keeps it.
+    /// Removes thread `name`: it leaves the store and `~/ai`'s history keeps it.
     /// `waiting` hears the name of the compactor it waits for; `refuse` gets the sessions
     /// attached to the thread, by harness and session id, and stops the removal with its error.
     ///
@@ -436,8 +436,8 @@ impl Store {
     /// that commit holds every turn the thread has. A file under the thread that git leaves out
     /// stops it before. The thread then moves into `~/ai`'s git directory in one rename, under
     /// the commit lock, so no lookup and no commit sees it half gone; [`Removed::delete`]
-    /// deletes it there. This machine's compactor log moves aside last, so an agent made later
-    /// under the name starts a log of its own; the agent is removed whether or not the log
+    /// deletes it there. This machine's compactor log moves aside last, so a thread made later
+    /// under the name starts a log of its own; the thread is removed whether or not the log
     /// could move, which a warning tells. The lock files stay, as a rename leaves them.
     pub fn remove(
         &self,
@@ -451,12 +451,12 @@ impl Store {
         let path = self.path_in_repo(&t);
         if let Some(f) = repo::left_out(&self.homes.repo, &path)?.first() {
             bail!(
-                "Cannot remove agent {name}: git leaves out {}, so ~/ai's history could not \
+                "Cannot remove thread {name}: git leaves out {}, so ~/ai's history could not \
                  keep it. Move it out of the thread, then try again.",
                 pretty(f)
             );
         }
-        self.commit(&format!("ai agent remove {name}: its last state"))?;
+        self.commit(&format!("ai thread remove {name}: its last state"))?;
         let _commits = repo::lock(&self.homes.repo)?;
         let commit = repo::head_holding(&self.homes.repo, &path)?;
         let copy = tempfile::Builder::new()
@@ -466,7 +466,7 @@ impl Store {
         file::rename_new(&t.dir, &copy.path().join(name)).at(&t.dir)?;
         if let Err(e) = t.retire_log() {
             eprintln!(
-                "Agent {name} is removed, but its summariser's log stayed at {}: {}",
+                "Thread {name} is removed, but its summariser's log stayed at {}: {}",
                 pretty(&t.log_path()),
                 error::line(&e)
             );
@@ -486,10 +486,10 @@ impl Store {
             .to_path_buf()
     }
 
-    /// Restores agent `name` as commit `commit` of `~/ai` holds its thread, the id
-    /// [`Store::remove`] gave; an error if an agent has the name, so one made since is never
-    /// replaced. A session the thread held attached that another thread holds attached now is
-    /// detached from the restored one, and named in [`Restored::detached`].
+    /// Restores thread `name` as commit `commit` of `~/ai` holds it, the id [`Store::remove`]
+    /// gave; an error if a thread has the name, so one made since is never replaced. A session
+    /// the thread held attached that another thread holds attached now is detached from the
+    /// restored one, and named in [`Restored::detached`].
     ///
     /// The thread is written in `~/ai`'s git directory, then moved into place in one rename
     /// that never replaces, under the commit lock, with the locks of its attached sessions held.
@@ -497,8 +497,8 @@ impl Store {
         let t = self.thread(name)?;
         let taken = || {
             anyhow!(
-                "Agent {name} exists in this project, and restoring would replace it. Rename it \
-                 first: ai agent rename {name} <new name>"
+                "Thread {name} exists in this project, and restoring would replace it. Rename it \
+                 first: ai thread rename {name} <new name>"
             )
         };
         if t.exists()? {
@@ -523,7 +523,7 @@ impl Store {
             &staged.dir,
         )? {
             bail!(
-                "Commit {commit} of {} holds no agent {name} of this project.",
+                "Commit {commit} of {} holds no thread {name} of this project.",
                 pretty(&self.homes.repo)
             );
         }
@@ -750,7 +750,10 @@ impl Thread {
     /// found it.
     fn here(&self) -> Result<()> {
         if !self.dir.is_dir() {
-            bail!("Agent {} was renamed or removed while this ran.", self.name);
+            bail!(
+                "Thread {} was renamed or removed while this ran.",
+                self.name
+            );
         }
         Ok(())
     }
@@ -802,7 +805,7 @@ impl Thread {
             .collect())
     }
 
-    /// Moves this machine's compactor log to `to`'s. A log already there is a former agent's
+    /// Moves this machine's compactor log to `to`'s. A log already there is a former thread's
     /// of that name, and first moves aside as [`Thread::retire_log`] moves it. The caller holds
     /// both threads' compactor locks.
     fn move_log(&self, to: &Thread) -> Result<()> {
@@ -1527,13 +1530,13 @@ mod tests {
         }
     }
 
-    /// The agents of a project at `dir`, with `agents`, its homes in `dir`.
-    fn store(dir: &Path, agents: &[&str]) -> Store {
+    /// The threads of a project at `dir`, with `threads`, its homes in `dir`.
+    fn store(dir: &Path, threads: &[&str]) -> Store {
         let homes = Homes::at(&dir.join("home"));
         Project::init_in(dir, &homes).unwrap();
         let s = Store::find_in(&homes, dir).unwrap().unwrap();
-        for a in agents {
-            s.create(a).unwrap();
+        for t in threads {
+            s.create(t).unwrap();
         }
         s
     }
@@ -1597,20 +1600,20 @@ mod tests {
     }
 
     #[test]
-    fn rename_refuses_a_missing_agent_a_taken_name_and_a_bad_one() {
+    fn rename_refuses_a_missing_thread_a_taken_name_and_a_bad_one() {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev", "two"]);
         assert_eq!(
             err(s.rename("nope", "x", quiet)),
-            "No agent nope in this project. Create it: ai agent new nope"
+            "No thread nope in this project. Create it: ai thread new nope"
         );
         assert_eq!(
             err(s.rename("dev", "dev", quiet)),
-            "Agent dev is already called dev."
+            "Thread dev is already called dev."
         );
         assert_eq!(
             err(s.rename("dev", "two", quiet)),
-            "Agent two already exists in this project."
+            "Thread two already exists in this project."
         );
         assert_eq!(
             err(s.rename("dev", "a b", quiet)),
@@ -1620,7 +1623,7 @@ mod tests {
     }
 
     #[test]
-    fn rename_never_replaces_an_agent_made_after_its_check() {
+    fn rename_never_replaces_a_thread_made_after_its_check() {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev"]);
         let w = s.thread("dev").unwrap().writer().unwrap();
@@ -1636,7 +1639,7 @@ mod tests {
         drop(w);
         assert_eq!(
             err(renaming.join().unwrap()),
-            "Agent late already exists in this project."
+            "Thread late already exists in this project."
         );
         assert_eq!(names(&s), ["dev", "late"]);
     }
@@ -1649,7 +1652,7 @@ mod tests {
         let stale = s.thread("dev").unwrap();
         s.rename("dev", "reviewer", quiet).unwrap();
 
-        let gone = "Agent dev was renamed or removed while this ran.";
+        let gone = "Thread dev was renamed or removed while this ran.";
         let line = stale.put_line(
             Key { level: 1, last: 0 },
             LineKind::Turn,
@@ -1840,7 +1843,7 @@ mod tests {
         assert_eq!(s.owner("claude", "s-1").unwrap().as_deref(), Some("dev"));
         assert_eq!(
             err(s.remove("nope", quiet, no)),
-            "No agent nope in this project. Create it: ai agent new nope"
+            "No thread nope in this project. Create it: ai thread new nope"
         );
     }
 
@@ -1864,7 +1867,7 @@ mod tests {
         fs::write(&kept, "mine\n").unwrap();
         let e = err(s.remove("dev", quiet, no));
         assert!(
-            e.starts_with("Cannot remove agent dev: git leaves out ")
+            e.starts_with("Cannot remove thread dev: git leaves out ")
                 && e.contains("notes.tmp")
                 && e.ends_with("Move it out of the thread, then try again."),
             "{e}"
@@ -1881,7 +1884,7 @@ mod tests {
         let stale = s.thread("dev").unwrap();
         s.remove("dev", quiet, no).unwrap().delete().unwrap();
 
-        let gone = "Agent dev was renamed or removed while this ran.";
+        let gone = "Thread dev was renamed or removed while this ran.";
         let line = stale.put_line(
             Key { level: 1, last: 0 },
             LineKind::Turn,
@@ -1967,7 +1970,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_agent_starts_its_own_log_whatever_its_name_left_behind() {
+    fn a_new_thread_starts_its_own_log_whatever_its_name_left_behind() {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev"]);
         s.rename("dev", "reviewer", quiet).unwrap();
@@ -2071,7 +2074,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_never_replaces_an_agent_made_under_the_name_since() {
+    fn restore_never_replaces_a_thread_made_under_the_name_since() {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
@@ -2087,8 +2090,8 @@ mod tests {
         let e = err(s.restore("dev", &commit));
         assert_eq!(
             e,
-            "Agent dev exists in this project, and restoring would replace it. Rename it first: \
-             ai agent rename dev <new name>"
+            "Thread dev exists in this project, and restoring would replace it. Rename it first: \
+             ai thread rename dev <new name>"
         );
         assert_eq!(on_disk(&repo, &dev.dir), made);
 
@@ -2122,7 +2125,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_refuses_a_commit_that_holds_no_such_agent() {
+    fn restore_refuses_a_commit_that_holds_no_such_thread() {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
@@ -2137,7 +2140,7 @@ mod tests {
             .to_string();
         assert_ne!(head, commit);
 
-        assert!(err(s.restore("dev", &head)).ends_with("holds no agent dev of this project."));
+        assert!(err(s.restore("dev", &head)).ends_with("holds no thread dev of this project."));
         assert!(err(s.restore("dev", "abc")).contains("is not a commit's id"));
         let absent = "0".repeat(40);
         assert!(err(s.restore("dev", &absent)).contains("holds no commit"));

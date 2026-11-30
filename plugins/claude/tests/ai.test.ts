@@ -33,7 +33,7 @@ const current = { id: SESSION }
 type Answer = [exitCode: number, stdout: string, stderr: string]
 type World = ReturnType<typeof engine>
 
-const sub = (args: readonly string[]) => (args[0] === 'agent' ? args[1] : args[0])
+const sub = (args: readonly string[]) => (args[0] === 'thread' ? args[1] : args[0])
 const views = (args: readonly string[]): Answer => [0, sub(args) === 'view' ? WOKE : VIEW, '']
 
 function run($: Engine, command: string, args: string) {
@@ -157,7 +157,7 @@ function engine(on: On, answer: (args: readonly string[]) => Answer) {
   }
 }
 
-/** `ai agent attach`, `detach` and `session-name` answering as for agent dev of project repo. */
+/** `ai thread attach`, `detach` and `session-name` answering as for thread dev of project repo. */
 const attaching = (args: readonly string[]): Answer =>
   sub(args) === 'attach'
     ? [0, 'Attached to dev.\n', '']
@@ -219,11 +219,11 @@ async function folded($: Engine, world: World, end: Ended = WROTE, direction = '
   return logged
 }
 
-/** `ai` answering as for a session attached to agent dev: its views, and `carry-session` attaching the next one. */
+/** `ai` answering as for a session attached to thread dev: its views, and `carry-session` attaching the next one. */
 const carried = (args: readonly string[]): Answer =>
   sub(args) === 'carry-session' ? [0, 'Attached to dev.\n', ''] : views(args)
 
-/** `ai` answering as for a session attached to no agent: the memory's view alone. */
+/** `ai` answering as for a session attached to no thread: the memory's view alone. */
 const unattached = (args: readonly string[]): Answer => (sub(args) === 'view' ? [0, WOKE, ''] : [UNATTACHED, '', ''])
 
 /**
@@ -277,7 +277,7 @@ test('/fold builds the view once the transcript is flushed, leaves the model the
   const asked = await ran
   expect(asked.text).toBe(ASKING)
   expect(asked.context).toEqual([INSTRUCTIONS])
-  expect(world.calls).toEqual([['ai', 'agent', 'compact-session', ...ALL_ARGS]])
+  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
   expect(world.reads).toHaveLength(1)
   expect(world.reads[0]).toMatch(/\/prompts\/fold\.txt$/)
   expect(world.submits).toEqual([{ text: REQUEST, context: undefined, origin: OWN }])
@@ -301,8 +301,8 @@ test('/fold, once the handoff is written, builds the view again once the transcr
   expect((await ended).text).toBe(HANDOFF)
   expect(world.logs).toEqual(['Folding.'])
   expect(world.spawns).toEqual([
-    ['ai', 'agent', 'compact-session', ...ALL_ARGS],
-    ['ai', 'agent', 'compact-session', ...ALL_ARGS],
+    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
   ])
   await world.clock.advance(0)
   expect(cleared.order).toEqual([
@@ -314,10 +314,10 @@ test('/fold, once the handoff is written, builds the view again once the transcr
   expect((await fold($)).text).toBe('Not folded: a fold is under way.')
   await world.clock.advance(FLUSH_MS)
   expect(world.calls).toEqual([
-    ['ai', 'agent', 'compact-session', ...ALL_ARGS],
-    ['ai', 'agent', 'compact-session', ...ALL_ARGS],
+    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
     ['ai', 'view', '--whole', ...ALL_ARGS],
-    ['ai', 'agent', 'carry-session', '--from', SESSION, '--harness', 'claude', '--session', NEXT],
+    ['ai', 'thread', 'carry-session', '--from', SESSION, '--harness', 'claude', '--session', NEXT],
   ])
   expect(world.logs).toEqual([
     'Folding.',
@@ -339,8 +339,8 @@ test('/fold attaches the new session by its transcript once its start names it, 
   await world.clock.advance(FLUSH_MS)
   const args = ['--harness', 'claude', '--session', NEXT, '--transcript', '/t/s2.jsonl']
   expect(world.calls.slice(3)).toEqual([
-    ['ai', 'agent', 'end-session', ...SESSION_ARGS],
-    ['ai', 'agent', 'carry-session', '--from', SESSION, ...args],
+    ['ai', 'thread', 'end-session', ...SESSION_ARGS],
+    ['ai', 'thread', 'carry-session', '--from', SESSION, ...args],
   ])
 })
 
@@ -349,10 +349,10 @@ test('/fold in an attached session needs no session start: ai finds the transcri
   const cleared = clearing(on, world)
   expect(await carriedOn($, world)).toBe('Folding.')
   expect(world.calls).toEqual([
-    ['ai', 'agent', 'compact-session', ...SESSION_ARGS],
-    ['ai', 'agent', 'compact-session', ...SESSION_ARGS],
+    ['ai', 'thread', 'compact-session', ...SESSION_ARGS],
+    ['ai', 'thread', 'compact-session', ...SESSION_ARGS],
     ['ai', 'view', '--whole', ...SESSION_ARGS],
-    ['ai', 'agent', 'carry-session', '--from', SESSION, '--harness', 'claude', '--session', NEXT],
+    ['ai', 'thread', 'carry-session', '--from', SESSION, '--harness', 'claude', '--session', NEXT],
   ])
   expect(cleared.rows).toEqual([WOKE])
 })
@@ -390,16 +390,16 @@ test('/fold says what failed, and what the session holds: the clear, the view or
 
   cleared.append.deny = undefined
   cleared.clear.starts = 's3'
-  attach = [1, '', 'Cannot lock the agents.\n']
+  attach = [1, '', 'Cannot lock the threads.\n']
   expect(await carriedOn($, world)).toBe('Folding.')
   expect(world.logs.pop()).toBe(
-    "Folded into a new session, which is attached to no agent: ai agent carry-session failed. Cannot lock the agents. It holds your memory's view and the thread's. Attach it with /ai attach <name>.",
+    "Folded into a new session, which is attached to no thread: ai thread carry-session failed. Cannot lock the threads. It holds your memory's view and the thread's. Attach it with /ai attach <name>.",
   )
   cleared.clear.starts = 's4'
   attach = [UNATTACHED, '', '']
   expect(await carriedOn($, world)).toBe('Folding.')
   expect(world.logs.pop()).toBe(
-    "Folded into a new session, which is attached to no agent: ai agent carry-session failed. Session s3 is attached to none now. It holds your memory's view and the thread's. Attach it with /ai attach <name>.",
+    "Folded into a new session, which is attached to no thread: ai thread carry-session failed. Session s3 is attached to none now. It holds your memory's view and the thread's. Attach it with /ai attach <name>.",
   )
   expect(cleared.rows).toEqual([WOKE, WOKE])
   expect(world.logs).toEqual([])
@@ -436,7 +436,7 @@ test('a /clear of your own carries nothing into the new session', async ($, on) 
 })
 
 test(
-  'cancelling /fold stops ai agent compact-session and asks for no handoff',
+  'cancelling /fold stops ai thread compact-session and asks for no handoff',
   { plugins: [CANCELLING] },
   async ($, on) => {
     const world = engine(on, views)
@@ -444,14 +444,14 @@ test(
     await start($, 'resume')
     const ran = fold($)
     await world.clock.advance(FLUSH_MS)
-    expect(world.spawns).toEqual([['ai', 'agent', 'compact-session', ...ALL_ARGS]])
+    expect(world.spawns).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
     expect(world.killed).toEqual([])
     await world.clock.advance(5_000)
     expect((await ran).text).toBe('Cancelled.')
     await world.clock.advance(0)
     expect(world.logs).toEqual(['beneath: Not folded: cancelled.'])
-    expect(world.killed).toEqual([['ai', 'agent', 'compact-session', ...ALL_ARGS]])
-    expect(world.calls).toEqual([['ai', 'agent', 'compact-session', ...ALL_ARGS]])
+    expect(world.killed).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
+    expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
     expect(world.reads).toEqual([])
     expect(world.submits).toEqual([])
     expect(world.compacts).toEqual([])
@@ -459,7 +459,7 @@ test(
   },
 )
 
-test('/compact and auto-compaction stay Claude Code’s, without ai agent', async ($, on) => {
+test('/compact and auto-compaction stay Claude Code’s, without ai thread', async ($, on) => {
   const world = engine(on, () => [0, VIEW, ''])
   await start($, 'resume')
   expect(await compact($, 'manual')).toEqual(NATIVE)
@@ -475,8 +475,8 @@ test('/fold in an unattached session compacts it into the memory and the handoff
   await start($, 'resume')
   expect(await carriedOn($, world)).toBe('Folding.')
   expect(world.calls).toEqual([
-    ['ai', 'agent', 'compact-session', ...ALL_ARGS],
-    ['ai', 'agent', 'compact-session', ...ALL_ARGS],
+    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
     ['ai', 'view', '--whole', ...ALL_ARGS],
   ])
   expect(world.compacts).toEqual(['/compact'])
@@ -512,7 +512,7 @@ test('a new session of a thread starts with its view', async ($, on) => {
   const world = engine(on, () => [0, VIEW, ''])
   const result = await start($)
   expect(result.additionalContext).toEqual([PROJECT, VIEW])
-  expect(world.calls).toEqual([['ai', 'agent', 'compact-session', ...ALL_ARGS]])
+  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
 })
 
 test('a resumed, cleared, unattached or empty session starts as it would', async ($, on) => {
@@ -532,7 +532,7 @@ test('a resumed, cleared, unattached or empty session starts as it would', async
 test('a failed seed starts without the view and says why', async ($, on) => {
   const world = engine(on, () => [1, '', 'no claude on PATH\n'])
   expect((await start($)).additionalContext).toEqual([PROJECT])
-  expect(world.logs).toEqual(["ai agent compact-session failed; starting without the thread's view. no claude on PATH"])
+  expect(world.logs).toEqual(["ai thread compact-session failed; starting without the thread's view. no claude on PATH"])
 })
 
 const CWD = '/repo'
@@ -653,7 +653,7 @@ test('a handoff turn that is stopped, refused, fails or writes nothing folds not
     'Not folded: the handoff turn failed, so this session is as it was.',
     'Not folded: the handoff turn ended with no answer, so this session is as it was.',
   ])
-  expect(world.calls).toEqual(Array(4).fill(['ai', 'agent', 'compact-session', ...ALL_ARGS]))
+  expect(world.calls).toEqual(Array(4).fill(['ai', 'thread', 'compact-session', ...ALL_ARGS]))
   expect(world.logs).toEqual([])
   expect(await carriedOn($, world)).toBe('Folding.')
 })
@@ -699,7 +699,7 @@ test('a turn other than the handoff’s folds nothing', async ($, on) => {
   await $.turn.start({ text: REQUEST, turnId: 'a1', agentId: 'a1' })
   await $.turn.complete({ turnId: 'a1', agentId: 'a1', durationMs: 1, isAborted: false, answer: 'Done.', reason: 'answer' })
   await world.clock.advance(FLUSH_MS)
-  expect(world.calls).toEqual([['ai', 'agent', 'compact-session', ...ALL_ARGS]])
+  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
   expect(world.logs).toEqual([])
 })
 
@@ -731,9 +731,9 @@ test('a direction the new session cannot start on is left in the prompt box, and
 
   cleared.append.deny = undefined
   cleared.clear.starts = 's3'
-  attach = [1, '', 'Cannot lock the agents.\n']
+  attach = [1, '', 'Cannot lock the threads.\n']
   expect(await carriedOn($, world, DIRECTION)).toBe('Folding.')
-  expect(world.logs.splice(0)[1]).toBe('Not started on your direction: it is attached to no agent. Your direction is in the prompt box.')
+  expect(world.logs.splice(0)[1]).toBe('Not started on your direction: it is attached to no thread. Your direction is in the prompt box.')
 
   cleared.clear.starts = 's4'
   attach = [0, 'Attached to dev.\n', '']
@@ -904,26 +904,26 @@ test('/fold with a direction in an unattached session compacts it, then starts o
   expect(world.submits.map(s => s.text)).toEqual([`${REQUEST} Next: ${DIRECTION}`, DIRECTION])
 })
 
-test('/ai attach and detach run ai agent with the session and show its answer', async ($, on) => {
+test('/ai attach and detach run ai thread with the session and show its answer', async ($, on) => {
   const world = engine(on, args =>
-    sub(args) === 'detach' ? [1, '', 'This session is not attached to an agent.\n'] : attaching(args),
+    sub(args) === 'detach' ? [1, '', 'This session is not attached to a thread.\n'] : attaching(args),
   )
   await start($)
   expect((await ai($, 'attach dev')).text).toBe('Attached to dev. Renaming this session repo.dev.')
-  expect((await ai($, ' detach ')).text).toBe('This session is not attached to an agent.')
+  expect((await ai($, ' detach ')).text).toBe('This session is not attached to a thread.')
   expect((await ai($, 'attach')).text).toMatch(/^Usage/)
   expect((await ai($, 'fold')).text).toMatch(/^Usage/)
   expect(world.calls).toEqual([
-    ['ai', 'agent', 'compact-session', ...ALL_ARGS],
-    ['ai', 'agent', 'attach', 'dev', ...ALL_ARGS],
-    ['ai', 'agent', 'session-name', 'dev'],
-    ['ai', 'agent', 'detach', ...ALL_ARGS],
+    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    ['ai', 'thread', 'attach', 'dev', ...ALL_ARGS],
+    ['ai', 'thread', 'session-name', 'dev'],
+    ['ai', 'thread', 'detach', ...ALL_ARGS],
   ])
   await world.clock.advance(0)
   expect(world.renames).toEqual(['repo.dev'])
 })
 
-test('/ai attach names the session by the agent’s address once its own run has returned', async ($, on) => {
+test('/ai attach names the session by the thread’s address once its own run has returned', async ($, on) => {
   const world = engine(on, attaching)
   await start($)
   expect((await ai($, 'attach dev')).text).toBe('Attached to dev. Renaming this session repo.dev.')
@@ -944,23 +944,23 @@ test('/ai detach detaches, then has Claude Code name the session from its conver
 test('/ai attach renames nothing when attaching or naming fails, and says why', async ($, on) => {
   const world = engine(on, args =>
     args[2] === 'taken'
-      ? [1, '', 'No agent taken in this project. Create it: ai agent new taken\n']
+      ? [1, '', 'No thread taken in this project. Create it: ai thread new taken\n']
       : sub(args) === 'session-name'
         ? [1, '', 'Claude Code cuts a session’s name at 200 characters, and repo.dev has 201.\n']
         : attaching(args),
   )
   await start($)
-  expect((await ai($, 'attach taken')).text).toBe('No agent taken in this project. Create it: ai agent new taken')
+  expect((await ai($, 'attach taken')).text).toBe('No thread taken in this project. Create it: ai thread new taken')
   expect((await ai($, 'attach dev')).text).toBe(
     'Attached to dev. Not renamed: Claude Code cuts a session’s name at 200 characters, and repo.dev has 201.',
   )
   await world.clock.advance(0)
   expect(world.renames).toEqual([])
   expect(world.calls).toEqual([
-    ['ai', 'agent', 'compact-session', ...ALL_ARGS],
-    ['ai', 'agent', 'attach', 'taken', ...ALL_ARGS],
-    ['ai', 'agent', 'attach', 'dev', ...ALL_ARGS],
-    ['ai', 'agent', 'session-name', 'dev'],
+    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    ['ai', 'thread', 'attach', 'taken', ...ALL_ARGS],
+    ['ai', 'thread', 'attach', 'dev', ...ALL_ARGS],
+    ['ai', 'thread', 'session-name', 'dev'],
   ])
 })
 
@@ -1073,7 +1073,7 @@ test('/reply says why it quotes nothing: ai reply fails, or the prompt box takes
 
 test('/reply quotes the answer and shows what ai reply warned of beside it', async ($, on) => {
   const ALONE =
-    "ai reply read this session's transcript alone, as it cannot read this project's agents: This agent store is format 99; this ai reads up to 6. Upgrade ai."
+    "ai reply read this session's transcript alone, as it cannot read this project's threads: This thread store is format 99; this ai reads up to 6. Upgrade ai."
   const world = engine(on, args => (args[0] === 'reply' ? [0, '> Done.\n', `${ALONE}\n`] : [0, '', '']))
   const fills = box(on)
   selecting(on)
@@ -1083,24 +1083,24 @@ test('/reply quotes the answer and shows what ai reply warned of beside it', asy
   expect(world.logs).toEqual([ALONE])
 })
 
-test('/ai new creates the agent, then attaches the session to it; a failed new attaches nothing', async ($, on) => {
+test('/ai new creates the thread, then attaches the session to it; a failed new attaches nothing', async ($, on) => {
   const world = engine(on, args =>
     args[2] === 'taken'
-      ? [1, '', 'Agent taken already exists in this project.\n']
+      ? [1, '', 'Thread taken already exists in this project.\n']
       : sub(args) === 'new'
-        ? [0, 'Created agent dev. Start it: ai agent resume dev\n', '']
+        ? [0, 'Created thread dev. Start it: ai thread resume dev\n', '']
         : attaching(args),
   )
   await start($)
-  expect((await ai($, 'new dev')).text).toBe('Created agent dev. Attached to dev. Renaming this session repo.dev.')
-  expect((await ai($, 'new taken')).text).toBe('Agent taken already exists in this project.')
+  expect((await ai($, 'new dev')).text).toBe('Created thread dev. Attached to dev. Renaming this session repo.dev.')
+  expect((await ai($, 'new taken')).text).toBe('Thread taken already exists in this project.')
   expect((await ai($, 'new')).text).toMatch(/^Usage/)
   expect(world.calls).toEqual([
-    ['ai', 'agent', 'compact-session', ...ALL_ARGS],
-    ['ai', 'agent', 'new', 'dev'],
-    ['ai', 'agent', 'attach', 'dev', ...ALL_ARGS],
-    ['ai', 'agent', 'session-name', 'dev'],
-    ['ai', 'agent', 'new', 'taken'],
+    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    ['ai', 'thread', 'new', 'dev'],
+    ['ai', 'thread', 'attach', 'dev', ...ALL_ARGS],
+    ['ai', 'thread', 'session-name', 'dev'],
+    ['ai', 'thread', 'new', 'taken'],
   ])
   await world.clock.advance(0)
   expect(world.renames).toEqual(['repo.dev'])
@@ -1185,11 +1185,11 @@ test('a recall fork reads, and every tool call that could write is refused', asy
   const reads = [
     "ai memory grep 'TaskJuggler|compiler'",
     'ai memory zoom 256+8',
-    'ai agent zoom 464 --tool-output',
+    'ai thread zoom 464 --tool-output',
     'ai page 1:2',
     'git log --oneline -5',
     'but status',
-    'ai agent grep "task compiler"',
+    'ai thread grep "task compiler"',
   ]
   for (const command of reads) expect([command, (await call($, 'Bash', { command })).deny]).toEqual([command, undefined])
   expect((await call($, 'Read', { file_path: '/r/ai/backlog.md' })).deny).toBeUndefined()
@@ -1197,7 +1197,7 @@ test('a recall fork reads, and every tool call that could write is refused', asy
     'ai memory note "a note"',
     'ai memory view; ai memory note x',
     'ai memory view && touch x',
-    'ai agent zoom 3 > out',
+    'ai thread zoom 3 > out',
     'ai memory grep "$(rm x)"',
     'ai memory grep `rm x`',
     "ai memory grep 'x",
@@ -1236,9 +1236,9 @@ test('a recall fork whose start comes before the spawn answers is guarded', asyn
 test('/fold in an unattached session folds nothing and says why when the plugin never saw the session start', async ($, on) => {
   const world = engine(on, unattached)
   expect(await folded($, world)).toMatch(
-    /^Not folded: this session is attached to no agent, so a fold compacts it, and the ai plugin never saw this session start/,
+    /^Not folded: this session is attached to no thread, so a fold compacts it, and the ai plugin never saw this session start/,
   )
-  expect(world.calls).toEqual([['ai', 'agent', 'compact-session', ...SESSION_ARGS]])
+  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...SESSION_ARGS]])
   expect(world.compacts).toEqual([])
   expect(await compact($)).toEqual(NATIVE)
 })
@@ -1254,13 +1254,13 @@ test('turn end syncs once the transcript is flushed, and only a real failure is 
   await stop($)
   await world.clock.advance(FLUSH_MS)
   expect(world.calls).toEqual([
-    ['ai', 'agent', 'sync-session', ...ALL_ARGS],
-    ['ai', 'agent', 'sync-session', ...ALL_ARGS],
+    ['ai', 'thread', 'sync-session', ...ALL_ARGS],
+    ['ai', 'thread', 'sync-session', ...ALL_ARGS],
   ])
-  expect(world.logs).toEqual(['ai agent sync-session failed: store locked'])
+  expect(world.logs).toEqual(['ai thread sync-session failed: store locked'])
 })
 
-test('an ai agent command that goes through shows what it warned of', async ($, on) => {
+test('an ai thread command that goes through shows what it warned of', async ($, on) => {
   const gone = 'Thread dev: /t/s-1.jsonl is gone; this thread read 8B of it.'
   const world = engine(on, args => (sub(args) === 'session-name' ? [0, 'repo.dev\n', ''] : [0, '', `${gone}\n`]))
   await stop($)
@@ -1281,9 +1281,9 @@ test('a session syncs and commits as it ends, and only a real failure is shown',
   answer = [1, '', 'Cannot commit .ai: locked\n']
   await $.session.end({ reason: 'other', sessionId: SESSION, resume: { id: SESSION } })
   expect(world.calls).toEqual([
-    ['ai', 'agent', 'end-session', ...ALL_ARGS],
-    ['ai', 'agent', 'end-session', ...ALL_ARGS],
-    ['ai', 'agent', 'end-session', ...ALL_ARGS],
+    ['ai', 'thread', 'end-session', ...ALL_ARGS],
+    ['ai', 'thread', 'end-session', ...ALL_ARGS],
+    ['ai', 'thread', 'end-session', ...ALL_ARGS],
   ])
-  expect(world.logs).toEqual(['ai agent end-session failed: Cannot commit .ai: locked'])
+  expect(world.logs).toEqual(['ai thread end-session failed: Cannot commit .ai: locked'])
 })

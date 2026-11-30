@@ -1,4 +1,4 @@
-//! Reading a project's agents as ai 0.17 kept them, agent store format 4, and writing them as a
+//! Reading a project's threads as ai 0.17 kept them, thread store format 4, and writing them as a
 //! store of the format this ai reads. Each file format 4 kept as a directory of segments becomes
 //! one file of the same bytes. A thread's copies of its sessions' files become records of the
 //! harness's own files; a copy the harness no longer holds whole is restored into the harness's
@@ -25,7 +25,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use jiff::Timestamp;
 use serde::Deserialize;
 
-/// The agent store format ai 0.17 wrote, the one this converts.
+/// The thread store format ai 0.17 wrote, the one this converts.
 pub const FROM: u32 = 4;
 
 /// A change of a session's attachment as format 4 kept it, for every thread in one file.
@@ -75,34 +75,34 @@ pub struct Built {
     pub restored: Vec<Restore>,
 }
 
-/// The format of the store `agents`: an error unless it is [`FROM`].
-pub fn check(agents: &Path) -> Result<()> {
-    match file::format(agents, "agent")? {
+/// The format of the store at `store`: an error unless it is [`FROM`].
+pub fn check(store: &Path) -> Result<()> {
+    match file::format(store, "thread")? {
         Some(FROM) => Ok(()),
         v => bail!(
-            "Cannot convert {}: its agents are format {}; this converts format {FROM}, as ai 0.17 \
+            "Cannot convert {}: its threads are format {}; this converts format {FROM}, as ai 0.17 \
              wrote it.",
-            pretty(agents),
+            pretty(store),
             v.map_or("unknown".into(), |v| v.to_string())
         ),
     }
 }
 
-/// The writers' and compactors' locks of every thread in the store `agents`, so no ai 0.17
+/// The writers' and compactors' locks of every thread in the store at `store`, so no ai 0.17
 /// writes while this reads; an error naming a thread one of them still holds. ai 0.17 makes a
 /// lock's file before taking it, so a lock without its file is held by none.
-pub fn lock(agents: &Path) -> Result<Vec<file::Lock>> {
-    let mut files = vec![agents.join("sessions.lock")];
-    for n in names(&agents.join(THREADS))? {
-        files.push(agents.join(format!("{n}.write.lock")));
-        files.push(agents.join(format!("{n}.lock")));
+pub fn lock(store: &Path) -> Result<Vec<file::Lock>> {
+    let mut files = vec![store.join("sessions.lock")];
+    for n in names(&store.join(THREADS))? {
+        files.push(store.join(format!("{n}.write.lock")));
+        files.push(store.join(format!("{n}.lock")));
     }
     let mut locks = Vec::new();
     for f in files.into_iter().filter(|f| f.is_file()) {
         match file::try_lock(&f)? {
             Some(l) => locks.push(l),
             None => bail!(
-                "An ai is writing this project's agents ({} is held). Let it finish, then try \
+                "An ai is writing this project's threads ({} is held). Let it finish, then try \
                  again.",
                 pretty(&f)
             ),
@@ -122,16 +122,16 @@ fn names(dir: &Path) -> Result<BTreeSet<String>> {
     Ok(out)
 }
 
-/// Builds at `to` the store of format [`FORMAT`] from the format-4 store `agents`: each thread's
+/// Builds at `to` the store of format [`FORMAT`] from the format-4 store at `store`: each thread's
 /// own files joined, its attachment changes taken from the store-wide file, its session tracks
 /// and sources pointed at the harnesses' files. With `restore`, a copy the harness no longer
 /// holds whole is written back first; without it, nothing outside `to` changes and the record
 /// points where it would go.
-pub fn build(agents: &Path, to: &Path, restore: bool) -> Result<Built> {
+pub fn build(store: &Path, to: &Path, restore: bool) -> Result<Built> {
     file::ensure_format(to, FORMAT)?;
     let mut events: BTreeMap<String, Vec<Event>> = BTreeMap::new();
     let mut owner: BTreeMap<(String, String), String> = BTreeMap::new();
-    let file = agents.join(SESSIONS);
+    let file = store.join(SESSIONS);
     let all = complete(joined(&file)?);
     for (i, l) in jsonl::lines(&all).enumerate() {
         let e: OldEvent = jsonl::decode(l)
@@ -167,7 +167,7 @@ pub fn build(agents: &Path, to: &Path, restore: bool) -> Result<Built> {
         });
     }
     let mut built = Built::default();
-    let threads = agents.join(THREADS);
+    let threads = store.join(THREADS);
     for name in names(&threads)? {
         let dst = to.join(THREADS).join(&name);
         let items = thread(&threads.join(&name), &dst, restore, &mut built)?;

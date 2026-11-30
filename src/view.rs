@@ -19,7 +19,7 @@ use crate::{
 /// parts read on with `ai page`, cut between memory lines and thread entries.
 #[derive(Args, Debug)]
 pub struct Cli {
-    #[arg(help = thread::AGENT_HELP)]
+    #[arg(help = thread::THREAD_HELP)]
     thread: Option<String>,
     #[arg(
         long,

@@ -83,7 +83,7 @@ fn git_in(dir: &Path, args: &[&str], input: &str) -> String {
 }
 
 /// A git repository in a temporary directory whose committed `ai.toml` makes it a project, with
-/// agent dev, and transcripts beside it.
+/// thread dev, and transcripts beside it.
 struct Repo {
     dir: TempDir,
 }
@@ -143,7 +143,7 @@ impl Repo {
         })
     }
 
-    /// The agent store of the project, in its folder of the user's repository.
+    /// The thread store of the project, in its folder of the user's repository.
     fn store_dir(&self) -> PathBuf {
         self.homes().repo.join("projects/repo/agents")
     }
@@ -153,7 +153,7 @@ impl Repo {
         homes_of(&self.path())
     }
 
-    /// This machine's files for the project's agents: their locks and logs.
+    /// This machine's files for the project's threads: their locks and logs.
     fn local_dir(&self) -> PathBuf {
         let id = Project::find(&self.path()).unwrap().unwrap().id;
         self.homes().machine.join("agents").join(id)
@@ -502,7 +502,7 @@ fn attaching_elsewhere_is_rejected_before_reading_new_sources() {
     fs::write(agents.join("agent-.invalid.jsonl"), "").unwrap();
 
     let error = store.attach("two", "claude", "s-1", None).unwrap_err();
-    assert!(error.to_string().contains("Run ai agent detach"));
+    assert!(error.to_string().contains("Run ai thread detach"));
 
     assert_eq!(r.state("one"), before);
     assert_eq!(r.state("two"), empty);
@@ -524,7 +524,7 @@ fn attaching_elsewhere_is_rejected_without_changing_either_thread() {
     let destination = r.state("two");
 
     let error = store.attach("two", "claude", "s-1", None).unwrap_err();
-    assert!(error.to_string().contains("Run ai agent detach"));
+    assert!(error.to_string().contains("Run ai thread detach"));
 
     assert_eq!(r.state("one"), before);
     assert_eq!(r.state("two"), destination);
@@ -1026,9 +1026,9 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     fs::write(ai.join("notes.md"), "staged\n").unwrap();
     git(&ai, &["add", "notes.md"]);
     fs::write(ai.join("draft.md"), "untracked\n").unwrap();
-    store.commit("ai agent attach dev").unwrap();
+    store.commit("ai thread attach dev").unwrap();
 
-    assert_eq!(git(&ai, &["log", "--format=%s"]), "ai agent attach dev\n");
+    assert_eq!(git(&ai, &["log", "--format=%s"]), "ai thread attach dev\n");
     let files = git(&ai, &["ls-tree", "-r", "--name-only", "HEAD"]);
     for f in [
         "projects/repo/id",
@@ -1068,10 +1068,10 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     assert!(r.local_dir().join("threads/other/compact.lock").is_file());
 
     store.commit("again").unwrap();
-    assert_eq!(git(&ai, &["log", "--format=%s"]), "ai agent attach dev\n");
+    assert_eq!(git(&ai, &["log", "--format=%s"]), "ai thread attach dev\n");
     assert_eq!(
         store.create("dev").err().unwrap().to_string(),
-        "Agent dev already exists in this project."
+        "Thread dev already exists in this project."
     );
 }
 
@@ -1092,7 +1092,7 @@ fn a_session_attached_to_two_threads_is_an_error_until_it_is_detached() {
     assert_eq!(
         e.to_string(),
         "Session claude s-1 is attached to dev and other. Detach it, which detaches it from \
-         each (ai agent detach --harness claude --session s-1), then attach it to one."
+         each (ai thread detach --harness claude --session s-1), then attach it to one."
     );
     assert_eq!(store.detach("claude", "s-1").unwrap(), ["dev", "other"]);
     assert_eq!(
@@ -1147,7 +1147,7 @@ fn a_newer_store_is_refused() {
     r.store().attach("dev", "claude", "s-1", Some(&p)).unwrap();
     let before = r.state("dev");
     fs::write(r.store_dir().join("format"), "7\n").unwrap();
-    let want = "This agent store is format 7; this ai reads up to 6. Upgrade ai.";
+    let want = "This thread store is format 7; this ai reads up to 6. Upgrade ai.";
     let found = Store::find_in(&r.homes(), &r.path()).map(|_| ());
     assert_eq!(found.unwrap_err().to_string(), want);
     let s = sync(&r.homes(), &r.path(), "claude", "s-1", None).map(|_| ());
@@ -1261,10 +1261,10 @@ fn names_and_ids_are_checked() {
     assert!(store.attached("claude", "s-1").unwrap().is_none());
 }
 
-const CHILD: &str = "AI_AGENT_TEST_SYNC";
+const CHILD: &str = "AI_THREAD_TEST_SYNC";
 
 /// Run by [`two_processes_syncing_one_thread_lose_nothing`] as a child process: syncs the
-/// session `$AI_AGENT_TEST_SYNC` names (`<repo> <session>`); nothing otherwise.
+/// session `$AI_THREAD_TEST_SYNC` names (`<repo> <session>`); nothing otherwise.
 #[test]
 fn sync_child() {
     let Ok(arg) = std::env::var(CHILD) else {

@@ -12,7 +12,6 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use jiff::Timestamp;
-use serde::Deserialize;
 use tracing::{Span, dispatcher, info, info_span, warn};
 
 use crate::{
@@ -28,36 +27,10 @@ use crate::{
     },
 };
 
-/// `[chat]` in `ai.toml`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Config {
-    /// Whether `sync-session` starts the background summariser; default true.
-    pub background: Option<bool>,
-}
-
-impl Config {
-    pub fn background(&self) -> bool {
-        self.background.unwrap_or(true)
-    }
-
-    /// These settings, then `base`'s for those unset here.
-    pub fn over(self, base: Config) -> Config {
-        Config {
-            background: self.background.or(base.background),
-        }
-    }
-}
-
 impl Store {
     /// What `ai.toml` sets where this store was found.
     pub fn settings(&self) -> Settings {
         Settings::find_in(self.homes(), self.cwd())
-    }
-
-    /// What `ai.toml` sets for chat where this store was found.
-    pub fn config(&self) -> Result<Config> {
-        self.settings().chat()
     }
 
     /// The `[summariser]` backend, with `model` over its model, keeping its calls in `thread`'s
@@ -76,11 +49,11 @@ impl Store {
         })
     }
 
-    /// Starts `ai agent build -a <name> --background`, unless `ai.toml` sets `chat.background`
-    /// false or its `[summariser]` can make no backend ([`summariser::usable`]); whether it
-    /// started.
+    /// Starts `ai thread build -t <name> --background`, unless `ai.toml` sets
+    /// `thread.background` false or its `[summariser]` can make no backend
+    /// ([`summariser::usable`]); whether it started.
     pub fn spawn_summariser(&self, thread: &Thread) -> Result<bool> {
-        if !self.config()?.background()
+        if !self.settings().thread_table()?.background()
             || summariser::usable(self.settings().summariser()).is_none()
         {
             return Ok(false);
@@ -88,7 +61,7 @@ impl Store {
         log::spawn(&thread.log_path(), |c| {
             self.homes()
                 .name_to(c)
-                .args(["agent", "build", "-a", thread.name(), "--background"])
+                .args(["thread", "build", "-t", thread.name(), "--background"])
                 .current_dir(&self.project().dir)
         })?;
         Ok(true)

@@ -1,9 +1,9 @@
 //! `ai convert`: converts what an earlier ai kept elsewhere to `~/ai`, where this ai reads it.
 //! Each run first converts the user's memory from the ref an earlier ai kept it in to the files
 //! of `~/ai/memory` ([`memory`]). It then converts what ai 0.17 kept in a project's
-//! `.ai/local`, its agents (store format 4) and its private settings, to the project's folder of
+//! `.ai/local`, its threads (store format 4) and its private settings, to the project's folder of
 //! `~/ai`. That runs once per project and machine, and never changes or removes `.ai/local`:
-//! what else that holds is the project's private working data, and the old agents stay there
+//! what else that holds is the project's private working data, and the old threads stay there
 //! until the user deletes them.
 //!
 //! A project's conversion builds the whole folder in `~/ai`'s git directory, checks it, makes it
@@ -55,12 +55,12 @@ const ID: &str = "id";
                   ~/.ai/memory. It converts only a memory of format 3, and once ~/ai/memory \
                   holds notes, takes it as converted.\n\nRun it once per project on each \
                   machine, with the \
-                  project's agent sessions closed. With no DIR it converts the current \
+                  project's sessions closed. With no DIR it converts the current \
                   directory's project, and given one DIR it says what it found there. `ai \
                   convert ~/code/*/` converts every project there, telling of each, and counts \
                   in one closing line the directories that hold no project or nothing to \
                   convert. It never changes or removes .ai/local: once you have checked the \
-                  conversion, the agents there are no longer read and are yours to delete."
+                  conversion, the threads there are no longer read and are yours to delete."
 )]
 pub struct Cli {
     /// Build and check each conversion in a temporary directory, change nothing, and tell what
@@ -134,7 +134,7 @@ pub struct Options {
 pub enum Outcome {
     /// No `ai.toml` with a project id at or above the directory.
     NotAProject,
-    /// The project's `.ai/local` holds no agents and no private settings.
+    /// The project's `.ai/local` holds no threads and no private settings.
     Nothing { project: String },
     /// Converted earlier on this machine; a conversion cut short is finished.
     Done { project: String, folder: PathBuf },
@@ -172,10 +172,10 @@ pub fn convert(dir: &Path, homes: &Homes, opts: Options) -> Result<Outcome> {
         return Ok(Outcome::NotAProject);
     };
     let from = project.home.join(OLD_STORE);
-    let agents = from.join(DIR);
+    let old_store = from.join(DIR);
     let settings = from.join(FILE);
     let have_settings = fs::metadata(&settings).is_ok_and(|m| m.len() > 0);
-    if !agents.exists() && !have_settings {
+    if !old_store.exists() && !have_settings {
         return Ok(Outcome::Nothing {
             project: project.name,
         });
@@ -195,17 +195,17 @@ pub fn convert(dir: &Path, homes: &Homes, opts: Options) -> Result<Outcome> {
             });
         }
         bail!(
-            "{} already holds this project's agents and private settings, from another checkout \
+            "{} already holds this project's threads and private settings, from another checkout \
              or machine, so {} was not converted. What it holds stays there.",
             pretty(&folder),
             pretty(&from)
         );
     }
-    if agents.exists() {
-        old::check(&agents)?;
+    if old_store.exists() {
+        old::check(&old_store)?;
     }
-    let _locks = match agents.exists() {
-        true => old::lock(&agents)?,
+    let _locks = match old_store.exists() {
+        true => old::lock(&old_store)?,
         false => Vec::new(),
     };
     let to = project.folder(homes)?;
@@ -219,11 +219,11 @@ pub fn convert(dir: &Path, homes: &Homes, opts: Options) -> Result<Outcome> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => fs::write(&private, "").at(&private)?,
         Err(e) => return Err(e).at(&settings),
     }
-    let built = match agents.exists() {
-        true => old::build(&agents, &staged.join(DIR), !opts.dry_run)?,
+    let built = match old_store.exists() {
+        true => old::build(&old_store, &staged.join(DIR), !opts.dry_run)?,
         false => old::Built::default(),
     };
-    check(&project, homes, &agents, work.path(), &built, opts)?;
+    check(&project, homes, &old_store, work.path(), &built, opts)?;
     let report = Report {
         project: project.name.clone(),
         from: from.clone(),
@@ -304,7 +304,7 @@ fn workspace(homes: &Homes, project: &Project, opts: Options) -> Result<TempDir>
 fn check(
     project: &Project,
     homes: &Homes,
-    agents: &Path,
+    old_store: &Path,
     work: &Path,
     built: &old::Built,
     opts: Options,
@@ -312,7 +312,7 @@ fn check(
     let staged = work.join(PROJECTS).join(&project.name).join(DIR);
     for t in &built.threads {
         let (src, dst) = (
-            agents.join(THREADS).join(&t.name),
+            old_store.join(THREADS).join(&t.name),
             staged.join(THREADS).join(&t.name),
         );
         for f in [ITEMS, LINES, AGENTS] {
@@ -323,7 +323,7 @@ fn check(
             };
             if have != old::joined(&src.join(f))? {
                 bail!(
-                    "Converting agent {}: {f} does not hold the old store's bytes. Nothing was \
+                    "Converting thread {}: {f} does not hold the old store's bytes. Nothing was \
                      converted.",
                     t.name
                 );
@@ -352,7 +352,7 @@ fn check(
         let items = snap.items()?.len() as u64;
         if items != want {
             bail!(
-                "Converting agent {}: {items} items read back, {want} expected. Nothing was \
+                "Converting thread {}: {items} items read back, {want} expected. Nothing was \
                  converted.",
                 thread.name()
             );
@@ -367,7 +367,7 @@ fn check(
                 )
             {
                 bail!(
-                    "Converting: session {} is attached to agents {other} and {}. Nothing was \
+                    "Converting: session {} is attached to threads {other} and {}. Nothing was \
                      converted.",
                     b.session,
                     thread.name()
@@ -381,7 +381,7 @@ fn check(
             }
             if prefix_hash(path, v.read.len)?.as_deref() != Some(v.read.sha256.as_str()) {
                 bail!(
-                    "Converting agent {}: {} no longer holds the {} bytes its record names. \
+                    "Converting thread {}: {} no longer holds the {} bytes its record names. \
                      Nothing was converted.",
                     thread.name(),
                     pretty(path),
@@ -434,7 +434,7 @@ fn finish(project: &Project, homes: &Homes, folder: &Path) -> Result<()> {
         &[rel],
         "ai",
         &format!(
-            "ai convert: {}'s agents and private settings from {OLD_STORE}",
+            "ai convert: {}'s threads and private settings from {OLD_STORE}",
             project.name
         ),
     )
@@ -467,10 +467,10 @@ fn skipped(not_projects: usize, empty: usize) -> Option<String> {
     }
 }
 
-/// The sentence telling that `pointed` of the agents' session files stay where the harness keeps
+/// The sentence telling that `pointed` of the threads' session files stay where the harness keeps
 /// them; `others` when the rest are written back, so that `pointed` is not all of them.
-fn kept(agents: usize, pointed: usize, others: bool) -> String {
-    let (whose, whose_title) = match agents {
+fn kept(threads: usize, pointed: usize, others: bool) -> String {
+    let (whose, whose_title) = match threads {
         1 => ("its", "Its"),
         _ => ("their", "Their"),
     };
@@ -495,7 +495,7 @@ pub fn describe(dir: &Path, outcome: &Outcome) -> Vec<String> {
             pretty(dir)
         )],
         Outcome::Nothing { project } => vec![format!(
-            "{project}: {} holds no agents and no private settings, nothing to convert.",
+            "{project}: {} holds no threads and no private settings, nothing to convert.",
             OLD_STORE
         )],
         Outcome::Done { project, folder } => vec![format!(
@@ -508,12 +508,12 @@ pub fn describe(dir: &Path, outcome: &Outcome) -> Vec<String> {
                 false => "converted",
             };
             let items: u64 = r.threads.iter().map(|t| t.items).sum();
-            let agents = r.threads.len();
-            let what = match (agents, r.settings) {
+            let threads = r.threads.len();
+            let what = match (threads, r.settings) {
                 (0, true) => "private settings".to_string(),
                 _ => format!(
-                    "{agents} {} ({items} items){}",
-                    if agents == 1 { "agent" } else { "agents" },
+                    "{threads} {} ({items} items){}",
+                    if threads == 1 { "thread" } else { "threads" },
                     if r.settings {
                         " and private settings"
                     } else {
@@ -529,7 +529,7 @@ pub fn describe(dir: &Path, outcome: &Outcome) -> Vec<String> {
             );
             if r.pointed > 0 {
                 first.push(' ');
-                first.push_str(&kept(agents, r.pointed, !r.restored.is_empty()));
+                first.push_str(&kept(threads, r.pointed, !r.restored.is_empty()));
             }
             let mut out = vec![first];
             for t in &r.restored {
@@ -545,7 +545,7 @@ pub fn describe(dir: &Path, outcome: &Outcome) -> Vec<String> {
             }
             if !r.dry_run {
                 out.push(format!(
-                    "  {} is unchanged; its agents are no longer read, and once you have checked \
+                    "  {} is unchanged; its threads are no longer read, and once you have checked \
                      the conversion, are yours to delete.",
                     pretty(&r.from)
                 ));

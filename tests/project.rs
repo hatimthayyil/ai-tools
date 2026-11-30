@@ -223,7 +223,7 @@ fn the_users_own_file_is_never_a_project_file() {
     let settings = Settings::load(Some(&user), Some(&s.homes()), &below);
     assert_eq!(settings.summariser().unwrap().model(), "opus");
     assert_eq!(
-        fails(&s.ai(&below, &["agent", "list"])),
+        fails(&s.ai(&below, &["thread", "list"])),
         "Not in a project: no ai.toml here or above. Run `ai init` in the project's top \
          directory.\n"
     );
@@ -259,7 +259,7 @@ fn a_store_ai_0_17_kept_is_refused_by_the_commands_that_open_it_alone() {
     fs::write(old.join("agents/format"), "4\n").unwrap();
     fs::write(old.join("ai.toml"), "[memory.view]\nlines = 9\n").unwrap();
 
-    for args in [&["agent", "list"][..], &["init"]] {
+    for args in [&["thread", "list"][..], &["init"]] {
         let e = fails(&s.ai(&s.work(), args));
         assert!(
             e.contains("where ai 0.17 kept them") && e.contains("ai convert"),
