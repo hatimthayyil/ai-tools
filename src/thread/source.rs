@@ -16,11 +16,11 @@ use crate::{
     config::Homes,
     file::{self, AtPath, hex, human, pretty},
     jsonl,
-    project::PROJECTS,
+    project::{PROJECTS, read_id},
     thread::{
         claude,
         record::Pointer,
-        store::{DIR, SOURCES, THREADS, check_name},
+        store::{SOURCES, THREADS, check_name, refuse_old},
     },
 };
 
@@ -223,11 +223,12 @@ pub fn restore(
 
 /// The versions of every thread in `homes`' repository, by the thread's address: every thread of
 /// every project's folder under `~/ai/projects/`. A thread whose records can't be read has the
-/// error in their place.
+/// error in their place. A project's threads still where [`refuse_old`] looks are refused.
 pub fn everywhere(homes: &Homes) -> Result<Vec<(String, Result<Vec<Version>>)>> {
     let mut out = Vec::new();
     for (project, dir) in folders(&homes.repo.join(PROJECTS))? {
-        for (name, thread) in folders(&dir.join(DIR).join(THREADS))? {
+        refuse_old(homes, &dir, read_id(&dir)?.as_deref())?;
+        for (name, thread) in folders(&dir.join(THREADS))? {
             if check_name(&name).is_err() {
                 continue;
             }

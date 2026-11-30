@@ -124,7 +124,7 @@ impl Machine {
         });
         let sources = self
             .home()
-            .join("ai/projects/repo/agents/threads")
+            .join("ai/projects/repo/threads")
             .join(thread)
             .join("sources.jsonl");
         append(&sources, &format!("{record}\n"));
@@ -759,8 +759,7 @@ fn threads_tells_where_what_each_thread_read_is_and_fails_on_what_is_lost() {
     m.read_by("other", &host, &a, 0, b"one\ntwo\nthree\n");
     m.read_by("away", "elsewhere", Path::new("/far/s.jsonl"), 0, b"far\n");
     append(
-        &m.home()
-            .join("ai/projects/repo/agents/threads/bad/sources.jsonl"),
+        &m.home().join("ai/projects/repo/threads/bad/sources.jsonl"),
         "{\"hash\":\"abc\"}\n",
     );
     let (out, err, ok_) = m.threads();

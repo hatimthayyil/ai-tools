@@ -1510,7 +1510,7 @@ fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
     let write = s
         .homes()
         .machine
-        .join("agents")
+        .join("projects")
         .join(&id)
         .join("threads/dev/write.lock");
     let writing = ai_tools::file::lock(&write).unwrap();
@@ -3133,7 +3133,7 @@ fn the_users_repository_holds_the_threads_committed_on_events() {
     let s = Sandbox::new();
     let ai = s.homes().repo;
     let folder = ai.join("projects/repo");
-    let threads = folder.join("agents/threads");
+    let threads = folder.join("threads");
     let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
     assert_eq!(
         fs::read_to_string(folder.join("id")).unwrap(),
@@ -3170,7 +3170,7 @@ fn the_users_repository_holds_the_threads_committed_on_events() {
     );
     let files = git(&ai, &["ls-tree", "-r", "--name-only", "HEAD"]);
     assert!(
-        files.contains("\nprojects/repo/agents/threads/dev/items.jsonl\n"),
+        files.contains("\nprojects/repo/threads/dev/items.jsonl\n"),
         "{files}"
     );
     let sources = fs::read_to_string(threads.join("dev/sources.jsonl")).unwrap();
@@ -3182,7 +3182,7 @@ fn the_users_repository_holds_the_threads_committed_on_events() {
     assert!(
         s.homes()
             .machine
-            .join("agents")
+            .join("projects")
             .join(&id)
             .join("threads/dev/write.lock")
             .is_file()
@@ -3455,7 +3455,7 @@ fn a_hook_killed_mid_run_leaves_no_lock_and_the_next_event_commits_what_it_wrote
     let write = s
         .homes()
         .machine
-        .join("agents")
+        .join("projects")
         .join(&id)
         .join("threads/dev/write.lock");
     let thread = ai_tools::file::lock(&write).unwrap();
@@ -3559,7 +3559,7 @@ fn a_linked_worktree_commits_to_the_main_checkouts_store() {
     assert!(!wt.join(".ai").exists());
     let ai = s.homes().repo;
     assert_eq!(git(&ai, &["log", "--format=%s"]), "ai thread new dev\n");
-    assert!(ai.join("projects/repo/agents/threads/dev").is_dir());
+    assert!(ai.join("projects/repo/threads/dev").is_dir());
     assert_eq!(git(&s.repo(), &["status", "--porcelain"]), "");
 }
 
@@ -3579,7 +3579,36 @@ fn a_store_ai_0_17_kept_is_refused_naming_the_converter() {
     );
     fails(s.ai(&["list"]), &refused);
     fails(s.ai(&["new", "other"]), &refused);
-    assert!(!s.homes().repo.join("projects/repo/agents").exists());
+    assert!(!s.homes().repo.join("projects/repo").exists());
+}
+
+#[test]
+fn threads_kept_as_format_6_are_refused_naming_the_converter() {
+    let s = Sandbox::new();
+    let folder = s.homes().repo.join("projects/repo");
+    let old = folder.join("agents");
+    fs::create_dir_all(old.join("threads/dev")).unwrap();
+    fs::write(old.join("format"), "6\n").unwrap();
+    let refused = "The threads of project repo are still in ~/ai/projects/repo/agents, where an \
+                   earlier ai kept them; this ai keeps them in ~/ai/projects/repo/threads. To \
+                   move them there, run: ai convert\n";
+    fails(s.ai(&["list"]), refused);
+    fails(s.ai(&["new", "other"]), refused);
+    fails(s.ai(&["view", "dev"]), refused);
+    assert!(!folder.join("threads").exists() && !folder.join("format").exists());
+
+    fs::remove_dir_all(&old).unwrap();
+    let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
+    let machine = s.homes().machine;
+    fs::create_dir_all(machine.join("agents").join(&id).join("threads/dev")).unwrap();
+    let refused = format!(
+        "This machine's files for the threads of project repo are still in ~/.ai/agents/{id}, \
+         where an earlier ai kept them; this ai keeps them in ~/.ai/projects/{id}. To move them \
+         there, run: ai convert\n"
+    );
+    fails(s.ai(&["list"]), &refused);
+    fails(s.ai(&["new", "other"]), &refused);
+    assert!(!folder.join("threads").exists() && !machine.join("projects").exists());
 }
 
 #[test]
@@ -3799,7 +3828,7 @@ fn rename_moves_a_thread_and_keeps_its_sessions_attached() {
     let tree = git(&ai, &["ls-tree", "-r", "--name-only", "HEAD"]);
     assert!(
         tree.lines()
-            .any(|l| l == "projects/repo/agents/threads/reviewer/items.jsonl"),
+            .any(|l| l == "projects/repo/threads/reviewer/items.jsonl"),
         "{tree}"
     );
     assert!(!tree.contains("/threads/dev/"), "{tree}");
@@ -4393,7 +4422,7 @@ fn detach_clears_a_session_that_two_threads_hold_attached() {
     }
     s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    let threads = s.homes().repo.join("projects/repo/agents/threads");
+    let threads = s.homes().repo.join("projects/repo/threads");
     fs::copy(
         threads.join("dev/attachments.jsonl"),
         threads.join("two/attachments.jsonl"),

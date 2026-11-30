@@ -19,8 +19,9 @@ pub use record::{Agent, Binding, Head, Key, Line, LineKind};
 pub use rollup::{Branch, Part, Rollup, Source};
 pub use source::{Version, everywhere, restore};
 pub use store::{
-    AGENTS, ATTACHMENTS, Added, DIR, FORMAT, ITEMS, LINES, Mark, SESSIONS, SOURCES, Snapshot,
-    Store, THREADS, Thread, ThreadInfo, Transcript, check_name,
+    ATTACHMENTS, Added, FORMAT, ITEMS, LINES, Mark, OLD_DIR, SESSIONS, SOURCES, SUBAGENT_ITEMS,
+    SUBAGENTS, Snapshot, Store, THREADS, Thread, ThreadInfo, Transcript, check_name, local,
+    refuse_old,
 };
 pub use summarise::{
     Built, OnFail, Preview, PreviewLine, Rewrote, build, plan, preview, rebuild, rewrite, summarise,

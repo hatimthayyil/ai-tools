@@ -47,7 +47,7 @@ pub const NOT_ATTACHED: u8 = 3;
 #[command(
     name = "thread",
     about = "Named threads that span harness sessions, kept in this project.",
-    after_help = "Each thread lives in ~/ai/projects/<project>/agents, which ai commits; its locks and log are this machine's, in ~/.ai/agents."
+    after_help = "Each thread lives in ~/ai/projects/<project>/threads/<thread>, which ai commits; its locks and log are this machine's, in ~/.ai/projects/<project id>/threads/<thread>."
 )]
 pub struct Cli {
     #[command(subcommand)]

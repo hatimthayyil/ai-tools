@@ -145,7 +145,7 @@ impl Repo {
 
     /// The thread store of the project, in its folder of the user's repository.
     fn store_dir(&self) -> PathBuf {
-        self.homes().repo.join("projects/repo/agents")
+        self.homes().repo.join("projects/repo")
     }
 
     /// The user's homes, beside the project.
@@ -159,7 +159,7 @@ impl Repo {
             .unwrap()
             .unwrap()
             .id;
-        self.homes().machine.join("agents").join(id)
+        self.homes().machine.join("projects").join(id)
     }
 }
 
@@ -262,7 +262,7 @@ fn attach_ingests_a_session_and_sync_adds_only_new_entries() {
     assert!(b.is_attached());
     assert_eq!(
         fs::read_to_string(r.store_dir().join("format")).unwrap(),
-        "6\n"
+        "7\n"
     );
     let events = text(&r.store_dir().join("threads/dev/attachments.jsonl"));
     assert_eq!(events.lines().count(), 1, "one attachment: {events}");
@@ -1036,11 +1036,11 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     for f in [
         "projects/repo/id",
         "projects/repo/ai.toml",
-        "projects/repo/agents/format",
-        "projects/repo/agents/threads/dev/attachments.jsonl",
-        "projects/repo/agents/threads/dev/items.jsonl",
-        "projects/repo/agents/threads/dev/sessions.jsonl",
-        "projects/repo/agents/threads/dev/sources.jsonl",
+        "projects/repo/format",
+        "projects/repo/threads/dev/attachments.jsonl",
+        "projects/repo/threads/dev/items.jsonl",
+        "projects/repo/threads/dev/sessions.jsonl",
+        "projects/repo/threads/dev/sources.jsonl",
     ] {
         assert!(files.lines().any(|l| l == f), "{f} in {files}");
     }
@@ -1065,8 +1065,8 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     root.sort();
     assert_eq!(
         root,
-        ["format", "threads"],
-        "the store's root holds its format; locks are this machine's"
+        ["ai.toml", "format", "id", "threads"],
+        "the project's folder holds the store's format; locks are this machine's"
     );
     assert!(r.local_dir().join("threads/other/compact.lock").is_file());
 
@@ -1149,8 +1149,8 @@ fn a_newer_store_is_refused() {
     let p = r.transcript("s-1", &lines("plain.jsonl"));
     r.store().attach("dev", "claude", "s-1", Some(&p)).unwrap();
     let before = r.state("dev");
-    fs::write(r.store_dir().join("format"), "7\n").unwrap();
-    let want = "This thread store is format 7; this ai reads up to 6. Upgrade ai.";
+    fs::write(r.store_dir().join("format"), "8\n").unwrap();
+    let want = "This thread store is format 8; this ai reads up to 7. Upgrade ai.";
     let found = Store::find_in(&r.homes(), &r.path()).map(|_| ());
     assert_eq!(found.unwrap_err().to_string(), want);
     let s = sync(&r.homes(), &r.path(), "claude", "s-1", None).map(|_| ());
@@ -1204,7 +1204,7 @@ fn corrupt_records_are_errors_naming_thread_and_record() {
             "item 4 is corrupt",
         ),
         (
-            "agents.jsonl",
+            "subagents.jsonl",
             serde_json::json!({"harness": "claude", "agent": "a1", "agent_type": "t", "description": "d", "call": 9999}),
             "call 9999",
         ),
@@ -1217,13 +1217,13 @@ fn corrupt_records_are_errors_naming_thread_and_record() {
         corrupt(&r, file, line);
         let s = store.thread("dev").unwrap().snapshot().unwrap();
         let e = match file {
-            "agents.jsonl" => s.agents().map(|_| ()).unwrap_err(),
+            "subagents.jsonl" => s.agents().map(|_| ()).unwrap_err(),
             "items.jsonl" => s.tree().map(|_| ()).unwrap_err(),
             _ => s.binding("claude", "s-1").map(|_| ()).unwrap_err(),
         };
         let e = ai_tools::error::line(&e);
         assert!(e.contains("Thread dev") && e.contains(want), "{file}: {e}");
-        if file != "agents.jsonl" {
+        if file != "subagents.jsonl" {
             let e = ai_tools::error::line(&store.list().unwrap_err());
             assert!(e.contains("Thread dev") && e.contains(want), "{file}: {e}");
         }

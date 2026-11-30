@@ -130,7 +130,7 @@ impl Old {
         fs::write(old_store.join("format"), "4\n").unwrap();
         fs::write(old_store.join("dev.log"), "a log\n").unwrap();
         let mut events = Vec::new();
-        let threads = built.repo.join("projects/build/agents/threads");
+        let threads = built.repo.join("projects/build/threads");
         for name in ["dev", "other"] {
             let (from, to) = (threads.join(name), old_store.join("threads").join(name));
             let items = fs::read(from.join("items.jsonl")).unwrap();
@@ -306,7 +306,7 @@ fn a_conversion_keeps_every_thread_and_points_at_the_harness_files() {
         fs::read_link(o.repo().join("ai.local.toml")).unwrap(),
         folder.join("ai.toml")
     );
-    assert!(!folder.join("agents/threads/dev/sources").exists());
+    assert!(!folder.join("threads/dev/sources").exists());
     assert!(!folder.join(".git").exists() && !folder.join(".gitignore").exists());
     assert_eq!(
         head_summary(&o.homes().repo),
@@ -321,8 +321,7 @@ fn a_conversion_keeps_every_thread_and_points_at_the_harness_files() {
 
     let store = o.store();
     let thread = |t: &str| store.thread(t).unwrap().snapshot().unwrap();
-    let new_items =
-        |t: &str| fs::read(folder.join("agents/threads").join(t).join("items.jsonl")).unwrap();
+    let new_items = |t: &str| fs::read(folder.join("threads").join(t).join("items.jsonl")).unwrap();
     assert_eq!(
         (new_items("dev"), new_items("other")),
         (dev_items, other_items)
@@ -450,8 +449,8 @@ fn a_conversion_cut_short_before_its_move_starts_again_from_nothing() {
     gix::init(&o.homes().repo).unwrap();
     let building = o.homes().repo.join(".git/ai-convert");
     let left = building.join(format!("{}-cut", o.project().id));
-    fs::create_dir_all(left.join("projects/repo/agents")).unwrap();
-    fs::write(left.join("projects/repo/agents/format"), "6\n").unwrap();
+    fs::create_dir_all(left.join("projects/repo")).unwrap();
+    fs::write(left.join("projects/repo/format"), "7\n").unwrap();
 
     o.report();
 
@@ -537,20 +536,23 @@ fn a_conversion_joins_each_segmented_file_into_one_of_the_same_bytes() {
         64,
     );
     let mut old = Vec::new();
-    for f in [
-        "items.jsonl",
-        "lines.jsonl",
-        "agents.jsonl",
-        "agents/claude/a1.jsonl",
+    for (was, f) in [
+        ("items.jsonl", "items.jsonl"),
+        ("lines.jsonl", "lines.jsonl"),
+        ("agents.jsonl", "subagents.jsonl"),
+        ("agents/claude/a1.jsonl", "subagents/claude/a1.jsonl"),
     ] {
-        let p = dev.join(f);
-        assert!(fs::read_dir(&p).unwrap().count() > 1, "{f} has one segment");
+        let p = dev.join(was);
+        assert!(
+            fs::read_dir(&p).unwrap().count() > 1,
+            "{was} has one segment"
+        );
         old.push((f, joined(&p)));
     }
 
     o.report();
 
-    let new = o.folder().join("agents/threads/dev");
+    let new = o.folder().join("threads/dev");
     for (f, bytes) in old {
         assert!(new.join(f).is_file(), "{f} is one file");
         assert_eq!(fs::read(new.join(f)).unwrap(), bytes, "{f}");
