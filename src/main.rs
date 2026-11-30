@@ -37,6 +37,11 @@ enum Command {
     #[command(about = "Make this directory a project: mint its id into its ai.toml, once.")]
     Init(ai_tools::project::Init),
     #[command(
+        about = "Commit what waits to be committed to ~/ai, after any commit under way.",
+        after_help = "Claude Code's hooks and memory writes commit in the background: each asks for a commit, and a committer of its own makes it. When one fails, every ai agent command tells why until a commit succeeds; once the cause is fixed, the next event commits what waits, or this does now."
+    )]
+    Commit(ai_tools::repo::Commit),
+    #[command(
         about = "Back up every harness's transcripts with restic: a local repository, and a remote one if set."
     )]
     Backup(ai_tools::backup::Cli),
@@ -59,6 +64,7 @@ fn main() -> ExitCode {
         Command::Page(cli) => cli.exec(),
         Command::Reply(cli) => cli.exec(),
         Command::Init(cli) => cli.exec(),
+        Command::Commit(cli) => cli.exec(),
         Command::Backup(cli) => cli.exec(),
         Command::Convert(cli) => cli.exec(),
     };
