@@ -44,7 +44,8 @@ pub struct Project {
     pub name: String,
 }
 
-/// Where `~/ai` keeps every project's folder.
+/// Where `~/ai` keeps every project's folder, and `~/.ai` this machine's files for each project's
+/// threads, by the project's id.
 pub const PROJECTS: &str = "projects";
 
 /// The file in a project's folder naming the project that holds the folder.
@@ -289,7 +290,7 @@ fn check_folder_name(name: &str) -> Result<()> {
 }
 
 /// The id of the project holding the folder `dir`; `None` if none holds it.
-fn read_id(dir: &Path) -> Result<Option<String>> {
+pub(crate) fn read_id(dir: &Path) -> Result<Option<String>> {
     let p = dir.join(ID);
     match fs::read_to_string(&p) {
         Ok(t) => Ok(Some(t.trim().to_string())),

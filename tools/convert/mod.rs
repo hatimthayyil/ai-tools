@@ -1,16 +1,18 @@
 //! `ai convert`: converts what an earlier ai kept elsewhere to `~/ai`, where this ai reads it.
 //! Each run first converts the user's memory from the ref an earlier ai kept it in to the files
-//! of `~/ai/memory` ([`memory`]). It then converts what ai 0.17 kept in a project's
-//! `.ai/local`, its threads (store format 4) and its private settings, to the project's folder of
-//! `~/ai`. That runs once per project and machine, and never changes or removes `.ai/local`:
-//! what else that holds is the project's private working data, and the old threads stay there
-//! until the user deletes them.
+//! of `~/ai/memory` ([`memory`]), then every project's threads from the store of format 6 to
+//! `threads/` of the project's folder ([`layout`]). It then converts what ai 0.17 kept in a
+//! project's `.ai/local`, its threads (store format 4) and its private settings, to the
+//! project's folder of `~/ai`. That runs once per project and machine, and never changes or
+//! removes `.ai/local`: what else that holds is the project's private working data, and the old
+//! threads stay there until the user deletes them.
 //!
 //! A project's conversion builds the whole folder in `~/ai`'s git directory, checks it, makes it
 //! durable, then moves it into place in one step; a conversion cut short before that step leaves
 //! nothing, and is made again from the start. A record in `~/.ai/converted/` lets a later run
 //! finish one cut short after the step.
 
+mod layout;
 mod memory;
 mod old;
 #[cfg(test)]
@@ -30,7 +32,7 @@ use ai_tools::{
     file::{self, AtPath, pretty, sha256},
     project::{OLD_STORE, PROJECTS, Project},
     repo,
-    thread::{AGENTS, DIR, ITEMS, LINES, Store, THREADS},
+    thread::{ITEMS, LINES, SUBAGENTS, Store, THREADS},
 };
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
@@ -53,7 +55,11 @@ const ID: &str = "id";
                   0.19 kept it, to files in ~/ai/memory, and commits them: the ref and its \
                   commits stay as they are, and this machine's files of the memory stay in \
                   ~/.ai/memory. It converts only a memory of format 3, and once ~/ai/memory \
-                  holds notes, takes it as converted.\n\nRun it once per project on each \
+                  holds notes, takes it as converted.\n\nEvery run then moves each project's \
+                  threads from agents/ to threads/ of its folder of ~/ai, and commits them, and \
+                  this machine's files for them from ~/.ai/agents to ~/.ai/projects, waiting for \
+                  a summariser still writing them. A thread whose name threads/ already holds \
+                  stops the move, and nothing moves.\n\nRun it once per project on each \
                   machine, with the \
                   project's sessions closed. With no DIR it converts the current \
                   directory's project, and given one DIR it says what it found there. `ai \
@@ -95,6 +101,17 @@ impl Cli {
             Err(e) => {
                 failed = true;
                 eprintln!("memory: {}", error::line(&e));
+            }
+        }
+        match layout::convert(&homes, opts) {
+            Ok(report) => {
+                for line in layout::describe(&report) {
+                    println!("{line}");
+                }
+            }
+            Err(e) => {
+                failed = true;
+                eprintln!("threads: {}", error::line(&e));
             }
         }
         for dir in &dirs {
@@ -172,7 +189,7 @@ pub fn convert(dir: &Path, homes: &Homes, opts: Options) -> Result<Outcome> {
         return Ok(Outcome::NotAProject);
     };
     let from = project.home.join(OLD_STORE);
-    let old_store = from.join(DIR);
+    let old_store = from.join(old::DIR);
     let settings = from.join(FILE);
     let have_settings = fs::metadata(&settings).is_ok_and(|m| m.len() > 0);
     if !old_store.exists() && !have_settings {
@@ -220,7 +237,7 @@ pub fn convert(dir: &Path, homes: &Homes, opts: Options) -> Result<Outcome> {
         Err(e) => return Err(e).at(&settings),
     }
     let built = match old_store.exists() {
-        true => old::build(&old_store, &staged.join(DIR), !opts.dry_run)?,
+        true => old::build(&old_store, &staged, !opts.dry_run)?,
         false => old::Built::default(),
     };
     check(&project, homes, &old_store, work.path(), &built, opts)?;
@@ -309,19 +326,23 @@ fn check(
     built: &old::Built,
     opts: Options,
 ) -> Result<()> {
-    let staged = work.join(PROJECTS).join(&project.name).join(DIR);
+    let staged = work.join(PROJECTS).join(&project.name);
     for t in &built.threads {
         let (src, dst) = (
             old_store.join(THREADS).join(&t.name),
             staged.join(THREADS).join(&t.name),
         );
-        for f in [ITEMS, LINES, AGENTS] {
+        for (f, was) in [
+            (ITEMS, ITEMS),
+            (LINES, LINES),
+            (SUBAGENTS, old::FROM_SUBAGENTS),
+        ] {
             let have = match fs::read(dst.join(f)) {
                 Ok(b) => b,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
                 Err(e) => return Err(e).at(&dst.join(f)),
             };
-            if have != old::joined(&src.join(f))? {
+            if have != old::joined(&src.join(was))? {
                 bail!(
                     "Converting thread {}: {f} does not hold the old store's bytes. Nothing was \
                      converted.",
