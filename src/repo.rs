@@ -28,7 +28,7 @@ use crate::{
 
 const GIT: &str = ".git";
 const LOCK: &str = "ai-commit.lock";
-/// In the git directory: the git locks the holder of [`LOCK`] made committing ([`git::Owned`]).
+/// In the git directory: the git locks the holder of [`LOCK`] made ([`git::Owned`]).
 const OWNED: &str = "ai-commit-locks";
 /// In the git directory: a file for each commit [`ask`] queued and none has made yet.
 const QUEUE: &str = "ai-queue";
@@ -41,6 +41,12 @@ const COMMITTER_LOG: &str = "ai-committer.log";
 /// In the git directory: the newest modification time among the loose objects [`gc`] counted when
 /// it last started `git gc`, in nanoseconds since the epoch.
 const GC_MARK: &str = "ai-gc";
+/// In the git config: the name of the hook that refuses a commit by hand ([`guard`]).
+const GUARD: &str = "ai-guard";
+/// The events [`GUARD`] runs on: the commits of `git commit` and of `git merge`.
+const GUARD_EVENTS: [&str; 2] = ["pre-commit", "pre-merge-commit"];
+/// What [`GUARD`] runs, with no `ai` on PATH.
+const GUARD_COMMAND: &str = "echo '~/ai is committed by ai, not by hand.' >&2; exit 1";
 
 pub fn exists(dir: &Path) -> bool {
     git_dir(dir).is_dir()
@@ -141,14 +147,15 @@ pub fn committing(dir: &Path) -> Result<bool> {
 /// file goes only once its commit is made, so a committer cut short leaves its asks for the
 /// next.
 ///
-/// An ask queued while the lock is held may start no committer of its own ([`committing`]), so
-/// once this lets go of the lock, it looks at the queue again. A failure is recorded for
-/// [`failed`] and stops it, leaving what it failed on queued; a success clears the record.
+/// It guards the repository ([`guard`]) before it commits. An ask queued while the lock is held
+/// may start no committer of its own ([`committing`]), so once this lets go of the lock, it looks
+/// at the queue again. A failure is recorded for [`failed`] and stops it, leaving what it failed
+/// on queued; a success clears the record.
 pub fn commit_queued(dir: &Path, me: &str) -> Result<usize> {
     let mut n = 0;
     loop {
         let held = file::lock(&git_dir(dir).join(COMMITTER))?;
-        let done = commit_queue(dir, me);
+        let done = guard(dir).and_then(|()| commit_queue(dir, me));
         record(dir, done.as_ref().err())?;
         n += done?;
         drop(held);
@@ -350,11 +357,73 @@ pub fn ensurable(dir: &Path) -> Result<()> {
     }
 }
 
-/// Makes `dir` a git repository unless it is one. An absent or empty directory becomes one; a
-/// directory holding files but no repository is refused ([`ensurable`]).
+/// Makes `dir` a git repository unless it is one, and guards it ([`guard`]). An absent or empty
+/// directory becomes one; a directory holding files but no repository is refused
+/// ([`ensurable`]).
 pub fn ensure(dir: &Path) -> Result<()> {
     ensurable(dir)?;
-    create(dir)
+    create(dir)?;
+    guard(dir)
+}
+
+/// Writes [`GUARD`] into the git config of the repository at `dir`, unless the config holds it
+/// as written, so that git refuses a commit by hand there; `--no-verify` still makes one. Of the
+/// config, only the `hook.ai-guard` entries change. It writes under git's `config.lock`, taken
+/// as [`commit_with`] takes git's locks.
+fn guard(dir: &Path) -> Result<()> {
+    let path = git_dir(dir).join("config");
+    if guarded(&read_config(&path)?) {
+        return Ok(());
+    }
+    let held = lock(dir)?;
+    let owned = git::Owned::claim(git_dir(dir).join(OWNED), &held)?;
+    let repo = gix::open(dir)?;
+    let mut locked = owned.lock(&repo, &path, None)?;
+    let mut config = read_config(&path)?;
+    if guarded(&config) {
+        return Ok(());
+    }
+    // A `git commit` beside ai's writes back the index it read before ai's commit, so its retry
+    // takes ai's newest changes out of HEAD.
+    while config.remove_section("hook", GUARD).is_some() {}
+    let mut hook = config.new_section("hook", GUARD)?;
+    for event in GUARD_EVENTS {
+        hook.push("event", event)?;
+    }
+    hook.push("command", GUARD_COMMAND)?;
+    config.write_to(&mut locked).at(&path)?;
+    locked.commit().map_err(|e| e.error).at(&path)?;
+    Ok(())
+}
+
+/// Whether `config` holds [`GUARD`] as [`guard`] writes it, and no other `hook.ai-guard` entry.
+fn guarded(config: &gix::config::File) -> bool {
+    let mut ours = config
+        .sections_by_name("hook")
+        .into_iter()
+        .flatten()
+        .filter(|s| s.header().subsection_name() == Some(GUARD.into()));
+    let (Some(hook), None) = (ours.next(), ours.next()) else {
+        return false;
+    };
+    hook.body().num_values() == GUARD_EVENTS.len() + 1
+        && hook.values("event") == GUARD_EVENTS
+        && hook.values("command") == [GUARD_COMMAND]
+}
+
+/// The git config file at `path`, its includes unread; an empty one when there is no file.
+fn read_config(path: &Path) -> Result<gix::config::File> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).at(path),
+    };
+    let meta = gix::config::file::Metadata::from(gix::config::Source::Local);
+    Ok(gix::config::File::from_bytes_no_includes(
+        &bytes,
+        meta,
+        Default::default(),
+    )?)
 }
 
 /// What [`gc`] did.
@@ -858,7 +927,7 @@ fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::{io::Write, os::unix::fs::MetadataExt};
 
     use super::*;
 
@@ -1390,6 +1459,42 @@ mod tests {
             [t.join("link"), t.join("sub/b.tmp")]
         );
         assert!(left_out(&dir, Path::new("none")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_guard_replaces_only_its_own_entries_and_is_written_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        create(&dir).unwrap();
+        let config = git_dir(&dir).join("config");
+        let made = fs::read_to_string(&config).unwrap();
+        let old = "[hook \"ai-guard\"]\n\tevent = pre-push\n\tcommand = true\n";
+        let theirs = "# the user's\n[hook \"lint\"]\n\tevent = pre-commit\n\tcommand = lint\n";
+        fs::write(&config, format!("{made}{theirs}{old}[user]\n\tname = U\n")).unwrap();
+        guard(&dir).unwrap();
+        let written = fs::read_to_string(&config).unwrap();
+        assert_eq!(
+            written,
+            format!(
+                "{made}{theirs}[user]\n\tname = U\n[hook \"ai-guard\"]\n\tevent = pre-commit\n\t\
+                 event = pre-merge-commit\n\tcommand = \"{GUARD_COMMAND}\"\n"
+            )
+        );
+        assert_eq!(
+            git(&dir, &["config", "--get-all", "hook.ai-guard.event"]),
+            "pre-commit\npre-merge-commit\n"
+        );
+        assert_eq!(
+            git(&dir, &["config", "hook.ai-guard.command"]),
+            format!("{GUARD_COMMAND}\n")
+        );
+
+        let inode = || fs::metadata(&config).unwrap().ino();
+        let before = inode();
+        guard(&dir).unwrap();
+        assert_eq!(fs::read_to_string(&config).unwrap(), written);
+        assert_eq!(inode(), before, "not written again");
+        assert!(!git_dir(&dir).join("config.lock").exists());
     }
 
     /// A repository at `store` in a new temporary directory, with a first commit.
