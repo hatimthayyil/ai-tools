@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::agent::model::{Item, Kind, Marker, SourceId};
+use crate::thread::model::{Item, Kind, Marker, SourceId};
 
 pub const HARNESS: &str = "claude";
 
@@ -29,7 +29,7 @@ pub fn session_name(address: &str) -> Result<&str> {
     if n > NAME_MAX {
         bail!(
             "Claude Code cuts a session's name at {NAME_MAX} characters, and {address} has {n}. \
-             Give the agent, or the project's folder, a shorter name."
+             Give the thread, or the project's folder, a shorter name."
         );
     }
     Ok(address)
@@ -674,7 +674,7 @@ fn text(content: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{
+    use crate::thread::{
         model::{Tree, turns},
         record::Key,
         rollup,

@@ -5,7 +5,10 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::{
-    agent::{
+    config::positive,
+    grep::{Around, Shown},
+    memory::{Coord, excerpt, flat},
+    thread::{
         id::Id,
         model::{Item, Tree, Turn},
         record::{Binding, Key},
@@ -13,9 +16,6 @@ use crate::{
         rollup::{self, chunk_last},
         store::Snapshot,
     },
-    config::positive,
-    grep::{Around, Shown},
-    memory::{Coord, excerpt, flat},
 };
 
 /// The most of a message's words the fold prints for a turn not summarised yet.
@@ -37,10 +37,12 @@ const LISTING: Cut = Cut {
     output: None,
 };
 
-/// `[agent]` in `ai.toml`.
+/// `[thread]` in `ai.toml`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Table {
+    /// Whether `sync-session` starts the background summariser; default true.
+    pub background: Option<bool>,
     pub view: View,
     /// The MiB of loose objects written to `~/ai` since the last `git gc` before a commit starts the
     /// next.
@@ -54,9 +56,14 @@ impl Table {
     /// These settings, then `base`'s for those unset here.
     pub fn over(self, base: Table) -> Table {
         Table {
+            background: self.background.or(base.background),
             view: self.view.over(base.view),
             gc_after_mib: self.gc_after_mib.or(base.gc_after_mib),
         }
+    }
+
+    pub fn background(&self) -> bool {
+        self.background.unwrap_or(true)
     }
 
     /// The bytes of loose objects `~/ai` holds before a commit starts `git gc` on it.
@@ -67,7 +74,7 @@ impl Table {
     }
 }
 
-/// `[agent.view]` in `ai.toml`: how many entries the view shows at each level, as [`Counts`].
+/// `[thread.view]` in `ai.toml`: how many entries the view shows at each level, as [`Counts`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct View {
@@ -93,7 +100,7 @@ impl View {
         let sum = c.latest + c.recent + c.single;
         if sum > c.total {
             bail!(
-                "[agent.view]: latest + recent + single ({} + {} + {} = {sum}) is more than total \
+                "[thread.view]: latest + recent + single ({} + {} + {} = {sum}) is more than total \
                  ({}).",
                 c.latest,
                 c.recent,
@@ -745,7 +752,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::agent::model::{Kind, Marker, SourceId};
+    use crate::thread::model::{Kind, Marker, SourceId};
 
     fn source(entry: usize) -> SourceId {
         SourceId {
@@ -1103,7 +1110,7 @@ mod tests {
         let err = view.counts().unwrap_err().to_string();
         assert_eq!(
             err,
-            "[agent.view]: latest + recent + single (1 + 3 + 2 = 6) is more than total (5)."
+            "[thread.view]: latest + recent + single (1 + 3 + 2 = 6) is more than total (5)."
         );
         assert_eq!(View::default().counts().unwrap(), Counts::default());
     }

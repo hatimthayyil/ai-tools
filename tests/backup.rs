@@ -571,7 +571,7 @@ fn a_sessions_end_starts_a_run_once_the_repository_is_made_unless_switched_off()
     let transcript = m.claude().join("s.jsonl");
     append(&transcript, "one\n");
     let end = || {
-        let o = m.command(&["agent", "end-session"]).output().unwrap();
+        let o = m.command(&["thread", "end-session"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stderr), "");
     };
 

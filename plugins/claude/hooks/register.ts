@@ -15,7 +15,7 @@ const UNWRITTEN: Record<TurnCompleteReason, string> = {
   error: 'the handoff turn failed',
 }
 const WITHHELD =
-  'Not folded: this session is attached to no agent, so a fold compacts it, and the ai plugin never saw this session start, so it would not see the compaction either: Claude Code would write its own summary. Where an organization manages Claude Code, only plugins its managed settings install see these events.'
+  'Not folded: this session is attached to no thread, so a fold compacts it, and the ai plugin never saw this session start, so it would not see the compaction either: Claude Code would write its own summary. Where an organization manages Claude Code, only plugins its managed settings install see these events.'
 const STAYS_ON = 'Automatic compaction stays on'
 const RECALL_USAGE = 'Usage: /recall <message>'
 const RELAY =
@@ -32,7 +32,7 @@ const READERS = new Set(['Read', 'Grep', 'Glob'])
 /** The commands a recall fork may run in Bash, by their leading words. */
 const READS = [
   ...['view', 'zoom', 'grep', 'show'].map(verb => ['ai', 'memory', verb]),
-  ...['view', 'zoom', 'grep', 'list'].map(verb => ['ai', 'agent', verb]),
+  ...['view', 'zoom', 'grep', 'list'].map(verb => ['ai', 'thread', verb]),
   ...['view', 'zoom', 'grep', 'show'].map(verb => ['ai', 'notes', verb]),
   ['ai', 'view'],
   ['ai', 'page'],
@@ -52,9 +52,9 @@ async function ai($: EngineInterface, args: string[], timeoutMs?: number): Promi
   }
 }
 
-/** Runs `ai agent args`, logging what a run that went through warned of. */
-async function agent($: EngineInterface, args: string[], timeoutMs?: number): Promise<Ran> {
-  const ran = await ai($, ['agent', ...args], timeoutMs)
+/** Runs `ai thread args`, logging what a run that went through warned of. */
+async function thread($: EngineInterface, args: string[], timeoutMs?: number): Promise<Ran> {
+  const ran = await ai($, ['thread', ...args], timeoutMs)
   const said = ran.stderr.trim()
   if (ran.exitCode === 0 && said !== '') $.ui.log(said)
   return ran
@@ -62,7 +62,7 @@ async function agent($: EngineInterface, args: string[], timeoutMs?: number): Pr
 
 async function compactSession($: EngineInterface, args: string[], cancelled?: AbortSignal): Promise<Ran> {
   const out = { stdout: '', stderr: '' }
-  const child = $.process.spawn({ argv: ['ai', 'agent', 'compact-session', ...args] })
+  const child = $.process.spawn({ argv: ['ai', 'thread', 'compact-session', ...args] })
   const pieces: AsyncIterator<unknown> = child
   const stop = () => void pieces.return?.().catch(() => undefined)
   cancelled?.addEventListener('abort', stop, { once: true })
@@ -97,20 +97,20 @@ async function view($: EngineInterface, args: string[], fallback: string): Promi
   const ran = await compactSession($, args)
   if (ran.exitCode === 0 && ran.stdout !== '') return ran.stdout
   if (ran.exitCode !== 0 && ran.exitCode !== NOT_ATTACHED) {
-    $.ui.log(`ai agent compact-session failed; ${fallback}. ${ran.stderr.trim()}`)
+    $.ui.log(`ai thread compact-session failed; ${fallback}. ${ran.stderr.trim()}`)
   }
   return undefined
 }
 
 /** Syncs or ends the session, logging why it failed. */
 async function sync($: EngineInterface, command: 'sync-session' | 'end-session', args: string[]): Promise<void> {
-  const ran = await agent($, [command, ...args])
-  if (ran.exitCode !== 0 && ran.exitCode !== NOT_ATTACHED) $.ui.log(`ai agent ${command} failed: ${ran.stderr.trim()}`)
+  const ran = await thread($, [command, ...args])
+  if (ran.exitCode !== 0 && ran.exitCode !== NOT_ATTACHED) $.ui.log(`ai thread ${command} failed: ${ran.stderr.trim()}`)
 }
 
 function outcome(ran: Ran): string {
   if (ran.exitCode === 0) return ran.stdout.trim()
-  if (ran.exitCode === NOT_ATTACHED) return 'This session is not attached to an agent. Attach it with /ai attach <name>.'
+  if (ran.exitCode === NOT_ATTACHED) return 'This session is not attached to a thread. Attach it with /ai attach <name>.'
   return ran.stderr.trim() || `ai exited with code ${ran.exitCode}.`
 }
 
@@ -121,20 +121,20 @@ function rename($: EngineInterface, args: string): void {
   )
 }
 
-/** Attaches the session to agent `name`, then names it as `ai agent session-name` spells the agent's address. */
+/** Attaches the session to thread `name`, then names it as `ai thread session-name` spells the thread's address. */
 async function attach($: EngineInterface, name: string): Promise<string> {
-  const attached = await agent($, ['attach', name, ...(await session($))], LONG_MS)
+  const attached = await thread($, ['attach', name, ...(await session($))], LONG_MS)
   if (attached.exitCode !== 0) return outcome(attached)
-  const named = await agent($, ['session-name', name])
+  const named = await thread($, ['session-name', name])
   if (named.exitCode !== 0) return `${outcome(attached)} Not renamed: ${outcome(named)}`
   const title = named.stdout.trim()
   rename($, title)
   return `${outcome(attached)} Renaming this session ${title}.`
 }
 
-/** Detaches the session, then has Claude Code name it from its conversation, so the agent's address leaves it. */
+/** Detaches the session, then has Claude Code name it from its conversation, so the thread's address leaves it. */
 async function detach($: EngineInterface): Promise<string> {
-  const detached = await agent($, ['detach', ...(await session($))])
+  const detached = await thread($, ['detach', ...(await session($))])
   if (detached.exitCode !== 0) return outcome(detached)
   rename($, '')
   return `${outcome(detached)} Renaming this session from its conversation.`
@@ -247,7 +247,7 @@ async function carry($: EngineInterface, old: string, view: string, direction: s
   }
   await $.clock.sleep(FLUSH_MS)
   const args = ['carry-session', '--from', old, ...sessionArgs(id, await transcriptOf($, id))]
-  const carried = await agent($, args, LONG_MS)
+  const carried = await thread($, args, LONG_MS)
   const holds =
     unseen === undefined
       ? "It holds your memory's view and the thread's."
@@ -257,15 +257,15 @@ async function carry($: EngineInterface, old: string, view: string, direction: s
   } else {
     const why = carried.exitCode === NOT_ATTACHED ? `Session ${old} is attached to none now.` : carried.stderr.trim()
     $.ui.log(
-      `Folded into a new session, which is attached to no agent: ai agent carry-session failed. ${why} ${holds} Attach it with /ai attach <name>.`,
+      `Folded into a new session, which is attached to no thread: ai thread carry-session failed. ${why} ${holds} Attach it with /ai attach <name>.`,
     )
   }
   const unready =
-    unseen !== undefined ? 'the new session holds no view' : carried.exitCode !== 0 ? 'it is attached to no agent' : undefined
+    unseen !== undefined ? 'the new session holds no view' : carried.exitCode !== 0 ? 'it is attached to no thread' : undefined
   await begin($, direction, unready)
 }
 
-/** A session whose thread's view `ai agent compact-session` built: its id, its `ai` arguments, and whether it is attached. */
+/** A session whose thread's view `ai thread compact-session` built: its id, its `ai` arguments, and whether it is attached. */
 type Built = { old: string; args: string[]; isAttached: boolean }
 
 /**
@@ -288,7 +288,7 @@ async function build($: EngineInterface, cancelled: AbortSignal): Promise<Built 
 /**
  * Folds the session once it has written `written`, its handoff, while the turn that wrote it
  * ends: the thread's view is built again, its newest turn now the handoff and its lines mostly
- * there from the build `/fold` ran first. Attached to an agent, it prints `ai view` (the
+ * there from the build `/fold` ran first. Attached to a thread, it prints `ai view` (the
  * memory's view, then the thread's) and hands it to `carry`, which goes on in a new session.
  * Attached to none, it prints `ai view` and runs `/compact`, which `session.compact` answers with
  * that text and the handoff after it. Either way the new session then starts on `direction`.
@@ -467,13 +467,13 @@ export const register: Register = on => {
     await $.command.register({
       name: 'fold',
       description:
-        "ai: have Claude write a handoff, aimed at your direction when you give one, then go on in a new session that starts from your memory's view and the thread's, the handoff its newest turn, and starts on your direction; in a session attached to no agent, compact it to your memory's view and the handoff",
+        "ai: have Claude write a handoff, aimed at your direction when you give one, then go on in a new session that starts from your memory's view and the thread's, the handoff its newest turn, and starts on your direction; in a session attached to no thread, compact it to your memory's view and the handoff",
       argumentHint: '[direction]',
     })
     await $.command.register({
       name: 'ai',
       description:
-        'ai: new <name> creates an agent and attaches this session to it; attach <name> attaches it to an existing agent; both name the session <project>.<name>; detach detaches it and names it from its conversation',
+        'ai: new <name> creates a thread and attaches this session to it; attach <name> attaches it to an existing thread; both name the session <project>.<name>; detach detaches it and names it from its conversation',
       argumentHint: 'new <name> | attach <name> | detach',
     })
     await $.command.register({
@@ -555,9 +555,9 @@ export const register: Register = on => {
   on('command.run', { command: 'ai' }, async ($, e) => {
     const [sub, ...rest] = e.args.trim().split(/\s+/)
     if (sub === 'new' && rest.length === 1) {
-      const made = await agent($, ['new', rest[0]!])
+      const made = await thread($, ['new', rest[0]!])
       if (made.exitCode !== 0) return { text: outcome(made) }
-      return { text: `Created agent ${rest[0]}. ${await attach($, rest[0]!)}` }
+      return { text: `Created thread ${rest[0]}. ${await attach($, rest[0]!)}` }
     }
     if (sub === 'attach' && rest.length === 1) return { text: await attach($, rest[0]!) }
     if (sub === 'detach' && rest.length === 0) return { text: await detach($) }

@@ -20,10 +20,10 @@ enum Command {
     Memory(ai_tools::memory::Cli),
     #[command(about = "A global knowledge store for AI agents.")]
     Notes(ai_tools::notes::Cli),
-    #[command(about = "Agents: named threads that span harness sessions, kept in this project.")]
-    Agent(ai_tools::agent::Cli),
-    #[command(about = "Continue an agent's newest session, else start one: ai agent resume.")]
-    Resume(ai_tools::agent::Resume),
+    #[command(about = "Named threads that span harness sessions, kept in this project.")]
+    Thread(ai_tools::thread::Cli),
+    #[command(about = "Continue a thread's newest session, else start one: ai thread resume.")]
+    Resume(ai_tools::thread::Resume),
     #[command(about = "Your whole memory, then a thread's view: one read to wake on.")]
     View(ai_tools::view::Cli),
     #[command(
@@ -33,15 +33,20 @@ enum Command {
     #[command(
         about = "Quote an answer to one of your messages, each line after '> ', to reply inline."
     )]
-    Reply(ai_tools::agent::Reply),
+    Reply(ai_tools::thread::Reply),
     #[command(about = "Make this directory a project: mint its id into its ai.toml, once.")]
     Init(ai_tools::project::Init),
+    #[command(
+        about = "Commit what waits to be committed to ~/ai, after any commit under way.",
+        after_help = "Claude Code's hooks and memory writes commit in the background: each asks for a commit, and a committer of its own makes it. When one fails, every ai thread command tells why until a commit succeeds; once the cause is fixed, the next event commits what waits, or this does now."
+    )]
+    Commit(ai_tools::repo::Commit),
     #[command(
         about = "Back up every harness's transcripts with restic: a local repository, and a remote one if set."
     )]
     Backup(ai_tools::backup::Cli),
     #[command(
-        about = "Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's agents and settings."
+        about = "Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's threads and settings."
     )]
     Convert(convert::Cli),
 }
@@ -53,12 +58,13 @@ fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Memory(cli) => cli.exec(),
         Command::Notes(cli) => cli.exec(),
-        Command::Agent(cli) => cli.exec(),
+        Command::Thread(cli) => cli.exec(),
         Command::Resume(cli) => cli.exec(),
         Command::View(cli) => cli.exec(),
         Command::Page(cli) => cli.exec(),
         Command::Reply(cli) => cli.exec(),
         Command::Init(cli) => cli.exec(),
+        Command::Commit(cli) => cli.exec(),
         Command::Backup(cli) => cli.exec(),
         Command::Convert(cli) => cli.exec(),
     };

@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::{
-    agent::{
+    memory::{flat, plural},
+    thread::{
         id::Id,
         model::{Item, Kind, Marker},
     },
-    memory::{flat, plural},
 };
 
 /// No cut.
@@ -138,7 +138,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::agent::model::SourceId;
+    use crate::thread::model::SourceId;
 
     #[test]
     fn clips_keep_head_and_tail() {

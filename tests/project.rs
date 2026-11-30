@@ -165,7 +165,7 @@ fn init_keeps_what_the_file_already_says() {
         fs::read_to_string(&toml).unwrap(),
         format!("{before}id = \"{}\"\n", id.trim_end())
     );
-    let p = Project::find(&s.work()).unwrap().unwrap();
+    let p = Project::find(&s.homes(), &s.work()).unwrap().unwrap();
     assert_eq!(
         (p.name.as_str(), p.dir.as_path()),
         ("widget", s.work().as_path())
@@ -178,7 +178,7 @@ fn a_project_is_found_from_below_and_named_by_its_directory() {
     let id = Project::init_in(&s.work(), &s.homes()).unwrap().id;
     let deep = s.work().join("a/b");
     fs::create_dir_all(&deep).unwrap();
-    let p = Project::find(&deep).unwrap().unwrap();
+    let p = Project::find(&s.homes(), &deep).unwrap().unwrap();
     assert_eq!(
         (p.id.as_str(), p.name.as_str(), p.dir.as_path()),
         (id.as_str(), "work", s.work().as_path())
@@ -189,7 +189,7 @@ fn a_project_is_found_from_below_and_named_by_its_directory() {
     )
     .unwrap();
     assert_eq!(
-        Project::find(&deep).unwrap(),
+        Project::find(&s.homes(), &deep).unwrap(),
         None,
         "the nearest file has no id"
     );
@@ -204,7 +204,9 @@ fn a_bad_id_names_its_file() {
         ("project_nope", "is not a TypeID"),
     ] {
         fs::write(&toml, format!("[project]\nid = \"{id}\"\n")).unwrap();
-        let err = Project::find(&s.work()).unwrap_err().to_string();
+        let err = Project::find(&s.homes(), &s.work())
+            .unwrap_err()
+            .to_string();
         assert!(
             err.starts_with(&format!("{}: [project] id: '{id}' ", toml.display()))
                 && err.contains(why),
@@ -223,7 +225,7 @@ fn the_users_own_file_is_never_a_project_file() {
     let settings = Settings::load(Some(&user), Some(&s.homes()), &below);
     assert_eq!(settings.summariser().unwrap().model(), "opus");
     assert_eq!(
-        fails(&s.ai(&below, &["agent", "list"])),
+        fails(&s.ai(&below, &["thread", "list"])),
         "Not in a project: no ai.toml here or above. Run `ai init` in the project's top \
          directory.\n"
     );
@@ -259,7 +261,7 @@ fn a_store_ai_0_17_kept_is_refused_by_the_commands_that_open_it_alone() {
     fs::write(old.join("agents/format"), "4\n").unwrap();
     fs::write(old.join("ai.toml"), "[memory.view]\nlines = 9\n").unwrap();
 
-    for args in [&["agent", "list"][..], &["init"]] {
+    for args in [&["thread", "list"][..], &["init"]] {
         let e = fails(&s.ai(&s.work(), args));
         assert!(
             e.contains("where ai 0.17 kept them") && e.contains("ai convert"),

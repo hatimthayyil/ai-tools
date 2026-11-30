@@ -15,11 +15,11 @@ use anyhow::Result;
 
 use super::{host, read::Backup};
 use crate::{
-    agent::{self, Version},
     config::Homes,
     error,
     file::{human, pretty},
     memory::plural,
+    thread::{self, Version},
 };
 
 /// Where the bytes a thread read of a file are, from best to worst.
@@ -93,7 +93,7 @@ fn states(versions: &[Version], host: &str, backup: &mut Option<Backup>) -> Resu
 /// the check. A file counts once for each thread that read it, as its version that stands worst.
 pub fn check(homes: &Homes, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     let host = host()?;
-    let threads = agent::everywhere(homes)?;
+    let threads = thread::everywhere(homes)?;
     let mut backup = Backup::open(homes, &host)?;
     let mut failed = false;
     let mut worst: BTreeMap<(&str, &Path), (State, &Version)> = BTreeMap::new();

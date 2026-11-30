@@ -12,16 +12,16 @@ use anyhow::{Context, Result, bail};
 use ring::digest::{self, SHA256};
 
 use crate::{
-    agent::{
-        claude,
-        record::Pointer,
-        store::{DIR, SOURCES, THREADS, check_name},
-    },
     backup::read::{Backup, Want},
     config::Homes,
     file::{self, AtPath, hex, human, pretty},
     jsonl,
     project::PROJECTS,
+    thread::{
+        claude,
+        record::Pointer,
+        store::{DIR, SOURCES, THREADS, check_name},
+    },
 };
 
 /// `p` where it really sits: its folder's links resolved. While its folder doesn't exist, `p`
@@ -221,9 +221,9 @@ pub fn restore(
     Ok((aside, files.len()))
 }
 
-/// The versions of every thread in `homes`' repository, by its agent's address: every project's
-/// folder under `~/ai/projects/`, every thread of its agents. A thread whose records can't be
-/// read has the error in their place.
+/// The versions of every thread in `homes`' repository, by the thread's address: every thread of
+/// every project's folder under `~/ai/projects/`. A thread whose records can't be read has the
+/// error in their place.
 pub fn everywhere(homes: &Homes) -> Result<Vec<(String, Result<Vec<Version>>)>> {
     let mut out = Vec::new();
     for (project, dir) in folders(&homes.repo.join(PROJECTS))? {

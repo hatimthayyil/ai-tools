@@ -723,7 +723,7 @@ mod tests {
             &log,
             "x INFO summarise{pid=1}: ai_tools::memory::compact: built node=920+4 chars=413 secs=3.5 requests=1 cost=0.0057 retry_cost=0.0\n\
              x INFO summarise{pid=1}: ai_tools::memory::cli: end built=1 secs=3.4 cost=0.0057\n\
-             x INFO build{pid=2}: ai_tools::agent::summarise: built line=1@2834 chars=417 secs=5.5 cost=0.0047\n",
+             x INFO build{pid=2}: ai_tools::thread::summarise: built line=1@2834 chars=417 secs=5.5 cost=0.0047\n",
         )
         .unwrap();
         let past = Past::read(&log, |id| match id.split_once('@') {

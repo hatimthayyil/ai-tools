@@ -17,19 +17,8 @@ use dialoguer::Select;
 use jiff::Timestamp;
 
 use crate::{
-    agent::{
-        claude,
-        id::Id,
-        record::{Binding, Key},
-        rollup::Rollup,
-        source::{self, Version},
-        store::{self, Snapshot, Store, Thread, ThreadInfo},
-        summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
-        sync::Synced,
-        view::{Branch, Counts},
-    },
     backup,
-    config::{FILE, Homes, Settings},
+    config::{FILE, Homes},
     error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
@@ -38,6 +27,17 @@ use crate::{
     progress::{About, Mode, Past, Progress},
     repo,
     summariser::WAIT,
+    thread::{
+        claude,
+        id::Id,
+        record::{Binding, Key},
+        rollup::Rollup,
+        source::{self, Version},
+        store::{Snapshot, Store, Thread, ThreadInfo},
+        summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
+        sync::Synced,
+        view::{Branch, Counts},
+    },
 };
 
 /// The exit code of plumbing for a session attached to no thread; it prints nothing.
@@ -45,9 +45,9 @@ pub const NOT_ATTACHED: u8 = 3;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "agent",
-    about = "Agents: named threads that span harness sessions, kept in this project.",
-    after_help = "Each agent's thread lives in ~/ai/projects/<project>/agents, which ai commits; their locks and logs are this machine's, in ~/.ai/agents."
+    name = "thread",
+    about = "Named threads that span harness sessions, kept in this project.",
+    after_help = "Each thread lives in ~/ai/projects/<project>/agents, which ai commits; its locks and log are this machine's, in ~/.ai/agents."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -56,58 +56,58 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    #[command(about = "create an agent: an empty thread that sessions attach to.")]
+    #[command(about = "create an empty thread that sessions attach to.")]
     New {
-        #[arg(help = "the agent: letters, digits, '-' and '_'")]
+        #[arg(help = "the thread: letters, digits, '-' and '_'")]
         name: String,
     },
     #[command(
-        about = "rename an agent; its sessions stay attached.",
-        after_help = "A session of it that runs keeps the name it has in Claude Code: it prints the /rename to run in each. ai.toml files stay as they are: it prints the file and line of each [agents.<OLD>] table, and of each reports-to that names <OLD>."
+        about = "rename a thread; its sessions stay attached.",
+        after_help = "A session of it that runs keeps the name it has in Claude Code: it prints the /rename to run in each. ai.toml files stay as they are: it prints the file and line of each [threads.<OLD>] table, and of each reports-to that names <OLD>."
     )]
     Rename {
-        #[arg(help = "the agent")]
+        #[arg(help = "the thread")]
         old: String,
         #[arg(help = "its new name: letters, digits, '-' and '_'")]
         new: String,
     },
     #[command(
-        about = "remove an agent: its thread leaves the project, and ~/ai's history keeps it.",
-        after_help = "It refuses while a Claude Code session attached to the agent runs on this machine, and prints the command that restores the agent. ai.toml files stay as they are: it prints the file and line of each [agents.<NAME>] table, and of each reports-to that names <NAME>. Transcripts stay as they are, in the harness's own folder and in the backup."
+        about = "remove a thread: it leaves the project, and ~/ai's history keeps it.",
+        after_help = "It refuses while a Claude Code session attached to the thread runs on this machine, and prints the command that restores the thread. ai.toml files stay as they are: it prints the file and line of each [threads.<NAME>] table, and of each reports-to that names <NAME>. Transcripts stay as they are, in the harness's own folder and in the backup."
     )]
     Remove {
-        #[arg(help = "the agent")]
+        #[arg(help = "the thread")]
         name: String,
     },
     #[command(
-        about = "restore a removed agent: its thread as a commit of ~/ai holds it.",
-        after_help = "It refuses while an agent has the name. A session the thread held attached that is attached to another agent now stays with that one."
+        about = "restore a removed thread as a commit of ~/ai holds it.",
+        after_help = "It refuses while a thread has the name. A session the thread held attached that is attached to another thread now stays with that one."
     )]
     Restore {
-        #[arg(help = "the agent")]
+        #[arg(help = "the thread")]
         name: String,
         #[arg(
             long,
-            help = "the commit of ~/ai that holds the agent: the id ai agent remove printed"
+            help = "the commit of ~/ai that holds the thread: the id ai thread remove printed"
         )]
         commit: String,
     },
     Resume(Resume),
-    #[command(about = "list this project's agents and their sessions.")]
+    #[command(about = "list this project's threads and their sessions.")]
     List {
         #[command(flatten)]
         session: Session,
     },
     #[command(about = "print a thread's view, from the summaries written so far (the default).")]
     View {
-        #[arg(help = AGENT_HELP)]
-        agent: Option<String>,
+        #[arg(help = THREAD_HELP)]
+        thread: Option<String>,
         #[command(flatten)]
         session: Session,
     },
-    #[command(about = "attach this session to an agent's thread.")]
+    #[command(about = "attach this session to a thread.")]
     Attach {
-        #[arg(help = "the agent")]
+        #[arg(help = "the thread")]
         name: String,
         #[command(flatten)]
         session: Session,
@@ -148,11 +148,6 @@ enum Command {
     )]
     Build(Build),
     #[command(
-        about = "commit what agents' events have written to ~/ai, after any commit under way.",
-        after_help = "Claude Code's hooks commit in the background: a session's end or a compaction asks for a commit, and a committer of its own makes it. When one fails, every ai agent command tells why until a commit succeeds; once the cause is fixed, the next event commits what waits, or this does now."
-    )]
-    Commit,
-    #[command(
         hide = true,
         about = "plumbing: copy this session's new entries into its thread."
     )]
@@ -192,10 +187,10 @@ enum Command {
     },
     #[command(
         hide = true,
-        about = "plumbing: print the name of the agent's Claude Code sessions, <project>.<agent>."
+        about = "plumbing: print the name of the thread's Claude Code sessions, <project>.<thread>."
     )]
     SessionName {
-        #[arg(help = "the agent")]
+        #[arg(help = "the thread")]
         name: String,
     },
 }
@@ -234,14 +229,14 @@ struct Build {
     background: bool,
 }
 
-/// An agent's newest session continued; a new one only for an agent with none, or when asked.
+/// A thread's newest session continued; a new one only for a thread with none, or when asked.
 #[derive(Args, Debug)]
 #[command(
-    about = "continue the agent's newest Claude Code session; start one if it has none.",
-    after_help = "A session resumes where it ran. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the agent's worktree when ai.toml's [agents.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the agent's instructions, and the agent's address as its name: <project>.<agent>, the name of the project's folder in ~/ai, a dot, then the agent's. Other sessions send it messages by that name. A --name of your own after -- wins."
+    about = "continue the thread's newest Claude Code session; start one if it has none.",
+    after_help = "A session resumes where it ran. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins."
 )]
 pub struct Resume {
-    #[arg(help = "the agent")]
+    #[arg(help = "the thread")]
     name: String,
     #[arg(long, default_value = claude::HARNESS, value_parser = [claude::HARNESS], help = "the harness to run it in")]
     harness: String,
@@ -258,17 +253,18 @@ pub struct Resume {
 }
 
 impl Resume {
-    /// Runs in the current directory.
+    /// Runs in the current directory, on the user's homes.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
-        self.run(&cwd)
+        self.run(&Homes::user()?, &cwd)
     }
 
-    /// Runs in `cwd`, committing the store before the harness starts, or after a failure.
-    fn run(&self, cwd: &Path) -> Result<ExitCode> {
-        let msg = format!("ai agent resume {}", self.name);
-        committing(cwd, &msg, When::Now, || {
-            resume(cwd, &self.name, &self.args, self.restore, self.new)
+    /// Runs in `cwd` on `homes`, committing the store before the harness starts, or after a
+    /// failure.
+    fn run(&self, homes: &Homes, cwd: &Path) -> Result<ExitCode> {
+        let msg = format!("ai thread resume {}", self.name);
+        committing(homes, cwd, &msg, When::Now, || {
+            resume(homes, cwd, &self.name, &self.args, self.restore, self.new)
         })
     }
 }
@@ -292,28 +288,28 @@ pub struct Session {
     transcript: Option<PathBuf>,
 }
 
-/// What an agent argument defaults to: [`pick`]'s order.
-pub const AGENT_HELP: &str = "the agent [default: the one this session is attached to, else the project's only agent, else one you pick on a terminal]";
+/// What a thread argument defaults to: [`pick`]'s order.
+pub const THREAD_HELP: &str = "the thread [default: the one this session is attached to, else the project's only thread, else one you pick on a terminal]";
 
-/// The thread a command reads, by `-a`, as [`pick`] resolves it.
+/// The thread a command reads, by `-t`, as [`pick`] resolves it.
 #[derive(Args, Debug)]
 struct Target {
-    #[arg(short = 'a', long = "agent", value_name = "NAME", help = AGENT_HELP)]
-    agent: Option<String>,
+    #[arg(short = 't', long = "thread", value_name = "NAME", help = THREAD_HELP)]
+    thread: Option<String>,
     #[command(flatten)]
     session: Session,
 }
 
-/// The threads a search reads: each `-a` once, in order, else [`pick`]'s one.
+/// The threads a search reads: each `-t` once, in order, else [`pick`]'s one.
 #[derive(Args, Debug)]
 struct Targets {
     #[arg(
-        short = 'a',
-        long = "agent",
+        short = 't',
+        long = "thread",
         value_name = "NAME",
-        help = "an agent to search; repeat it to search several [default: the one this session is attached to, else the project's only agent, else one you pick on a terminal]"
+        help = "a thread to search; repeat it to search several [default: the one this session is attached to, else the project's only thread, else one you pick on a terminal]"
     )]
-    agents: Vec<String>,
+    threads: Vec<String>,
     #[command(flatten)]
     session: Session,
 }
@@ -376,8 +372,8 @@ fn tell_failed(homes: &Homes) {
     match repo::failed(&homes.repo) {
         Ok(None) => {}
         Ok(Some(why)) => eprintln!(
-            "The last commit of ~/ai failed, so what agents wrote since waits uncommitted: {why} \
-             Once that is fixed, the next event commits it, or run: ai agent commit"
+            "The last commit of ~/ai failed, so what ai wrote since waits uncommitted: {why} \
+             Once that is fixed, the next event commits it, or run: ai commit"
         ),
         Err(e) => eprintln!(
             "Cannot read whether the last commit of ~/ai failed: {}",
@@ -397,11 +393,17 @@ enum When {
     Later,
 }
 
-/// Runs `op`, then commits the agent store of the project at or above `cwd` as `msg`, `when` it
-/// says, whatever `op` returned, so what it wrote before failing is kept. `op`'s error comes
-/// first. A store this ai cannot read fails before `op` runs.
-fn committing<T>(cwd: &Path, msg: &str, when: When, op: impl FnOnce() -> Result<T>) -> Result<T> {
-    let store = Store::find(cwd)?;
+/// Runs `op`, then commits the thread store in `homes` of the project at or above `cwd` as `msg`,
+/// `when` it says, whatever `op` returned, so what it wrote before failing is kept. `op`'s error
+/// comes first. A store this ai cannot read fails before `op` runs.
+fn committing<T>(
+    homes: &Homes,
+    cwd: &Path,
+    msg: &str,
+    when: When,
+    op: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let store = Store::find_in(homes, cwd)?;
     let r = op();
     let c = store.as_ref().map_or(Ok(()), |s| match when {
         When::Now => s.commit(msg),
@@ -419,44 +421,51 @@ fn committing<T>(cwd: &Path, msg: &str, when: When, op: impl FnOnce() -> Result<
 }
 
 impl Cli {
-    /// Runs in the current directory, printing to stdout.
+    /// Runs in the current directory on the user's homes, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let terminal = io::stdout().is_terminal();
         let grep = matches!(self.command, Some(Command::Grep { .. }));
-        match self.run(&cwd, &mut io::stdout().lock(), terminal) {
+        match Homes::user().and_then(|h| self.run(&h, &cwd, &mut io::stdout().lock(), terminal)) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
     }
 
-    /// Runs in `cwd`, printing to `out`; views, zooms and searches print whole on a `terminal`.
-    /// Events commit the store: creating, renaming or removing an agent, attaching, detaching,
+    /// Runs in `cwd` on `homes`, printing to `out`; views, zooms and searches print whole on a
+    /// `terminal`.
+    /// Events commit the store: creating, renaming or removing a thread, attaching, detaching,
     /// resuming, a build but the background summariser's, a compaction and a session's end. A
     /// turn's sync and a view leave what they wrote for the next event's commit. The events
     /// Claude Code's hooks run (a compaction, a carry, a session's end) only ask for their commit
     /// ([`When::Later`]); every other command tells of a failed one.
-    pub fn run(self, cwd: &Path, out: &mut dyn Write, terminal: bool) -> Result<ExitCode> {
+    pub fn run(
+        self,
+        homes: &Homes,
+        cwd: &Path,
+        out: &mut dyn Write,
+        terminal: bool,
+    ) -> Result<ExitCode> {
         let command = self.command.unwrap_or(Command::View {
-            agent: None,
+            thread: None,
             session: Session::default(),
         });
         let (msg, when) = match &command {
-            Command::New { name } => (format!("ai agent new {name}"), When::Now),
-            Command::Rename { old, new } => (format!("ai agent rename {old} {new}"), When::Now),
-            Command::Remove { name } => (format!("ai agent remove {name}"), When::Now),
-            Command::Restore { name, .. } => (format!("ai agent restore {name}"), When::Now),
-            Command::Attach { name, .. } => (format!("ai agent attach {name}"), When::Now),
-            Command::Detach { .. } => ("ai agent detach".into(), When::Now),
-            Command::Build(b) if !b.background => match &b.target.agent {
-                Some(name) => (format!("ai agent build {name}"), When::Now),
-                None => ("ai agent build".into(), When::Now),
+            Command::New { name } => (format!("ai thread new {name}"), When::Now),
+            Command::Rename { old, new } => (format!("ai thread rename {old} {new}"), When::Now),
+            Command::Remove { name } => (format!("ai thread remove {name}"), When::Now),
+            Command::Restore { name, .. } => (format!("ai thread restore {name}"), When::Now),
+            Command::Attach { name, .. } => (format!("ai thread attach {name}"), When::Now),
+            Command::Detach { .. } => ("ai thread detach".into(), When::Now),
+            Command::Build(b) if !b.background => match &b.target.thread {
+                Some(name) => (format!("ai thread build {name}"), When::Now),
+                None => ("ai thread build".into(), When::Now),
             },
-            Command::CompactSession { .. } => ("ai agent compact-session".into(), When::Later),
-            Command::EndSession { .. } => ("ai agent end-session".into(), When::Later),
-            Command::CarrySession { .. } => ("ai agent carry-session".into(), When::Later),
-            Command::Resume(_) | Command::Commit => return command.dispatch(cwd, out, terminal),
+            Command::CompactSession { .. } => ("ai thread compact-session".into(), When::Later),
+            Command::EndSession { .. } => ("ai thread end-session".into(), When::Later),
+            Command::CarrySession { .. } => ("ai thread carry-session".into(), When::Later),
+            Command::Resume(_) => return command.dispatch(homes, cwd, out, terminal),
             Command::List { .. }
             | Command::View { .. }
             | Command::Zoom { .. }
@@ -464,77 +473,82 @@ impl Cli {
             | Command::Build(_)
             | Command::SyncSession { .. }
             | Command::SessionName { .. } => {
-                if let Ok(homes) = Homes::user() {
-                    tell_failed(&homes);
-                }
-                return command.dispatch(cwd, out, terminal);
+                tell_failed(homes);
+                return command.dispatch(homes, cwd, out, terminal);
             }
         };
-        committing(cwd, &msg, when, || command.dispatch(cwd, out, terminal))
+        committing(homes, cwd, &msg, when, || {
+            command.dispatch(homes, cwd, out, terminal)
+        })
     }
 }
 
 impl Command {
-    /// Runs in `cwd`, printing to `out`.
-    fn dispatch(self, cwd: &Path, out: &mut dyn Write, terminal: bool) -> Result<ExitCode> {
+    /// Runs in `cwd` on `homes`, printing to `out`.
+    fn dispatch(
+        self,
+        homes: &Homes,
+        cwd: &Path,
+        out: &mut dyn Write,
+        terminal: bool,
+    ) -> Result<ExitCode> {
         match self {
-            Command::New { name } => new(cwd, out, &name),
-            Command::Rename { old, new } => rename(cwd, out, &old, &new),
-            Command::Remove { name } => remove(cwd, out, &name),
-            Command::Restore { name, commit } => restore(cwd, out, &name, &commit),
-            Command::Resume(r) => r.run(cwd),
-            Command::List { session } => list(cwd, out, session),
-            Command::View { agent, session } => view(cwd, out, agent, session, terminal),
-            Command::Attach { name, session } => attach(cwd, out, &name, session),
-            Command::Detach { session } => detach(cwd, out, session),
+            Command::New { name } => new(homes, cwd, out, &name),
+            Command::Rename { old, new } => rename(homes, cwd, out, &old, &new),
+            Command::Remove { name } => remove(homes, cwd, out, &name),
+            Command::Restore { name, commit } => restore(homes, cwd, out, &name, &commit),
+            Command::Resume(r) => r.run(homes, cwd),
+            Command::List { session } => list(homes, cwd, out, session),
+            Command::View { thread, session } => view(homes, cwd, out, thread, session, terminal),
+            Command::Attach { name, session } => attach(homes, cwd, out, &name, session),
+            Command::Detach { session } => detach(homes, cwd, out, session),
             Command::Zoom {
                 target,
                 id,
                 tool_output,
-            } => zoom(cwd, out, target, &id, terminal, tool_output),
+            } => zoom(homes, cwd, out, target, &id, terminal, tool_output),
             Command::Grep {
                 targets,
                 pat,
                 shown,
                 tool_output,
-            } => grep(cwd, out, targets, &pat, &shown, tool_output, terminal),
-            Command::Build(a) => build_cmd(cwd, out, a),
-            Command::Commit => commit(cwd, out),
-            Command::SyncSession { session } => sync_session(cwd, session),
-            Command::EndSession { session } => end_session(cwd, session),
-            Command::CarrySession { from, session } => carry_session(cwd, out, &from, session),
-            Command::CompactSession { session } => compact_session(cwd, out, session),
-            Command::SessionName { name } => session_name(cwd, out, &name),
+            } => grep(
+                homes,
+                cwd,
+                out,
+                targets,
+                &pat,
+                &shown,
+                tool_output,
+                terminal,
+            ),
+            Command::Build(a) => build_cmd(homes, cwd, out, a),
+            Command::SyncSession { session } => sync_session(homes, cwd, session),
+            Command::EndSession { session } => end_session(homes, cwd, session),
+            Command::CarrySession { from, session } => {
+                carry_session(homes, cwd, out, &from, session)
+            }
+            Command::CompactSession { session } => compact_session(homes, cwd, out, session),
+            Command::SessionName { name } => session_name(homes, cwd, out, &name),
         }
     }
-}
-
-/// Makes the commits of `~/ai` its queue holds, after any commit under way, and says what it
-/// did. Claude Code's hooks start it in the background, with no stdout.
-fn commit(cwd: &Path, out: &mut dyn Write) -> Result<ExitCode> {
-    let homes = Homes::user()?;
-    let n = store::commit_asked(&homes, &Settings::find_in(&homes, cwd))?;
-    match n {
-        0 => writeln!(out, "Nothing waits to be committed to ~/ai.")?,
-        1 => writeln!(out, "Committed 1 event's changes to ~/ai.")?,
-        n => writeln!(out, "Committed {n} events' changes to ~/ai.")?,
-    }
-    Ok(ExitCode::SUCCESS)
 }
 
 fn not_attached() -> Result<ExitCode> {
     Ok(ExitCode::from(NOT_ATTACHED))
 }
 
-/// The thread `name`, else the one session `c` is attached to, else [`choose`]'s; with the
-/// session when it is attached to that thread. `usage` shows how to name a thread.
+/// The thread `name`, else the one session `c` is attached to, else [`choose`]'s, of the
+/// project at or above `cwd` in `homes`; with the session when it is attached to that thread.
+/// `usage` shows how to name a thread.
 fn pick(
+    homes: &Homes,
     cwd: &Path,
     name: Option<String>,
     c: Option<Current>,
     usage: &str,
 ) -> Result<(Store, Thread, Option<Current>)> {
-    let store = Store::open(cwd)?;
+    let store = Store::open_in(homes, cwd)?;
     let attached = match &c {
         Some(c) => store.attached(&c.harness, &c.session)?.map(|(a, _)| a),
         None => None,
@@ -554,15 +568,15 @@ fn pick(
 }
 
 /// The project's only thread, else one picked on a terminal, newest first (Esc cancels);
-/// else an error listing them, newest first. `session`: the caller is an agent session
-/// attached to none.
+/// else an error listing them, newest first. `session`: the caller is a session attached to
+/// none.
 fn choose(store: &Store, session: bool, usage: &str) -> Result<Thread> {
     let mut threads = store.threads()?;
     match threads.len() {
         0 if session => bail!(
-            "This session is not attached to an agent, and this project has none. Create one, then attach this session: ai agent new <name>; ai agent attach <name>"
+            "This session is not attached to a thread, and this project has none. Create one, then attach this session: ai thread new <name>; ai thread attach <name>"
         ),
-        0 => bail!("No agents in this project. Create one: ai agent new <name>"),
+        0 => bail!("No threads in this project. Create one: ai thread new <name>"),
         1 => return Ok(threads.remove(0)),
         _ => {}
     }
@@ -571,22 +585,22 @@ fn choose(store: &Store, session: bool, usage: &str) -> Result<Thread> {
     let rows: Vec<String> = infos.iter().map(row).collect();
     if io::stdin().is_terminal() && io::stderr().is_terminal() {
         let picked = Select::new()
-            .with_prompt("Which agent?")
+            .with_prompt("Which thread?")
             .items(&rows)
             .default(0)
             .interact_opt()?;
         let Some(i) = picked else {
-            bail!("No agent chosen.");
+            bail!("No thread chosen.");
         };
         return store.thread(&infos[i].name);
     }
     let mut msg = match session {
         true => format!(
-            "This session is not attached to an agent. Attach it with `ai agent attach <name>`, or name one: {usage}."
+            "This session is not attached to a thread. Attach it with `ai thread attach <name>`, or name one: {usage}."
         ),
-        false => format!("Name an agent: {usage}."),
+        false => format!("Name a thread: {usage}."),
     };
-    msg += " This project's agents, newest first:";
+    msg += " This project's threads, newest first:";
     for r in rows {
         msg += &format!("\n  {r}");
     }
@@ -613,9 +627,9 @@ fn row(t: &ThreadInfo) -> String {
     )
 }
 
-/// How many entries the view shows at each level where `store` was found: `[agent.view]`.
+/// How many entries the view shows at each level where `store` was found: `[thread.view]`.
 fn counts(store: &Store) -> Result<Counts> {
-    store.settings().agent_table()?.view.counts()
+    store.settings().thread_table()?.view.counts()
 }
 
 /// The branch a command reads in `s`: session `c`'s (to its newest item, else its graft), else
@@ -677,7 +691,7 @@ fn ready(
             for f in failures(&snap, &b.failed)? {
                 msg += &format!("\n{f}");
             }
-            bail!("{msg}\nWrite them, then try again: ai agent build -a {name}")
+            bail!("{msg}\nWrite them, then try again: ai thread build -t {name}")
         }
         built = Some(build(
             t,
@@ -697,17 +711,17 @@ fn failures(snap: &Snapshot, failed: &[(Key, String)]) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Starts the thread's background summariser, unless `ai.toml` sets `chat.background` false.
-fn start_summariser(cwd: &Path, thread: &str) -> Result<()> {
-    let store = Store::open(cwd)?;
+/// Starts the thread's background summariser, unless `ai.toml` sets `thread.background` false.
+fn start_summariser(homes: &Homes, cwd: &Path, thread: &str) -> Result<()> {
+    let store = Store::open_in(homes, cwd)?;
     store.spawn_summariser(&store.thread(thread)?)?;
     Ok(())
 }
 
-/// Commits the store as resuming agent `name`, then runs `claude args` in `dir`, in place of
+/// Commits the store as resuming thread `name`, then runs `claude args` in `dir`, in place of
 /// this process.
 fn exec_claude(store: &Store, name: &str, dir: &Path, args: &[String]) -> Result<ExitCode> {
-    store.commit(&format!("ai agent resume {name}"))?;
+    store.commit(&format!("ai thread resume {name}"))?;
     let e = process::Command::new("claude")
         .args(args)
         .current_dir(dir)
@@ -715,25 +729,31 @@ fn exec_claude(store: &Store, name: &str, dir: &Path, args: &[String]) -> Result
     Err(e).context("Cannot start claude.")
 }
 
-/// Creates agent `name`.
-fn new(cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
-    Store::open(cwd)?.create(name)?;
+/// Creates thread `name`.
+fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
+    Store::open_in(homes, cwd)?.create(name)?;
     writeln!(
         out,
-        "Created agent {name}. Start it: ai agent resume {name}"
+        "Created thread {name}. Start it: ai thread resume {name}"
     )?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// Renames agent `old` to `new`, then tells on stderr what still goes by the old name, changing
-/// none of it: each session of the agent that runs, with the `/rename` that names it again, and
+/// Renames thread `old` to `new`, then tells on stderr what still goes by the old name, changing
+/// none of it: each session of the thread that runs, with the `/rename` that names it again, and
 /// each place a settings file names `old`. A check that fails stops only itself.
-fn rename(cwd: &Path, out: &mut dyn Write, old: &str, new: &str) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+fn rename(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    old: &str,
+    new: &str,
+) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     let thread = store.rename(old, new, |t| {
-        eprintln!("Waiting for agent {t}'s summariser to finish.")
+        eprintln!("Waiting for thread {t}'s summariser to finish.")
     })?;
-    writeln!(out, "Renamed agent {old} to {new}.")?;
+    writeln!(out, "Renamed thread {old} to {new}.")?;
     match store.address(new) {
         Ok(address) => {
             let named = format!("Name it again there: /rename {address}");
@@ -754,7 +774,7 @@ fn rename(cwd: &Path, out: &mut dyn Write, old: &str, new: &str) -> Result<ExitC
                     }
                 }
                 Err(e) => eprintln!(
-                    "Cannot tell whether agent {new}'s sessions are running: {}. One that \
+                    "Cannot tell whether thread {new}'s sessions are running: {}. One that \
                      runs keeps its old name. {named}",
                     error::line(&e)
                 ),
@@ -763,44 +783,50 @@ fn rename(cwd: &Path, out: &mut dyn Write, old: &str, new: &str) -> Result<ExitC
         Err(e) => eprintln!("{}", error::line(&e)),
     }
     mentions(&store, old, |by| match by {
-        None => format!("[agents.{old}] no longer applies here: {new} reads [agents.{new}]."),
+        None => format!("[threads.{old}] no longer applies here: {new} reads [threads.{new}]."),
         Some(by) => format!("{by}'s reports-to names {old}, now {new}."),
     });
     Ok(ExitCode::SUCCESS)
 }
 
-/// Removes agent `name` unless a session attached to it runs, prints how to restore it, then
+/// Removes thread `name` unless a session attached to it runs, prints how to restore it, then
 /// names on stderr each place a settings file still names it, changing none.
-fn remove(cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+fn remove(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     let removed = store.remove(
         name,
-        |t| eprintln!("Waiting for agent {t}'s summariser to finish."),
+        |t| eprintln!("Waiting for thread {t}'s summariser to finish."),
         |sessions| refuse_running(&store, name, sessions),
     )?;
     match &removed.commit {
         Some(c) => writeln!(
             out,
-            "Removed agent {name}. Restore it: ai agent restore {name} --commit {c}"
+            "Removed thread {name}. Restore it: ai thread restore {name} --commit {c}"
         )?,
         None => writeln!(
             out,
-            "Removed agent {name}, which held nothing. Make it again: ai agent new {name}"
+            "Removed thread {name}, which held nothing. Make it again: ai thread new {name}"
         )?,
     }
     mentions(&store, name, |by| match by {
-        None => format!("[agents.{name}] applies to no agent now."),
+        None => format!("[threads.{name}] applies to no thread now."),
         Some(by) => format!("{by}'s reports-to names {name}, which was removed."),
     });
     removed.delete()?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// Restores agent `name` from `commit` of `~/ai`, then names on stderr each session it no longer
+/// Restores thread `name` from `commit` of `~/ai`, then names on stderr each session it no longer
 /// holds attached.
-fn restore(cwd: &Path, out: &mut dyn Write, name: &str, commit: &str) -> Result<ExitCode> {
-    let restored = Store::open(cwd)?.restore(name, commit)?;
-    writeln!(out, "Restored agent {name}.")?;
+fn restore(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    name: &str,
+    commit: &str,
+) -> Result<ExitCode> {
+    let restored = Store::open_in(homes, cwd)?.restore(name, commit)?;
+    writeln!(out, "Restored thread {name}.")?;
     for (harness, session, owner) in restored.detached {
         eprintln!(
             "Session {harness} {session} is attached to {owner} now, so {name} holds it detached."
@@ -848,14 +874,14 @@ fn running(
         .collect())
 }
 
-/// An error naming each of `sessions` of agent `name` that runs on this machine.
+/// An error naming each of `sessions` of thread `name` that runs on this machine.
 fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> Result<()> {
     let running: Vec<String> = store
         .thread(name)
         .and_then(|t| running(&t, sessions))
         .map_err(|e| {
             anyhow!(
-                "Cannot tell whether agent {name}'s sessions are running: {}.",
+                "Cannot tell whether thread {name}'s sessions are running: {}.",
                 error::line(&e)
             )
         })?
@@ -867,16 +893,16 @@ fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> R
         .collect();
     match running.as_slice() {
         [] => Ok(()),
-        [one] => bail!("Agent {name}'s session {one} is running. End it, then try again."),
+        [one] => bail!("Thread {name}'s session {one} is running. End it, then try again."),
         many => bail!(
-            "Agent {name}'s sessions {} are running. End them, then try again.",
+            "Thread {name}'s sessions {} are running. End them, then try again.",
             many.join(", ")
         ),
     }
 }
 
-/// Names on stderr each place a settings file names agent `name`: its file and line, then what
-/// `say` makes of the agent whose reports-to names it, `None` for `name`'s own table. A file it
+/// Names on stderr each place a settings file names thread `name`: its file and line, then what
+/// `say` makes of the thread whose reports-to names it, `None` for `name`'s own table. A file it
 /// cannot read stops only this check.
 fn mentions(store: &Store, name: &str, say: impl Fn(Option<&str>) -> String) {
     match store.settings().mentions(name) {
@@ -890,11 +916,11 @@ fn mentions(store: &Store, name: &str, say: impl Fn(Option<&str>) -> String) {
     }
 }
 
-/// Agent `name`'s `[agents.<name>]` instructions, read now and joined by blank lines in the
+/// Thread `name`'s `[threads.<name>]` instructions, read now and joined by blank lines in the
 /// settings' order; `None` when they name none.
 fn instructions(store: &Store, name: &str) -> Result<Option<String>> {
-    let agent = store.settings().agent(name)?;
-    let paths = agent.as_ref().map_or(&[][..], |a| &a.instructions);
+    let thread = store.settings().thread(name)?;
+    let paths = thread.as_ref().map_or(&[][..], |t| &t.instructions);
     if paths.is_empty() {
         return Ok(None);
     }
@@ -903,7 +929,7 @@ fn instructions(store: &Store, name: &str) -> Result<Option<String>> {
         .map(|p| {
             fs::read_to_string(p).at(p).map_err(|e| {
                 anyhow!(
-                    "Cannot read agent {name}'s instructions: {}",
+                    "Cannot read thread {name}'s instructions: {}",
                     error::line(&e)
                 )
             })
@@ -912,17 +938,17 @@ fn instructions(store: &Store, name: &str) -> Result<Option<String>> {
         .map(|texts| Some(texts.join("\n\n")))
 }
 
-/// Where agent `name` starts: its `[agents.<name>]` worktree, canonical as the harness sees it,
+/// Where thread `name` starts: its `[threads.<name>]` worktree, canonical as the harness sees it,
 /// else `cwd`. A worktree must exist and be a git worktree of this checkout, so the session's
 /// hooks find this store.
 fn worktree(store: &Store, cwd: &Path, name: &str) -> Result<PathBuf> {
-    let agent = store.settings().agent(name)?;
-    let Some(dir) = agent.as_ref().and_then(|a| a.worktree.as_deref()) else {
+    let thread = store.settings().thread(name)?;
+    let Some(dir) = thread.as_ref().and_then(|t| t.worktree.as_deref()) else {
         return Ok(cwd.to_path_buf());
     };
     if !dir.is_dir() {
         bail!(
-            "Agent {name}'s worktree {} does not exist. Create it: git worktree add {}",
+            "Thread {name}'s worktree {} does not exist. Create it: git worktree add {}",
             file::pretty(dir),
             dir.display()
         );
@@ -930,7 +956,7 @@ fn worktree(store: &Store, cwd: &Path, name: &str) -> Result<PathBuf> {
     let dir = fs::canonicalize(dir).at(dir)?;
     if !store.holds(&dir) {
         bail!(
-            "Agent {name}'s worktree {} does not share this project's agents: make it a checkout \
+            "Thread {name}'s worktree {} does not share this project's threads: make it a checkout \
              of {}, holding an {FILE} with the id {}.",
             file::pretty(&dir),
             file::pretty(&store.project().home),
@@ -940,7 +966,7 @@ fn worktree(store: &Store, cwd: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `claude`'s arguments: `first`, the session's name `title`, the agent's `instructions` as an
+/// `claude`'s arguments: `first`, the session's name `title`, the thread's `instructions` as an
 /// added system prompt, then the launcher's `args`, last so that a `--name` among them wins.
 fn claude_args(
     first: [&str; 2],
@@ -958,24 +984,24 @@ fn claude_args(
     argv
 }
 
-/// The name of agent `name`'s Claude Code sessions, its address: see [`Store::address`].
+/// The name of thread `name`'s Claude Code sessions, its address: see [`Store::address`].
 fn title(store: &Store, name: &str) -> Result<String> {
     Ok(claude::session_name(&store.address(name)?)?.to_string())
 }
 
-/// Prints the name of agent `name`'s Claude Code sessions.
-fn session_name(cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+/// Prints the name of thread `name`'s Claude Code sessions.
+fn session_name(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     store.existing(name)?;
     writeln!(out, "{}", title(&store, name)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// A new Claude Code session attached to agent `name` and named `title`, in its worktree with
+/// A new Claude Code session attached to thread `name` and named `title`, in its worktree with
 /// its instructions, bound with its future transcript, once the lines its view needs are
 /// written.
-fn launch(cwd: &Path, name: &str, title: &str, args: &[String]) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
     let dir = worktree(&store, cwd, name)?;
     let instructions = instructions(&store, name)?;
@@ -1001,15 +1027,22 @@ fn launch(cwd: &Path, name: &str, title: &str, args: &[String]) -> Result<ExitCo
 }
 
 /// The thread's newest Claude Code session, resumed attached in the directory it ran in, with
-/// the agent's instructions; a new one when the thread has none, or `new` asks for one. A session
+/// the thread's instructions; a new one when the thread has none, or `new` asks for one. A session
 /// that can't be resumed is refused, saying why and what can be done: with `restore`, its files
 /// that no longer hold what the thread read are first put back from the backup. Either way the
-/// session is named by the agent's address. The newest is the one furthest along the thread, by
+/// session is named by the thread's address. The newest is the one furthest along the thread, by
 /// its newest item, else by the item it goes on from, and of two as far, the one attached last:
 /// a session `/fold` started comes before the one it took over from. A session with no item and
 /// no transcript holds nothing to continue, and is passed over.
-fn resume(cwd: &Path, name: &str, args: &[String], restore: bool, new: bool) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+fn resume(
+    homes: &Homes,
+    cwd: &Path,
+    name: &str,
+    args: &[String],
+    restore: bool,
+    new: bool,
+) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
     let title = title(&store, name)?;
     let newest = t
@@ -1021,7 +1054,7 @@ fn resume(cwd: &Path, name: &str, args: &[String], restore: bool, new: bool) -> 
         .max_by_key(|b| (b.tip.or(b.graft), b.attached));
     let b = match &newest {
         Some(b) if !new => b,
-        _ => return launch(cwd, name, &title, args),
+        _ => return launch(homes, cwd, name, &title, args),
     };
     let host = backup::host()?;
     let versions = t.snapshot()?.versions()?;
@@ -1044,7 +1077,7 @@ fn resume(cwd: &Path, name: &str, args: &[String], restore: bool, new: bool) -> 
             plural(n as u64, "file"),
             b.session
         );
-        return resume(cwd, name, args, false, false);
+        return resume(homes, cwd, name, args, false, false);
     }
     let why = match (damaged.first(), &b.transcript) {
         (Some(v), _) => {
@@ -1083,12 +1116,12 @@ fn resume(cwd: &Path, name: &str, args: &[String], restore: bool, new: bool) -> 
         match source::fetch(store.homes(), &host, &damaged) {
             Ok(_) => eprintln!(
                 "The backup holds what the thread read. Put it back, then resume: \
-                 ai agent resume {name} --restore"
+                 ai thread resume {name} --restore"
             ),
             Err(e) => eprintln!("It can't be put back: {}.", error::line(&e)),
         }
     }
-    eprintln!("Start a new session instead: ai agent resume {name} --new");
+    eprintln!("Start a new session instead: ai thread resume {name} --new");
     Ok(ExitCode::FAILURE)
 }
 
@@ -1114,13 +1147,13 @@ fn hurt(v: &Version, session: &str) -> Result<String> {
 /// many of the files the thread read of it on this machine no longer hold what it read, told
 /// by their size alone. A thread whose source records can't be read is said on stderr, and the
 /// listing fails once the rest is printed.
-fn list(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     let threads = store.list()?;
     if threads.is_empty() {
         writeln!(
             out,
-            "No agents in this project. Create one: ai agent new <name>"
+            "No threads in this project. Create one: ai thread new <name>"
         )?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -1191,45 +1224,50 @@ fn unheld(sources: &[Version], b: &Binding, host: &str) -> Result<String> {
     })
 }
 
-fn attach(cwd: &Path, out: &mut dyn Write, name: &str, s: Session) -> Result<ExitCode> {
+fn attach(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    name: &str,
+    s: Session,
+) -> Result<ExitCode> {
     let Some(c) = s.current() else {
-        bail!("No session: run this inside an agent session, or pass --session.");
+        bail!("No session: run this inside a session, or pass --session.");
     };
-    let a = Store::open(cwd)?.attach(name, &c.harness, &c.session, c.transcript(cwd).as_deref())?;
+    let a = Store::open_in(homes, cwd)?.attach(
+        name,
+        &c.harness,
+        &c.session,
+        c.transcript(cwd).as_deref(),
+    )?;
     writeln!(out, "Attached to {}.", a.thread)?;
     if !a.added.is_empty() {
-        start_summariser(cwd, &a.thread)?;
+        start_summariser(homes, cwd, &a.thread)?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn detach(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
+fn detach(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     let Some(c) = s.current() else {
-        bail!("No session: run this inside an agent session, or pass --session.");
+        bail!("No session: run this inside a session, or pass --session.");
     };
-    let threads = Store::open(cwd)?.detach(&c.harness, &c.session)?;
+    let threads = Store::open_in(homes, cwd)?.detach(&c.harness, &c.session)?;
     if threads.is_empty() {
-        bail!("This session is not attached to an agent.");
+        bail!("This session is not attached to a thread.");
     }
     writeln!(out, "Detached from {}.", threads.join(" and "))?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn sync_session(cwd: &Path, s: Session) -> Result<ExitCode> {
+fn sync_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
     let Some(c) = s.current() else {
         return not_attached();
     };
-    match super::sync(
-        &Homes::user()?,
-        cwd,
-        &c.harness,
-        &c.session,
-        c.transcript.as_deref(),
-    )? {
+    match super::sync(homes, cwd, &c.harness, &c.session, c.transcript.as_deref())? {
         Synced::NotAttached => not_attached(),
         Synced::Attached { thread, added } => {
             if !added.is_empty() {
-                start_summariser(cwd, &thread)?;
+                start_summariser(homes, cwd, &thread)?;
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1238,9 +1276,9 @@ fn sync_session(cwd: &Path, s: Session) -> Result<ExitCode> {
 
 /// Syncs session `s` a last time, then starts a backup run if the settings ask for one at a
 /// session's end, attached or not; a run that can't start is told, and the sync's outcome stands.
-fn end_session(cwd: &Path, s: Session) -> Result<ExitCode> {
-    let synced = sync_session(cwd, s);
-    if let Err(e) = Homes::user().and_then(|h| crate::backup::at_session_end(&h)) {
+fn end_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
+    let synced = sync_session(homes, cwd, s);
+    if let Err(e) = backup::at_session_end(homes) {
         eprintln!(
             "The session's end started no backup run: {}",
             error::line(&e)
@@ -1251,11 +1289,17 @@ fn end_session(cwd: &Path, s: Session) -> Result<ExitCode> {
 
 /// Attaches session `s` to the thread session `from` is attached to, as [`Store::carry`] does;
 /// outside a project, or while `from` is attached to no thread, it is not attached.
-fn carry_session(cwd: &Path, out: &mut dyn Write, from: &str, s: Session) -> Result<ExitCode> {
+fn carry_session(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    from: &str,
+    s: Session,
+) -> Result<ExitCode> {
     let Some(c) = s.current() else {
-        bail!("No session: run this inside an agent session, or pass --session.");
+        bail!("No session: run this inside a session, or pass --session.");
     };
-    let Some(store) = Store::find(cwd)? else {
+    let Some(store) = Store::find_in(homes, cwd)? else {
         return not_attached();
     };
     let transcript = c.transcript(cwd);
@@ -1264,24 +1308,28 @@ fn carry_session(cwd: &Path, out: &mut dyn Write, from: &str, s: Session) -> Res
     };
     writeln!(out, "Attached to {}.", a.thread)?;
     if !a.added.is_empty() {
-        start_summariser(cwd, &a.thread)?;
+        start_summariser(homes, cwd, &a.thread)?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// Session `s`, synced, with its threads and the thread it is attached to; `None` outside an
-/// agent session or a project, or for an unattached session.
-fn synced(cwd: &Path, s: Session) -> Result<Option<(Store, Thread, Current)>> {
+/// Session `s`, synced, with its threads in `homes` and the thread it is attached to; `None`
+/// outside a session or a project, or for an unattached session.
+fn synced(homes: &Homes, cwd: &Path, s: Session) -> Result<Option<(Store, Thread, Current)>> {
     match s.current() {
-        Some(c) => synced_session(cwd, c),
+        Some(c) => synced_session(homes, cwd, c),
         None => Ok(None),
     }
 }
 
-/// Session `c`, synced, with its threads and the thread it is attached to; `None` outside a
-/// project, or while it is attached to none.
-fn synced_session(cwd: &Path, c: Current) -> Result<Option<(Store, Thread, Current)>> {
-    let Some(store) = Store::find(cwd)? else {
+/// Session `c`, synced, with its threads in `homes` and the thread it is attached to; `None`
+/// outside a project, or while it is attached to none.
+fn synced_session(
+    homes: &Homes,
+    cwd: &Path,
+    c: Current,
+) -> Result<Option<(Store, Thread, Current)>> {
+    let Some(store) = Store::find_in(homes, cwd)? else {
         return Ok(None);
     };
     if store.sync(&c.harness, &c.session, c.transcript.as_deref())? == Synced::NotAttached {
@@ -1295,8 +1343,8 @@ fn synced_session(cwd: &Path, c: Current) -> Result<Option<(Store, Thread, Curre
 /// Sync, the lines the view needs built however long they take, then the view; nothing for a
 /// session whose branch holds no item yet. An error, and no view, if a line it needs is not
 /// written.
-fn compact_session(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
-    let Some((store, t, c)) = synced(cwd, s)? else {
+fn compact_session(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
+    let Some((store, t, c)) = synced(homes, cwd, s)? else {
         return not_attached();
     };
     let counts = counts(&store)?;
@@ -1316,18 +1364,19 @@ fn latest(store: &Store, t: &Thread, c: Option<&Current>) -> Result<Snapshot> {
 }
 
 /// The thread view `ai view` prints after the memory, with the thread's name: [`pick`]'s
-/// thread, of the session's branch (synced first) when it is attached there, else of the
-/// newest, as its [`Branch::entries`]. Unnamed, an agent session reads only the thread it is
+/// thread in `homes`, of the session's branch (synced first) when it is attached there, else of
+/// the newest, as its [`Branch::entries`]. Unnamed, a session reads only the thread it is
 /// attached to, and outside a project with threads there is none. `None` too while the branch
 /// holds no item. It writes no line.
 pub fn thread_view(
+    homes: &Homes,
     cwd: &Path,
     name: Option<String>,
     s: Session,
 ) -> Result<Option<(Vec<String>, String)>> {
     let c = s.current();
     if name.is_none() {
-        let Some(store) = Store::find(cwd)? else {
+        let Some(store) = Store::find_in(homes, cwd)? else {
             return Ok(None);
         };
         let none = match &c {
@@ -1338,7 +1387,7 @@ pub fn thread_view(
             return Ok(None);
         }
     }
-    let (store, t, c) = pick(cwd, name, c, "ai view <name>")?;
+    let (store, t, c) = pick(homes, cwd, name, c, "ai view <name>")?;
     let snap = latest(&store, &t, c.as_ref())?;
     let view = view_in(&t, &snap, c.as_ref(), counts(&store)?)?;
     Ok(view.map(|v| (v, t.name().to_string())))
@@ -1348,19 +1397,20 @@ pub fn thread_view(
 /// first), else of its newest branch; whole on a `terminal`, else in parts read on with `ai
 /// page`. It writes no line: a turn not summarised yet shows its message.
 fn view(
+    homes: &Homes,
     cwd: &Path,
     out: &mut dyn Write,
     name: Option<String>,
     s: Session,
     terminal: bool,
 ) -> Result<ExitCode> {
-    let (store, t, session) = pick(cwd, name, s.current(), "ai agent view <name>")?;
+    let (store, t, session) = pick(homes, cwd, name, s.current(), "ai thread view <name>")?;
     let snap = latest(&store, &t, session.as_ref())?;
     let Some(entries) = view_in(&t, &snap, session.as_ref(), counts(&store)?)? else {
         writeln!(out, "Thread {} holds nothing yet.", t.name())?;
         return Ok(ExitCode::SUCCESS);
     };
-    let command = format!("ai agent view {}", t.name());
+    let command = format!("ai thread view {}", t.name());
     page::print_entries(out, &page::cache()?, &command, &entries, terminal)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -1368,6 +1418,7 @@ fn view(
 /// What `id` holds on the picked thread's branch (the session's, else the newest): whole on a
 /// `terminal`, else in parts read on with `ai page`.
 fn zoom(
+    homes: &Homes,
     cwd: &Path,
     out: &mut dyn Write,
     target: Target,
@@ -1375,8 +1426,8 @@ fn zoom(
     terminal: bool,
     tool_output: bool,
 ) -> Result<ExitCode> {
-    let usage = "ai agent zoom -a <name> <id>";
-    let (store, t, session) = pick(cwd, target.agent, target.session.current(), usage)?;
+    let usage = "ai thread zoom -t <name> <id>";
+    let (store, t, session) = pick(homes, cwd, target.thread, target.session.current(), usage)?;
     let Some(parsed) = Id::parse(id) else {
         bail!(
             "'{id}' is not an id. Ids look like 12 (a turn), 8+4 (turns 8 to 11) or 12.3 (an item)."
@@ -1388,18 +1439,20 @@ fn zoom(
         bail!("This branch has no {parsed}.");
     };
     let flag = if tool_output { " --tool-output" } else { "" };
-    let command = format!("ai agent zoom -a {} {parsed}{flag}", t.name());
+    let command = format!("ai thread zoom -t {} {parsed}{flag}", t.name());
     page::print(out, &page::cache()?, &command, &text, terminal)?;
     Ok(ExitCode::SUCCESS)
 }
 
 /// The matches of `pat` on each picked thread's branch (the session's, else the newest), thread
 /// by thread in the order named, newest first within each, with what `shown` asks for, and each
-/// line led by its agent's name when there are several: all on a `terminal`, else in parts,
+/// line led by its thread's name when there are several: all on a `terminal`, else in parts,
 /// part 1 the first thread's newest, read on with `ai page`. A line built over items comes
 /// before the newest of them; with context, a passage reads in order. `-m` and `-c` count each
 /// thread's matches apart, as grep counts each file's.
+#[allow(clippy::too_many_arguments)]
 fn grep(
+    homes: &Homes,
     cwd: &Path,
     out: &mut dyn Write,
     targets: Targets,
@@ -1408,26 +1461,26 @@ fn grep(
     tool_output: bool,
     terminal: bool,
 ) -> Result<ExitCode> {
-    let usage = "ai agent grep -a <name> <pattern>";
+    let usage = "ai thread grep -t <name> <pattern>";
     let c = targets.session.current();
     let mut names: Vec<String> = Vec::new();
-    for n in targets.agents {
+    for n in targets.threads {
         if !names.contains(&n) {
             names.push(n);
         }
     }
     let picked = match names.is_empty() {
-        true => vec![pick(cwd, None, c, usage)?],
+        true => vec![pick(homes, cwd, None, c, usage)?],
         false => names
             .into_iter()
-            .map(|n| pick(cwd, Some(n), c.clone(), usage))
+            .map(|n| pick(homes, cwd, Some(n), c.clone(), usage))
             .collect::<Result<_>>()?,
     };
     let re = pat.regex()?;
     let several = picked.len() > 1;
     // A match shown: the thread it is in, the items its lines span, and its lines.
     type Found = (usize, Option<(u64, u64)>, Vec<String>);
-    let (mut each, mut agents, mut tallies, mut found) =
+    let (mut each, mut named, mut tallies, mut found) =
         (Vec::<Vec<Found>>::new(), Vec::new(), Vec::new(), 0);
     for (k, (store, t, session)) in picked.iter().enumerate() {
         let mut all = Vec::new();
@@ -1450,7 +1503,7 @@ fn grep(
             t.name(),
             plural(kept.len() as u64, "match")
         ));
-        agents.push(format!("-a {}", t.name()));
+        named.push(format!("-t {}", t.name()));
     }
     // Printed in the reverse of this order, which `page::search` takes as oldest first: so part
     // 1 is the first thread's newest.
@@ -1465,7 +1518,7 @@ fn grep(
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let mut cmd = format!("ai agent grep {} {}", agents.join(" "), pat.shell());
+    let mut cmd = format!("ai thread grep {} {}", named.join(" "), pat.shell());
     for a in shown.args() {
         cmd += &format!(" {a}");
     }
@@ -1517,7 +1570,7 @@ Examples:
 
 An answer is what the assistant replies to one of your messages, up to your next message, a fold or a compaction between turns, without what it writes between tool calls.
 
-Turns count from 0. Each message to the assistant starts one, yours or a fork's report. An attached session numbers them as its thread's view does, and counts answers back through its thread, into the sessions before it: right after /fold, -1 is the last answer before the fold. Any other session counts its own. If the project's agents cannot be read, -N counts in the session's own transcript and a warning says so, while a turn's number fails.
+Turns count from 0. Each message to the assistant starts one, yours or a fork's report. An attached session numbers them as its thread's view does, and counts answers back through its thread, into the sessions before it: right after /fold, -1 is the last answer before the fold. Any other session counts its own. If the project's threads cannot be read, -N counts in the session's own transcript and a warning says so, while a turn's number fails.
 
 Spaces or commas separate references, and quotes around one are dropped. Quote '#k' in a shell, where # starts a comment. If one reference fails, nothing prints.
 
@@ -1538,10 +1591,17 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// Runs in the current directory, printing to stdout.
+    /// Runs in the current directory on the user's homes, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
-        match reply(&cwd, &mut io::stdout().lock(), &self.refs, self.session) {
+        let homes = Homes::user();
+        match reply(
+            &homes,
+            &cwd,
+            &mut io::stdout().lock(),
+            &self.refs,
+            self.session,
+        ) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             r => r,
         }
@@ -1550,11 +1610,17 @@ impl Reply {
 
 /// Prints the replies each of the references in `args` picks, in the order given, a blank line
 /// between them; the latest answer for none. They read session `s`'s branch of the thread it
-/// is attached to, synced first, so `-N` counts back into the sessions before it; else its
-/// transcript. When the branch cannot be read, answers counted back are read from the transcript
-/// alone, with a warning on stderr; a turn's number is the thread's, so it fails. A reference's
-/// error ends with how to quote part of an answer.
-fn reply(cwd: &Path, out: &mut dyn Write, args: &[String], s: Session) -> Result<ExitCode> {
+/// is attached to in `homes`, synced first, so `-N` counts back into the sessions before it; else
+/// its transcript. When the branch cannot be read, as when `homes` is an error, answers counted
+/// back are read from the transcript alone, with a warning on stderr; a turn's number is the
+/// thread's, so it fails. A reference's error ends with how to quote part of an answer.
+fn reply(
+    homes: &Result<Homes>,
+    cwd: &Path,
+    out: &mut dyn Write,
+    args: &[String],
+    s: Session,
+) -> Result<ExitCode> {
     use super::reply::{PART, Ref, Which, Whose, quote, split};
     let hint = |e: anyhow::Error| anyhow!("{} {PART}", error::line(&e));
     let refs = match split(args) {
@@ -1580,10 +1646,14 @@ fn reply(cwd: &Path, out: &mut dyn Write, args: &[String], s: Session) -> Result
             .collect()
     };
     let numbered = refs.iter().any(|(_, r)| matches!(r.which, Which::Turn(_)));
-    let branch = match attached_branch(cwd, &c) {
+    let branch = match homes
+        .as_ref()
+        .map_err(|e| anyhow!("{e:#}"))
+        .and_then(|h| attached_branch(h, cwd, &c))
+    {
         Err(e) if !numbered => {
             eprintln!(
-                "ai reply read this session's transcript alone, as it cannot read this project's agents: {}",
+                "ai reply read this session's transcript alone, as it cannot read this project's threads: {}",
                 error::line(&e)
             );
             None
@@ -1620,12 +1690,12 @@ fn session_tree(cwd: &Path, c: &Current) -> Result<super::model::Tree> {
     Ok(super::model::Tree::new(items))
 }
 
-/// Session `c`'s branch of the thread it is attached to, synced first, as `ai agent zoom` reads
-/// it: to its newest item, else to where it took the thread up. `None` outside a project, while
-/// the session is attached to none, or while its branch holds no item, as its transcript then
-/// holds none either.
-fn attached_branch(cwd: &Path, c: &Current) -> Result<Option<Branch>> {
-    let Some((_, t, c)) = synced_session(cwd, c.clone())? else {
+/// Session `c`'s branch of the thread it is attached to in `homes`, synced first, as `ai thread
+/// zoom` reads it: to its newest item, else to where it took the thread up. `None` outside a
+/// project, while the session is attached to none, or while its branch holds no item, as its
+/// transcript then holds none either.
+fn attached_branch(homes: &Homes, cwd: &Path, c: &Current) -> Result<Option<Branch>> {
+    let Some((_, t, c)) = synced_session(homes, cwd, c.clone())? else {
         return Ok(None);
     };
     read_branch(&t.snapshot()?, Some(&c), Counts::default())
@@ -1643,7 +1713,7 @@ fn covers(l: u32) -> String {
 /// line. It shows its plan, its progress and what it did, unless it is the `background`
 /// summariser, and stops at the first line that fails unless it is. With `dry_run`, prints its
 /// plan alone; with `preview`, prints what it would write instead, and stores nothing.
-fn build_cmd(cwd: &Path, out: &mut dyn Write, a: Build) -> Result<ExitCode> {
+fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result<ExitCode> {
     let Build {
         target,
         id,
@@ -1654,8 +1724,8 @@ fn build_cmd(cwd: &Path, out: &mut dyn Write, a: Build) -> Result<ExitCode> {
         background,
     } = a;
     let (id, model) = (id.as_deref(), model.as_deref());
-    let usage = "ai agent build -a <name>";
-    let (store, t, session) = pick(cwd, target.agent, target.session.current(), usage)?;
+    let usage = "ai thread build -t <name>";
+    let (store, t, session) = pick(homes, cwd, target.thread, target.session.current(), usage)?;
     let line = match id {
         Some(v) => {
             let id = Id::parse(v).with_context(|| {
@@ -1676,10 +1746,10 @@ fn build_cmd(cwd: &Path, out: &mut dyn Write, a: Build) -> Result<ExitCode> {
     }
     let name = t.name();
     let title = match (again, line) {
-        (true, Some((id, _))) => format!("Rewriting line {id} of agent {name}"),
-        (false, Some((id, _))) => format!("Building line {id} of agent {name}"),
-        (true, None) => format!("Rebuilding agent {name}"),
-        (false, None) => format!("Building agent {name}"),
+        (true, Some((id, _))) => format!("Rewriting line {id} of thread {name}"),
+        (false, Some((id, _))) => format!("Building line {id} of thread {name}"),
+        (true, None) => format!("Rebuilding thread {name}"),
+        (false, None) => format!("Building thread {name}"),
     };
     let jobs = store.settings().summariser()?.jobs();
     let about = about(&t, title, store.model(model)?, jobs)?;
@@ -1702,7 +1772,7 @@ fn build_cmd(cwd: &Path, out: &mut dyn Write, a: Build) -> Result<ExitCode> {
             if r.above > 0 {
                 writeln!(
                     out,
-                    "The next ai agent build -a {name} writes the {} above {id} again.",
+                    "The next ai thread build -t {name} writes the {} above {id} again.",
                     plural(r.above as u64, "line")
                 )?;
             }

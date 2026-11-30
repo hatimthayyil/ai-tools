@@ -9,18 +9,17 @@ use anyhow::{Context, Result};
 use clap::Args;
 
 use crate::{
-    agent,
     config::Settings,
     memory::{self, Site},
-    page,
+    page, thread,
 };
 
 /// `ai view`: the memory's whole view, read as `ai memory view`, then a thread's view
-/// (`agent::thread_view`), then the memory's [`memory::AWAKE`]; whole on a terminal, else in
+/// (`thread::thread_view`), then the memory's [`memory::AWAKE`]; whole on a terminal, else in
 /// parts read on with `ai page`, cut between memory lines and thread entries.
 #[derive(Args, Debug)]
 pub struct Cli {
-    #[arg(help = agent::AGENT_HELP)]
+    #[arg(help = thread::THREAD_HELP)]
     thread: Option<String>,
     #[arg(
         long,
@@ -29,7 +28,7 @@ pub struct Cli {
     )]
     whole: bool,
     #[command(flatten)]
-    session: agent::Session,
+    session: thread::Session,
 }
 
 impl Cli {
@@ -43,7 +42,8 @@ impl Cli {
         }
     }
 
-    /// Runs against the memory at `memory`, in `cwd`, printing to `out`; whole on a `terminal`.
+    /// Runs against the memory at `memory` and the threads in its homes, in `cwd`, printing to
+    /// `out`; whole on a `terminal`.
     pub fn run(
         self,
         memory: &Site,
@@ -51,8 +51,8 @@ impl Cli {
         out: &mut dyn Write,
         terminal: bool,
     ) -> Result<ExitCode> {
-        let thread = agent::thread_view(cwd, self.thread, self.session)?;
-        let settings = Settings::find(cwd);
+        let thread = thread::thread_view(&memory.0, cwd, self.thread, self.session)?;
+        let settings = Settings::find(&memory.0, cwd);
         let rt = memory::Runtime {
             config: Box::new(move || settings.memory()),
             ..memory::Runtime::default()
