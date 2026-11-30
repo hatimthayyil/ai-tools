@@ -111,7 +111,11 @@ impl Old {
             o.repo().join("ai.toml"),
             format!(
                 "[project]\nid = \"{}\"\n",
-                Project::find(&build).unwrap().unwrap().id.replace('8', "9")
+                Project::find(&built, &build)
+                    .unwrap()
+                    .unwrap()
+                    .id
+                    .replace('8', "9")
             ),
         )
         .unwrap();
@@ -191,7 +195,7 @@ impl Old {
     }
 
     fn project(&self) -> Project {
-        Project::find(&self.repo()).unwrap().unwrap()
+        Project::find(&self.homes(), &self.repo()).unwrap().unwrap()
     }
 
     fn store(&self) -> Store {

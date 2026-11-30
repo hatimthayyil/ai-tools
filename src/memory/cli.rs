@@ -357,18 +357,21 @@ impl Cli {
     /// Runs against the user's memory, with the sizes `ai.toml` sets here, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = std::env::current_dir().context("Cannot read the current directory.")?;
-        let settings = Settings::find(&cwd);
-        let (memory, summariser, backend) = (settings.clone(), settings.clone(), settings);
-        let rt = Runtime {
-            backend: Box::new(move |calls| backend.summariser()?.backend(None, calls)),
-            terminal: io::stdout().is_terminal(),
-            bars: progress::terminal(),
-            config: Box::new(move || memory.memory()),
-            summariser: Box::new(move || summariser.summariser()),
-            ..Runtime::default()
-        };
         let grep = matches!(self.command, Some(Command::Grep(_)));
-        match Site::user().and_then(|site| self.run_with(&site, &mut io::stdout().lock(), &rt)) {
+        let run = |site: Site| {
+            let settings = Settings::find(&site.0, &cwd);
+            let (memory, summariser, backend) = (settings.clone(), settings.clone(), settings);
+            let rt = Runtime {
+                backend: Box::new(move |calls| backend.summariser()?.backend(None, calls)),
+                terminal: io::stdout().is_terminal(),
+                bars: progress::terminal(),
+                config: Box::new(move || memory.memory()),
+                summariser: Box::new(move || summariser.summariser()),
+                ..Runtime::default()
+            };
+            self.run_with(&site, &mut io::stdout().lock(), &rt)
+        };
+        match Site::user().and_then(run) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
@@ -388,7 +391,9 @@ impl Cli {
         let cwd = std::env::current_dir().ok();
         let mut place = cwd.as_deref().map(prov::place).unwrap_or_default();
         if let (Command::Note { .. }, Some(cwd)) = (&command, &cwd) {
-            place.project = Project::find(cwd)?.map(|p| p.id).unwrap_or_default();
+            place.project = Project::find(&site.0, cwd)?
+                .map(|p| p.id)
+                .unwrap_or_default();
         }
         let mut who = prov::env_who();
         let (cmd, mut args) = command.typed();

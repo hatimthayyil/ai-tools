@@ -75,7 +75,7 @@ fn private_in(homes: &Homes, dir: &Path) -> PathBuf {
         fs::write(&toml, text).unwrap();
     }
     ai_tools::repo::ensure(&homes.repo).unwrap();
-    let project = Project::find(dir).unwrap().unwrap();
+    let project = Project::find(homes, dir).unwrap().unwrap();
     project.claim(homes).unwrap().join("ai.toml")
 }
 
@@ -730,7 +730,7 @@ fn a_project_is_found_whatever_its_files_other_tables_hold() {
          [threads.a]\nreports-to = [\"a\"]\n",
     )
     .unwrap();
-    let found = Project::find(&t.cwd()).unwrap().unwrap();
+    let found = Project::find(&t.homes(), &t.cwd()).unwrap().unwrap();
     assert_eq!(found.id, "project_01m5h1sxw1eh2rcnjyd5hb8fy4");
 
     fs::write(
@@ -738,7 +738,7 @@ fn a_project_is_found_whatever_its_files_other_tables_hold() {
         "[project]\nid = \"project_01m5h1sxw1eh2rcnjyd5hb8fy4\"\n\n[memroy]\n",
     )
     .unwrap();
-    let err = Project::find(&t.cwd()).unwrap_err().to_string();
+    let err = Project::find(&t.homes(), &t.cwd()).unwrap_err().to_string();
     assert!(
         err.starts_with(&format!("{}: ", p.display())) && err.contains("memroy"),
         "a table no part has leaves the project in doubt too: {err}"
@@ -972,12 +972,12 @@ fn a_linked_worktree_shares_the_main_checkouts_private_file() {
 
     let load = |dir: &Path| Settings::load(None, Some(&homes), dir);
     assert_eq!(load(&wt).summariser().unwrap().model(), "opus");
-    let p = Project::find(&wt).unwrap().unwrap();
+    let p = Project::find(&homes, &wt).unwrap().unwrap();
     assert_eq!(
         (p.dir, p.home),
         (wt.clone(), fs::canonicalize(&sub).unwrap())
     );
-    assert_eq!(Project::find(&sub).unwrap().unwrap().home, sub);
+    assert_eq!(Project::find(&homes, &sub).unwrap().unwrap().home, sub);
 
     Project::init_in(&wt, &homes).unwrap();
     assert_eq!(

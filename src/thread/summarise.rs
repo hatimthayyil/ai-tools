@@ -30,7 +30,7 @@ use crate::{
 impl Store {
     /// What `ai.toml` sets where this store was found.
     pub fn settings(&self) -> Settings {
-        Settings::find_in(self.homes(), self.cwd())
+        Settings::find(self.homes(), self.cwd())
     }
 
     /// The `[summariser]` backend, with `model` over its model, keeping its calls in `thread`'s

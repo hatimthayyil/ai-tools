@@ -138,16 +138,19 @@ impl Cli {
     /// stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = std::env::current_dir().context("Cannot read the current directory.")?;
-        let settings = Settings::find(&cwd);
-        let (summariser, backend) = (settings.clone(), settings);
-        let rt = Runtime {
-            backend: Box::new(move |calls| backend.summariser()?.backend(None, calls)),
-            summariser: Box::new(move || summariser.summariser()),
-            terminal: io::stdout().is_terminal(),
-            ..Runtime::default()
-        };
         let grep = matches!(self.command, Some(Command::Grep { .. }));
-        match Homes::user().and_then(|h| self.run_with(&h, &mut io::stdout().lock(), &rt)) {
+        let run = |homes: Homes| {
+            let settings = Settings::find(&homes, &cwd);
+            let (summariser, backend) = (settings.clone(), settings);
+            let rt = Runtime {
+                backend: Box::new(move |calls| backend.summariser()?.backend(None, calls)),
+                summariser: Box::new(move || summariser.summariser()),
+                terminal: io::stdout().is_terminal(),
+                ..Runtime::default()
+            };
+            self.run_with(&homes, &mut io::stdout().lock(), &rt)
+        };
+        match Homes::user().and_then(run) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,

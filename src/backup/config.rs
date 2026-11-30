@@ -25,7 +25,7 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::{
-    config::{self, FILE, Homes},
+    config::{self, Homes},
     error,
     file::pretty,
 };
@@ -85,7 +85,7 @@ impl Config {
     /// `[backup]` of the user's `ai.toml` in `~/.ai`; a bad key or value is an error naming the
     /// file.
     pub fn load(homes: &Homes) -> Result<Config> {
-        let file = homes.machine.join(FILE);
+        let file = homes.settings();
         config::backup(&file)?
             .resolve(homes)
             .map_err(|e| anyhow!("{}: [backup] {}", pretty(&file), error::line(&e)))

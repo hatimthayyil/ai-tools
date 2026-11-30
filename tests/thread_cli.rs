@@ -2218,7 +2218,7 @@ fn a_thread_runs_in_its_worktree_with_its_instructions() {
     );
     let wt = s.root.join("dev-wt");
     fs::create_dir(&wt).unwrap();
-    let id = Project::find(&s.repo()).unwrap().unwrap().id;
+    let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
     let unshared = format!(
         "Thread dev's worktree {} does not share this project's threads: make it a checkout \
          of {}, holding an ai.toml with the id {id}.\n",
@@ -2957,7 +2957,7 @@ fn the_users_repository_holds_the_threads_committed_on_events() {
     let ai = s.homes().repo;
     let folder = ai.join("projects/repo");
     let threads = folder.join("agents/threads");
-    let id = Project::find(&s.repo()).unwrap().unwrap().id;
+    let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
     assert_eq!(
         fs::read_to_string(folder.join("id")).unwrap(),
         format!("{id}\n"),
@@ -3025,7 +3025,7 @@ fn a_projects_name_held_by_another_project_is_refused() {
     fs::create_dir_all(&other).unwrap();
     let o = s.bin(&other).arg("init").output().unwrap();
     assert_eq!(code(&o), 1, "{}", stderr(&o));
-    let id = Project::find(&s.repo()).unwrap().unwrap().id;
+    let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
     assert_eq!(
         stderr(&o),
         format!(
@@ -3056,7 +3056,7 @@ fn a_projects_name_held_by_another_project_is_refused() {
 fn a_project_whose_name_another_holds_reads_its_settings_and_only_its_threads_fail() {
     let s = Sandbox::new();
     assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
-    let held = Project::find(&s.repo()).unwrap().unwrap().id;
+    let held = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
     let other = s.root.join("elsewhere/repo");
     fs::create_dir_all(&other).unwrap();
     let id = "project_01h455vb4pex5vsknk084sn02q";
@@ -3278,7 +3278,7 @@ fn a_hook_killed_mid_run_leaves_no_lock_and_the_next_event_commits_what_it_wrote
     let ai = attached_dev(&s);
     let log = || git(&ai, &["log", "--format=%s"]);
     let before = log();
-    let id = Project::find(&s.repo()).unwrap().unwrap().id;
+    let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
     let write = s
         .homes()
         .machine

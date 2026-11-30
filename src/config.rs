@@ -84,6 +84,11 @@ impl Homes {
         }
     }
 
+    /// The user's own `ai.toml`, in `machine`.
+    pub fn settings(&self) -> PathBuf {
+        self.machine.join(FILE)
+    }
+
     /// Makes `c`, a run of this program, find these homes, laid out as [`Homes::at`] lays them
     /// out: its [`Homes::user`] is these.
     pub fn name_to<'c>(&self, c: &'c mut Command) -> &'c mut Command {
@@ -110,19 +115,14 @@ fn moved() -> Result<Option<PathBuf>> {
     Ok(Some(dir))
 }
 
-/// The user's `ai.toml`, in `~/.ai`.
-fn user_file() -> Result<PathBuf> {
-    Ok(Homes::user()?.machine.join(FILE))
+/// The project's `ai.toml`: the nearest at or above `cwd`, never the user's in `homes`.
+pub fn project_file(homes: &Homes, cwd: &Path) -> Option<PathBuf> {
+    nearest(Some(&homes.settings()), cwd)
 }
 
-/// The project's `ai.toml`: the nearest at or above `cwd`, never the user's.
-pub fn project_file(cwd: &Path) -> Result<Option<PathBuf>> {
-    Ok(nearest(Some(&user_file()?), cwd))
-}
-
-/// Whether `p` is the user's `ai.toml`.
-pub fn is_user(p: &Path) -> Result<bool> {
-    Ok(same(&user_file()?, p))
+/// Whether `p` is the user's `ai.toml` in `homes`.
+pub fn is_user(homes: &Homes, p: &Path) -> bool {
+    same(&homes.settings(), p)
 }
 
 fn nearest(user: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
@@ -383,19 +383,10 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The user's `ai.toml`, under the nearest one at or above `cwd`, under that project's
-    /// [private settings](Project::private) in `~/ai`.
-    pub fn find(cwd: &Path) -> Settings {
-        Settings::load(
-            user_file().ok().as_deref(),
-            Homes::user().ok().as_ref(),
-            cwd,
-        )
-    }
-
-    /// [`Settings::find`] with the private settings under `homes`.
-    pub fn find_in(homes: &Homes, cwd: &Path) -> Settings {
-        Settings::load(user_file().ok().as_deref(), Some(homes), cwd)
+    /// The user's `ai.toml` in `homes`, under the nearest one at or above `cwd`, under that
+    /// project's [private settings](Project::private) in `homes`.
+    pub fn find(homes: &Homes, cwd: &Path) -> Settings {
+        Settings::load(Some(&homes.settings()), Some(homes), cwd)
     }
 
     /// [`Settings::find`] with the user's file at `user` and the private settings under

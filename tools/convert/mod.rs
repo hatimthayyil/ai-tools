@@ -168,7 +168,7 @@ struct Record {
 
 /// Converts the project at or above `dir` into `homes`.
 pub fn convert(dir: &Path, homes: &Homes, opts: Options) -> Result<Outcome> {
-    let Some(project) = Project::find(dir)? else {
+    let Some(project) = Project::find(homes, dir)? else {
         return Ok(Outcome::NotAProject);
     };
     let from = project.home.join(OLD_STORE);
