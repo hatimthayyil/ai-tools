@@ -8,7 +8,10 @@ use ai_tools::{
     config::{Homes, Settings},
     project::Project,
 };
+use common::ISOLATE;
 use tempfile::TempDir;
+
+mod common;
 
 /// A home and a directory `work` beside it, in a temporary directory.
 struct Sandbox {
@@ -41,13 +44,13 @@ impl Sandbox {
 
     /// `ai args` run in `dir`, with this home.
     fn ai(&self, dir: &Path, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_ai"))
-            .current_dir(dir)
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ai"));
+        for k in ISOLATE {
+            c.env_remove(k);
+        }
+        c.current_dir(dir)
             .args(args)
             .env("HOME", self.root.join("home"))
-            .env_remove("AI_HOME")
-            .env_remove("CLAUDECODE")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
             .output()
             .unwrap()
     }

@@ -25,18 +25,12 @@ use ai_tools::{
     view,
 };
 use clap::Parser;
+use common::ISOLATE;
 use regex::Regex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const ISOLATE: [&str; 6] = [
-    "AI_HOME",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDECODE",
-    "GIT_DIR",
-    "GIT_AUTHOR_NAME",
-    "GIT_COMMITTER_NAME",
-];
+mod common;
 
 /// A project, a home whose `ai.toml` switches the background summariser off, a Claude Code
 /// config dir and a fake `claude`, in a temporary directory.

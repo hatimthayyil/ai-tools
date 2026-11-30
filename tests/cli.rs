@@ -12,29 +12,10 @@ use ai_tools::{
     memory::{Coord, Message, Site, Store},
     repo,
 };
+use common::ISOLATE;
 use tempfile::TempDir;
 
-const ISOLATE: [&str; 19] = [
-    "AI_HOME",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "AI_AGENT",
-    "AI_MODEL",
-    "AI_SESSION",
-    "CLAUDECODE",
-    "CLAUDE_CODE_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "CODEX_SANDBOX",
-    "CODEX_SANDBOX_NETWORK_DISABLED",
-    "GIT_DIR",
-    "GIT_AUTHOR_NAME",
-    "GIT_AUTHOR_EMAIL",
-    "GIT_COMMITTER_NAME",
-    "GIT_COMMITTER_EMAIL",
-    "EMAIL",
-    "GIT_SSH",
-    "GIT_SSH_COMMAND",
-];
+mod common;
 
 struct Sandbox {
     tmp: TempDir,
@@ -1249,7 +1230,8 @@ fn grep_reads_patterns_and_flags_as_gnu_grep() {
     let r = s.ai(&["grep", r"\d"]);
     assert_eq!(text(&r.stderr), "warning: stray \\ before d\n");
     for cmd in ["memory", "notes", "thread"] {
-        let help = Command::new(env!("CARGO_BIN_EXE_ai"))
+        let help = s
+            .bin(s.path())
             .args([cmd, "grep", "--help"])
             .output()
             .unwrap();
