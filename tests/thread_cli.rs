@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Read, Write},
     mem::MaybeUninit,
@@ -8,7 +9,9 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, ExitCode, Output, Stdio},
-    ptr, thread,
+    ptr,
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -1450,9 +1453,43 @@ fn thread_alone_prints_the_view() {
     ok(s.ai_in("s-1", &[]), &view);
 }
 
+/// Every file under `dir`, by its path there, with its bytes.
+fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            match p.is_dir() {
+                true => dirs.push(p),
+                false => {
+                    let bytes = fs::read(&p).unwrap();
+                    found.insert(p.strip_prefix(dir).unwrap().to_path_buf(), bytes);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The output of `c`, which must end within a minute: a command that waits on a lock the test
+/// holds fails the test, and ends once the test lets the lock go.
+fn ends(mut c: Command, what: &str) -> Output {
+    let child = c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || tx.send(child.wait_with_output().unwrap()));
+    rx.recv_timeout(Duration::from_secs(60))
+        .unwrap_or_else(|_| panic!("waited a minute for {what}"))
+}
+
 #[test]
-fn view_syncs_its_session_and_writes_no_line() {
+fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
     let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -1463,30 +1500,75 @@ fn view_syncs_its_session_and_writes_no_line() {
         let t = s.store().thread("dev").unwrap();
         t.snapshot().unwrap().all_lines().unwrap().len()
     };
+    let ai = s.homes().repo;
+    until("the committer to end", || !repo::committing(&ai).unwrap());
+    let state = || {
+        (
+            git(&ai, &["rev-parse", "HEAD"]),
+            git(&ai, &["for-each-ref"]),
+            files(&ai),
+        )
+    };
     s.transcript("s-1", &talk(4, |k| format!("question {k}")));
+    let before = state();
 
-    let outside = stdout(&s.ai(&["view", "dev"]));
-    assert_eq!(
-        section(&outside, "Turns"),
-        [
-            "0.0|user: question 0",
-            "0.1|(not summarised yet)",
-            "1.0|user: question 1",
-            "1.1|ai: reply 1",
-        ],
-        "outside the session, nothing is synced: {outside}"
-    );
+    let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
+    let write = s
+        .homes()
+        .machine
+        .join("agents")
+        .join(&id)
+        .join("threads/dev/write.lock");
+    let writing = ai_tools::file::lock(&write).unwrap();
+    let session = |mut c: Command| {
+        c.env("CLAUDE_CODE_SESSION_ID", "s-1");
+        c
+    };
+    let mut inside = s.cmd(&s.repo());
+    inside.arg("view");
+    let mut named = s.cmd(&s.repo());
+    named.args(["view", "dev"]);
+    let mut whole = s.bin(&s.repo());
+    whole.args(["view", "--whole"]);
+    for (what, c) in [
+        ("ai thread view in the session", session(inside)),
+        ("ai thread view dev outside it", named),
+        ("ai view in the session", session(whole)),
+    ] {
+        let o = ends(c, what);
+        assert_eq!(code(&o), 0, "{what}: {}", stderr(&o));
+        let turns: Vec<String> = section(&stdout(&o), "Turns")
+            .into_iter()
+            .take_while(|l| !l.is_empty())
+            .collect();
+        assert_eq!(
+            turns,
+            [
+                "0.0|user: question 0",
+                "0.1|(not summarised yet)",
+                "1.0|user: question 1",
+                "1.1|ai: reply 1",
+            ],
+            "{what} shows the turns synced, not the two the session has had since"
+        );
+        assert!(
+            state() == before,
+            "{what} leaves ~/ai as it was: its files, HEAD and refs"
+        );
+    }
+    drop(writing);
 
-    let inside = stdout(&s.ai_in("s-1", &["view"]));
+    ok(s.ai_in("s-1", &["sync-session"]), "");
+    let synced = stdout(&s.ai_in("s-1", &["view"]));
     assert_eq!(
-        section(&inside, "Turns")[4..],
+        section(&synced, "Turns")[4..],
         [
             "2.0|user: question 2",
             "2.1|(not summarised yet)",
             "3.0|user: question 3",
             "3.1|ai: reply 3",
         ],
-        "the session's view syncs it first: {inside}"
+        "a sync brings the session's new turns: {synced}"
     );
     assert_eq!(lines(&s), 0, "view writes no line");
 
@@ -3203,10 +3285,6 @@ fn a_turns_sync_waits_for_the_next_event_to_be_committed() {
 
     turns(3);
     ok(s.ai_in("s-1", &["sync-session"]), "");
-    turns(4);
-    assert!(s.ai_in("s-1", &["view"]).status.success());
-    turns(5);
-    assert!(s.top(Some("s-1"), &["view", "--whole"]).status.success());
     assert!(
         s.ai(&["build", "-t", "dev", "--background"])
             .status
@@ -3216,7 +3294,7 @@ fn a_turns_sync_waits_for_the_next_event_to_be_committed() {
     assert_eq!(
         log(),
         events,
-        "a turn's sync, a view and the background summariser commit nothing"
+        "a turn's sync and the background summariser commit nothing"
     );
     assert!(!clean(), "what they wrote waits on disk");
     ok(s.ai_in("s-1", &["end-session"]), "");

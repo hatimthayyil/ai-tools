@@ -98,7 +98,10 @@ enum Command {
         #[command(flatten)]
         session: Session,
     },
-    #[command(about = "print a thread's view, from the summaries written so far (the default).")]
+    #[command(
+        about = "print a thread's view, from the summaries written so far (the default).",
+        after_help = VIEW_HELP
+    )]
     View {
         #[arg(help = THREAD_HELP)]
         thread: Option<String>,
@@ -298,6 +301,9 @@ pub struct Session {
 /// What a thread argument defaults to: [`pick`]'s order.
 pub const THREAD_HELP: &str = "the thread [default: the one this session is attached to, else the project's only thread, else one you pick on a terminal]";
 
+/// What the help of `ai view` and `ai thread view` says of the session's turn in progress.
+pub const VIEW_HELP: &str = "A view only reads: a session's turn is in its thread once the turn ends, when the session is synced.";
+
 /// The thread a command reads, by `-t`, as [`pick`] resolves it.
 #[derive(Args, Debug)]
 struct Target {
@@ -444,7 +450,7 @@ impl Cli {
     /// `terminal`.
     /// Events commit the store: creating, renaming or removing a thread, attaching, detaching,
     /// resuming, a build but the background summariser's, a compaction and a session's end. A
-    /// turn's sync and a view leave what they wrote for the next event's commit. The events
+    /// turn's sync leaves what it wrote for the next event's commit. The events
     /// Claude Code's hooks run (a compaction, a carry, a session's end) only ask for their commit
     /// ([`When::Later`]); every other command tells of a failed one.
     pub fn run(
@@ -1362,19 +1368,11 @@ fn compact_session(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -
     Ok(ExitCode::SUCCESS)
 }
 
-/// The thread's latest snapshot, session `c` synced into it first when given.
-fn latest(store: &Store, t: &Thread, c: Option<&Current>) -> Result<Snapshot> {
-    if let Some(c) = c {
-        store.sync(&c.harness, &c.session, c.transcript.as_deref())?;
-    }
-    t.snapshot()
-}
-
 /// The thread view `ai view` prints after the memory, with the thread's name: [`pick`]'s
-/// thread in `homes`, of the session's branch (synced first) when it is attached there, else of
-/// the newest, as its [`Branch::entries`]. Unnamed, a session reads only the thread it is
-/// attached to, and outside a project with threads there is none. `None` too while the branch
-/// holds no item. It writes no line.
+/// thread in `homes`, of the session's branch when it is attached there, else of the newest, as
+/// its [`Branch::entries`]. Unnamed, a session reads only the thread it is attached to, and
+/// outside a project with threads there is none. `None` too while the branch holds no item. It
+/// writes nothing to the thread: a turn of the session not synced yet is not in it.
 pub fn thread_view(
     homes: &Homes,
     cwd: &Path,
@@ -1395,14 +1393,14 @@ pub fn thread_view(
         }
     }
     let (store, t, c) = pick(homes, cwd, name, c, "ai view <name>")?;
-    let snap = latest(&store, &t, c.as_ref())?;
-    let view = view_in(&t, &snap, c.as_ref(), counts(&store)?)?;
+    let view = view_in(&t, &t.snapshot()?, c.as_ref(), counts(&store)?)?;
     Ok(view.map(|v| (v, t.name().to_string())))
 }
 
-/// The thread's view: of the session's branch when the session is attached to it (synced
-/// first), else of its newest branch; whole on a `terminal`, else in parts read on with `ai
-/// page`. It writes no line: a turn not summarised yet shows its message.
+/// The thread's view: of the session's branch when the session is attached to it, else of its
+/// newest branch; whole on a `terminal`, else in parts read on with `ai page`. It writes
+/// nothing to the thread: a turn of the session not synced yet is not in it, and a turn not
+/// summarised yet shows its message.
 fn view(
     homes: &Homes,
     cwd: &Path,
@@ -1412,8 +1410,7 @@ fn view(
     terminal: bool,
 ) -> Result<ExitCode> {
     let (store, t, session) = pick(homes, cwd, name, s.current(), "ai thread view <name>")?;
-    let snap = latest(&store, &t, session.as_ref())?;
-    let Some(entries) = view_in(&t, &snap, session.as_ref(), counts(&store)?)? else {
+    let Some(entries) = view_in(&t, &t.snapshot()?, session.as_ref(), counts(&store)?)? else {
         writeln!(out, "Thread {} holds nothing yet.", t.name())?;
         return Ok(ExitCode::SUCCESS);
     };
