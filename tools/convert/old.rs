@@ -445,7 +445,7 @@ fn write_back(at: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// The entries of `dir`: name, path, type, by name.
-fn entries(dir: &Path) -> Result<Vec<(String, PathBuf, FileType)>> {
+pub(super) fn entries(dir: &Path) -> Result<Vec<(String, PathBuf, FileType)>> {
     let mut out = Vec::new();
     for e in fs::read_dir(dir).at(dir)? {
         let e = e.at(dir)?;
@@ -460,7 +460,7 @@ fn entries(dir: &Path) -> Result<Vec<(String, PathBuf, FileType)>> {
 }
 
 /// [`entries`], none if `dir` does not exist.
-fn entries_if(dir: &Path) -> Result<Vec<(String, PathBuf, FileType)>> {
+pub(super) fn entries_if(dir: &Path) -> Result<Vec<(String, PathBuf, FileType)>> {
     match dir.exists() {
         true => entries(dir),
         false => Ok(Vec::new()),
