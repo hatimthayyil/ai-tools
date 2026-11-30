@@ -18,7 +18,7 @@ use jiff::Timestamp;
 
 use crate::{
     backup,
-    config::{FILE, Homes},
+    config::{FILE, Homes, Settings},
     error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
@@ -36,7 +36,7 @@ use crate::{
         store::{Snapshot, Store, Thread, ThreadInfo},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
         sync::Synced,
-        view::{Branch, Counts},
+        view::{Branch, Counts, DEFAULT_THREAD},
     },
 };
 
@@ -236,8 +236,8 @@ struct Build {
     after_help = "A session resumes where it ran. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins."
 )]
 pub struct Resume {
-    #[arg(help = "the thread")]
-    name: String,
+    #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"))]
+    name: Option<String>,
     #[arg(long, default_value = claude::HARNESS, value_parser = [claude::HARNESS], help = "the harness to run it in")]
     harness: String,
     #[arg(
@@ -262,9 +262,16 @@ impl Resume {
     /// Runs in `cwd` on `homes`, committing the store before the harness starts, or after a
     /// failure.
     fn run(&self, homes: &Homes, cwd: &Path) -> Result<ExitCode> {
-        let msg = format!("ai thread resume {}", self.name);
+        let name = match &self.name {
+            Some(n) => n.clone(),
+            None => Settings::find(homes, cwd)
+                .thread_table()?
+                .default_thread()
+                .to_string(),
+        };
+        let msg = format!("ai thread resume {name}");
         committing(homes, cwd, &msg, When::Now, || {
-            resume(homes, cwd, &self.name, &self.args, self.restore, self.new)
+            resume(homes, cwd, &name, &self.args, self.restore, self.new)
         })
     }
 }
