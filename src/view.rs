@@ -10,7 +10,7 @@ use clap::Args;
 
 use crate::{
     config::Settings,
-    memory::{self, Site},
+    memory::{self, Site, Who, prov},
     page, thread,
 };
 
@@ -36,25 +36,29 @@ impl Cli {
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let terminal = io::stdout().is_terminal();
-        match self.run(&Site::user()?, &cwd, &mut io::stdout().lock(), terminal) {
+        let out = &mut io::stdout().lock();
+        match self.run(&Site::user()?, &cwd, out, terminal, prov::env_who) {
             Err(e) if memory::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             r => r,
         }
     }
 
     /// Runs against the memory at `memory` and the threads in its homes, in `cwd`, printing to
-    /// `out`; whole on a `terminal`.
+    /// `out`; whole on a `terminal`. The memory records its read as run by the agent, model
+    /// and session `who` gives.
     pub fn run(
         self,
         memory: &Site,
         cwd: &Path,
         out: &mut dyn Write,
         terminal: bool,
+        who: impl Fn() -> Who + 'static,
     ) -> Result<ExitCode> {
         let thread = thread::thread_view(&memory.0, cwd, self.thread, self.session)?;
         let settings = Settings::find(&memory.0, cwd);
         let rt = memory::Runtime {
             config: Box::new(move || settings.memory()),
+            who: Box::new(who),
             ..memory::Runtime::default()
         };
         let mut text = b"# Memory\n\n".to_vec();

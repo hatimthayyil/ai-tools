@@ -301,6 +301,8 @@ pub struct Runtime {
     pub stdin: Box<dyn Fn() -> io::Result<String>>,
     /// Where paged output is saved for `ai page`.
     pub views: Box<dyn Fn() -> Result<PathBuf>>,
+    /// The agent, model and session running the command, recorded with its notes and its use.
+    pub who: Box<dyn Fn() -> Who>,
 }
 
 impl Runtime {
@@ -326,6 +328,7 @@ impl Default for Runtime {
             before_release: Box::new(|| {}),
             stdin: Box::new(|| io::read_to_string(io::stdin())),
             views: Box::new(page::cache),
+            who: Box::new(prov::env_who),
         }
     }
 }
@@ -395,7 +398,7 @@ impl Cli {
                 .map(|p| p.id)
                 .unwrap_or_default();
         }
-        let mut who = prov::env_who();
+        let mut who = (rt.who)();
         let (cmd, mut args) = command.typed();
         let mut out = Tally::new(out);
         let quiet = matches!(command, Command::PromptHook);
