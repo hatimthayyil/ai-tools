@@ -15,18 +15,12 @@ use std::{
 };
 
 use ai_tools::{backup::host, file::sha256};
+use common::ISOLATE;
 use rusqlite::Connection;
 use serde_json::Value;
 use tempfile::TempDir;
 
-/// Variables of the tester's own setup that must not reach a command under test.
-const ISOLATE: [&str; 5] = [
-    "AI_HOME",
-    "CLAUDE_CONFIG_DIR",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDECODE",
-    "RESTIC_CACHE_DIR",
-];
+mod common;
 
 /// A made-up home with `~/.ai` and Claude Code's folder of transcripts.
 struct Machine {
@@ -71,7 +65,7 @@ impl Machine {
     }
 
     fn isolate(&self, c: &mut Command) {
-        for k in ISOLATE {
+        for k in ISOLATE.into_iter().chain(["RESTIC_CACHE_DIR"]) {
             c.env_remove(k);
         }
         c.current_dir(self.home())
