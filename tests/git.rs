@@ -1,5 +1,5 @@
-//! `ai` committing in a repository while git commits and packs its refs there by hand: neither
-//! loses a commit, and no commit takes back what another made.
+//! `ai` committing in a repository while git reads it and packs its refs there by hand: no commit
+//! is lost or takes back another's, and HEAD is never ahead of the index read after it.
 
 use std::{
     fs,
@@ -82,14 +82,6 @@ fn text(o: &Output) -> String {
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     )
-}
-
-/// Whether a git commit failed only as git fails beside another writer, having changed nothing:
-/// for a lock another held (git takes the index's without waiting), or for HEAD moved after git
-/// read it.
-fn locked_out(o: &Output) -> bool {
-    let e = String::from_utf8_lossy(&o.stderr);
-    e.contains(".lock': File exists") || e.contains("but expected")
 }
 
 /// Tells the helpers to stop when dropped, as on a failed assertion, so the scope ends.
@@ -190,7 +182,7 @@ fn head_read_before_the_index_is_never_ahead_of_it() {
 }
 
 #[test]
-fn commits_by_ai_and_by_hand_while_git_packs_the_refs_lose_nothing() {
+fn commits_by_ai_while_git_packs_the_refs_lose_nothing() {
     let s = Sandbox::new();
     let first = s.add("first").output().unwrap();
     assert!(first.status.success(), "{}", text(&first));
@@ -201,19 +193,7 @@ fn commits_by_ai_and_by_hand_while_git_packs_the_refs_lose_nothing() {
 
     let (rounds, n) = (4, 16);
     let done = AtomicBool::new(false);
-    let (by_hand, packings) = thread::scope(|scope| {
-        let hand = scope.spawn(|| {
-            let mut made = Vec::new();
-            while !done.load(Ordering::Relaxed) {
-                let msg = format!("by hand {}", made.len());
-                let out = s.git(&["commit", "--allow-empty", "-q", "-m", &msg]);
-                match out.status.success() {
-                    true => made.push(msg),
-                    false => assert!(locked_out(&out), "{}", text(&out)),
-                }
-            }
-            made
-        });
+    let packings = thread::scope(|scope| {
         let packer = scope.spawn(|| {
             let mut packings = 0;
             while !done.load(Ordering::Relaxed) {
@@ -233,22 +213,13 @@ fn commits_by_ai_and_by_hand_while_git_packs_the_refs_lose_nothing() {
             }
         }
         drop(stop);
-        (hand.join().unwrap(), packer.join().unwrap())
+        packer.join().unwrap()
     });
-    assert!(!by_hand.is_empty(), "no commit by hand ran beside ai's");
     assert!(packings > 0);
 
     let subjects = s.ok(&["log", "--format=%s"]);
     let subjects: Vec<&str> = subjects.lines().collect();
-    assert_eq!(
-        subjects.iter().filter(|l| **l == "add a.b").count(),
-        rounds * n + 1,
-        "{subjects:?}"
-    );
-    for msg in &by_hand {
-        assert_eq!(subjects.iter().filter(|l| *l == msg).count(), 1, "{msg}");
-    }
-    assert_eq!(subjects.len(), rounds * n + 1 + by_hand.len());
+    assert_eq!(subjects, vec!["add a.b"; rounds * n + 1]);
     assert_eq!(
         s.ok(&["log", "--diff-filter=DM", "--name-only", "--format="]),
         "",

@@ -172,16 +172,26 @@ impl Sandbox {
         self.git(&self.home().join("ai"), args)
     }
 
-    /// Runs git on the user's repository, `~/ai`, which may fail.
-    fn user_git_output(&self, args: &[&str]) -> Output {
+    /// git on the user's repository, `~/ai`, with `args`, to run as the caller chooses.
+    fn user_git_cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new("git");
         self.isolate(&mut c);
         c.current_dir(self.home().join("ai"))
             .args(["-c", "user.name=T", "-c", "user.email=t@t"])
             .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
-            .args(args)
-            .output()
-            .unwrap()
+            .args(args);
+        c
+    }
+
+    /// Runs `git args` by hand on the user's repository, `~/ai`, which must refuse it as a commit
+    /// by hand, leaving HEAD where it was.
+    fn refused(&self, args: &[&str]) {
+        let head = self.user_git(&["rev-parse", "HEAD"]);
+        let out = self.user_git_cmd(args).output().unwrap();
+        let e = text(&out.stderr);
+        assert!(!out.status.success(), "git {args:?} succeeded: {e}");
+        assert!(e.contains(REFUSED), "git {args:?}: {e}");
+        assert_eq!(self.user_git(&["rev-parse", "HEAD"]), head, "git {args:?}");
     }
 
     /// Waits until no commit of the user's repository is queued or being made, up to a minute.
@@ -391,7 +401,7 @@ fn every_write_of_the_users_memory_is_committed_beside_the_repositorys_own_commi
 }
 
 #[test]
-fn memories_written_while_the_users_repository_commits_and_runs_its_gc_lose_nothing() {
+fn memories_written_while_the_users_repository_runs_its_gc_lose_nothing() {
     let s = Sandbox::new();
     let repo = s.home().join("ai");
     s.git(s.path(), &["init", "-q", repo.to_str().unwrap()]);
@@ -408,24 +418,10 @@ fn memories_written_while_the_users_repository_commits_and_runs_its_gc_lose_noth
                 .unwrap()
         })
         .collect();
-    let mut commits = 0;
-    while kids.iter_mut().any(|k| k.try_wait().unwrap().is_none()) || commits < 3 {
-        fs::write(repo.join("thread"), format!("{commits}\n")).unwrap();
-        // git takes the index's lock without waiting, so a commit by hand meets ai's and tries
-        // again.
-        let by_hand = |args: &[&str]| loop {
-            let out = s.user_git_output(args);
-            if out.status.success() {
-                break;
-            }
-            let e = text(&out.stderr);
-            assert!(e.contains(".lock") || e.contains("but expected"), "{e}");
-            thread::sleep(Duration::from_millis(10));
-        };
-        by_hand(&["add", "thread"]);
-        by_hand(&["commit", "-q", "-m", "a thread"]);
+    let mut gcs = 0;
+    while kids.iter_mut().any(|k| k.try_wait().unwrap().is_none()) || gcs < 3 {
         s.user_git(&["gc", "-q"]);
-        commits += 1;
+        gcs += 1;
     }
     for k in kids {
         let r = k.wait_with_output().unwrap();
@@ -452,13 +448,101 @@ fn memories_written_while_the_users_repository_commits_and_runs_its_gc_lose_noth
         s.user_git(&["show", "HEAD:memory/notes.jsonl"]),
         notes.trim_end()
     );
-    let subjects = s.user_git(&["log", "--format=%s"]);
-    assert_eq!(
-        subjects.lines().filter(|l| *l == "a thread").count(),
-        commits
-    );
     assert_eq!(s.user_git(&["status", "--porcelain"]), "");
     s.user_git(&["fsck", "--strict"]);
+}
+
+/// What the user's repository says to a commit by hand.
+const REFUSED: &str = "~/ai is committed by ai, not by hand.\n";
+
+#[test]
+fn the_users_repository_refuses_a_commit_or_a_merge_commit_by_hand() {
+    let s = Sandbox::new();
+    assert!(s.ai(&["init"]).status.success());
+    assert_eq!(text(&s.ai(&["note", "the first"]).stdout), "Saved as 0.\n");
+    s.committed();
+    s.refused(&["commit", "-q", "--allow-empty", "-m", "by hand"]);
+    let side = s.user_git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "side"]);
+    s.user_git(&["branch", "side", &side]);
+    s.refused(&["merge", "-q", "--no-ff", "-m", "a merge", "side"]);
+}
+
+#[test]
+fn a_users_repository_without_the_guard_gets_it_back_from_ais_next_commit() {
+    let s = Sandbox::new();
+    assert!(s.ai(&["init"]).status.success());
+    s.committed();
+    s.user_git(&["config", "--remove-section", "hook.ai-guard"]);
+    s.user_git(&["commit", "-q", "--allow-empty", "-m", "by hand"]);
+    assert_eq!(text(&s.ai(&["note", "the first"]).stdout), "Saved as 0.\n");
+    s.committed();
+    s.refused(&["commit", "-q", "--allow-empty", "-m", "by hand again"]);
+    assert_eq!(
+        s.user_git(&["log", "--format=%s"]),
+        "memory: note\nby hand\nmemory: init"
+    );
+}
+
+/// A `git commit` reads the index before it takes the index's lock, and writes back what it read.
+/// One that ai's commit meets there is refused before it moves HEAD, so HEAD keeps ai's commit;
+/// ai's next commit stages its folders again over the index that commit left.
+#[test]
+fn a_commit_by_hand_racing_ais_is_refused_and_head_keeps_every_note() {
+    let s = Sandbox::new();
+    let repo = s.home().join("ai");
+    assert!(s.ai(&["init"]).status.success());
+    assert_eq!(text(&s.ai(&["note", "the first"]).stdout), "Saved as 0.\n");
+    s.committed();
+
+    // git runs core.fsmonitor's command once it has read the index, before it locks it: the
+    // first run says so and holds git there until `go` exists. git appends arguments, which
+    // `false` ignores.
+    let at = |name: &str| s.path().join(name).to_str().unwrap().to_owned();
+    let (read, go) = (at("read"), at("go"));
+    let fsmonitor = format!(
+        "core.fsmonitor=if mkdir '{}' 2>/dev/null; then touch '{read}'; \
+         while [ ! -e '{go}' ]; do sleep 0.01; done; fi; false",
+        at("first")
+    );
+    let args = [
+        "-c",
+        &fsmonitor,
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "by hand",
+    ];
+    let hand = s
+        .user_git_cmd(&args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !Path::new(&read).exists() {
+        assert!(Instant::now() < deadline, "git never read the index");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(text(&s.ai(&["note", "the second"]).stdout), "Saved as 1.\n");
+    s.committed();
+    let head = s.user_git(&["rev-parse", "HEAD"]);
+    fs::write(&go, "").unwrap();
+    let out = hand.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(text(&out.stderr), REFUSED);
+    assert_eq!(s.user_git(&["rev-parse", "HEAD"]), head);
+    let committed = s.user_git(&["show", "HEAD:memory/notes.jsonl"]);
+    assert_eq!(committed.lines().count(), 2, "{committed}");
+
+    assert_eq!(text(&s.ai(&["note", "the third"]).stdout), "Saved as 2.\n");
+    s.committed();
+    let notes = fs::read_to_string(repo.join("memory/notes.jsonl")).unwrap();
+    assert_eq!(notes.lines().count(), 3);
+    assert_eq!(
+        s.user_git(&["show", "HEAD:memory/notes.jsonl"]),
+        notes.trim_end()
+    );
+    assert_eq!(s.user_git(&["status", "--porcelain"]), "");
 }
 
 #[test]
@@ -879,8 +963,9 @@ fn ai_home_moves_the_memory_the_threads_the_notes_and_the_settings_together() {
         notes.trim_end()
     );
     let log = s.git(&repo, &["log", "--format=%s"]);
+    // The commit of the memory's init can carry the note too, leaving the note's own ask nothing.
     assert!(
-        log.contains("memory: note") && log.contains("ai thread new dev"),
+        log.contains("memory: ") && log.contains("ai thread new dev"),
         "{log}"
     );
     assert_eq!(
