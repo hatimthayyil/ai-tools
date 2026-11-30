@@ -169,26 +169,16 @@ pub struct Store {
 }
 
 impl Store {
-    /// The threads of the project at or above `dir`, in the user's `~/ai`; `None` outside a
-    /// project. A store of another format, or threads ai 0.17 kept and [`Project::unconverted`]
-    /// finds, are refused.
-    pub fn find(dir: &Path) -> Result<Option<Store>> {
-        Store::find_in(&Homes::user()?, dir)
-    }
-
-    /// [`Store::find`] in `homes`.
+    /// The threads of the project at or above `dir`, in `homes`; `None` outside a project. A
+    /// store of another format, or threads ai 0.17 kept and [`Project::unconverted`] finds, are
+    /// refused.
     pub fn find_in(homes: &Homes, dir: &Path) -> Result<Option<Store>> {
         Project::find(homes, dir)?
             .map(|p| Store::of(p, homes, dir))
             .transpose()
     }
 
-    /// [`Store::find`], else an error saying how to make the project.
-    pub fn open(dir: &Path) -> Result<Store> {
-        Store::open_in(&Homes::user()?, dir)
-    }
-
-    /// [`Store::open`] in `homes`.
+    /// [`Store::find_in`], else an error saying how to make the project.
     pub fn open_in(homes: &Homes, dir: &Path) -> Result<Store> {
         Store::of(Project::require(homes, dir)?, homes, dir)
     }

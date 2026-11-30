@@ -42,7 +42,8 @@ impl Cli {
         }
     }
 
-    /// Runs against the memory at `memory`, in `cwd`, printing to `out`; whole on a `terminal`.
+    /// Runs against the memory at `memory` and the threads in its homes, in `cwd`, printing to
+    /// `out`; whole on a `terminal`.
     pub fn run(
         self,
         memory: &Site,
@@ -50,7 +51,7 @@ impl Cli {
         out: &mut dyn Write,
         terminal: bool,
     ) -> Result<ExitCode> {
-        let thread = thread::thread_view(cwd, self.thread, self.session)?;
+        let thread = thread::thread_view(&memory.0, cwd, self.thread, self.session)?;
         let settings = Settings::find(&memory.0, cwd);
         let rt = memory::Runtime {
             config: Box::new(move || settings.memory()),

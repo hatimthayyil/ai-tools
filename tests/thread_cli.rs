@@ -7,7 +7,7 @@ use std::{
         unix::process::CommandExt,
     },
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, ExitCode, Output, Stdio},
     ptr, thread,
     time::{Duration, Instant},
 };
@@ -15,11 +15,13 @@ use std::{
 use ai_tools::{
     config::Homes,
     file::human,
-    memory::Who,
+    memory::{Site, Who},
     project::Project,
     repo,
     thread::{Key, LineKind, NOT_ATTACHED, Store, Tree, claude, turns},
+    view,
 };
+use clap::Parser;
 use regex::Regex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1593,6 +1595,40 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
             .count(),
         8,
         "each ai view reads the memory once, after its thread is known: {usage}"
+    );
+}
+
+/// `ai view`, run in this process, whose own homes are the user's.
+#[derive(Parser)]
+struct ViewCli {
+    #[command(flatten)]
+    view: view::Cli,
+}
+
+#[test]
+fn ai_view_reads_the_thread_in_the_homes_it_is_given() {
+    let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
+    ok(
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+
+    let cli = ViewCli::parse_from(["view", "--whole", "--session", "s-1"]).view;
+    let mut out = Vec::new();
+    let exit = cli
+        .run(&Site(s.homes()), &s.repo(), &mut out, false)
+        .unwrap();
+    assert_eq!(exit, ExitCode::SUCCESS);
+    let out = String::from_utf8(out).unwrap();
+    let (_, thread) = out.split_once("\n# Thread `dev`\n").expect(&out);
+    assert!(thread.contains("|user: question 1"), "{thread}");
+    assert_eq!(
+        out,
+        stdout(&s.top(Some("s-1"), &["view", "--whole"])),
+        "as ai view prints it with these homes for the user's"
     );
 }
 
