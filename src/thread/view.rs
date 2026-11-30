@@ -5,7 +5,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::{
-    config::positive,
+    config::{positive, thread_name},
     grep::{Around, Shown},
     memory::{Coord, excerpt, flat},
     thread::{
@@ -38,16 +38,22 @@ const LISTING: Cut = Cut {
 };
 
 /// `[thread]` in `ai.toml`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Table {
     /// Whether `sync-session` starts the background summariser; default true.
     pub background: Option<bool>,
+    /// The thread `ai thread resume` resumes when given none; default [`DEFAULT_THREAD`].
+    #[serde(deserialize_with = "thread_name")]
+    pub default: Option<String>,
     pub view: View,
     /// The MiB of loose objects written to `~/ai` since the last `git gc` before a commit starts the
     /// next.
     pub gc_after_mib: Option<u64>,
 }
+
+/// The default thread while `[thread] default` is unset.
+pub const DEFAULT_THREAD: &str = "main";
 
 /// [`Table::gc_after_mib`] unset.
 const GC_AFTER_MIB: u64 = 32;
@@ -57,6 +63,7 @@ impl Table {
     pub fn over(self, base: Table) -> Table {
         Table {
             background: self.background.or(base.background),
+            default: self.default.or(base.default),
             view: self.view.over(base.view),
             gc_after_mib: self.gc_after_mib.or(base.gc_after_mib),
         }
@@ -64,6 +71,11 @@ impl Table {
 
     pub fn background(&self) -> bool {
         self.background.unwrap_or(true)
+    }
+
+    /// The thread `ai thread resume` resumes when given none.
+    pub fn default_thread(&self) -> &str {
+        self.default.as_deref().unwrap_or(DEFAULT_THREAD)
     }
 
     /// The bytes of loose objects `~/ai` holds before a commit starts `git gc` on it.

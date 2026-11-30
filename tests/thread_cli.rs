@@ -2115,6 +2115,71 @@ fn ai_resume_is_ai_thread_resume() {
 }
 
 #[test]
+fn resume_without_a_name_resumes_the_default_thread() {
+    let s = Sandbox::new();
+    let started = |args: &[&str], thread: &str| {
+        let o = s.top(None, args);
+        assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{args:?}");
+        assert_eq!(s.argv()[2..], [format!("--name=repo.{thread}")], "{args:?}");
+    };
+    for args in [&["resume"][..], &["thread", "resume"]] {
+        fails(
+            s.top(None, args),
+            "No thread main in this project. Create it: ai thread new main\n",
+        );
+    }
+    ok(
+        s.ai(&["new", "main"]),
+        "Created thread main. Start it: ai thread resume main\n",
+    );
+    started(&["resume"], "main");
+    started(&["thread", "resume"], "main");
+
+    fs::write(
+        s.root.join("home/.ai/ai.toml"),
+        "[thread]\nbackground = false\ndefault = \"lead\"\n",
+    )
+    .unwrap();
+    fails(
+        s.top(None, &["resume"]),
+        "No thread lead in this project. Create it: ai thread new lead\n",
+    );
+    ok(
+        s.ai(&["new", "lead"]),
+        "Created thread lead. Start it: ai thread resume lead\n",
+    );
+    started(&["resume"], "lead");
+
+    let toml = s.repo().join("ai.toml");
+    let project = fs::read_to_string(&toml).unwrap();
+    fs::write(&toml, format!("{project}\n[thread]\ndefault = \"dev\"\n")).unwrap();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    started(&["thread", "resume"], "dev");
+    started(&["resume", "main"], "main");
+    started(&["thread", "resume", "lead"], "lead");
+
+    fs::write(&toml, format!("{project}\n[thread]\ndefault = \"a b\"\n")).unwrap();
+    for args in [&["resume"][..], &["thread", "resume"]] {
+        let o = s.top(None, args);
+        let err = stderr(&o);
+        assert!(
+            code(&o) == 1
+                && err.starts_with(&format!("{}: ", toml.display()))
+                && err.contains("default")
+                && err.contains("'a b' is not a thread name"),
+            "{args:?}: {err}"
+        );
+    }
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
+}
+
+#[test]
 fn a_session_is_named_by_its_threads_address() {
     let s = Sandbox::new();
     fails(
