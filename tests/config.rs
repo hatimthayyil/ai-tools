@@ -96,6 +96,7 @@ fn without_a_file_every_key_has_its_default() {
         ),
         (Kind::Claude, "sonnet".to_string(), true)
     );
+    assert_eq!(s.thread_table().unwrap().default_thread(), "main");
     assert_eq!(
         (
             s.memory().unwrap().get(Knob::ViewLines),
@@ -470,22 +471,24 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[thread]\nbackground = false\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\ntotal = 20\nrecent = 5\n",
+        "[thread]\nbackground = false\ndefault = \"lead\"\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\ntotal = 20\nrecent = 5\n",
     )
     .unwrap();
+    assert_eq!(t.load().thread_table().unwrap().default_thread(), "lead");
     fs::write(t.outer().join("ai.toml"), "[memory.view]\nlines = 10\n").unwrap();
     fs::write(
         t.inner().join("ai.toml"),
-        "[summariser]\nmodel = \"haiku\"\n\n[memory]\nentry-chars = 100\n\n[thread.view]\ntotal = 16\n",
+        "[thread]\ndefault = \"dev\"\n\n[summariser]\nmodel = \"haiku\"\n\n[memory]\nentry-chars = 100\n\n[thread.view]\ntotal = 16\n",
     )
     .unwrap();
     let s = t.load();
     assert_eq!(
         (
             s.summariser().unwrap().model(),
-            s.thread_table().unwrap().background()
+            s.thread_table().unwrap().background(),
+            s.thread_table().unwrap().default_thread()
         ),
-        ("haiku".into(), false)
+        ("haiku".into(), false, "dev")
     );
     assert_eq!(
         (
@@ -591,6 +594,12 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             "backend",
             "unknown variant `pi`, expected `claude` or `api`",
             summariser,
+        ),
+        (
+            "[thread]\ndefault = \"lead@quran\"\n",
+            "default",
+            "'lead@quran' is not a thread name",
+            &["thread"],
         ),
         (
             "[thread]\nmodel = \"haiku\"\n",
