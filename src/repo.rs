@@ -1,10 +1,11 @@
 use std::{
     collections::{HashMap, HashSet},
-    fs,
+    env, fs,
     io::{self, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitCode, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -19,9 +20,10 @@ use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    config::{Homes, Settings},
     error,
     file::{self, AtPath, pretty},
-    git,
+    git, memory,
 };
 
 const GIT: &str = ".git";
@@ -34,6 +36,8 @@ const QUEUE: &str = "ai-queue";
 const COMMITTER: &str = "ai-committer.lock";
 /// In the git directory: why the last commit of the queue failed; gone once one succeeds.
 const FAILED: &str = "ai-commit-failed";
+/// In the git directory: what a committer [`spawn_committer`] started printed.
+const COMMITTER_LOG: &str = "ai-committer.log";
 /// In the git directory: the newest modification time among the loose objects [`gc`] counted when
 /// it last started `git gc`, in nanoseconds since the epoch.
 const GC_MARK: &str = "ai-gc";
@@ -61,7 +65,7 @@ struct Ask {
 }
 
 /// Asks for what is under `rel`, relative to the repository at `dir`, to be committed as `msg`,
-/// by queueing it for [`commit_asked`] in the git directory. Each ask is a file of its own,
+/// by queueing it for [`commit_queued`] in the git directory. Each ask is a file of its own,
 /// named by when it was made and written whole before one rename shows it, so none is read half
 /// written and none replaces another.
 pub fn ask(dir: &Path, rel: &Path, msg: &str) -> Result<()> {
@@ -124,7 +128,7 @@ fn asked(dir: &Path) -> Result<Vec<(PathBuf, Ask)>> {
     Ok(found)
 }
 
-/// Whether a process holds the lock [`commit_asked`] commits under: one that will look at the
+/// Whether a process holds the lock [`commit_queued`] commits under: one that will look at the
 /// queue again before it ends.
 pub fn committing(dir: &Path) -> Result<bool> {
     file::held(&git_dir(dir).join(COMMITTER))
@@ -140,7 +144,7 @@ pub fn committing(dir: &Path) -> Result<bool> {
 /// An ask queued while the lock is held may start no committer of its own ([`committing`]), so
 /// once this lets go of the lock, it looks at the queue again. A failure is recorded for
 /// [`failed`] and stops it, leaving what it failed on queued; a success clears the record.
-pub fn commit_asked(dir: &Path, me: &str) -> Result<usize> {
+pub fn commit_queued(dir: &Path, me: &str) -> Result<usize> {
     let mut n = 0;
     loop {
         let held = file::lock(&git_dir(dir).join(COMMITTER))?;
@@ -154,7 +158,7 @@ pub fn commit_asked(dir: &Path, me: &str) -> Result<usize> {
     }
 }
 
-/// [`commit_asked`]'s commits, under its lock.
+/// [`commit_queued`]'s commits, under its lock.
 fn commit_queue(dir: &Path, me: &str) -> Result<usize> {
     let mut n = 0;
     loop {
@@ -184,7 +188,7 @@ fn commit_queue(dir: &Path, me: &str) -> Result<usize> {
     }
 }
 
-/// Records why [`commit_asked`] failed for [`failed`]; with no error, clears the record.
+/// Records why [`commit_queued`] failed for [`failed`]; with no error, clears the record.
 fn record(dir: &Path, failure: Option<&anyhow::Error>) -> Result<()> {
     let path = git_dir(dir).join(FAILED);
     let Some(e) = failure else {
@@ -207,6 +211,102 @@ pub fn failed(dir: &Path) -> Result<Option<String>> {
         Ok(why) => Ok(Some(why.trim_end().to_string())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).at(&path),
+    }
+}
+
+/// `ai commit`.
+#[derive(clap::Args)]
+pub struct Commit {}
+
+impl Commit {
+    /// Makes the commits `~/ai`'s queue holds ([`commit_asked`]), with what `ai.toml` sets in the
+    /// current directory, and says what it did. A committer [`commit_later`] started runs it,
+    /// with no stdout.
+    pub fn exec(self) -> Result<ExitCode> {
+        let cwd = env::current_dir().context("Cannot read the current directory.")?;
+        let homes = Homes::user()?;
+        let n = commit_asked(&homes, &Settings::find_in(&homes, &cwd))?;
+        let mut out = io::stdout().lock();
+        match n {
+            0 => writeln!(out, "Nothing waits to be committed to ~/ai.")?,
+            1 => writeln!(out, "Committed 1 event's changes to ~/ai.")?,
+            n => writeln!(out, "Committed {n} events' changes to ~/ai.")?,
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+/// Makes every commit `~/ai`'s queue holds ([`commit_queued`]), waiting for a commit under way,
+/// then starts `git gc` if `settings` say it is due ([`pack`]); how many asks it committed.
+pub fn commit_asked(homes: &Homes, settings: &Settings) -> Result<usize> {
+    let n = commit_queued(&homes.repo, "ai")?;
+    pack(homes, settings);
+    Ok(n)
+}
+
+/// Asks for `rel`, a path of `~/ai` relative to it, to be committed as `msg` by a committer of
+/// its own, started in `cwd` unless one is running ([`spawn_committer`]), and returns without
+/// waiting for it.
+pub fn commit_later(homes: &Homes, cwd: &Path, rel: &Path, msg: &str) -> Result<()> {
+    ask(&homes.repo, rel, msg)?;
+    if !committing(&homes.repo)? {
+        spawn_committer(homes, cwd)?;
+    }
+    Ok(())
+}
+
+/// Starts `ai commit` on `homes` in `cwd`, detached: in a session and process group of its own,
+/// with no stdin or stdout and stderr appended to `~/ai/.git/ai-committer.log`, so it holds none
+/// of the caller's pipes and outlives it. It reads `ai.toml` from `cwd`.
+fn spawn_committer(homes: &Homes, cwd: &Path) -> Result<()> {
+    let exe = env::current_exe().context("Cannot find this ai to start a commit.")?;
+    let log = git_dir(&homes.repo).join(COMMITTER_LOG);
+    let mut c = Command::new(exe);
+    homes
+        .name_to(&mut c)
+        .arg("commit")
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(memory::log::open(&log)?);
+    // SAFETY: setsid is async-signal-safe, and the closure touches no other state.
+    unsafe {
+        c.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    c.spawn().context("Cannot start a commit of ~/ai.")?;
+    Ok(())
+}
+
+/// After a commit to `~/ai`, starts `git gc` on it once the loose objects written since the last
+/// one pass `[agent] gc-after-mib` as `settings` read it. The commit stands whatever happens here,
+/// so a problem is only told: a bad `[agent]` table each time, a missing `git` once per process.
+fn pack(homes: &Homes, settings: &Settings) {
+    static NO_GIT: AtomicBool = AtomicBool::new(false);
+    let limit = match settings.agent_table() {
+        Ok(t) => t.gc_after(),
+        Err(e) => {
+            eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e));
+            return;
+        }
+    };
+    match gc(&homes.repo, limit) {
+        Ok(Gc::Within | Gc::Started) => {}
+        Ok(Gc::NoGit) => {
+            if !NO_GIT.swap(true, Ordering::Relaxed) {
+                eprintln!(
+                    "Cannot pack {}: no git program on PATH. Install git: ai runs git gc on it \
+                     once more than [agent] gc-after-mib of loose objects have been written \
+                     since its last one.",
+                    pretty(&homes.repo)
+                );
+            }
+        }
+        Err(e) => eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e)),
     }
 }
 
@@ -1315,18 +1415,18 @@ mod tests {
     #[test]
     fn the_asks_waiting_are_committed_as_one_commit_in_the_order_asked() {
         let (_tmp, dir) = first_commit();
-        assert_eq!(commit_asked(&dir, "ai").unwrap(), 0, "nothing waits");
+        assert_eq!(commit_queued(&dir, "ai").unwrap(), 0, "nothing waits");
         put(&dir, "a/x", "1\n");
         put(&dir, "b/y", "2\n");
         ask(&dir, Path::new("a"), "one").unwrap();
         ask(&dir, Path::new("b/"), "two").unwrap();
         ask(&dir, Path::new("a"), "one").unwrap();
         ask(&dir, Path::new("a"), "three").unwrap();
-        assert_eq!(commit_asked(&dir, "ai").unwrap(), 4);
+        assert_eq!(commit_queued(&dir, "ai").unwrap(), 4);
         assert_eq!(subjects(&dir), "one; two; three\nfirst\n");
         assert_eq!(head(&dir, "b/y").1, "2\n");
         assert!(asked(&dir).unwrap().is_empty());
-        assert_eq!(commit_asked(&dir, "ai").unwrap(), 0);
+        assert_eq!(commit_queued(&dir, "ai").unwrap(), 0);
         assert_eq!(subjects(&dir), "one; two; three\nfirst\n");
     }
 
@@ -1345,7 +1445,7 @@ mod tests {
         ask(&dir, Path::new("a"), "one").unwrap();
         let committer = {
             let dir = dir.clone();
-            std::thread::spawn(move || commit_asked(&dir, "ai"))
+            std::thread::spawn(move || commit_queued(&dir, "ai"))
         };
         let started = std::time::Instant::now();
         while !git_dir(&dir).join("HEAD.lock").exists() {
@@ -1373,17 +1473,17 @@ mod tests {
         fs::write(&stale, "").unwrap();
         put(&dir, "a/x", "1\n");
         ask(&dir, Path::new("a"), "one").unwrap();
-        let e = error::line(&commit_asked(&dir, "ai").unwrap_err());
+        let e = error::line(&commit_queued(&dir, "ai").unwrap_err());
         assert!(e.starts_with("Cannot commit "), "{e}");
         assert!(e.contains(".lock"), "{e}");
         assert_eq!(failed(&dir).unwrap().as_deref(), Some(e.as_str()));
         put(&dir, "b/y", "2\n");
         ask(&dir, Path::new("b"), "two").unwrap();
-        assert!(commit_asked(&dir, "ai").is_err());
+        assert!(commit_queued(&dir, "ai").is_err());
         assert_eq!(asked(&dir).unwrap().len(), 2, "what failed stays queued");
 
         fs::remove_file(&stale).unwrap();
-        assert_eq!(commit_asked(&dir, "ai").unwrap(), 2);
+        assert_eq!(commit_queued(&dir, "ai").unwrap(), 2);
         assert_eq!(failed(&dir).unwrap(), None);
         assert_eq!(subjects(&dir), "one; two\nfirst\n");
     }

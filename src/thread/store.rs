@@ -2,10 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     ops::Range,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{self, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 
@@ -15,11 +12,11 @@ use serde::Serialize;
 
 use crate::{
     backup,
-    config::{Homes, Settings},
+    config::Homes,
     error,
     file::{self, AtPath, human, pretty},
     jsonl,
-    memory::{self, CALLS, Who},
+    memory::{CALLS, Who},
     project::Project,
     repo,
     thread::{
@@ -57,8 +54,6 @@ const WRITE_LOCK: &str = "write.lock";
 /// The compactor's lock on a thread, and its log.
 const COMPACT_LOCK: &str = "compact.lock";
 const COMPACT_LOG: &str = "compact.log";
-/// In `~/ai`'s git directory: what a committer [`Store::spawn_committer`] started printed.
-const COMMITTER_LOG: &str = "ai-committer.log";
 
 /// `name` if it names a thread: letters, digits, `-` and `_`, starting with a letter or digit.
 pub fn check_name(name: &str) -> Result<&str> {
@@ -73,80 +68,6 @@ pub fn check_name(name: &str) -> Result<&str> {
         bail!("'{name}' is not a thread name: letters, digits, '-' and '_'.");
     }
     Ok(name)
-}
-
-/// Makes every commit `~/ai`'s queue holds ([`repo::commit_asked`]), waiting for a commit under
-/// way, then starts `git gc` if `settings` say it is due ([`gc`]); how many asks it committed.
-pub fn commit_asked(homes: &Homes, settings: &Settings) -> Result<usize> {
-    let n = repo::commit_asked(&homes.repo, "ai")?;
-    gc(homes, settings);
-    Ok(n)
-}
-
-/// Asks for `rel`, a path of `~/ai` relative to it, to be committed as `msg` by a committer of
-/// its own, started in `cwd` unless one is running ([`spawn_committer`]), and returns without
-/// waiting for it.
-pub fn commit_later(homes: &Homes, cwd: &Path, rel: &Path, msg: &str) -> Result<()> {
-    repo::ask(&homes.repo, rel, msg)?;
-    if !repo::committing(&homes.repo)? {
-        spawn_committer(homes, cwd)?;
-    }
-    Ok(())
-}
-
-/// Starts `ai agent commit` on `homes` in `cwd`, detached: in a session and process group of its
-/// own, with no stdin or stdout and stderr appended to `~/ai/.git/ai-committer.log`, so it holds
-/// none of the caller's pipes and outlives it. It reads `ai.toml` from `cwd`.
-fn spawn_committer(homes: &Homes, cwd: &Path) -> Result<()> {
-    let exe = std::env::current_exe().context("Cannot find this ai to start a commit.")?;
-    let log = repo::git_dir(&homes.repo).join(COMMITTER_LOG);
-    let mut c = process::Command::new(exe);
-    homes
-        .name_to(&mut c)
-        .args(["agent", "commit"])
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(memory::log::open(&log)?);
-    // SAFETY: setsid is async-signal-safe, and the closure touches no other state.
-    unsafe {
-        c.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    c.spawn().context("Cannot start a commit of ~/ai.")?;
-    Ok(())
-}
-
-/// After a commit to `~/ai`, starts `git gc` on it once the loose objects written since the last
-/// one pass `[agent] gc-after-mib` as `settings` read it. The commit stands whatever happens here,
-/// so a problem is only told: a bad `[agent]` table each time, a missing `git` once per process.
-pub(super) fn gc(homes: &Homes, settings: &Settings) {
-    static NO_GIT: AtomicBool = AtomicBool::new(false);
-    let limit = match settings.agent_table() {
-        Ok(t) => t.gc_after(),
-        Err(e) => {
-            eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e));
-            return;
-        }
-    };
-    match repo::gc(&homes.repo, limit) {
-        Ok(repo::Gc::Within | repo::Gc::Started) => {}
-        Ok(repo::Gc::NoGit) => {
-            if !NO_GIT.swap(true, Ordering::Relaxed) {
-                eprintln!(
-                    "Cannot pack {}: no git program on PATH. Install git: ai runs git gc on it \
-                     once more than [agent] gc-after-mib of loose objects have been written \
-                     since its last one.",
-                    pretty(&homes.repo)
-                );
-            }
-        }
-        Err(e) => eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e)),
-    }
 }
 
 /// The items nothing follows, in order.
@@ -629,22 +550,23 @@ impl Store {
     }
 
     /// Commits the project's folder of `~/ai` as `msg`, with whatever else the queue holds
-    /// ([`Store::commit_asked`]), leaving the rest of the repository as it is; nothing if
-    /// nothing changed. It waits for a commit under way.
+    /// ([`repo::commit_asked`], with what `ai.toml` sets where this store was found), leaving the
+    /// rest of the repository as it is; nothing if nothing changed. It waits for a commit under
+    /// way.
     pub fn commit(&self, msg: &str) -> Result<()> {
         self.ask(msg)?;
-        self.commit_asked()?;
+        repo::commit_asked(&self.homes, &self.settings())?;
         Ok(())
     }
 
     /// Asks for the project's folder of `~/ai` to be committed as `msg` by a committer of its
-    /// own, started unless one is running ([`commit_later`]), and returns without
+    /// own, started unless one is running ([`repo::commit_later`]), and returns without
     /// waiting for it. Claude Code ends a hook that outlasts its bound, SIGKILL included, so a
     /// commit made in a hook's process can be cut short with git's lock left behind; the
     /// committer is outside the hook's processes once the hook exits.
     pub fn commit_later(&self, msg: &str) -> Result<()> {
         match self.folder_in_repo()? {
-            Some(rel) => commit_later(&self.homes, &self.cwd, &rel, msg),
+            Some(rel) => repo::commit_later(&self.homes, &self.cwd, &rel, msg),
             None => Ok(()),
         }
     }
@@ -667,11 +589,6 @@ impl Store {
             .strip_prefix(&self.homes.repo)
             .expect("a project's folder is in the user's repository");
         Ok(Some(rel.to_path_buf()))
-    }
-
-    /// [`commit_asked`] with what `ai.toml` sets where this store was found.
-    pub fn commit_asked(&self) -> Result<usize> {
-        commit_asked(&self.homes, &self.settings())
     }
 
     /// Every thread, by name.

@@ -18,7 +18,7 @@ use jiff::Timestamp;
 
 use crate::{
     backup,
-    config::{FILE, Homes, Settings},
+    config::{FILE, Homes},
     error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
@@ -33,7 +33,7 @@ use crate::{
         record::{Binding, Key},
         rollup::Rollup,
         source::{self, Version},
-        store::{self, Snapshot, Store, Thread, ThreadInfo},
+        store::{Snapshot, Store, Thread, ThreadInfo},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
         sync::Synced,
         view::{Branch, Counts},
@@ -147,11 +147,6 @@ enum Command {
         about = "write a thread's summary lines that are ready, or one line, stopping at the first that fails."
     )]
     Build(Build),
-    #[command(
-        about = "commit what agents' events have written to ~/ai, after any commit under way.",
-        after_help = "Claude Code's hooks commit in the background: a session's end or a compaction asks for a commit, and a committer of its own makes it. When one fails, every ai agent command tells why until a commit succeeds; once the cause is fixed, the next event commits what waits, or this does now."
-    )]
-    Commit,
     #[command(
         hide = true,
         about = "plumbing: copy this session's new entries into its thread."
@@ -377,7 +372,7 @@ fn tell_failed(homes: &Homes) {
         Ok(None) => {}
         Ok(Some(why)) => eprintln!(
             "The last commit of ~/ai failed, so what agents wrote since waits uncommitted: {why} \
-             Once that is fixed, the next event commits it, or run: ai agent commit"
+             Once that is fixed, the next event commits it, or run: ai commit"
         ),
         Err(e) => eprintln!(
             "Cannot read whether the last commit of ~/ai failed: {}",
@@ -456,7 +451,7 @@ impl Cli {
             Command::CompactSession { .. } => ("ai agent compact-session".into(), When::Later),
             Command::EndSession { .. } => ("ai agent end-session".into(), When::Later),
             Command::CarrySession { .. } => ("ai agent carry-session".into(), When::Later),
-            Command::Resume(_) | Command::Commit => return command.dispatch(cwd, out, terminal),
+            Command::Resume(_) => return command.dispatch(cwd, out, terminal),
             Command::List { .. }
             | Command::View { .. }
             | Command::Zoom { .. }
@@ -499,7 +494,6 @@ impl Command {
                 tool_output,
             } => grep(cwd, out, targets, &pat, &shown, tool_output, terminal),
             Command::Build(a) => build_cmd(cwd, out, a),
-            Command::Commit => commit(cwd, out),
             Command::SyncSession { session } => sync_session(cwd, session),
             Command::EndSession { session } => end_session(cwd, session),
             Command::CarrySession { from, session } => carry_session(cwd, out, &from, session),
@@ -507,19 +501,6 @@ impl Command {
             Command::SessionName { name } => session_name(cwd, out, &name),
         }
     }
-}
-
-/// Makes the commits of `~/ai` its queue holds, after any commit under way, and says what it
-/// did. Claude Code's hooks start it in the background, with no stdout.
-fn commit(cwd: &Path, out: &mut dyn Write) -> Result<ExitCode> {
-    let homes = Homes::user()?;
-    let n = store::commit_asked(&homes, &Settings::find_in(&homes, cwd))?;
-    match n {
-        0 => writeln!(out, "Nothing waits to be committed to ~/ai.")?,
-        1 => writeln!(out, "Committed 1 event's changes to ~/ai.")?,
-        n => writeln!(out, "Committed {n} events' changes to ~/ai.")?,
-    }
-    Ok(ExitCode::SUCCESS)
 }
 
 fn not_attached() -> Result<ExitCode> {

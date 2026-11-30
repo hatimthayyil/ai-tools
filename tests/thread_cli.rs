@@ -3334,9 +3334,7 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
         );
         assert!(e.contains(&stale.display().to_string()), "{e}");
         assert!(
-            e.ends_with(
-                " Once that is fixed, the next event commits it, or run: ai agent commit\n"
-            ),
+            e.ends_with(" Once that is fixed, the next event commits it, or run: ai commit\n"),
             "{e}"
         );
     };
@@ -3348,7 +3346,7 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
     let o = s.ai_in("s-1", &["end-session"]);
     assert_eq!(code(&o), 0);
     told(&o);
-    let o = s.ai(&["commit"]);
+    let o = s.top(None, &["commit"]);
     assert_eq!(code(&o), 1);
     assert!(
         stderr(&o).starts_with("Cannot commit ~/ai/projects/repo: "),
@@ -3357,7 +3355,7 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
     );
 
     fs::remove_file(&stale).unwrap();
-    assert_eq!(code(&s.ai(&["commit"])), 0);
+    assert_eq!(code(&s.top(None, &["commit"])), 0);
     until("the committers to end", || !repo::committing(&ai).unwrap());
     assert_eq!(
         git(&ai, &["log", "-1", "--format=%s"]),
@@ -3368,7 +3366,7 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
     let list = s.ai(&["list"]);
     assert_eq!(stderr(&list), "");
     ok(
-        s.ai(&["commit"]),
+        s.top(None, &["commit"]),
         "Nothing waits to be committed to ~/ai.\n",
     );
 }
