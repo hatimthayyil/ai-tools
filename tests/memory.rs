@@ -71,6 +71,7 @@ fn runtime(backend: Arc<dyn Backend>) -> Runtime {
         before_release: Box::new(|| {}),
         stdin: Box::new(|| Ok(String::new())),
         views: Box::new(|| Ok(views())),
+        who: Box::new(Who::default),
     }
 }
 
