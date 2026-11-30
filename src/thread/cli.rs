@@ -253,17 +253,18 @@ pub struct Resume {
 }
 
 impl Resume {
-    /// Runs in the current directory.
+    /// Runs in the current directory, on the user's homes.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
-        self.run(&cwd)
+        self.run(&Homes::user()?, &cwd)
     }
 
-    /// Runs in `cwd`, committing the store before the harness starts, or after a failure.
-    fn run(&self, cwd: &Path) -> Result<ExitCode> {
+    /// Runs in `cwd` on `homes`, committing the store before the harness starts, or after a
+    /// failure.
+    fn run(&self, homes: &Homes, cwd: &Path) -> Result<ExitCode> {
         let msg = format!("ai thread resume {}", self.name);
-        committing(cwd, &msg, When::Now, || {
-            resume(cwd, &self.name, &self.args, self.restore, self.new)
+        committing(homes, cwd, &msg, When::Now, || {
+            resume(homes, cwd, &self.name, &self.args, self.restore, self.new)
         })
     }
 }
@@ -392,11 +393,17 @@ enum When {
     Later,
 }
 
-/// Runs `op`, then commits the thread store of the project at or above `cwd` as `msg`, `when` it
-/// says, whatever `op` returned, so what it wrote before failing is kept. `op`'s error comes
-/// first. A store this ai cannot read fails before `op` runs.
-fn committing<T>(cwd: &Path, msg: &str, when: When, op: impl FnOnce() -> Result<T>) -> Result<T> {
-    let store = Store::find(cwd)?;
+/// Runs `op`, then commits the thread store in `homes` of the project at or above `cwd` as `msg`,
+/// `when` it says, whatever `op` returned, so what it wrote before failing is kept. `op`'s error
+/// comes first. A store this ai cannot read fails before `op` runs.
+fn committing<T>(
+    homes: &Homes,
+    cwd: &Path,
+    msg: &str,
+    when: When,
+    op: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let store = Store::find_in(homes, cwd)?;
     let r = op();
     let c = store.as_ref().map_or(Ok(()), |s| match when {
         When::Now => s.commit(msg),
@@ -414,25 +421,32 @@ fn committing<T>(cwd: &Path, msg: &str, when: When, op: impl FnOnce() -> Result<
 }
 
 impl Cli {
-    /// Runs in the current directory, printing to stdout.
+    /// Runs in the current directory on the user's homes, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let terminal = io::stdout().is_terminal();
         let grep = matches!(self.command, Some(Command::Grep { .. }));
-        match self.run(&cwd, &mut io::stdout().lock(), terminal) {
+        match Homes::user().and_then(|h| self.run(&h, &cwd, &mut io::stdout().lock(), terminal)) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
     }
 
-    /// Runs in `cwd`, printing to `out`; views, zooms and searches print whole on a `terminal`.
+    /// Runs in `cwd` on `homes`, printing to `out`; views, zooms and searches print whole on a
+    /// `terminal`.
     /// Events commit the store: creating, renaming or removing a thread, attaching, detaching,
     /// resuming, a build but the background summariser's, a compaction and a session's end. A
     /// turn's sync and a view leave what they wrote for the next event's commit. The events
     /// Claude Code's hooks run (a compaction, a carry, a session's end) only ask for their commit
     /// ([`When::Later`]); every other command tells of a failed one.
-    pub fn run(self, cwd: &Path, out: &mut dyn Write, terminal: bool) -> Result<ExitCode> {
+    pub fn run(
+        self,
+        homes: &Homes,
+        cwd: &Path,
+        out: &mut dyn Write,
+        terminal: bool,
+    ) -> Result<ExitCode> {
         let command = self.command.unwrap_or(Command::View {
             thread: None,
             session: Session::default(),
@@ -451,7 +465,7 @@ impl Cli {
             Command::CompactSession { .. } => ("ai thread compact-session".into(), When::Later),
             Command::EndSession { .. } => ("ai thread end-session".into(), When::Later),
             Command::CarrySession { .. } => ("ai thread carry-session".into(), When::Later),
-            Command::Resume(_) => return command.dispatch(cwd, out, terminal),
+            Command::Resume(_) => return command.dispatch(homes, cwd, out, terminal),
             Command::List { .. }
             | Command::View { .. }
             | Command::Zoom { .. }
@@ -459,46 +473,63 @@ impl Cli {
             | Command::Build(_)
             | Command::SyncSession { .. }
             | Command::SessionName { .. } => {
-                if let Ok(homes) = Homes::user() {
-                    tell_failed(&homes);
-                }
-                return command.dispatch(cwd, out, terminal);
+                tell_failed(homes);
+                return command.dispatch(homes, cwd, out, terminal);
             }
         };
-        committing(cwd, &msg, when, || command.dispatch(cwd, out, terminal))
+        committing(homes, cwd, &msg, when, || {
+            command.dispatch(homes, cwd, out, terminal)
+        })
     }
 }
 
 impl Command {
-    /// Runs in `cwd`, printing to `out`.
-    fn dispatch(self, cwd: &Path, out: &mut dyn Write, terminal: bool) -> Result<ExitCode> {
+    /// Runs in `cwd` on `homes`, printing to `out`.
+    fn dispatch(
+        self,
+        homes: &Homes,
+        cwd: &Path,
+        out: &mut dyn Write,
+        terminal: bool,
+    ) -> Result<ExitCode> {
         match self {
-            Command::New { name } => new(cwd, out, &name),
-            Command::Rename { old, new } => rename(cwd, out, &old, &new),
-            Command::Remove { name } => remove(cwd, out, &name),
-            Command::Restore { name, commit } => restore(cwd, out, &name, &commit),
-            Command::Resume(r) => r.run(cwd),
-            Command::List { session } => list(cwd, out, session),
-            Command::View { thread, session } => view(cwd, out, thread, session, terminal),
-            Command::Attach { name, session } => attach(cwd, out, &name, session),
-            Command::Detach { session } => detach(cwd, out, session),
+            Command::New { name } => new(homes, cwd, out, &name),
+            Command::Rename { old, new } => rename(homes, cwd, out, &old, &new),
+            Command::Remove { name } => remove(homes, cwd, out, &name),
+            Command::Restore { name, commit } => restore(homes, cwd, out, &name, &commit),
+            Command::Resume(r) => r.run(homes, cwd),
+            Command::List { session } => list(homes, cwd, out, session),
+            Command::View { thread, session } => view(homes, cwd, out, thread, session, terminal),
+            Command::Attach { name, session } => attach(homes, cwd, out, &name, session),
+            Command::Detach { session } => detach(homes, cwd, out, session),
             Command::Zoom {
                 target,
                 id,
                 tool_output,
-            } => zoom(cwd, out, target, &id, terminal, tool_output),
+            } => zoom(homes, cwd, out, target, &id, terminal, tool_output),
             Command::Grep {
                 targets,
                 pat,
                 shown,
                 tool_output,
-            } => grep(cwd, out, targets, &pat, &shown, tool_output, terminal),
-            Command::Build(a) => build_cmd(cwd, out, a),
-            Command::SyncSession { session } => sync_session(cwd, session),
-            Command::EndSession { session } => end_session(cwd, session),
-            Command::CarrySession { from, session } => carry_session(cwd, out, &from, session),
-            Command::CompactSession { session } => compact_session(cwd, out, session),
-            Command::SessionName { name } => session_name(cwd, out, &name),
+            } => grep(
+                homes,
+                cwd,
+                out,
+                targets,
+                &pat,
+                &shown,
+                tool_output,
+                terminal,
+            ),
+            Command::Build(a) => build_cmd(homes, cwd, out, a),
+            Command::SyncSession { session } => sync_session(homes, cwd, session),
+            Command::EndSession { session } => end_session(homes, cwd, session),
+            Command::CarrySession { from, session } => {
+                carry_session(homes, cwd, out, &from, session)
+            }
+            Command::CompactSession { session } => compact_session(homes, cwd, out, session),
+            Command::SessionName { name } => session_name(homes, cwd, out, &name),
         }
     }
 }
@@ -507,15 +538,17 @@ fn not_attached() -> Result<ExitCode> {
     Ok(ExitCode::from(NOT_ATTACHED))
 }
 
-/// The thread `name`, else the one session `c` is attached to, else [`choose`]'s; with the
-/// session when it is attached to that thread. `usage` shows how to name a thread.
+/// The thread `name`, else the one session `c` is attached to, else [`choose`]'s, of the
+/// project at or above `cwd` in `homes`; with the session when it is attached to that thread.
+/// `usage` shows how to name a thread.
 fn pick(
+    homes: &Homes,
     cwd: &Path,
     name: Option<String>,
     c: Option<Current>,
     usage: &str,
 ) -> Result<(Store, Thread, Option<Current>)> {
-    let store = Store::open(cwd)?;
+    let store = Store::open_in(homes, cwd)?;
     let attached = match &c {
         Some(c) => store.attached(&c.harness, &c.session)?.map(|(a, _)| a),
         None => None,
@@ -679,8 +712,8 @@ fn failures(snap: &Snapshot, failed: &[(Key, String)]) -> Result<Vec<String>> {
 }
 
 /// Starts the thread's background summariser, unless `ai.toml` sets `thread.background` false.
-fn start_summariser(cwd: &Path, thread: &str) -> Result<()> {
-    let store = Store::open(cwd)?;
+fn start_summariser(homes: &Homes, cwd: &Path, thread: &str) -> Result<()> {
+    let store = Store::open_in(homes, cwd)?;
     store.spawn_summariser(&store.thread(thread)?)?;
     Ok(())
 }
@@ -697,8 +730,8 @@ fn exec_claude(store: &Store, name: &str, dir: &Path, args: &[String]) -> Result
 }
 
 /// Creates thread `name`.
-fn new(cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
-    Store::open(cwd)?.create(name)?;
+fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
+    Store::open_in(homes, cwd)?.create(name)?;
     writeln!(
         out,
         "Created thread {name}. Start it: ai thread resume {name}"
@@ -709,8 +742,14 @@ fn new(cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
 /// Renames thread `old` to `new`, then tells on stderr what still goes by the old name, changing
 /// none of it: each session of the thread that runs, with the `/rename` that names it again, and
 /// each place a settings file names `old`. A check that fails stops only itself.
-fn rename(cwd: &Path, out: &mut dyn Write, old: &str, new: &str) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+fn rename(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    old: &str,
+    new: &str,
+) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     let thread = store.rename(old, new, |t| {
         eprintln!("Waiting for thread {t}'s summariser to finish.")
     })?;
@@ -752,8 +791,8 @@ fn rename(cwd: &Path, out: &mut dyn Write, old: &str, new: &str) -> Result<ExitC
 
 /// Removes thread `name` unless a session attached to it runs, prints how to restore it, then
 /// names on stderr each place a settings file still names it, changing none.
-fn remove(cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+fn remove(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     let removed = store.remove(
         name,
         |t| eprintln!("Waiting for thread {t}'s summariser to finish."),
@@ -779,8 +818,14 @@ fn remove(cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
 
 /// Restores thread `name` from `commit` of `~/ai`, then names on stderr each session it no longer
 /// holds attached.
-fn restore(cwd: &Path, out: &mut dyn Write, name: &str, commit: &str) -> Result<ExitCode> {
-    let restored = Store::open(cwd)?.restore(name, commit)?;
+fn restore(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    name: &str,
+    commit: &str,
+) -> Result<ExitCode> {
+    let restored = Store::open_in(homes, cwd)?.restore(name, commit)?;
     writeln!(out, "Restored thread {name}.")?;
     for (harness, session, owner) in restored.detached {
         eprintln!(
@@ -945,8 +990,8 @@ fn title(store: &Store, name: &str) -> Result<String> {
 }
 
 /// Prints the name of thread `name`'s Claude Code sessions.
-fn session_name(cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+fn session_name(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     store.existing(name)?;
     writeln!(out, "{}", title(&store, name)?)?;
     Ok(ExitCode::SUCCESS)
@@ -955,8 +1000,8 @@ fn session_name(cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode>
 /// A new Claude Code session attached to thread `name` and named `title`, in its worktree with
 /// its instructions, bound with its future transcript, once the lines its view needs are
 /// written.
-fn launch(cwd: &Path, name: &str, title: &str, args: &[String]) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
     let dir = worktree(&store, cwd, name)?;
     let instructions = instructions(&store, name)?;
@@ -989,8 +1034,15 @@ fn launch(cwd: &Path, name: &str, title: &str, args: &[String]) -> Result<ExitCo
 /// its newest item, else by the item it goes on from, and of two as far, the one attached last:
 /// a session `/fold` started comes before the one it took over from. A session with no item and
 /// no transcript holds nothing to continue, and is passed over.
-fn resume(cwd: &Path, name: &str, args: &[String], restore: bool, new: bool) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+fn resume(
+    homes: &Homes,
+    cwd: &Path,
+    name: &str,
+    args: &[String],
+    restore: bool,
+    new: bool,
+) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
     let title = title(&store, name)?;
     let newest = t
@@ -1002,7 +1054,7 @@ fn resume(cwd: &Path, name: &str, args: &[String], restore: bool, new: bool) -> 
         .max_by_key(|b| (b.tip.or(b.graft), b.attached));
     let b = match &newest {
         Some(b) if !new => b,
-        _ => return launch(cwd, name, &title, args),
+        _ => return launch(homes, cwd, name, &title, args),
     };
     let host = backup::host()?;
     let versions = t.snapshot()?.versions()?;
@@ -1025,7 +1077,7 @@ fn resume(cwd: &Path, name: &str, args: &[String], restore: bool, new: bool) -> 
             plural(n as u64, "file"),
             b.session
         );
-        return resume(cwd, name, args, false, false);
+        return resume(homes, cwd, name, args, false, false);
     }
     let why = match (damaged.first(), &b.transcript) {
         (Some(v), _) => {
@@ -1095,8 +1147,8 @@ fn hurt(v: &Version, session: &str) -> Result<String> {
 /// many of the files the thread read of it on this machine no longer hold what it read, told
 /// by their size alone. A thread whose source records can't be read is said on stderr, and the
 /// listing fails once the rest is printed.
-fn list(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
-    let store = Store::open(cwd)?;
+fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     let threads = store.list()?;
     if threads.is_empty() {
         writeln!(
@@ -1172,23 +1224,34 @@ fn unheld(sources: &[Version], b: &Binding, host: &str) -> Result<String> {
     })
 }
 
-fn attach(cwd: &Path, out: &mut dyn Write, name: &str, s: Session) -> Result<ExitCode> {
+fn attach(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    name: &str,
+    s: Session,
+) -> Result<ExitCode> {
     let Some(c) = s.current() else {
         bail!("No session: run this inside a session, or pass --session.");
     };
-    let a = Store::open(cwd)?.attach(name, &c.harness, &c.session, c.transcript(cwd).as_deref())?;
+    let a = Store::open_in(homes, cwd)?.attach(
+        name,
+        &c.harness,
+        &c.session,
+        c.transcript(cwd).as_deref(),
+    )?;
     writeln!(out, "Attached to {}.", a.thread)?;
     if !a.added.is_empty() {
-        start_summariser(cwd, &a.thread)?;
+        start_summariser(homes, cwd, &a.thread)?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn detach(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
+fn detach(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     let Some(c) = s.current() else {
         bail!("No session: run this inside a session, or pass --session.");
     };
-    let threads = Store::open(cwd)?.detach(&c.harness, &c.session)?;
+    let threads = Store::open_in(homes, cwd)?.detach(&c.harness, &c.session)?;
     if threads.is_empty() {
         bail!("This session is not attached to a thread.");
     }
@@ -1196,21 +1259,15 @@ fn detach(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn sync_session(cwd: &Path, s: Session) -> Result<ExitCode> {
+fn sync_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
     let Some(c) = s.current() else {
         return not_attached();
     };
-    match super::sync(
-        &Homes::user()?,
-        cwd,
-        &c.harness,
-        &c.session,
-        c.transcript.as_deref(),
-    )? {
+    match super::sync(homes, cwd, &c.harness, &c.session, c.transcript.as_deref())? {
         Synced::NotAttached => not_attached(),
         Synced::Attached { thread, added } => {
             if !added.is_empty() {
-                start_summariser(cwd, &thread)?;
+                start_summariser(homes, cwd, &thread)?;
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1219,9 +1276,9 @@ fn sync_session(cwd: &Path, s: Session) -> Result<ExitCode> {
 
 /// Syncs session `s` a last time, then starts a backup run if the settings ask for one at a
 /// session's end, attached or not; a run that can't start is told, and the sync's outcome stands.
-fn end_session(cwd: &Path, s: Session) -> Result<ExitCode> {
-    let synced = sync_session(cwd, s);
-    if let Err(e) = Homes::user().and_then(|h| crate::backup::at_session_end(&h)) {
+fn end_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
+    let synced = sync_session(homes, cwd, s);
+    if let Err(e) = backup::at_session_end(homes) {
         eprintln!(
             "The session's end started no backup run: {}",
             error::line(&e)
@@ -1232,11 +1289,17 @@ fn end_session(cwd: &Path, s: Session) -> Result<ExitCode> {
 
 /// Attaches session `s` to the thread session `from` is attached to, as [`Store::carry`] does;
 /// outside a project, or while `from` is attached to no thread, it is not attached.
-fn carry_session(cwd: &Path, out: &mut dyn Write, from: &str, s: Session) -> Result<ExitCode> {
+fn carry_session(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    from: &str,
+    s: Session,
+) -> Result<ExitCode> {
     let Some(c) = s.current() else {
         bail!("No session: run this inside a session, or pass --session.");
     };
-    let Some(store) = Store::find(cwd)? else {
+    let Some(store) = Store::find_in(homes, cwd)? else {
         return not_attached();
     };
     let transcript = c.transcript(cwd);
@@ -1245,24 +1308,28 @@ fn carry_session(cwd: &Path, out: &mut dyn Write, from: &str, s: Session) -> Res
     };
     writeln!(out, "Attached to {}.", a.thread)?;
     if !a.added.is_empty() {
-        start_summariser(cwd, &a.thread)?;
+        start_summariser(homes, cwd, &a.thread)?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// Session `s`, synced, with its threads and the thread it is attached to; `None` outside a
-/// session or a project, or for an unattached session.
-fn synced(cwd: &Path, s: Session) -> Result<Option<(Store, Thread, Current)>> {
+/// Session `s`, synced, with its threads in `homes` and the thread it is attached to; `None`
+/// outside a session or a project, or for an unattached session.
+fn synced(homes: &Homes, cwd: &Path, s: Session) -> Result<Option<(Store, Thread, Current)>> {
     match s.current() {
-        Some(c) => synced_session(cwd, c),
+        Some(c) => synced_session(homes, cwd, c),
         None => Ok(None),
     }
 }
 
-/// Session `c`, synced, with its threads and the thread it is attached to; `None` outside a
-/// project, or while it is attached to none.
-fn synced_session(cwd: &Path, c: Current) -> Result<Option<(Store, Thread, Current)>> {
-    let Some(store) = Store::find(cwd)? else {
+/// Session `c`, synced, with its threads in `homes` and the thread it is attached to; `None`
+/// outside a project, or while it is attached to none.
+fn synced_session(
+    homes: &Homes,
+    cwd: &Path,
+    c: Current,
+) -> Result<Option<(Store, Thread, Current)>> {
+    let Some(store) = Store::find_in(homes, cwd)? else {
         return Ok(None);
     };
     if store.sync(&c.harness, &c.session, c.transcript.as_deref())? == Synced::NotAttached {
@@ -1276,8 +1343,8 @@ fn synced_session(cwd: &Path, c: Current) -> Result<Option<(Store, Thread, Curre
 /// Sync, the lines the view needs built however long they take, then the view; nothing for a
 /// session whose branch holds no item yet. An error, and no view, if a line it needs is not
 /// written.
-fn compact_session(cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
-    let Some((store, t, c)) = synced(cwd, s)? else {
+fn compact_session(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
+    let Some((store, t, c)) = synced(homes, cwd, s)? else {
         return not_attached();
     };
     let counts = counts(&store)?;
@@ -1297,18 +1364,19 @@ fn latest(store: &Store, t: &Thread, c: Option<&Current>) -> Result<Snapshot> {
 }
 
 /// The thread view `ai view` prints after the memory, with the thread's name: [`pick`]'s
-/// thread, of the session's branch (synced first) when it is attached there, else of the
-/// newest, as its [`Branch::entries`]. Unnamed, a session reads only the thread it is
+/// thread in `homes`, of the session's branch (synced first) when it is attached there, else of
+/// the newest, as its [`Branch::entries`]. Unnamed, a session reads only the thread it is
 /// attached to, and outside a project with threads there is none. `None` too while the branch
 /// holds no item. It writes no line.
 pub fn thread_view(
+    homes: &Homes,
     cwd: &Path,
     name: Option<String>,
     s: Session,
 ) -> Result<Option<(Vec<String>, String)>> {
     let c = s.current();
     if name.is_none() {
-        let Some(store) = Store::find(cwd)? else {
+        let Some(store) = Store::find_in(homes, cwd)? else {
             return Ok(None);
         };
         let none = match &c {
@@ -1319,7 +1387,7 @@ pub fn thread_view(
             return Ok(None);
         }
     }
-    let (store, t, c) = pick(cwd, name, c, "ai view <name>")?;
+    let (store, t, c) = pick(homes, cwd, name, c, "ai view <name>")?;
     let snap = latest(&store, &t, c.as_ref())?;
     let view = view_in(&t, &snap, c.as_ref(), counts(&store)?)?;
     Ok(view.map(|v| (v, t.name().to_string())))
@@ -1329,13 +1397,14 @@ pub fn thread_view(
 /// first), else of its newest branch; whole on a `terminal`, else in parts read on with `ai
 /// page`. It writes no line: a turn not summarised yet shows its message.
 fn view(
+    homes: &Homes,
     cwd: &Path,
     out: &mut dyn Write,
     name: Option<String>,
     s: Session,
     terminal: bool,
 ) -> Result<ExitCode> {
-    let (store, t, session) = pick(cwd, name, s.current(), "ai thread view <name>")?;
+    let (store, t, session) = pick(homes, cwd, name, s.current(), "ai thread view <name>")?;
     let snap = latest(&store, &t, session.as_ref())?;
     let Some(entries) = view_in(&t, &snap, session.as_ref(), counts(&store)?)? else {
         writeln!(out, "Thread {} holds nothing yet.", t.name())?;
@@ -1349,6 +1418,7 @@ fn view(
 /// What `id` holds on the picked thread's branch (the session's, else the newest): whole on a
 /// `terminal`, else in parts read on with `ai page`.
 fn zoom(
+    homes: &Homes,
     cwd: &Path,
     out: &mut dyn Write,
     target: Target,
@@ -1357,7 +1427,7 @@ fn zoom(
     tool_output: bool,
 ) -> Result<ExitCode> {
     let usage = "ai thread zoom -t <name> <id>";
-    let (store, t, session) = pick(cwd, target.thread, target.session.current(), usage)?;
+    let (store, t, session) = pick(homes, cwd, target.thread, target.session.current(), usage)?;
     let Some(parsed) = Id::parse(id) else {
         bail!(
             "'{id}' is not an id. Ids look like 12 (a turn), 8+4 (turns 8 to 11) or 12.3 (an item)."
@@ -1380,7 +1450,9 @@ fn zoom(
 /// part 1 the first thread's newest, read on with `ai page`. A line built over items comes
 /// before the newest of them; with context, a passage reads in order. `-m` and `-c` count each
 /// thread's matches apart, as grep counts each file's.
+#[allow(clippy::too_many_arguments)]
 fn grep(
+    homes: &Homes,
     cwd: &Path,
     out: &mut dyn Write,
     targets: Targets,
@@ -1398,10 +1470,10 @@ fn grep(
         }
     }
     let picked = match names.is_empty() {
-        true => vec![pick(cwd, None, c, usage)?],
+        true => vec![pick(homes, cwd, None, c, usage)?],
         false => names
             .into_iter()
-            .map(|n| pick(cwd, Some(n), c.clone(), usage))
+            .map(|n| pick(homes, cwd, Some(n), c.clone(), usage))
             .collect::<Result<_>>()?,
     };
     let re = pat.regex()?;
@@ -1519,10 +1591,17 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// Runs in the current directory, printing to stdout.
+    /// Runs in the current directory on the user's homes, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
-        match reply(&cwd, &mut io::stdout().lock(), &self.refs, self.session) {
+        let homes = Homes::user();
+        match reply(
+            &homes,
+            &cwd,
+            &mut io::stdout().lock(),
+            &self.refs,
+            self.session,
+        ) {
             Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             r => r,
         }
@@ -1531,11 +1610,17 @@ impl Reply {
 
 /// Prints the replies each of the references in `args` picks, in the order given, a blank line
 /// between them; the latest answer for none. They read session `s`'s branch of the thread it
-/// is attached to, synced first, so `-N` counts back into the sessions before it; else its
-/// transcript. When the branch cannot be read, answers counted back are read from the transcript
-/// alone, with a warning on stderr; a turn's number is the thread's, so it fails. A reference's
-/// error ends with how to quote part of an answer.
-fn reply(cwd: &Path, out: &mut dyn Write, args: &[String], s: Session) -> Result<ExitCode> {
+/// is attached to in `homes`, synced first, so `-N` counts back into the sessions before it; else
+/// its transcript. When the branch cannot be read, as when `homes` is an error, answers counted
+/// back are read from the transcript alone, with a warning on stderr; a turn's number is the
+/// thread's, so it fails. A reference's error ends with how to quote part of an answer.
+fn reply(
+    homes: &Result<Homes>,
+    cwd: &Path,
+    out: &mut dyn Write,
+    args: &[String],
+    s: Session,
+) -> Result<ExitCode> {
     use super::reply::{PART, Ref, Which, Whose, quote, split};
     let hint = |e: anyhow::Error| anyhow!("{} {PART}", error::line(&e));
     let refs = match split(args) {
@@ -1561,7 +1646,11 @@ fn reply(cwd: &Path, out: &mut dyn Write, args: &[String], s: Session) -> Result
             .collect()
     };
     let numbered = refs.iter().any(|(_, r)| matches!(r.which, Which::Turn(_)));
-    let branch = match attached_branch(cwd, &c) {
+    let branch = match homes
+        .as_ref()
+        .map_err(|e| anyhow!("{e:#}"))
+        .and_then(|h| attached_branch(h, cwd, &c))
+    {
         Err(e) if !numbered => {
             eprintln!(
                 "ai reply read this session's transcript alone, as it cannot read this project's threads: {}",
@@ -1601,12 +1690,12 @@ fn session_tree(cwd: &Path, c: &Current) -> Result<super::model::Tree> {
     Ok(super::model::Tree::new(items))
 }
 
-/// Session `c`'s branch of the thread it is attached to, synced first, as `ai thread zoom` reads
-/// it: to its newest item, else to where it took the thread up. `None` outside a project, while
-/// the session is attached to none, or while its branch holds no item, as its transcript then
-/// holds none either.
-fn attached_branch(cwd: &Path, c: &Current) -> Result<Option<Branch>> {
-    let Some((_, t, c)) = synced_session(cwd, c.clone())? else {
+/// Session `c`'s branch of the thread it is attached to in `homes`, synced first, as `ai thread
+/// zoom` reads it: to its newest item, else to where it took the thread up. `None` outside a
+/// project, while the session is attached to none, or while its branch holds no item, as its
+/// transcript then holds none either.
+fn attached_branch(homes: &Homes, cwd: &Path, c: &Current) -> Result<Option<Branch>> {
+    let Some((_, t, c)) = synced_session(homes, cwd, c.clone())? else {
         return Ok(None);
     };
     read_branch(&t.snapshot()?, Some(&c), Counts::default())
@@ -1624,7 +1713,7 @@ fn covers(l: u32) -> String {
 /// line. It shows its plan, its progress and what it did, unless it is the `background`
 /// summariser, and stops at the first line that fails unless it is. With `dry_run`, prints its
 /// plan alone; with `preview`, prints what it would write instead, and stores nothing.
-fn build_cmd(cwd: &Path, out: &mut dyn Write, a: Build) -> Result<ExitCode> {
+fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result<ExitCode> {
     let Build {
         target,
         id,
@@ -1636,7 +1725,7 @@ fn build_cmd(cwd: &Path, out: &mut dyn Write, a: Build) -> Result<ExitCode> {
     } = a;
     let (id, model) = (id.as_deref(), model.as_deref());
     let usage = "ai thread build -t <name>";
-    let (store, t, session) = pick(cwd, target.thread, target.session.current(), usage)?;
+    let (store, t, session) = pick(homes, cwd, target.thread, target.session.current(), usage)?;
     let line = match id {
         Some(v) => {
             let id = Id::parse(v).with_context(|| {
