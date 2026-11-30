@@ -24,7 +24,10 @@ enum Command {
     Thread(ai_tools::thread::Cli),
     #[command(about = "Continue a thread's newest session, else start one: ai thread resume.")]
     Resume(ai_tools::thread::Resume),
-    #[command(about = "Your whole memory, then a thread's view: one read to wake on.")]
+    #[command(
+        about = "Your whole memory, then a thread's view: one read to wake on.",
+        after_help = ai_tools::thread::VIEW_HELP
+    )]
     View(ai_tools::view::Cli),
     #[command(
         about = "Print a part of a long output, as the part before it names it: ai page 17:2."
