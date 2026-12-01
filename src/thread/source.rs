@@ -16,12 +16,7 @@ use crate::{
     config::Homes,
     file::{self, AtPath, hex, human, pretty},
     jsonl,
-    project::{PROJECTS, read_id},
-    thread::{
-        claude,
-        record::Pointer,
-        store::{SOURCES, THREADS, check_name, refuse_old},
-    },
+    thread::record::Pointer,
 };
 
 /// `p` where it really sits: its folder's links resolved. While its folder doesn't exist, `p`
@@ -33,15 +28,6 @@ pub fn real(p: &Path) -> PathBuf {
         .zip(p.file_name())
         .map(|(d, n)| d.join(n));
     resolved.unwrap_or_else(|| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))
-}
-
-/// The configuration directory of the `harness` that keeps the session transcript `transcript`,
-/// the path as the harness gives it; `None` when the path doesn't tell.
-pub fn config(harness: &str, transcript: &Path) -> Option<PathBuf> {
-    match harness {
-        claude::HARNESS => claude::config_of(transcript),
-        _ => None,
-    }
 }
 
 /// One version of a file a thread read: the bytes it read from the file's start.
@@ -219,45 +205,6 @@ pub fn restore(
         }
     }
     Ok((aside, files.len()))
-}
-
-/// The versions of every thread in `homes`' repository, by the thread's address: every thread of
-/// every project's folder under `~/ai/projects/`. A thread whose records can't be read has the
-/// error in their place. A project's threads still where [`refuse_old`] looks are refused.
-pub fn everywhere(homes: &Homes) -> Result<Vec<(String, Result<Vec<Version>>)>> {
-    let mut out = Vec::new();
-    for (project, dir) in folders(&homes.repo.join(PROJECTS))? {
-        refuse_old(homes, &dir, read_id(&dir)?.as_deref())?;
-        for (name, thread) in folders(&dir.join(THREADS))? {
-            if check_name(&name).is_err() {
-                continue;
-            }
-            let address = format!("{project}.{name}");
-            let file = thread.join(SOURCES);
-            let versions = jsonl::read(&file).and_then(|bytes| decode(&address, &bytes));
-            out.push((address, versions));
-        }
-    }
-    Ok(out)
-}
-
-/// The folders in `dir`, by name; none if it doesn't exist.
-fn folders(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let entries = match fs::read_dir(dir) {
-        Ok(d) => d,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e).at(dir),
-    };
-    let mut out = BTreeMap::new();
-    for e in entries {
-        let e = e.at(dir)?;
-        if e.file_type().at(&e.path())?.is_dir()
-            && let Some(n) = e.file_name().to_str()
-        {
-            out.insert(n.to_owned(), e.path());
-        }
-    }
-    Ok(out.into_iter().collect())
 }
 
 pub(super) fn capture(path: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
