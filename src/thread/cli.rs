@@ -36,7 +36,7 @@ use crate::{
         store::{Snapshot, Store, Thread, ThreadInfo},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
         sync::Synced,
-        view::{Branch, Counts, DEFAULT_THREAD},
+        view::{Branch, Counts, DEFAULT_THREAD, Table},
     },
 };
 
@@ -267,8 +267,7 @@ impl Resume {
     fn run(&self, homes: &Homes, cwd: &Path) -> Result<ExitCode> {
         let name = match &self.name {
             Some(n) => n.clone(),
-            None => Settings::find(homes, cwd)
-                .thread_table()?
+            None => Table::read(&Settings::find(homes, cwd))?
                 .default_thread()
                 .to_string(),
         };
@@ -642,7 +641,7 @@ fn row(t: &ThreadInfo) -> String {
 
 /// How many entries the view shows at each level where `store` was found: `[thread.view]`.
 fn counts(store: &Store) -> Result<Counts> {
-    store.settings().thread_table()?.view.counts()
+    Table::read(&store.settings())?.view.counts()
 }
 
 /// The branch a command reads in `s`: session `c`'s (to its newest item, else its graft), else

@@ -10,7 +10,7 @@ use ai_tools::{
     memory::{self, Knob},
     project::Project,
     summariser::{self, Kind},
-    thread::Counts,
+    thread::{self, Counts},
 };
 use mti::prelude::*;
 use tempfile::TempDir;
@@ -85,18 +85,18 @@ fn without_a_file_every_key_has_its_default() {
     let s = t.load();
     assert_eq!(s.summariser().unwrap(), Default::default());
     assert_eq!(memory::Config::read(&s).unwrap(), Default::default());
-    assert_eq!(s.thread_table().unwrap(), Default::default());
+    assert_eq!(thread::Table::read(&s).unwrap(), Default::default());
     assert_eq!(s.hierarchy().unwrap(), Default::default());
     assert_eq!(s.thread("developer").unwrap(), None);
     assert_eq!(
         (
             s.summariser().unwrap().kind(),
             s.summariser().unwrap().model(),
-            s.thread_table().unwrap().background()
+            thread::Table::read(&s).unwrap().background()
         ),
         (Kind::Claude, "sonnet".to_string(), true)
     );
-    assert_eq!(s.thread_table().unwrap().default_thread(), "main");
+    assert_eq!(thread::Table::read(&s).unwrap().default_thread(), "main");
     assert_eq!(
         (
             memory::Config::read(&s).unwrap().get(Knob::ViewLines),
@@ -105,7 +105,7 @@ fn without_a_file_every_key_has_its_default() {
         (96, 280)
     );
     assert_eq!(
-        s.thread_table().unwrap().view.counts().unwrap(),
+        thread::Table::read(&s).unwrap().view.counts().unwrap(),
         Counts::default()
     );
 }
@@ -304,7 +304,7 @@ fn only_the_users_file_sets_the_keys() {
             )
         );
         memory::Config::read(&s).unwrap();
-        s.thread_table().unwrap();
+        thread::Table::read(&s).unwrap();
     }
     fs::write(&project, &base).unwrap();
     fs::write(&private, "").unwrap();
@@ -474,7 +474,10 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
         "[thread]\nbackground = false\ndefault = \"lead\"\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\ntotal = 20\nrecent = 5\n",
     )
     .unwrap();
-    assert_eq!(t.load().thread_table().unwrap().default_thread(), "lead");
+    assert_eq!(
+        thread::Table::read(&t.load()).unwrap().default_thread(),
+        "lead"
+    );
     fs::write(t.outer().join("ai.toml"), "[memory.view]\nlines = 10\n").unwrap();
     fs::write(
         t.inner().join("ai.toml"),
@@ -485,8 +488,8 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     assert_eq!(
         (
             s.summariser().unwrap().model(),
-            s.thread_table().unwrap().background(),
-            s.thread_table().unwrap().default_thread()
+            thread::Table::read(&s).unwrap().background(),
+            thread::Table::read(&s).unwrap().default_thread()
         ),
         ("haiku".into(), false, "dev")
     );
@@ -499,7 +502,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
         "only the nearest project file counts"
     );
     assert_eq!(
-        s.thread_table().unwrap().view.counts().unwrap(),
+        thread::Table::read(&s).unwrap().view.counts().unwrap(),
         Counts {
             total: 16,
             recent: 5,
@@ -523,7 +526,7 @@ fn read(s: &Settings, name: &str) -> anyhow::Result<()> {
     match name {
         "summariser" => s.summariser().map(drop),
         "memory" => memory::Config::read(s).map(drop),
-        "thread" => s.thread_table().map(drop),
+        "thread" => thread::Table::read(s).map(drop),
         "threads.a" => s.thread("a").map(drop),
         "hierarchy" => s.hierarchy().map(drop),
         "mentions.a" => s.mentions("a").map(drop),
@@ -776,7 +779,7 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     assert_eq!(
         (
             s.summariser().unwrap().model(),
-            s.thread_table().unwrap().background()
+            thread::Table::read(&s).unwrap().background()
         ),
         ("opus".into(), false)
     );
