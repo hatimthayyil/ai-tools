@@ -25,7 +25,7 @@ use crate::{
     page,
     progress::{About, Mode, Past, Progress},
     repo,
-    summariser::{self, Backend, WAIT, uuid},
+    summariser::{self, Backend, WAIT},
     text::plural,
     thread::{
         claude,
@@ -1023,7 +1023,7 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let session = uuid()?;
+    let session = claude_code::uuid()?;
     let config = claude_config().context("No home directory: set CLAUDE_CONFIG_DIR.")?;
     let path = claude_code::transcript_path(&config, &session, &dir);
     store.attach(name, claude::HARNESS, &session, Some(&path))?;
