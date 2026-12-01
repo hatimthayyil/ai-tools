@@ -1025,10 +1025,7 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
     })?;
     let session = uuid()?;
     let config = claude_config().context("No home directory: set CLAUDE_CONFIG_DIR.")?;
-    let path = config
-        .join("projects")
-        .join(claude_code::project_dir(&dir))
-        .join(format!("{session}.jsonl"));
+    let path = claude_code::transcript_path(&config, &session, &dir);
     store.attach(name, claude::HARNESS, &session, Some(&path))?;
     exec_claude(
         &store,
