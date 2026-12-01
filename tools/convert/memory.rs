@@ -19,10 +19,9 @@ use ai_tools::{
     config::Homes,
     file::{self, pretty},
     git,
-    memory::{
-        Coord, Import, Kind, LEVELS, Message, Node, REF, Site, State, Store, plural, valid_ts,
-    },
+    memory::{Coord, Import, Kind, LEVELS, Message, Node, REF, Site, State, Store, valid_ts},
     repo,
+    text::plural,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use gix::ObjectId;

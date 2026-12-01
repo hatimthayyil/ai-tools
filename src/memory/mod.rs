@@ -14,13 +14,12 @@ mod usage;
 mod view;
 mod zoom;
 
-pub use cli::{AWAKE, Cli, Runtime, plural, spawn_summariser};
+pub use cli::{AWAKE, Cli, Runtime, spawn_summariser};
 pub use compact::{
     COMPACT, Compactor, Event, GaveUp, Job, Options, RETRIES, RETRY, RETRY_MAX, Step, summarize,
 };
 pub use config::{Config, Knob, View};
 pub use cover::cover;
-pub use grep::{excerpt, quote, word};
 pub use hook::{LONG_PROMPT, REMIND_EVERY, REMINDER};
 pub use meta::{Field, Meta};
 pub use record::{Kind, Message, Node, Place, now, valid_ts};

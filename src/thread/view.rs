@@ -7,8 +7,8 @@ use serde::Deserialize;
 use crate::{
     config::{positive, thread_name},
     grep::{Around, Shown},
-    memory::{Coord, excerpt},
-    text::flat,
+    memory::Coord,
+    text::{excerpt, flat},
     thread::{
         id::Id,
         model::{Item, Tree, Turn},

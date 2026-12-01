@@ -16,7 +16,7 @@ use crate::{
     git::hash,
     grep::{self as pattern, Around, Pattern, Shown, Trouble, passages},
     log,
-    memory::{PLACEHOLDER, excerpt, plural, spawn_summariser},
+    memory::{PLACEHOLDER, spawn_summariser},
     notes::{
         leaf::{Confidence, Front, Leaf, check_body, check_title, is_id, new_id},
         store::{ME, Node, SUMMARY, Store},
@@ -25,6 +25,7 @@ use crate::{
     },
     page,
     summariser::{self, Backend, CALLS, MakeBackend},
+    text::{excerpt, plural},
 };
 
 /// The most `view` prints, in bytes.

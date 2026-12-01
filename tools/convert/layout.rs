@@ -22,9 +22,9 @@ use std::{
 use ai_tools::{
     config::Homes,
     file::{self, AtPath, pretty},
-    memory::plural,
     project::PROJECTS,
     repo,
+    text::plural,
     thread::{FORMAT, OLD_DIR, SUBAGENT_ITEMS, SUBAGENTS, THREADS},
 };
 use anyhow::{Context, Result, bail};

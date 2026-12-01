@@ -7,7 +7,6 @@ use regex::Regex;
 use crate::{
     grep::{self, Around, Pattern, Shown, passages},
     memory::{
-        cli::plural,
         meta::{Line, Meta},
         record::{Kind, Message, midnight},
         store::{ME, Store},
@@ -15,10 +14,8 @@ use crate::{
     },
     page,
     summariser::Who,
-    text::flat,
+    text::{excerpt, plural, word},
 };
-
-const EXCERPT: usize = 400;
 
 #[derive(Args, Debug)]
 pub struct Grep {
@@ -48,36 +45,6 @@ type Key = (u64, u64);
 
 fn key(c: Coord) -> Key {
     (c.end() - 1, c.n())
-}
-
-/// `s` in single quotes, for a shell.
-pub fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-/// `s` as one shell word: bare if it needs no quotes.
-pub fn word(s: &str) -> String {
-    let safe = |c: char| c.is_ascii_alphanumeric() || "._/:@+=,-".contains(c);
-    match !s.is_empty() && s.chars().all(safe) {
-        true => s.into(),
-        false => quote(s),
-    }
-}
-
-/// `text` on one line; past [`EXCERPT`] bytes, a window around the first match.
-pub fn excerpt(text: &str, pat: Option<&Regex>) -> String {
-    let text = flat(text);
-    if text.len() <= EXCERPT {
-        return text;
-    }
-    let at = pat.and_then(|p| p.find(&text)).map_or(0, |m| m.start());
-    let lo = text.floor_char_boundary(at.saturating_sub(EXCERPT / 4));
-    let hi = text.floor_char_boundary(lo + EXCERPT);
-    let (pre, post) = (
-        if lo > 0 { "…" } else { "" },
-        if hi < text.len() { "…" } else { "" },
-    );
-    format!("{pre}{}{post}", &text[lo..hi])
 }
 
 fn detail(i: u64, m: &Message, meta: &Meta, pat: Option<&Regex>) -> Line {
@@ -287,22 +254,5 @@ mod tests {
     fn keys_order_by_last_member_then_size() {
         let k = |l, i| key(Coord::new(l, i));
         assert!(k(1, 1) < k(2, 0) && k(0, 3) < k(1, 1));
-        assert_eq!(quote("it's"), r"'it'\''s'");
-        assert_eq!(
-            (word("acme/w-1"), word("a b")),
-            ("acme/w-1".into(), "'a b'".into())
-        );
-    }
-
-    #[test]
-    fn long_texts_show_a_window_around_the_match() {
-        assert_eq!(excerpt("a\nb", None), "a b");
-        let long = format!("{}needle{}", "x".repeat(1000), "y".repeat(1000));
-        let re = Regex::new("needle").unwrap();
-        let e = excerpt(&long, Some(&re));
-        assert!(e.starts_with('…') && e.ends_with('…') && e.contains("needle"));
-        assert!(e.len() <= EXCERPT + 2 * '…'.len_utf8());
-        let head = excerpt(&long, None);
-        assert!(head.starts_with("xxx") && head.ends_with('…'));
     }
 }
