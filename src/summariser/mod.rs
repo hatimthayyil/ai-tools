@@ -1,10 +1,12 @@
 //! Everything that calls a model to write a summary: the backends, the request for one line
-//! and its retries, the witness, what the calls spent, and `[summariser]` in `ai.toml`.
+//! and its retries, the witness, the pool that runs calls at once, what the calls spent, and
+//! `[summariser]` in `ai.toml`.
 
 mod api;
 mod backend;
 mod claude;
 mod line;
+mod pool;
 mod spend;
 mod witness;
 
@@ -23,6 +25,7 @@ pub use backend::{Backend, Block, Conversation, JOBS, MakeBackend, Usage};
 use claude::ClaudeCode;
 pub use claude::{CALLS, uuid};
 pub use line::{NODE, SCALE, WORDS, Who, limit, ruler, write_line};
+pub use pool::{Done, Pool};
 pub(crate) use spend::spend;
 pub use spend::{Spend, TRIES};
 pub use witness::{Witnessed, settle};
