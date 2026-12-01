@@ -4,7 +4,6 @@ use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -16,7 +15,7 @@ use toml::Spanned;
 
 use crate::{
     file::{AtPath, pretty},
-    project::{self, CONVERTER, Project},
+    project::{self, Project},
     thread,
 };
 
@@ -346,17 +345,6 @@ impl Source {
     }
 }
 
-/// `[project]` of the project's `ai.toml` at `p`, `None` without the file or the table. Only the
-/// file as a whole and that table are checked: a bad key elsewhere in it stops nothing that needs
-/// the project.
-pub(crate) fn project_table(p: &Path) -> Result<Option<project::Table>> {
-    let dir = p.parent().unwrap_or(Path::new("")).to_path_buf();
-    match Source::read(p, dir, Layer::Project)? {
-        Some(s) => s.part("project"),
-        None => Ok(None),
-    }
-}
-
 /// Table `key` of the one `ai.toml` at `file`, which sits at `layer`; `None` without the file or
 /// the table. Only the file as a whole and that table are checked: a bad key elsewhere in it
 /// stops nothing that reads this table.
@@ -535,7 +523,7 @@ impl Settings {
                 Some(project) => {
                     let private = project.private(homes)?;
                     if private.is_none() {
-                        warn_unconverted(&project, homes)?;
+                        project.warn_unconverted(homes)?;
                     }
                     private
                 }
@@ -561,24 +549,6 @@ impl Settings {
         .collect::<Result<Vec<_>>>()?;
         Ok((sources, home))
     }
-}
-
-/// Says once per process, on stderr, that the private settings ai 0.17 kept for `project` are
-/// read by no command until the [converter](CONVERTER) moves them.
-fn warn_unconverted(project: &Project, homes: &Homes) -> Result<()> {
-    static TOLD: AtomicBool = AtomicBool::new(false);
-    if let Some(old) = project.unconverted(homes)?
-        && fs::metadata(old.join(FILE)).is_ok_and(|m| m.len() > 0)
-        && !TOLD.swap(true, Ordering::Relaxed)
-    {
-        eprintln!(
-            "This project's private settings in {} are not read until they are converted: run \
-             `{CONVERTER} {}`.",
-            pretty(&old.join(FILE)),
-            pretty(&project.home)
-        );
-    }
-    Ok(())
 }
 
 /// A thread's table as [`Settings::mentions`] reads it: each key, with where its value is.
