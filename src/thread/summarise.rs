@@ -1,24 +1,19 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    panic::{AssertUnwindSafe, catch_unwind},
     process,
-    sync::{
-        Arc,
-        mpsc::{Receiver, Sender, channel},
-    },
-    thread,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use jiff::Timestamp;
-use tracing::{Span, dispatcher, info, info_span, warn};
+use tracing::{info, info_span, warn};
 
 use crate::{
     config::Settings,
     error, log,
     progress::{Level, Progress},
-    summariser::{self, Backend, Block, JOBS, Spend, TRIES, Who, limit, write_line},
+    summariser::{self, Backend, Block, Done, JOBS, Pool, Spend, TRIES, Who, limit, write_line},
     thread::{
         record::{Key, Line},
         rollup::{PROMPT, Rollup},
@@ -370,15 +365,10 @@ pub fn preview(
     })
 }
 
-type Done = (Key, Duration, Spend, Result<(Who, String)>);
-
 /// Builds lines of one thread, each call on its own thread.
 struct Run<'t, 'o> {
     thread: &'t Thread,
-    backend: Arc<dyn Backend>,
-    tx: Sender<Done>,
-    rx: Receiver<Done>,
-    busy: HashSet<Key>,
+    pool: Pool<Key, (Who, String)>,
     failed: HashSet<Key>,
     on_fail: OnFail,
     /// Calls failed since the last that succeeded.
@@ -484,13 +474,9 @@ impl<'t, 'o> Run<'t, 'o> {
         on_fail: OnFail,
         progress: &'t Progress<'o>,
     ) -> Run<'t, 'o> {
-        let (tx, rx) = channel();
         Run {
             thread,
-            backend,
-            tx,
-            rx,
-            busy: HashSet::new(),
+            pool: Pool::new(backend),
             failed: HashSet::new(),
             on_fail,
             streak: 0,
@@ -526,12 +512,10 @@ impl<'t, 'o> Run<'t, 'o> {
             self.free(&roll, &mut lines, &mut todo)?;
             self.start(&roll, &lines, &todo);
             self.show(&roll, &lines, &todo)?;
-            if self.busy.is_empty() {
+            if self.pool.running().is_empty() {
                 return Ok(snap.mark());
             }
-            let done = self.rx.recv().expect("the run holds a sender");
-            self.finish(&roll, done, &mut lines, &mut todo)?;
-            while let Ok(done) = self.rx.try_recv() {
+            for done in self.pool.wait(Duration::MAX) {
                 self.finish(&roll, done, &mut lines, &mut todo)?;
             }
         }
@@ -545,7 +529,7 @@ impl<'t, 'o> Run<'t, 'o> {
         lines: &HashMap<Key, String>,
         todo: &BTreeSet<(u64, u32)>,
     ) -> Result<()> {
-        let running: Vec<u32> = self.busy.iter().map(|k| k.level).collect();
+        let running: Vec<u32> = self.pool.running().iter().map(|k| k.level).collect();
         self.progress
             .update(&levels(roll, lines, todo), &running, &[])
     }
@@ -605,36 +589,24 @@ impl<'t, 'o> Run<'t, 'o> {
             return;
         }
         for k in todo.iter().map(|&o| key(o)) {
-            if self.busy.len() >= self.backend.jobs() {
+            if self.pool.room() == 0 {
                 return;
             }
-            if self.busy.contains(&k) || self.failed.contains(&k) {
+            if self.pool.running().contains(&k) || self.failed.contains(&k) {
                 continue;
             }
             let Some(task) = roll.task(k, |c| lines.get(&c).map(String::as_str)) else {
                 continue;
             };
             let words = roll.words(k);
-            self.busy.insert(k);
-            let (backend, tx) = (self.backend.clone(), self.tx.clone());
-            let (span, dispatch) = (Span::current(), dispatcher::get_default(Clone::clone));
-            thread::spawn(move || {
-                let _d = dispatcher::set_default(&dispatch);
-                let _s = span.enter();
-                let at = Instant::now();
-                let mut spent = Spend::default();
-                let r = catch_unwind(AssertUnwindSafe(|| {
-                    let message = [Block::new(task)];
-                    let (who, line) =
-                        write_line(&*backend, PROMPT, &message, words, &k, &mut spent)?;
-                    let (n, max) = (line.chars().count(), limit(words));
-                    if n > max {
-                        bail!("{n} characters after {TRIES} tries; this line holds at most {max}");
-                    }
-                    Ok((who, line))
-                }))
-                .unwrap_or_else(|_| Err(anyhow!("the call panicked")));
-                let _ = tx.send((k, at.elapsed(), spent, r));
+            self.pool.start(k, move |backend, spent| {
+                let message = [Block::new(task)];
+                let (who, line) = write_line(backend, PROMPT, &message, words, &k, spent)?;
+                let (n, max) = (line.chars().count(), limit(words));
+                if n > max {
+                    bail!("{n} characters after {TRIES} tries; this line holds at most {max}");
+                }
+                Ok((who, line))
             });
         }
     }
@@ -642,14 +614,19 @@ impl<'t, 'o> Run<'t, 'o> {
     fn finish(
         &mut self,
         roll: &Rollup,
-        (k, took, spent, r): Done,
+        done: Done<Key, (Who, String)>,
         lines: &mut HashMap<Key, String>,
         todo: &mut BTreeSet<(u64, u32)>,
     ) -> Result<()> {
-        self.busy.remove(&k);
+        let Done {
+            key: k,
+            took,
+            spent,
+            result,
+        } = done;
         self.built.spent += spent;
         let secs = log::secs(took);
-        match r {
+        match result {
             Ok((who, text)) => {
                 let chars = text.chars().count();
                 summariser::spend!(info, spent, { line = %k, chars, secs }, "built");
@@ -690,13 +667,5 @@ impl<'t, 'o> Run<'t, 'o> {
             }
         }
         Ok(())
-    }
-}
-
-impl Drop for Run<'_, '_> {
-    fn drop(&mut self) {
-        if !self.busy.is_empty() {
-            self.backend.stop();
-        }
     }
 }
