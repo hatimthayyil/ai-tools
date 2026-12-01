@@ -15,12 +15,13 @@ use ai_tools::{
     config::Homes,
     file::{self, pretty},
     memory::{
-        Cli, Compactor, Config, Coord, Event, Field, GaveUp, HIDDEN, Kind, LONG_PROMPT, Mem,
-        Message, Meta, Options, PLACEHOLDER, Place, REMIND_EVERY, REMINDER, Runtime, Site, Store,
-        VIEW, View, zoom,
+        Cli, Compactor, Config, Event, Field, GaveUp, HIDDEN, Kind, LONG_PROMPT, Mem, Message,
+        Meta, Options, PLACEHOLDER, Place, REMIND_EVERY, REMINDER, Runtime, Site, Store, VIEW,
+        View, zoom,
     },
     repo,
     summariser::{Backend, Block, Conversation, JOBS, NODE, Usage, Who},
+    tree::Coord,
 };
 use anyhow::{Result, bail};
 use clap::Parser;

@@ -1,7 +1,10 @@
 use jiff::{civil::DateTime, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
-use crate::{summariser::Who, text::flat};
+use crate::{
+    summariser::{NODE, Who},
+    text::flat,
+};
 
 const TS: &str = "%Y%m%dT%H%M%SZ";
 
@@ -123,6 +126,20 @@ pub fn midnight(date: jiff::civil::Date) -> String {
     ts(date.to_datetime(jiff::civil::Time::midnight()))
 }
 
+/// A source that fits in [`NODE`] characters is its own node: `kind: text`, or two lines joined.
+pub fn free(text: String) -> Option<String> {
+    (text.chars().count() <= NODE).then_some(text)
+}
+
+/// `a` and `b` as one line; an empty side (hidden tool calls) adds nothing.
+pub fn joined(a: &str, b: &str) -> String {
+    match (a.is_empty(), b.is_empty()) {
+        (true, _) => b.into(),
+        (_, true) => a.into(),
+        _ => format!("{a} {b}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +162,13 @@ mod tests {
         assert_eq!(m.time_in(&tz), "2026-10-02 23:22");
         assert_eq!(m.time_in(&TimeZone::UTC), "2026-10-03 14:22");
         assert_eq!(field("feature/a b\tc"), "feature/a_b_c");
+    }
+
+    #[test]
+    fn free_nodes_fit() {
+        assert_eq!(free("x".repeat(NODE)).map(|s| s.len()), Some(NODE));
+        assert_eq!(free("x".repeat(NODE + 1)), None);
+        assert!(free("é".repeat(NODE)).is_some());
+        assert_eq!(joined("a", "b"), "a b");
     }
 }

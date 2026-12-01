@@ -1,11 +1,13 @@
+//! The binary tree of summaries that the memory and each thread build over a sequence of leaves,
+//! the memory's messages or a thread's turns: the coordinate of a node, and the nodes over a
+//! range of leaves.
+
 use std::fmt;
 
-use crate::summariser::NODE;
-
-/// Levels a tree can hold: a message count fits in 64 bits.
+/// Levels a tree can hold: a count of leaves fits in 64 bits.
 pub const LEVELS: u32 = 64;
 
-/// Node `(l, i)`: messages `[i·2^l, (i+1)·2^l)`, printed `id+n`, a leaf as a bare `id`.
+/// Node `(l, i)`: leaves `[i·2^l, (i+1)·2^l)`, printed `id+n`, a leaf as a bare `id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Coord {
     pub l: u32,
@@ -42,7 +44,7 @@ impl Coord {
         [Coord::new(l, 2 * self.i), Coord::new(l, 2 * self.i + 1)]
     }
 
-    /// The node `id+n` names, if it is one within `t` messages.
+    /// The node `id+n` names, if it is one within `t` leaves.
     pub fn at(id: u64, n: u64, t: u64) -> Option<Coord> {
         let ok = n.is_power_of_two() && id.is_multiple_of(n) && id.checked_add(n)? <= t;
         ok.then(|| Coord::new(n.trailing_zeros(), id / n))
@@ -70,8 +72,8 @@ impl fmt::Display for Coord {
     }
 }
 
-/// Every node whose span overlaps notes `[a, b)` of a memory of `t` messages: the notes, then
-/// the summaries above them. A rebuild of the notes marks these stale.
+/// Every node whose span overlaps leaves `[a, b)` of a tree over `t` leaves: the leaves, then
+/// the summaries above them.
 pub fn overlapping(a: u64, b: u64, t: u64) -> Vec<Coord> {
     let mut out = Vec::new();
     for l in 0..LEVELS {
@@ -85,7 +87,7 @@ pub fn overlapping(a: u64, b: u64, t: u64) -> Vec<Coord> {
     out
 }
 
-/// The summaries that cover `c` in a memory of `t` messages, lowest first.
+/// The summaries that cover `c` in a tree over `t` leaves, lowest first.
 pub fn ancestors(c: Coord, t: u64) -> Vec<Coord> {
     let mut out = Vec::new();
     let mut p = c.parent();
@@ -94,20 +96,6 @@ pub fn ancestors(c: Coord, t: u64) -> Vec<Coord> {
         p = p.parent();
     }
     out
-}
-
-/// A source that fits in [`NODE`] characters is its own node: `kind: text`, or two lines joined.
-pub fn free(text: String) -> Option<String> {
-    (text.chars().count() <= NODE).then_some(text)
-}
-
-/// `a` and `b` as one line; an empty side (hidden tool calls) adds nothing.
-pub fn joined(a: &str, b: &str) -> String {
-    match (a.is_empty(), b.is_empty()) {
-        (true, _) => b.into(),
-        (_, true) => a.into(),
-        _ => format!("{a} {b}"),
-    }
 }
 
 #[cfg(test)]
@@ -133,14 +121,6 @@ mod tests {
         for bad in ["", "+1", "1+", "-1+2", "a+b", "1+2+3"] {
             assert_eq!(Coord::parse(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn free_nodes_fit() {
-        assert_eq!(free("x".repeat(NODE)).map(|s| s.len()), Some(NODE));
-        assert_eq!(free("x".repeat(NODE + 1)), None);
-        assert!(free("é".repeat(NODE)).is_some());
-        assert_eq!(joined("a", "b"), "a b");
     }
 
     #[test]

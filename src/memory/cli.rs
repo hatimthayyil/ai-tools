@@ -27,7 +27,6 @@ use crate::{
         record::{Kind, Message, Node, Place, midnight},
         stats::{Stats, stats},
         store::{ME, Site, Snapshot, Store},
-        tree::{Coord, LEVELS, ancestors, overlapping},
         usage::{self, Tally, Use},
         view::{Mem, PLACEHOLDER, VIEW},
         zoom::zoom,
@@ -37,6 +36,7 @@ use crate::{
     project::Project,
     summariser::{self, CALLS, MakeBackend, Spend, Who},
     text::plural,
+    tree::{Coord, LEVELS, ancestors, overlapping},
 };
 
 /// The view's opening: what the memory is and how to read it; `{memo}` is [`ME`].

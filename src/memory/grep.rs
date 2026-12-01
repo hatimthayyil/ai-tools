@@ -10,11 +10,11 @@ use crate::{
         meta::{Line, Meta},
         record::{Kind, Message, midnight},
         store::{ME, Store},
-        tree::Coord,
     },
     page,
     summariser::Who,
     text::{excerpt, plural, word},
+    tree::Coord,
 };
 
 #[derive(Args, Debug)]
