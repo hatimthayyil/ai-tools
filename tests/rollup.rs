@@ -16,8 +16,8 @@ use ai_tools::{
     project::Project,
     summariser::{Backend, Block, Conversation, JOBS, NODE, SCALE, Usage},
     thread::{
-        Built, Id, Key, Line, LineKind, Mark, OnFail, Rollup, STREAK, Source, Store, Thread, build,
-        plan, preview, rebuild, rewrite, rollup, summarise,
+        Built, Id, Key, Line, LineKind, Mark, OnFail, Rollup, STREAK, Source, Store, Table, Thread,
+        build, plan, preview, rebuild, rewrite, rollup, summarise,
     },
 };
 use anyhow::{Result, bail};
@@ -1123,7 +1123,7 @@ fn ai_toml_sets_the_model_and_switches_the_summariser_off() {
     assert_eq!(
         (
             s.summariser().unwrap().model().as_str(),
-            s.thread_table().unwrap().background()
+            Table::read(&s).unwrap().background()
         ),
         ("haiku", false)
     );
@@ -1139,7 +1139,7 @@ fn ai_toml_sets_the_model_and_switches_the_summariser_off() {
         format!("{project}\n[thread]\nbackground = \"maybe\"\n"),
     )
     .unwrap();
-    let err = ai_tools::error::line(&store.settings().thread_table().unwrap_err());
+    let err = ai_tools::error::line(&Table::read(&store.settings()).unwrap_err());
     assert!(
         err.contains("ai.toml: ") && err.contains("background = \"maybe\""),
         "{err}"

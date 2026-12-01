@@ -21,7 +21,7 @@ use crate::{
     config::{Homes, Settings},
     error,
     file::{self, AtPath, pretty},
-    git, log,
+    git, log, thread,
 };
 
 const GIT: &str = ".git";
@@ -298,7 +298,7 @@ fn spawn_committer(homes: &Homes, cwd: &Path) -> Result<()> {
 /// process.
 fn pack(homes: &Homes, settings: &Settings) {
     static NO_GIT: AtomicBool = AtomicBool::new(false);
-    let limit = match settings.thread_table() {
+    let limit = match thread::Table::read(settings) {
         Ok(t) => t.gc_after(),
         Err(e) => {
             eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e));

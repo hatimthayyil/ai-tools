@@ -18,6 +18,7 @@ use crate::{
         record::{Key, Line},
         rollup::{PROMPT, Rollup},
         store::{Mark, Snapshot, Store, Thread},
+        view::Table,
     },
 };
 
@@ -47,7 +48,7 @@ impl Store {
     /// `thread.background` false or its `[summariser]` can make no backend
     /// ([`summariser::usable`]); whether it started.
     pub fn spawn_summariser(&self, thread: &Thread) -> Result<bool> {
-        if !self.settings().thread_table()?.background()
+        if !Table::read(&self.settings())?.background()
             || summariser::usable(self.settings().summariser()).is_none()
         {
             return Ok(false);

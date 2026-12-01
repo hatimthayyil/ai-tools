@@ -212,13 +212,6 @@ pub(crate) fn positive<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>,
     }
 }
 
-/// A [thread name](thread::check_name).
-pub(crate) fn thread_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let name = String::deserialize(d)?;
-    thread::check_name(&name).map_err(D::Error::custom)?;
-    Ok(Some(name))
-}
-
 fn paths<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
     Ok(path(d)?.into_iter().collect())
 }
@@ -403,11 +396,6 @@ impl Settings {
             homes: homes.cloned(),
             cwd: cwd.to_path_buf(),
         }
-    }
-
-    /// `[thread]`.
-    pub fn thread_table(&self) -> Result<thread::Table> {
-        self.part("thread", thread::Table::over)
     }
 
     /// `[summariser]`. Only the user's own file may set `[summariser.keys]`: a project's
