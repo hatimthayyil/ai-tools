@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod claude_code;
 pub mod command;
 pub mod config;
 pub mod error;
