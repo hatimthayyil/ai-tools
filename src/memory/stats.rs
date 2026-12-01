@@ -4,13 +4,15 @@ use anyhow::Result;
 use clap::{Args, ValueEnum};
 use jiff::{ToSpan, civil::Date, tz::TimeZone};
 
-use crate::memory::{
-    cli::plural,
-    hook::{PERIODIC, REMINDED},
-    meta::{dash, date},
-    record::{Kind, midnight},
-    store::Snapshot,
-    usage::{self, Use},
+use crate::{
+    memory::{
+        hook::{PERIODIC, REMINDED},
+        meta::{dash, date},
+        record::{Kind, midnight},
+        store::Snapshot,
+        usage::{self, Use},
+    },
+    text::plural,
 };
 
 const CMDS: [&str; 5] = ["view", "note", "zoom", "grep", "show"];

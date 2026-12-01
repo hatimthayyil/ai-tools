@@ -18,7 +18,7 @@ use crate::{
     config::Homes,
     error,
     file::{human, pretty},
-    memory::plural,
+    text::plural,
     thread::{self, Version},
 };
 

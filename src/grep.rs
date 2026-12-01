@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow, bail};
 use clap::Args;
 use regex::{Regex, RegexBuilder};
 
-use crate::{memory::quote, page::PART};
+use crate::{page::PART, text::quote};
 
 /// A search's patterns and how to read them, with GNU grep's flags.
 #[derive(Args, Debug)]
