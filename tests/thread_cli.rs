@@ -16,13 +16,14 @@ use std::{
 };
 
 use ai_tools::{
+    claude_code,
     config::Homes,
     file::human,
     memory::Site,
     project::Project,
     repo,
     summariser::Who,
-    thread::{Key, LineKind, NOT_ATTACHED, Store, Tree, claude, turns},
+    thread::{Key, LineKind, NOT_ATTACHED, Store, Tree, turns},
     view,
 };
 use clap::Parser;
@@ -77,7 +78,7 @@ impl Sandbox {
     fn project(&self, dir: &Path) -> PathBuf {
         self.root
             .join("claude/projects")
-            .join(claude::project_dir(dir))
+            .join(claude_code::project_dir(dir))
     }
 
     /// Writes the transcript of `session` as Claude Code would, for a session started in the

@@ -6,7 +6,7 @@ use std::{
 
 use gix::bstr::ByteSlice;
 
-use crate::{memory::record::Place, summariser::Who, thread::claude};
+use crate::{claude_code, memory::record::Place, summariser::Who};
 
 const CODEX: [&str; 3] = [
     "CODEX_THREAD_ID",
@@ -66,8 +66,8 @@ pub fn who(var: impl Fn(&str) -> Option<String>) -> Who {
         }
     });
     let model = var("AI_MODEL").or_else(|| {
-        if let Some(id) = var("CLAUDE_CODE_SESSION_ID") {
-            claude_model(&claude::config_dir(var)?, &id)
+        if let Some(id) = claude_code::session_id(var) {
+            claude_model(&claude_code::config_dir(var)?, &id)
         } else if let Some(id) = var("CODEX_THREAD_ID") {
             let dir = var("CODEX_HOME")
                 .map(PathBuf::from)
@@ -80,7 +80,7 @@ pub fn who(var: impl Fn(&str) -> Option<String>) -> Who {
     Who {
         agent: agent.unwrap_or_default(),
         model: model.unwrap_or_default(),
-        session: var("CLAUDE_CODE_SESSION_ID")
+        session: claude_code::session_id(var)
             .or_else(|| var("CODEX_THREAD_ID"))
             .or_else(|| var("AI_SESSION"))
             .unwrap_or_default(),
@@ -93,7 +93,7 @@ fn safe_id(id: &str) -> bool {
 
 fn claude_model(dir: &Path, id: &str) -> Option<String> {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let path = claude::transcript(dir, id, &cwd)?;
+    let path = claude_code::transcript(dir, id, &cwd)?;
     last_model(&path, r#""type":"assistant""#, "/message/model")
 }
 
