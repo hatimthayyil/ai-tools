@@ -15,30 +15,37 @@ pub struct Coord {
 }
 
 impl Coord {
+    /// The node at level `l`, index `i`.
     pub fn new(l: u32, i: u64) -> Coord {
         Coord { l, i }
     }
 
+    /// Leaf `i`.
     pub fn leaf(i: u64) -> Coord {
         Coord { l: 0, i }
     }
 
+    /// Its first leaf.
     pub fn id(self) -> u64 {
         self.i << self.l
     }
 
+    /// How many leaves it spans.
     pub fn n(self) -> u64 {
         1 << self.l
     }
 
+    /// The leaf just past its span.
     pub fn end(self) -> u64 {
         self.id() + self.n()
     }
 
+    /// The node one level up whose span holds it.
     pub fn parent(self) -> Coord {
         Coord::new(self.l + 1, self.i / 2)
     }
 
+    /// Its two halves, one level down; not for a leaf.
     pub fn children(self) -> [Coord; 2] {
         let l = self.l - 1;
         [Coord::new(l, 2 * self.i), Coord::new(l, 2 * self.i + 1)]

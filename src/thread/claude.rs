@@ -18,6 +18,7 @@ use crate::{
     thread::model::{Item, Kind, Marker, SourceId, Subagent},
 };
 
+/// The name a binding gives Claude Code as its harness.
 pub const HARNESS: &str = "claude";
 
 const INTERRUPT: &str = "[Request interrupted by user";

@@ -1,3 +1,6 @@
+//! Where a memory message comes from: the git repository it was written in, and the harness,
+//! model and session that wrote it, read from the environment.
+
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -161,6 +164,7 @@ fn last_model(path: &Path, needle: &str, pointer: &str) -> Option<String> {
     }
 }
 
+/// The agent, model and session, read from this process's environment.
 pub fn env_who() -> Who {
     who(|k| std::env::var(k).ok())
 }
