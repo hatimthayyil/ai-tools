@@ -1,7 +1,7 @@
 use jiff::{civil::DateTime, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
-use crate::text::flat;
+use crate::{summariser::Who, text::flat};
 
 const TS: &str = "%Y%m%dT%H%M%SZ";
 
@@ -36,13 +36,6 @@ pub struct Place {
     pub project: String,
     pub head: String,
     pub branch: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Who {
-    pub agent: String,
-    pub model: String,
-    pub session: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,3 +1,5 @@
+//! The backend that runs Claude Code in print mode, `claude -p`, and the record of each call.
+
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
@@ -19,18 +21,17 @@ use tempfile::NamedTempFile;
 
 use crate::{
     file::AtPath,
-    git,
-    memory::{
+    git, page,
+    summariser::{
         JOBS,
         backend::{Backend, Block, Conversation, Usage},
     },
-    page,
 };
 
 /// How long a model call may take before it fails.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 const KILL_GRACE: Duration = Duration::from_millis(200);
-/// The directory of a store that keeps its compactor's calls, one [`Record`] each.
+/// The directory of a store that keeps its summariser's calls, one [`Record`] each.
 pub const CALLS: &str = "calls";
 
 /// A random (version 4) UUID, as Claude Code's session ids.
@@ -887,7 +888,7 @@ mod cleanup_tests {
         // A separate copy of this test executable owns the PDEATHSIG-protected child.
         let temp = TempDir::new().unwrap();
         let pidfile = temp.path().join("pid");
-        owner.arg("-c").arg("exec \"$1\" --ignored --exact memory::claude::cleanup_tests::parent_death_helper --nocapture").arg("owner").arg(std::env::current_exe().unwrap()).env("AI_CHILD_PIDFILE", &pidfile).stdout(Stdio::null()).stderr(Stdio::null());
+        owner.arg("-c").arg("exec \"$1\" --ignored --exact summariser::claude::cleanup_tests::parent_death_helper --nocapture").arg("owner").arg(std::env::current_exe().unwrap()).env("AI_CHILD_PIDFILE", &pidfile).stdout(Stdio::null()).stderr(Stdio::null());
         let mut owner = owner.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while !pidfile.exists() {

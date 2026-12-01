@@ -18,7 +18,8 @@ use indicatif::{MultiProgress, ProgressBar, ProgressState, ProgressStyle};
 
 use crate::{
     file::{AtPath, pretty},
-    memory::{Spend, plural},
+    memory::plural,
+    summariser::Spend,
     text::flat,
 };
 

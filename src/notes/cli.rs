@@ -16,14 +16,15 @@ use crate::{
     git::hash,
     grep::{self as pattern, Around, Pattern, Shown, Trouble, passages},
     log,
-    memory::{Backend, CALLS, MakeBackend, PLACEHOLDER, excerpt, plural, spawn_summariser},
+    memory::{PLACEHOLDER, excerpt, plural, spawn_summariser},
     notes::{
         leaf::{Confidence, Front, Leaf, check_body, check_title, is_id, new_id},
         store::{ME, Node, SUMMARY, Store},
         summary::{Job, Summary, due, input, only_child, summarise},
         topic::Topic,
     },
-    page, summariser,
+    page,
+    summariser::{self, Backend, CALLS, MakeBackend},
 };
 
 /// The most `view` prints, in bytes.

@@ -1,3 +1,5 @@
+//! The witness: a second model that checks each summary until it finds nothing wrong.
+
 use std::{fmt, sync::Arc};
 
 use anyhow::{Result, bail};
@@ -5,9 +7,9 @@ use tracing::info;
 
 use crate::{
     log,
-    memory::{
+    summariser::{
         backend::{Backend, Block, Conversation},
-        compact::{Spend, TRIES, ask},
+        line::{Spend, TRIES, ask},
     },
 };
 
@@ -229,10 +231,9 @@ mod tests {
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use crate::memory::{
+    use crate::summariser::{
         api::tests::{Server, completion, serve, text},
-        compact::{retry_text, ruler, write_line},
-        tree::limit,
+        line::{limit, retry_text, ruler, write_line},
     };
 
     fn reply(text: &str) -> (u16, Value) {

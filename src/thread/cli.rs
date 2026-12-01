@@ -22,11 +22,11 @@ use crate::{
     error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
-    memory::{Backend, claude::uuid, plural},
+    memory::plural,
     page,
     progress::{About, Mode, Past, Progress},
     repo,
-    summariser::WAIT,
+    summariser::{Backend, WAIT, claude::uuid},
     thread::{
         claude,
         id::Id,
