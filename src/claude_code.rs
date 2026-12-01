@@ -45,6 +45,15 @@ pub fn project_dir(cwd: &Path) -> String {
         .collect()
 }
 
+/// Where Claude Code writes the transcript of `session` under `config`, for a session started
+/// in `cwd`.
+pub fn transcript_path(config: &Path, session: &str, cwd: &Path) -> PathBuf {
+    config
+        .join("projects")
+        .join(project_dir(cwd))
+        .join(format!("{session}.jsonl"))
+}
+
 /// The transcript of `session` under `config`: in the project directory of `cwd`, the
 /// directory the session started in, else in whichever project directory holds it.
 pub fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<PathBuf> {
@@ -55,13 +64,12 @@ pub fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<PathBuf> {
     {
         return None;
     }
-    let file = format!("{session}.jsonl");
-    let projects = config.join("projects");
-    let direct = projects.join(project_dir(cwd)).join(&file);
+    let direct = transcript_path(config, session, cwd);
     if direct.is_file() {
         return Some(direct);
     }
-    fs::read_dir(&projects)
+    let file = format!("{session}.jsonl");
+    fs::read_dir(config.join("projects"))
         .ok()?
         .flatten()
         .map(|e| e.path().join(&file))
