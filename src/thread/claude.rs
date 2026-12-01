@@ -1,3 +1,6 @@
+//! The Claude Code adapter: finds Claude Code's configuration, sessions and transcripts, and
+//! reads a transcript and its subagents' transcripts into items.
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,

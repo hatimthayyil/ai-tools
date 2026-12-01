@@ -1,3 +1,6 @@
+//! Bringing sessions into threads: reading a session's transcript through its harness's adapter,
+//! attaching and detaching sessions, and ingesting what is new.
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};

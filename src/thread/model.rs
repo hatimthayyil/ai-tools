@@ -1,3 +1,6 @@
+//! The harness-neutral model of a session: its items, the tree their parents make, its turns,
+//! and its subagents.
+
 use std::{collections::HashMap, ops::Range};
 
 use jiff::Timestamp;
@@ -97,6 +100,7 @@ pub struct Tree {
 }
 
 impl Tree {
+    /// Links `items` by their parents.
     pub fn new(items: Vec<Item>) -> Tree {
         let mut at = HashMap::with_capacity(items.len());
         let mut parents = Vec::with_capacity(items.len());
@@ -129,6 +133,7 @@ impl Tree {
         }
     }
 
+    /// The items, in the order given.
     pub fn items(&self) -> &[Item] {
         &self.items
     }

@@ -1,3 +1,6 @@
+//! The thread store: each project's threads in its folder of `~/ai`, the names of their files,
+//! and this machine's locks and logs for them in `~/.ai`.
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,

@@ -1,3 +1,6 @@
+//! The notes on disk: the tree of topics with their notes and summaries, in the git repository
+//! `~/.ai/notes`.
+
 use std::{
     collections::HashSet,
     fs,
@@ -16,7 +19,9 @@ use crate::{
     repo,
 };
 
+/// The author of the notes' commits.
 pub const ME: &str = "ai notes";
+/// The file name of a topic's [`Summary`].
 pub const SUMMARY: &str = "_summary.md";
 /// The notes' folder in `~/.ai`.
 const DIR: &str = "notes";
@@ -64,6 +69,7 @@ pub struct Node {
 }
 
 impl Node {
+    /// The node of topic `t` in this subtree.
     pub fn find(&self, t: &Topic) -> Option<&Node> {
         if self.topic == *t {
             return Some(self);
@@ -80,12 +86,14 @@ impl Node {
         }
     }
 
+    /// The note with id `id` in this subtree.
     pub fn leaf(&self, id: &str) -> Option<&Leaf> {
         let mut found = None;
         self.walk(&mut |n| found = found.or_else(|| n.leaves.iter().find(|l| l.id == id)));
         found
     }
 
+    /// The ids of every note in this subtree.
     pub fn ids(&self) -> HashSet<String> {
         let mut ids = HashSet::new();
         self.walk(&mut |n| ids.extend(n.leaves.iter().map(|l| l.id.clone())));
@@ -120,18 +128,22 @@ impl Store {
         &self.homes
     }
 
+    /// The notes' folder.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
+    /// The notes' git directory.
     pub fn git_dir(&self) -> PathBuf {
         self.dir.join(GIT)
     }
 
+    /// The notes' git repository exists.
     pub fn exists(&self) -> bool {
         self.git_dir().is_dir()
     }
 
+    /// The path of `rel`, relative to the notes' folder.
     pub fn path(&self, rel: &Path) -> PathBuf {
         self.dir.join(rel)
     }
@@ -203,6 +215,8 @@ impl Store {
         repo::create(&self.dir)
     }
 
+    /// Writes `text` to the file at `rel`, relative to the notes' folder, making its folder if
+    /// needed. It writes a temporary file and renames it over the file.
     pub fn write(&self, rel: &Path, text: &str) -> Result<()> {
         let p = self.path(rel);
         if let Some(d) = p.parent() {
@@ -223,11 +237,14 @@ impl Store {
         Ok(())
     }
 
+    /// Removes the file at `rel`, relative to the notes' folder.
     pub fn remove(&self, rel: &Path) -> Result<()> {
         let p = self.path(rel);
         fs::remove_file(&p).at(&p)
     }
 
+    /// Moves the file at `from` to `to`, both relative to the notes' folder, making the folder of
+    /// `to` if needed.
     pub fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         let (a, b) = (self.path(from), self.path(to));
         if let Some(d) = b.parent() {
