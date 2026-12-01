@@ -857,6 +857,30 @@ fn a_node_failing_past_its_retries_stops_the_compactor() {
 }
 
 #[test]
+fn a_call_that_panics_fails_and_settle_gives_up() {
+    let (_home, d) = store();
+    Store::open(&site(&d))
+        .unwrap()
+        .append("t", &[msg(Kind::User, long(0))])
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let s = Store::open(&site(&d)).unwrap();
+        let boom = Arc::new(Fake::new(|_, _| panic!("boom")));
+        let r = compactor(&s, &boom, opts(VIEW)).settle();
+        let _ = tx.send(r.map_err(|e| e.to_string()));
+    });
+    let r = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("settle returned");
+    let e = r.unwrap_err();
+    assert!(
+        e.ends_with("after 4 failures in a row: the call panicked"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_summariser_on_a_dead_backend_gives_up_and_frees_the_lock() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
