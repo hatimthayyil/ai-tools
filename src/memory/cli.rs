@@ -357,7 +357,7 @@ impl Cli {
                 backend: Box::new(move |calls| backend.summariser()?.backend(None, calls)),
                 terminal: io::stdout().is_terminal(),
                 bars: progress::terminal(),
-                config: Box::new(move || memory.memory()),
+                config: Box::new(move || Config::read(&memory)),
                 summariser: Box::new(move || summariser.summariser()),
                 ..Runtime::default()
             };

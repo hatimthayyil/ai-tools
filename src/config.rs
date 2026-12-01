@@ -17,7 +17,6 @@ use toml::Spanned;
 use crate::{
     backup,
     file::{AtPath, pretty},
-    memory,
     project::{self, CONVERTER, Project},
     summariser, thread,
 };
@@ -411,11 +410,6 @@ impl Settings {
         self.part("thread", thread::Table::over)
     }
 
-    /// `[memory]`.
-    pub fn memory(&self) -> Result<memory::Config> {
-        self.part("memory", memory::Config::over)
-    }
-
     /// `[summariser]`. Only the user's own file may set `[summariser.keys]`: a project's
     /// settings never run commands.
     pub fn summariser(&self) -> Result<summariser::Config> {
@@ -516,8 +510,13 @@ impl Settings {
         Ok(out)
     }
 
-    /// Table `key` of every file, each over those beneath it by `over`.
-    fn part<T: DeserializeOwned + Default>(&self, key: &str, over: fn(T, T) -> T) -> Result<T> {
+    /// Table `key` of every file, each over those beneath it by `over`; `T::default()` when no
+    /// file has the table. Only the files as a whole and that table are checked.
+    pub(crate) fn part<T: DeserializeOwned + Default>(
+        &self,
+        key: &str,
+        over: fn(T, T) -> T,
+    ) -> Result<T> {
         self.part_checked(key, over, |_, _| Ok(()))
     }
 
