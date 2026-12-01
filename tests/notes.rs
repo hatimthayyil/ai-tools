@@ -21,10 +21,11 @@ struct Out {
 }
 
 /// A model that answers `scope of <topic>` and a gist counting the items it was given; `long`
-/// first answers with an overlong scope.
+/// first answers with an overlong scope; `panics` panics instead of answering.
 #[derive(Default)]
 struct Fake {
     long: bool,
+    panics: bool,
     inputs: Mutex<Vec<String>>,
     retries: Mutex<Vec<String>>,
 }
@@ -77,6 +78,7 @@ impl Conversation for Conv {
         let [m] = message else {
             panic!("one block: {message:?}")
         };
+        assert!(!self.fake.panics, "boom");
         let first = self.input.is_empty();
         if first {
             self.input = m.text.clone();
@@ -442,6 +444,17 @@ fn summaries_build_bottom_up_and_only_when_out_of_date() {
     let a = n.fake.inputs.lock().unwrap().clone();
     assert!(a.is_empty());
     n.clean();
+}
+
+#[test]
+fn a_call_that_panics_fails_the_build() {
+    let n = Notes::with(Fake {
+        panics: true,
+        ..Fake::default()
+    });
+    n.add("a", "A claim.");
+    let e = n.fail(&["build"]);
+    assert!(e.ends_with("the call panicked"), "{e}");
 }
 
 #[test]
