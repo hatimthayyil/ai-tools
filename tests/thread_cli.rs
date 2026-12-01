@@ -3328,18 +3328,13 @@ fn a_commit_a_stale_git_lock_stops_names_the_lock_on_one_line() {
     let o = s.ai_in("s-1", &["attach", "dev"]);
     let e = stderr(&o);
     assert_eq!(code(&o), 1, "{e}");
-    assert!(e.starts_with("Cannot commit ~/ai/projects/repo: "), "{e}");
+    let began = "Cannot commit ~/ai/projects/repo: git commit failed (exit status: 128): ";
+    assert!(e.starts_with(began), "{e}");
     assert!(
-        e.contains(&format!("The lockfile at '{}'", lock.display())),
-        "every cause is told: {e}"
+        e.contains(&format!("'{}'", lock.display())),
+        "what git said is told: {e}"
     );
     assert_eq!(e.lines().count(), 1, "{e}");
-    assert_eq!(
-        e.matches("File exists").count(),
-        1,
-        "a cause is told once: {e}"
-    );
-    assert!(!e.contains(".rs:"), "no source locations: {e}");
 }
 
 /// A thread `dev` with session `s-1` attached, two turns in; `~/ai`.
@@ -3995,9 +3990,9 @@ fn gc_after(s: &Sandbox, mib: Option<u64>) {
     .unwrap();
 }
 
-/// `ai thread args` in the repository with no `git` on `PATH`.
+/// `ai args` in the repository with no `git` on `PATH`.
 fn without_git(s: &Sandbox, args: &[&str]) -> Output {
-    s.cmd(&s.repo())
+    s.bin(&s.repo())
         .env("PATH", s.root.join("bin"))
         .args(args)
         .output()
@@ -4030,32 +4025,32 @@ fn a_commit_past_gc_after_mib_starts_git_gc_on_the_repository() {
 }
 
 #[test]
-fn gc_after_mib_decides_whether_a_commit_needs_git() {
+fn without_git_a_commit_fails_saying_so_and_waits_for_one_with_git() {
     let s = Sandbox::new();
     gc_after(&s, None);
-    ok(
-        without_git(&s, &["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    gc_after(&s, Some(1));
-    ok(
-        without_git(&s, &["new", "other"]),
-        "Created thread other. Start it: ai thread resume other\n",
-    );
-    gc_after(&s, Some(0));
-    let o = without_git(&s, &["new", "third"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let o = without_git(&s, &["thread", "new", "dev"]);
+    assert_eq!(code(&o), 1, "{}", stdout(&o));
     assert_eq!(
-        stdout(&o),
-        "Created thread third. Start it: ai thread resume third\n"
+        stderr(&o),
+        "Cannot commit ~/ai/projects/repo: No git program on PATH. Install git: ai commits with \
+         it.\n"
     );
+    ok(
+        s.top(None, &["commit"]),
+        "Committed 1 event's changes to ~/ai.\n",
+    );
+    let status = git(&s.homes().repo, &["status", "--porcelain"]);
+    assert_eq!(status, "");
+
+    gc_after(&s, Some(0));
+    let o = without_git(&s, &["commit"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), "Nothing waits to be committed to ~/ai.\n");
     assert_eq!(
         stderr(&o),
         "Cannot pack ~/ai: no git program on PATH. Install git: ai runs git gc on it once more \
          than [thread] gc-after-mib of loose objects have been written since its last one.\n"
     );
-    let status = git(&s.homes().repo, &["status", "--porcelain"]);
-    assert_eq!(status, "", "the commit stands");
 }
 
 #[test]

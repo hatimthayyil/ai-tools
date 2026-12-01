@@ -5,13 +5,13 @@ use std::{io, mem::MaybeUninit, ptr};
 /// The signals git removes its lock files on before it dies of them.
 const TERMINATING: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM];
 
-/// Has each terminating signal remove the lock and temporary files gix holds (an object or a ref
-/// being written) before the signal ends `ai` as it would have, as git's own handlers do: an
-/// interrupted commit then leaves no ref lock to refuse every later one. A signal ignored when
-/// `ai` starts stays ignored, so `nohup` and a shell's background jobs keep their meaning.
+/// Has each terminating signal remove the lock files gix holds (git's `config.lock`, while `ai`
+/// rewrites a git config) before the signal ends `ai` as it would have, as git's own handlers do:
+/// an interrupted write then leaves no lock to refuse every later one. A signal ignored when `ai`
+/// starts stays ignored, so `nohup` and a shell's background jobs keep their meaning.
 ///
-/// SIGKILL cannot be caught, and a file gix is writing to at that instant is out of its reach, so
-/// a lock can still be left behind; git's error then names it.
+/// SIGKILL cannot be caught, so a lock can still be left behind; the error of the next write
+/// then names it.
 pub fn clean_up_on_termination() -> io::Result<()> {
     // With no file to remove yet, this only makes gix's registry, so the handler never does.
     gix::tempfile::registry::cleanup_tempfiles_signal_safe();

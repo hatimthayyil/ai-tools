@@ -88,8 +88,8 @@
               # checks.tests runs the tests.
               doCheck = false;
               nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.makeBinaryWrapper ];
-              # git: ai runs git gc on ~/ai. restic: ai backup runs it. A git or restic of the user's
-              # own on PATH comes first.
+              # git: ai commits ~/ai with it and runs git gc there. restic: ai backup runs it. A git or
+              # restic of the user's own on PATH comes first.
               postInstall = ''
                 mkdir -p $out/share/ai
                 cp -r --no-preserve=mode ${./plugins} $out/share/ai/plugins
