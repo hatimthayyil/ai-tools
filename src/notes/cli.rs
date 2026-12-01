@@ -18,8 +18,8 @@ use crate::{
     memory::{PLACEHOLDER, spawn_summariser},
     notes::{
         leaf::{Confidence, Front, Leaf, check_body, check_title, is_id, new_id},
-        store::{ME, Node, SUMMARY, Store},
-        summary::{Job, Summary, due, input, only_child, summarise},
+        store::{ME, Node, SUMMARY, Store, Summary},
+        summary::{Job, due, input, only_child, summarise},
         topic::Topic,
     },
     page,

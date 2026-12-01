@@ -10,8 +10,7 @@ use crate::{
     config::Homes,
     file::{self, AtPath, pretty},
     notes::{
-        leaf::{Leaf, parse_name},
-        summary::Summary,
+        leaf::{Front, Leaf, parse_name},
         topic::{Topic, is_slug},
     },
     repo,
@@ -24,6 +23,36 @@ const DIR: &str = "notes";
 const GIT: &str = ".git";
 const LOCK: &str = "ai-notes.lock";
 const SUMMARISE_LOCK: &str = "ai-notes-summarise.lock";
+
+/// A topic's `_summary.md`: what is below it (`scope`), its key claims (`gist`), and the hash of
+/// the input it was made from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub hash: String,
+    pub scope: String,
+    pub gist: String,
+}
+
+impl Summary {
+    /// The summary in `text`, the contents of a `_summary.md`.
+    pub fn parse(text: &str) -> Result<Summary> {
+        let (front, body) = Front::parse(text)?;
+        let hash = front.get("hash").context("no hash")?.to_string();
+        let (scope, gist) = body.split_once('\n').unwrap_or((body, ""));
+        Ok(Summary {
+            hash,
+            scope: scope.trim().into(),
+            gist: gist.trim().into(),
+        })
+    }
+
+    /// The contents of the summary's `_summary.md`.
+    pub fn render(&self) -> String {
+        let mut f = Front::default();
+        f.set("hash", self.hash.clone());
+        format!("{}{}\n\n{}\n", f.render(), self.scope, self.gist)
+    }
+}
 
 /// A topic as read from disk: its summary, its notes and its subtopics, in name order.
 #[derive(Debug, Default)]
@@ -223,5 +252,26 @@ impl Store {
             t = t.parent().expect("not the root");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summaries_round_trip() {
+        let s = Summary {
+            hash: "ab12".into(),
+            scope: "Syntax: how words combine.".into(),
+            gist: "Merge is binary.\nMove is internal merge.".into(),
+        };
+        let text = s.render();
+        assert_eq!(
+            text,
+            "---\nhash: ab12\n---\nSyntax: how words combine.\n\nMerge is binary.\nMove is internal merge.\n"
+        );
+        assert_eq!(Summary::parse(&text).unwrap(), s);
+        assert!(Summary::parse("scope\n\ngist").is_err());
     }
 }
