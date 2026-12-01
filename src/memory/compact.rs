@@ -13,11 +13,11 @@ use crate::{
     memory::{
         record::Message,
         store::Store,
-        tree::Coord,
         view::{Mem, VIEW},
     },
     summariser::{self, Backend, Block, Done, Pool, Spend, WORDS, Who, ruler, write_line},
     text::flat,
+    tree::Coord,
 };
 
 pub const COMPACT: &str = include_str!("prompts/compact.txt");

@@ -17,4 +17,5 @@ pub mod repo;
 pub mod summariser;
 pub mod text;
 pub mod thread;
+pub mod tree;
 pub mod view;

@@ -9,8 +9,9 @@ use std::{
 
 use ai_tools::{
     config::Homes,
-    memory::{Coord, Message, Site, Store},
+    memory::{Message, Site, Store},
     repo,
+    tree::Coord,
 };
 use common::ISOLATE;
 use tempfile::TempDir;

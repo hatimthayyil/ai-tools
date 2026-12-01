@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use anyhow::Result;
 use clap::{Args, ValueEnum};
 
-use crate::memory::{record::Message, store::Snapshot, tree::Coord};
+use crate::{
+    memory::{record::Message, store::Snapshot},
+    tree::Coord,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Field {

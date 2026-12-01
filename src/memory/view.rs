@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 
-use crate::memory::{store::Snapshot, tree::Coord};
+use crate::{memory::store::Snapshot, tree::Coord};
 
 pub const VIEW: u64 = 128_000;
 pub const PLACEHOLDER: &str = "(not summarized yet: zoom it)";
