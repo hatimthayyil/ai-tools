@@ -18,7 +18,7 @@ use crate::{
     backup,
     file::{AtPath, pretty},
     project::{self, CONVERTER, Project},
-    summariser, thread,
+    thread,
 };
 
 /// The settings file: the user's in `~/.ai`, a project's at or above where `ai` runs.
@@ -398,22 +398,11 @@ impl Settings {
         }
     }
 
-    /// `[summariser]`. Only the user's own file may set `[summariser.keys]`: a project's
-    /// settings never run commands.
-    pub fn summariser(&self) -> Result<summariser::Config> {
-        self.part_checked("summariser", summariser::Config::over, |s, c| {
-            match (s.layer, c.keys_table()) {
-                (Layer::Project | Layer::Local, Some(table)) => bail!(
-                    "{}: {table} belongs in your own {}: a project's settings never run \
-                     commands.",
-                    pretty(&s.path),
-                    self.user
-                        .as_deref()
-                        .map_or_else(|| format!("~/.ai/{FILE}"), pretty)
-                ),
-                _ => Ok(()),
-            }
-        })
+    /// The user's own `ai.toml`, as a message names it.
+    pub(crate) fn user_file(&self) -> String {
+        self.user
+            .as_deref()
+            .map_or_else(|| format!("~/.ai/{FILE}"), pretty)
     }
 
     /// `[threads.<name>]`, its paths absolute, except a relative `worktree` outside a project;
@@ -505,21 +494,22 @@ impl Settings {
         key: &str,
         over: fn(T, T) -> T,
     ) -> Result<T> {
-        self.part_checked(key, over, |_, _| Ok(()))
+        self.part_checked(key, over, |_, _, _| Ok(()))
     }
 
-    /// [`Settings::part`], each file's table first passing `check`.
-    fn part_checked<T: DeserializeOwned + Default>(
+    /// [`Settings::part`], each file's table first passing `check`, which gets the file's path
+    /// and layer.
+    pub(crate) fn part_checked<T: DeserializeOwned + Default>(
         &self,
         key: &str,
         over: fn(T, T) -> T,
-        check: impl Fn(&Source, &T) -> Result<()>,
+        check: impl Fn(&Path, Layer, &T) -> Result<()>,
     ) -> Result<T> {
         let (sources, _) = self.sources()?;
         sources.iter().try_fold(T::default(), |base, s| {
             Ok(match s.part(key)? {
                 Some(t) => {
-                    check(s, &t)?;
+                    check(&s.path, s.layer, &t)?;
                     over(t, base)
                 }
                 None => base,
@@ -688,10 +678,13 @@ impl Hierarchy {
     }
 }
 
-/// Where a settings file sits, which decides whether it may hold `[project]`.
+/// Where a settings file sits, which decides the tables and keys it may hold.
 #[derive(Clone, Copy)]
-enum Layer {
+pub(crate) enum Layer {
+    /// The user's own, in `~/.ai`.
     User,
+    /// A project's, the nearest at or above where `ai` runs.
     Project,
+    /// The project's [private settings](Project::private).
     Local,
 }

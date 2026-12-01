@@ -16,7 +16,11 @@ use anyhow::{Context, Result, bail};
 use genai::chat::ReasoningEffort;
 use serde::{Deserialize, Deserializer, de::Error};
 
-use crate::{config::positive, error};
+use crate::{
+    config::{Layer, Settings, positive},
+    error,
+    file::pretty,
+};
 
 #[cfg(test)]
 pub(crate) use api::tests as fake_api;
@@ -70,8 +74,7 @@ pub struct Config {
     /// `[summariser.keys]`: for [`Kind::Api`], the shell command that prints each provider's
     /// key, by the provider's name in `model`. A key goes only to the provider it is set for; a
     /// provider with none takes its key from its environment variable. Only the user's own
-    /// `ai.toml` may set it, as [`Settings::summariser`](crate::config::Settings::summariser)
-    /// checks.
+    /// `ai.toml` may set it, as [`Config::read`] checks.
     #[serde(deserialize_with = "keys")]
     pub keys: BTreeMap<String, String>,
     /// `[summariser.witness]`: the model that checks every summary ([`Witnessed`]), set by
@@ -184,8 +187,24 @@ impl Config {
         self.jobs.unwrap_or(JOBS)
     }
 
+    /// `[summariser]` as `settings` set it, each file's keys over those beneath it. Only the
+    /// user's own file may set `[summariser.keys]`: a project's settings never run commands.
+    pub fn read(settings: &Settings) -> Result<Config> {
+        settings.part_checked("summariser", Config::over, |path, layer, c| {
+            match (layer, c.keys_table()) {
+                (Layer::Project | Layer::Local, Some(table)) => bail!(
+                    "{}: {table} belongs in your own {}: a project's settings never run \
+                     commands.",
+                    pretty(path),
+                    settings.user_file()
+                ),
+                _ => Ok(()),
+            }
+        })
+    }
+
     /// These settings, then `base`'s for those unset here.
-    pub fn over(self, base: Config) -> Config {
+    fn over(self, base: Config) -> Config {
         Config {
             backend: self.backend.or(base.backend),
             model: self.model.or(base.model),
@@ -201,7 +220,7 @@ impl Config {
 
     /// The first table of these settings that names a key's command, as a file names it:
     /// `[summariser.keys]`, else `[summariser.witness.keys]`.
-    pub fn keys_table(&self) -> Option<&'static str> {
+    fn keys_table(&self) -> Option<&'static str> {
         match (self.keys.is_empty(), self.witness.as_deref()) {
             (false, _) => Some("[summariser.keys]"),
             (true, Some(w)) if !w.keys.is_empty() => Some("[summariser.witness.keys]"),

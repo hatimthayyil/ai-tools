@@ -83,15 +83,15 @@ fn private_in(homes: &Homes, dir: &Path) -> PathBuf {
 fn without_a_file_every_key_has_its_default() {
     let t = Tree::new();
     let s = t.load();
-    assert_eq!(s.summariser().unwrap(), Default::default());
+    assert_eq!(summariser::Config::read(&s).unwrap(), Default::default());
     assert_eq!(memory::Config::read(&s).unwrap(), Default::default());
     assert_eq!(thread::Table::read(&s).unwrap(), Default::default());
     assert_eq!(s.hierarchy().unwrap(), Default::default());
     assert_eq!(s.thread("developer").unwrap(), None);
     assert_eq!(
         (
-            s.summariser().unwrap().kind(),
-            s.summariser().unwrap().model(),
+            summariser::Config::read(&s).unwrap().kind(),
+            summariser::Config::read(&s).unwrap().model(),
             thread::Table::read(&s).unwrap().background()
         ),
         (Kind::Claude, "sonnet".to_string(), true)
@@ -121,8 +121,8 @@ fn the_api_backend_takes_a_provider_and_its_model() {
     let s = t.load();
     assert_eq!(
         (
-            s.summariser().unwrap().kind(),
-            s.summariser().unwrap().model()
+            summariser::Config::read(&s).unwrap().kind(),
+            summariser::Config::read(&s).unwrap().model()
         ),
         (Kind::Api, "deepseek/deepseek-flash".to_string())
     );
@@ -142,13 +142,13 @@ fn an_effort_is_a_genai_effort_or_a_thinking_budget() {
     ] {
         let t = Tree::new();
         fs::write(t.user(), format!("[summariser]\neffort = {given}\n")).unwrap();
-        let effort = t.load().summariser().unwrap().effort.unwrap();
+        let effort = summariser::Config::read(&t.load()).unwrap().effort.unwrap();
         assert_eq!(effort.reasoning().to_string(), kept, "{given}");
     }
     for given in ["\"\"", "-5", "\"0\"", "5000000000"] {
         let t = Tree::new();
         fs::write(t.user(), format!("[summariser]\neffort = {given}\n")).unwrap();
-        let err = t.load().summariser().unwrap_err().to_string();
+        let err = summariser::Config::read(&t.load()).unwrap_err().to_string();
         assert!(
             err.contains("is no effort") || err.contains("is no budget"),
             "{given}: {err}"
@@ -170,7 +170,7 @@ fn the_claude_backend_takes_only_the_efforts_claude_does() {
     ] {
         let t = Tree::new();
         fs::write(t.user(), format!("[summariser]\neffort = \"{given}\"\n")).unwrap();
-        let effort = t.load().summariser().unwrap().effort.unwrap();
+        let effort = summariser::Config::read(&t.load()).unwrap().effort.unwrap();
         match effort.claude() {
             Ok(e) => assert!(ok && e == given, "{given}"),
             Err(err) => assert!(
@@ -184,7 +184,7 @@ fn the_claude_backend_takes_only_the_efforts_claude_does() {
 #[test]
 fn jobs_default_to_eight_and_each_key_merges_on_its_own() {
     let t = Tree::new();
-    assert_eq!(t.load().summariser().unwrap().jobs(), 8);
+    assert_eq!(summariser::Config::read(&t.load()).unwrap().jobs(), 8);
     fs::write(
         t.user(),
         "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\neffort = \"low\"\njobs = 64\n",
@@ -195,7 +195,7 @@ fn jobs_default_to_eight_and_each_key_merges_on_its_own() {
         "[summariser]\neffort = \"max\"\n",
     )
     .unwrap();
-    let s = t.load().summariser().unwrap();
+    let s = summariser::Config::read(&t.load()).unwrap();
     assert_eq!(
         (
             s.kind(),
@@ -215,7 +215,13 @@ fn jobs_default_to_eight_and_each_key_merges_on_its_own() {
 #[test]
 fn a_witness_is_set_by_the_summarisers_keys_merged_key_by_key() {
     let t = Tree::new();
-    assert!(t.load().summariser().unwrap().witness().unwrap().is_none());
+    assert!(
+        summariser::Config::read(&t.load())
+            .unwrap()
+            .witness()
+            .unwrap()
+            .is_none()
+    );
     fs::write(
         t.user(),
         "[summariser]\nmodel = \"sonnet\"\n\n[summariser.witness]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\neffort = \"low\"\n",
@@ -226,7 +232,7 @@ fn a_witness_is_set_by_the_summarisers_keys_merged_key_by_key() {
         "[summariser.witness]\neffort = \"max\"\n",
     )
     .unwrap();
-    let s = t.load().summariser().unwrap();
+    let s = summariser::Config::read(&t.load()).unwrap();
     let w = s.witness().unwrap().unwrap();
     assert_eq!(
         (
@@ -246,7 +252,7 @@ fn a_witness_is_set_by_the_summarisers_keys_merged_key_by_key() {
         ),
     ] {
         fs::write(t.inner().join("ai.toml"), text).unwrap();
-        let s = t.load().summariser().unwrap();
+        let s = summariser::Config::read(&t.load()).unwrap();
         let err = s.witness().unwrap_err().to_string();
         assert!(err.contains(says), "{err}");
     }
@@ -268,7 +274,7 @@ fn only_the_users_file_sets_the_keys() {
         "[summariser]\nmodel = \"deepseek/deepseek-flash\"\n",
     )
     .unwrap();
-    let s = t.load().summariser().unwrap();
+    let s = summariser::Config::read(&t.load()).unwrap();
     assert_eq!(
         s.keys.iter().collect::<Vec<_>>(),
         [
@@ -294,7 +300,7 @@ fn only_the_users_file_sets_the_keys() {
         fs::write(&project, project_text).unwrap();
         fs::write(&private, private_text).unwrap();
         let s = t.load();
-        let err = s.summariser().unwrap_err().to_string();
+        let err = summariser::Config::read(&s).unwrap_err().to_string();
         assert_eq!(
             err,
             format!(
@@ -324,7 +330,7 @@ fn only_the_users_file_sets_the_keys() {
         ),
     ] {
         fs::write(t.user(), text).unwrap();
-        let err = t.load().summariser().unwrap_err().to_string();
+        let err = summariser::Config::read(&t.load()).unwrap_err().to_string();
         assert!(err.contains(says), "{err}");
     }
 
@@ -333,7 +339,7 @@ fn only_the_users_file_sets_the_keys() {
         "[summariser.witness.keys]\ndeepseek = \"printf k\"\n",
     )
     .unwrap();
-    let s = t.load().summariser().unwrap();
+    let s = summariser::Config::read(&t.load()).unwrap();
     let err = s.witness().unwrap_err().to_string();
     assert!(
         err.contains("its key is the one `[summariser.keys]` sets for its provider"),
@@ -365,7 +371,7 @@ fn a_project_s_provider_gets_no_key_set_for_another() {
         format!("{base}\n[summariser]\nmodel = \"heabsy/qwen38\"\n"),
     )
     .unwrap();
-    let s = t.load().summariser().unwrap();
+    let s = summariser::Config::read(&t.load()).unwrap();
     for model in [None, Some("heabsy/other")] {
         let err = ai_tools::error::line(&s.backend(model, &calls).err().unwrap());
         assert!(err.contains("Set HEABSY_API_KEY"), "{err}");
@@ -379,7 +385,7 @@ fn a_project_s_provider_gets_no_key_set_for_another() {
         format!("{base}\n[summariser.witness]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n"),
     )
     .unwrap();
-    let s = t.load().summariser().unwrap();
+    let s = summariser::Config::read(&t.load()).unwrap();
     for err in [
         ai_tools::error::line(&s.backend(None, &calls).err().unwrap()),
         ai_tools::error::line(&s.check().unwrap_err()),
@@ -410,7 +416,7 @@ fn the_claude_backend_leaves_the_keys_alone() {
         ),
     )
     .unwrap();
-    let s = t.load().summariser().unwrap();
+    let s = summariser::Config::read(&t.load()).unwrap();
     s.check().unwrap();
     // Making the backend runs nothing; it fails only where no `claude` is on PATH.
     if let Err(e) = s.backend(None, &t.tmp.path().join("calls")) {
@@ -445,13 +451,13 @@ fn settings_that_can_make_no_backend_are_found_without_running_anything() {
         ),
     ] {
         fs::write(t.user(), text).unwrap();
-        let read = t.load().summariser();
+        let read = summariser::Config::read(&t.load());
         let err = ai_tools::error::line(&read.as_ref().unwrap().check().unwrap_err());
         assert!(err.contains(says), "{text}: {err}");
         assert!(summariser::usable(read).is_none());
     }
     fs::write(t.user(), "[summariser]\nnosuch = 1\n").unwrap();
-    assert!(summariser::usable(t.load().summariser()).is_none());
+    assert!(summariser::usable(summariser::Config::read(&t.load())).is_none());
 
     for text in [
         "",
@@ -460,7 +466,7 @@ fn settings_that_can_make_no_backend_are_found_without_running_anything() {
     ] {
         fs::write(t.user(), text).unwrap();
         assert!(
-            summariser::usable(t.load().summariser()).is_some(),
+            summariser::usable(summariser::Config::read(&t.load())).is_some(),
             "{text}"
         );
     }
@@ -487,7 +493,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     let s = t.load();
     assert_eq!(
         (
-            s.summariser().unwrap().model(),
+            summariser::Config::read(&s).unwrap().model(),
             thread::Table::read(&s).unwrap().background(),
             thread::Table::read(&s).unwrap().default_thread()
         ),
@@ -524,7 +530,7 @@ const PARTS: [&str; 6] = [
 /// Part `name` of `s`, read: nothing, or its error.
 fn read(s: &Settings, name: &str) -> anyhow::Result<()> {
     match name {
-        "summariser" => s.summariser().map(drop),
+        "summariser" => summariser::Config::read(s).map(drop),
         "memory" => memory::Config::read(s).map(drop),
         "thread" => thread::Table::read(s).map(drop),
         "threads.a" => s.thread("a").map(drop),
@@ -778,7 +784,7 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     let s = t.load();
     assert_eq!(
         (
-            s.summariser().unwrap().model(),
+            summariser::Config::read(&s).unwrap().model(),
             thread::Table::read(&s).unwrap().background()
         ),
         ("opus".into(), false)
@@ -803,9 +809,15 @@ fn only_the_private_file_of_the_nearest_project_counts() {
     )
     .unwrap();
     let inner = t.private(&t.inner());
-    assert_eq!(t.load().summariser().unwrap().model(), "haiku");
+    assert_eq!(
+        summariser::Config::read(&t.load()).unwrap().model(),
+        "haiku"
+    );
     fs::write(&inner, "[summariser]\nmodel = \"fable\"\n").unwrap();
-    assert_eq!(t.load().summariser().unwrap().model(), "fable");
+    assert_eq!(
+        summariser::Config::read(&t.load()).unwrap().model(),
+        "fable"
+    );
     assert_eq!(
         inner,
         t.homes().repo.join("projects/inner/ai.toml"),
@@ -824,7 +836,10 @@ fn a_project_without_an_id_has_no_private_settings() {
     let p = t.homes().repo.join("projects/inner/ai.toml");
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(&p, "[summariser]\nmodel = \"opus\"\n").unwrap();
-    assert_eq!(t.load().summariser().unwrap().model(), "haiku");
+    assert_eq!(
+        summariser::Config::read(&t.load()).unwrap().model(),
+        "haiku"
+    );
 }
 
 #[test]
@@ -983,7 +998,10 @@ fn a_linked_worktree_shares_the_main_checkouts_private_file() {
     fs::write(&private, "[summariser]\nmodel = \"opus\"\n").unwrap();
 
     let load = |dir: &Path| Settings::load(None, Some(&homes), dir);
-    assert_eq!(load(&wt).summariser().unwrap().model(), "opus");
+    assert_eq!(
+        summariser::Config::read(&load(&wt)).unwrap().model(),
+        "opus"
+    );
     let p = Project::find(&homes, &wt).unwrap().unwrap();
     assert_eq!(
         (p.dir, p.home),
@@ -998,7 +1016,10 @@ fn a_linked_worktree_shares_the_main_checkouts_private_file() {
         "init in a linked worktree links the private settings from the main checkout"
     );
     assert!(fs::symlink_metadata(wt.join("ai.local.toml")).is_err());
-    assert_eq!(load(&wt).summariser().unwrap().model(), "opus");
+    assert_eq!(
+        summariser::Config::read(&load(&wt)).unwrap().model(),
+        "opus"
+    );
 }
 
 #[test]

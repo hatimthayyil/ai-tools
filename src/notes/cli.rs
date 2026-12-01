@@ -144,8 +144,10 @@ impl Cli {
             let settings = Settings::find(&homes, &cwd);
             let (summariser, backend) = (settings.clone(), settings);
             let rt = Runtime {
-                backend: Box::new(move |calls| backend.summariser()?.backend(None, calls)),
-                summariser: Box::new(move || summariser.summariser()),
+                backend: Box::new(move |calls| {
+                    summariser::Config::read(&backend)?.backend(None, calls)
+                }),
+                summariser: Box::new(move || summariser::Config::read(&summariser)),
                 terminal: io::stdout().is_terminal(),
                 ..Runtime::default()
             };

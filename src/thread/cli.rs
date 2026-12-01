@@ -25,7 +25,7 @@ use crate::{
     page,
     progress::{About, Mode, Past, Progress},
     repo,
-    summariser::{Backend, WAIT, uuid},
+    summariser::{self, Backend, WAIT, uuid},
     text::plural,
     thread::{
         claude,
@@ -1754,7 +1754,7 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
         (true, None) => format!("Rebuilding thread {name}"),
         (false, None) => format!("Building thread {name}"),
     };
-    let jobs = store.settings().summariser()?.jobs();
+    let jobs = summariser::Config::read(&store.settings())?.jobs();
     let about = about(&t, title, store.model(model)?, jobs)?;
     if dry {
         let progress = Progress::new(&mut *out, Mode::Plain, about);
