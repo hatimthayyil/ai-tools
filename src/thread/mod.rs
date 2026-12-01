@@ -24,7 +24,8 @@ pub use store::{
     refuse_old,
 };
 pub use summarise::{
-    Built, OnFail, Preview, PreviewLine, Rewrote, build, plan, preview, rebuild, rewrite, summarise,
+    Built, OnFail, Preview, PreviewLine, Rewrote, STREAK, build, plan, preview, rebuild, rewrite,
+    summarise,
 };
 pub use sync::{Attached, Synced, read, sync};
 pub use view::{Counts, Table, View};
