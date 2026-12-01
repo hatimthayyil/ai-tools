@@ -264,7 +264,7 @@ impl Config {
         Ok(match self.kind() {
             Kind::Claude => {
                 let effort = self.effort.as_ref().map(Effort::claude).transpose()?;
-                let c = ClaudeCode::compactor_at(claude::find()?, &model, calls)?.with_jobs(jobs);
+                let c = ClaudeCode::new(claude::find()?, &model, calls)?.with_jobs(jobs);
                 Arc::new(match effort {
                     Some(e) => c.with_effort(e),
                     None => c,
