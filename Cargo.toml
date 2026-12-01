@@ -19,7 +19,7 @@ dialoguer = { version = "0.12.0", default-features = false }
 futures = { version = "0.3.34", default-features = false, features = ["std"] }
 genai = "0.7.1"
 getrandom = "0.4.3"
-gix = { version = "0.88.0", default-features = false, features = ["anyhow", "index", "sha1"] }
+gix = { version = "0.88.0", default-features = false, features = ["anyhow", "sha1"] }
 ignore = "0.4.33"
 indicatif = "0.18.6"
 jiff = { version = "0.2.37", features = ["serde"] }

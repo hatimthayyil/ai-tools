@@ -1,20 +1,18 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     env, fs,
     io::{self, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    process::{Command, ExitCode, Output, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use gix::{
     ObjectId,
     bstr::{BStr, ByteSlice},
-    index::{entry::Stat, fs::Metadata},
-    objs::tree::EntryKind,
 };
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
@@ -28,8 +26,6 @@ use crate::{
 
 const GIT: &str = ".git";
 const LOCK: &str = "ai-commit.lock";
-/// In the git directory: the git locks the holder of [`LOCK`] made ([`git::Owned`]).
-const OWNED: &str = "ai-commit-locks";
 /// In the git directory: a file for each commit [`ask`] queued and none has made yet.
 const QUEUE: &str = "ai-queue";
 /// In the git directory: held by the process making the commits [`ask`] queued.
@@ -47,6 +43,13 @@ const GUARD: &str = "ai-guard";
 const GUARD_EVENTS: [&str; 2] = ["pre-commit", "pre-merge-commit"];
 /// What [`GUARD`] runs, with no `ai` on PATH.
 const GUARD_COMMAND: &str = "echo '~/ai is committed by ai, not by hand.' >&2; exit 1";
+/// In the git config: which of the files git writes it syncs to disk before it goes on ([`sync`]).
+const FSYNC: &str = "core.fsync";
+/// The [`FSYNC`] that syncs every one of them: a commit's objects, the index and the refs.
+const FSYNC_ALL: &str = "all";
+/// The `git commit` of `ai`'s own commits: it skips the hooks [`GUARD`] is one of, and signs
+/// nothing.
+const COMMIT: [&str; 4] = ["commit", "--quiet", "--no-verify", "--no-gpg-sign"];
 
 pub fn exists(dir: &Path) -> bool {
     git_dir(dir).is_dir()
@@ -57,8 +60,8 @@ pub fn git_dir(dir: &Path) -> PathBuf {
     dir.join(GIT)
 }
 
-/// The lock [`commit`] takes: holding it keeps every commit `ai` makes in `dir` waiting. git
-/// knows nothing of it; git's own locks keep `ai` and git apart.
+/// The lock [`commit_paths`] takes: holding it keeps every commit `ai` makes in `dir` waiting.
+/// git knows nothing of it; git's own locks keep `ai` and git apart.
 pub fn lock(dir: &Path) -> Result<file::Lock> {
     file::lock(&git_dir(dir).join(LOCK))
 }
@@ -357,41 +360,66 @@ pub fn ensurable(dir: &Path) -> Result<()> {
     }
 }
 
-/// Makes `dir` a git repository unless it is one, and guards it ([`guard`]). An absent or empty
-/// directory becomes one; a directory holding files but no repository is refused
-/// ([`ensurable`]).
+/// Makes `dir` a git repository unless it is one, guards it ([`guard`]) and has git sync what it
+/// writes there ([`sync`]). An absent or empty directory becomes one; a directory holding files
+/// but no repository is refused ([`ensurable`]).
 pub fn ensure(dir: &Path) -> Result<()> {
     ensurable(dir)?;
     create(dir)?;
-    guard(dir)
+    guard(dir)?;
+    sync(dir)
 }
 
 /// Writes [`GUARD`] into the git config of the repository at `dir`, unless the config holds it
-/// as written, so that git refuses a commit by hand there; `--no-verify` still makes one. Of the
-/// config, only the `hook.ai-guard` entries change. It writes under git's `config.lock`, taken
-/// as [`commit_with`] takes git's locks.
+/// as written, so that git refuses a commit by hand there; `--no-verify` still makes one, as
+/// `ai`'s own does ([`COMMIT`]). Of the config, only the `hook.ai-guard` entries change.
 fn guard(dir: &Path) -> Result<()> {
+    configure(dir, guarded, |config| {
+        // A `git commit` beside ai's writes back the index it read before ai's commit, so its
+        // retry takes ai's newest changes out of HEAD.
+        while config.remove_section("hook", GUARD).is_some() {}
+        let mut hook = config.new_section("hook", GUARD)?;
+        for event in GUARD_EVENTS {
+            hook.push("event", event)?;
+        }
+        hook.push("command", GUARD_COMMAND)?;
+        Ok(())
+    })
+}
+
+/// Sets [`FSYNC`] to [`FSYNC_ALL`] in the git config of the repository at `dir`, unless it is
+/// that, so that every git command there, `ai`'s commits among them, has what it wrote on disk
+/// before it says it is done. Of the config, only that entry changes.
+fn sync(dir: &Path) -> Result<()> {
+    configure(dir, synced, |config| {
+        config
+            .set_raw_value(FSYNC, FSYNC_ALL)
+            .map_err(gix::Error::from)?;
+        Ok(())
+    })
+}
+
+/// Has the git config of the repository at `dir` hold what `holds` looks for, by `edit`, unless
+/// it does. It writes under git's `config.lock`, so that it and a `git config` run meanwhile
+/// lose none of each other's changes, and syncs the new config to disk before it replaces the
+/// old.
+fn configure(
+    dir: &Path,
+    holds: fn(&gix::config::File) -> bool,
+    edit: fn(&mut gix::config::File) -> Result<()>,
+) -> Result<()> {
     let path = git_dir(dir).join("config");
-    if guarded(&read_config(&path)?) {
+    if holds(&read_config(&path)?) {
         return Ok(());
     }
-    let held = lock(dir)?;
-    let owned = git::Owned::claim(git_dir(dir).join(OWNED), &held)?;
-    let repo = gix::open(dir)?;
-    let mut locked = owned.lock(&repo, &path, None)?;
+    let mut locked = git::lock(&gix::open(dir)?, &path).map_err(gix::Error::from)?;
     let mut config = read_config(&path)?;
-    if guarded(&config) {
+    if holds(&config) {
         return Ok(());
     }
-    // A `git commit` beside ai's writes back the index it read before ai's commit, so its retry
-    // takes ai's newest changes out of HEAD.
-    while config.remove_section("hook", GUARD).is_some() {}
-    let mut hook = config.new_section("hook", GUARD)?;
-    for event in GUARD_EVENTS {
-        hook.push("event", event)?;
-    }
-    hook.push("command", GUARD_COMMAND)?;
+    edit(&mut config)?;
     config.write_to(&mut locked).at(&path)?;
+    locked.with_mut(|f| f.sync_all()).at(&path)?;
     locked.commit().map_err(|e| e.error).at(&path)?;
     Ok(())
 }
@@ -409,6 +437,11 @@ fn guarded(config: &gix::config::File) -> bool {
     hook.body().num_values() == GUARD_EVENTS.len() + 1
         && hook.values("event") == GUARD_EVENTS
         && hook.values("command") == [GUARD_COMMAND]
+}
+
+/// Whether `config` sets [`FSYNC`] to [`FSYNC_ALL`].
+fn synced(config: &gix::config::File) -> bool {
+    config.string(FSYNC).is_some_and(|v| v == FSYNC_ALL)
 }
 
 /// The git config file at `path`, its includes unread; an empty one when there is no file.
@@ -457,8 +490,8 @@ pub fn git(git_dir: &Path) -> Command {
 }
 
 /// Starts `git gc` on the repository at `dir` once the loose objects written since it last
-/// started one pass `limit` bytes, and returns without waiting for it. gix writes each object
-/// whole and never packs, so a file that grows is stored whole again by every commit until
+/// started one pass `limit` bytes, and returns without waiting for it. A commit writes each
+/// object whole and loose, so a file that grows is stored whole again by every commit until
 /// `git gc` packs it against its earlier versions. git's own `gc --auto` counts loose objects,
 /// not their bytes, so it would wait for hundreds of commits. The gc keeps git's default grace
 /// before pruning, so objects a commit writes while it runs stay; git's `gc.pid` keeps a second
@@ -578,215 +611,125 @@ fn read_dir_if(dir: &Path) -> Result<Vec<io::Result<fs::DirEntry>>> {
 }
 
 /// Commits what is under each of `paths`, relative to the repository at `dir`, as one commit
-/// `msg` by the user's git identity, else `me`: HEAD's tree with those paths as they are on disk
-/// and everything else as HEAD has it; nothing when that tree is HEAD's. Of the index, only the
-/// entries under `paths` change, so what the user staged elsewhere stays staged. A file whose
-/// stat matches its index entry keeps that entry's blob unread. It commits as [`commit_with`].
+/// `msg` by the user's git identity, else `me`: the files there now, new, changed and deleted
+/// ones alike, as `git add` stages them and `git commit` commits them. Whatever else the index
+/// holds stays staged and uncommitted. Paths whose files are as HEAD has them make no commit.
+///
+/// It holds [`lock`] meanwhile, and has git sync the commit to disk ([`sync`]): once this
+/// returns, the commit's objects and the ref moved to it are there. git takes its own locks, so a
+/// git command run by hand meanwhile makes this fail or fails itself; any git command that fails
+/// fails the commit, leaving in the index what was staged by then.
 pub fn commit_paths(dir: &Path, paths: &[&Path], me: &str, msg: &str) -> Result<()> {
-    commit_with(dir, me, msg, |repo, index, parent| {
-        let mut index = index.clone();
-        let base = match parent {
-            Some(p) => repo.find_commit(p)?.tree_id()?.detach(),
-            None => ObjectId::empty_tree(repo.object_hash()),
-        };
-        let mut ed = repo.edit_tree(base)?;
-        let mut prefixes = Vec::new();
-        let mut stats = HashMap::new();
-        let mut stale = false;
-        for p in paths {
-            let prefix = p
-                .to_str()
-                .with_context(|| format!("{} is not UTF-8.", pretty(p)))?
-                .trim_end_matches('/')
-                .to_string();
-            ed.remove(prefix.as_str())?;
-            for (rel, abs) in files_under(dir, p)? {
-                let (id, stat) = blob(repo, &index, &rel, &abs, &mut stale)?;
-                ed.upsert(&rel, EntryKind::Blob, id)?;
-                stats.insert(rel, stat);
-            }
-            prefixes.push(prefix);
+    let _held = lock(dir)?;
+    sync(dir)?;
+    let who = identity(dir, me)?;
+    let git = |args: &[&str]| {
+        let mut c = git_apart(dir, &who);
+        c.args(args);
+        c
+    };
+    // git refuses to add a path that is neither on disk nor in the index.
+    let (there, gone): (Vec<&Path>, Vec<&Path>) = paths
+        .iter()
+        .partition(|p| dir.join(p).symlink_metadata().is_ok());
+    if !there.is_empty() {
+        run("add", git(&["add", "--all", "--"]).args(&there))?;
+    }
+    if !gone.is_empty() {
+        let rm = ["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--"];
+        run("rm", git(&rm).args(&gone))?;
+    }
+    // git refuses to commit a path it holds no file under, and a commit that changes nothing.
+    let mut staged = Vec::new();
+    for p in paths {
+        let out = output(git(&["diff", "--cached", "--quiet", "--"]).arg(p))?;
+        match out.status.code() {
+            Some(0) => {}
+            Some(1) => staged.push(p),
+            _ => return Err(failure("diff", &out)),
         }
-        let tree = ed.write()?.detach();
-        let same = match parent {
-            Some(p) => repo.find_commit(p)?.tree_id()? == tree,
-            None => tree == ObjectId::empty_tree(repo.object_hash()),
-        };
-        if same && !stale {
-            return Ok(None);
-        }
-        let under = |path: &BStr| {
-            prefixes.iter().any(|p| {
-                path == p.as_bytes().as_bstr()
-                    || (path.starts_with(p.as_bytes()) && path.get(p.len()) == Some(&b'/'))
-            })
-        };
-        index.remove_entries(|_, path, _| under(path));
-        let fresh = repo.index_from_tree(&tree)?;
-        for (e, path) in fresh.entries().iter().map(|e| (e, e.path(&fresh))) {
-            if under(path) {
-                let stat = stats.get(&path_str(path)).copied().unwrap_or(e.stat);
-                index.dangerously_push_entry(stat, e.id, e.flags, e.mode, path);
-            }
-        }
-        index.sort_entries();
-        index.remove_tree();
-        Ok(Some(Staged { tree, index, same }))
-    })
+    }
+    if staged.is_empty() {
+        return Ok(());
+    }
+    run("commit", git(&COMMIT).args(["-m", msg, "--"]).args(staged))
 }
 
 /// Commits every file of `dir` its `.gitignore` keeps, as one commit `msg` by the user's git
-/// identity, else `me`; nothing when the tree is HEAD's. A file whose stat matches its index
-/// entry keeps that entry's blob unread. It commits as [`commit_with`].
+/// identity, else `me`; nothing when they are as HEAD has them. It commits as [`commit_paths`].
 pub fn commit(dir: &Path, me: &str, msg: &str) -> Result<()> {
-    commit_with(dir, me, msg, |repo, index, parent| {
-        let mut ed = repo.edit_tree(ObjectId::empty_tree(repo.object_hash()))?;
-        let mut stats = HashMap::new();
-        let mut stale = false;
-        for (rel, abs) in files(dir)? {
-            let (id, stat) = blob(repo, index, &rel, &abs, &mut stale)?;
-            ed.upsert(&rel, EntryKind::Blob, id)?;
-            stats.insert(rel, stat);
-        }
-        let tree = ed.write()?.detach();
-        let same = match parent {
-            Some(p) => repo.find_commit(p)?.tree_id()? == tree,
-            None => false,
-        };
-        if same && !stale {
-            return Ok(None);
-        }
-        let mut index = repo.index_from_tree(&tree)?;
-        for (e, path) in index.entries_mut_with_paths() {
-            if let Some(s) = stats.get(&path_str(path)) {
-                e.stat = *s;
-            }
-        }
-        Ok(Some(Staged { tree, index, same }))
-    })
+    commit_paths(dir, &[Path::new(".")], me, msg)
 }
 
-/// The blob of the file `abs`, at `rel` in the repository, and its stat: its index entry's when
-/// the stat matches the entry's, else the file read and written, which marks the index `stale`.
-fn blob(
-    repo: &gix::Repository,
-    index: &gix::index::File,
-    rel: &str,
-    abs: &Path,
-    stale: &mut bool,
-) -> Result<(ObjectId, Stat)> {
-    let stat = Metadata::from_path_no_follow(abs)
-        .at(abs)
-        .and_then(|m| Ok(Stat::from_fs(&m)?))?;
-    let known = index
-        .entry_by_path(rel.as_bytes().as_bstr())
-        .filter(|e| e.stat == stat)
-        .map(|e| e.id);
-    let id = match known {
-        Some(id) => id,
-        None => {
-            *stale = true;
-            repo.write_blob(fs::read(abs).at(abs)?)?.detach()
-        }
-    };
-    Ok((id, stat))
-}
-
-/// What a commit of [`commit_with`] makes: its tree, the index to go with it, and whether the
-/// tree is HEAD's, so that only the index changes.
-struct Staged {
-    tree: ObjectId,
-    index: gix::index::File,
-    same: bool,
-}
-
-/// Commits what `stage` makes of the index and HEAD's commit in the repository at `dir`, as one
-/// commit `msg` by the user's git identity, else `me`, holding [`lock`]; `stage` gives `None`
-/// when neither the tree nor the index would change.
-///
-/// It takes git's locks as `git commit -a` does, so that a git command run meanwhile loses no
-/// write and sees none half made. First it looks, as `git status` does, without any of git's
-/// locks, and takes none when there is nothing to commit, so a commit with nothing in it never
-/// turns a git command away. Then it takes git's `index.lock` and reads the index under it, and
-/// writes the new index into the lock. It locks HEAD at the commit it read ([`git::lock_head`]),
-/// renames the index's lock over the index, and only then moves HEAD
-/// ([`git::HeadLock::advance`]). HEAD moved meanwhile, it lets the locks go and starts again on
-/// the new HEAD. A lock it cannot get leaves the index and HEAD as they were. Each of git's locks
-/// it takes is recorded in [`OWNED`], so the next commit removes those a commit cut short left,
-/// and no other ([`git::Owned`]).
-fn commit_with(
-    dir: &Path,
-    me: &str,
-    msg: &str,
-    stage: impl Fn(&gix::Repository, &gix::index::File, Option<ObjectId>) -> Result<Option<Staged>>,
-) -> Result<()> {
-    let held = lock(dir)?;
-    let owned = git::Owned::claim(git_dir(dir).join(OWNED), &held)?;
+/// The name and the email commits in the repository at `dir` are made by: the user's git
+/// identity, else `me`'s.
+fn identity(dir: &Path, me: &str) -> Result<(String, String)> {
     let mut repo = gix::open(dir)?;
     repo.committer_or_set_fallback(me, "ai@localhost")?;
-    if stage(&repo, &read_index(&repo)?, git::head(&repo)?.commit)?.is_none() {
-        return Ok(());
+    let who = repo.committer().context("No committer.")??;
+    Ok((who.name.to_string(), who.email.to_string()))
+}
+
+/// `git` for a commit by `who`, a name and an email, in the repository at `dir`: run there, with
+/// each path taken as written, not as a pattern. Of git's settings it reads the repository's
+/// alone: no config, ignore file or attributes of the user's or the system's, so none of their
+/// hooks, templates or signing. It starts no maintenance of git's own after a commit: [`gc`]
+/// is what packs the repository.
+fn git_apart(dir: &Path, who: &(String, String)) -> Command {
+    let mut c = git(&git_dir(dir));
+    c.arg("--work-tree")
+        .arg(dir)
+        .arg("--literal-pathspecs")
+        .args(["-c", "core.excludesFile=/dev/null"])
+        .args(["-c", "core.attributesFile=/dev/null"])
+        .args(["-c", "maintenance.auto=false"])
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS");
+    for role in ["AUTHOR", "COMMITTER"] {
+        c.env(format!("GIT_{role}_NAME"), &who.0)
+            .env(format!("GIT_{role}_EMAIL"), &who.1);
     }
-    loop {
-        let mut index_held = index_lock(&repo, &owned)?;
-        let index = read_index(&repo)?;
-        let parent = git::head(&repo)?.commit;
-        let Some(s) = stage(&repo, &index, parent)? else {
-            return Ok(());
-        };
-        let mut out = io::BufWriter::with_capacity(64 * 1024, &mut index_held);
-        s.index.write_to(&mut out, Default::default())?;
-        out.flush().at(&repo.index_path())?;
-        drop(out);
-        let path = repo.index_path();
-        if s.same {
-            index_held.commit().map_err(|e| e.error).at(&path)?;
-            return Ok(());
-        }
-        let me = repo.committer().context("No committer.")??;
-        let commit = repo.new_commit_as(me, me, msg, s.tree, parent)?.id;
-        let Some(head) = git::lock_head(&repo, parent, &owned)? else {
-            continue;
-        };
-        // HEAD never moves before the index matches it. `git commit` reads HEAD, then the index,
-        // before taking any lock, and commits that index onto that HEAD: with HEAD ahead it would
-        // commit the tree before this commit over it. An index ahead of HEAD only makes its move
-        // of HEAD fail, on `HEAD.lock` held here or on HEAD no longer where it read it.
-        index_held.commit().map_err(|e| e.error).at(&path)?;
-        head.advance(&repo, commit, me, msg)?;
-        return Ok(());
+    c
+}
+
+/// Runs `c`, the git command `name`, which must succeed.
+fn run(name: &str, c: &mut Command) -> Result<()> {
+    let out = output(c)?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(failure(name, &out)),
     }
 }
 
-/// git's lock of the index of `repo`, `index.lock`, waited for as git waits for a ref's lock:
-/// an error naming it while another holds it, which ai never takes from it unless `owned` shows
-/// it ai's own leftover. The lock is recorded in `owned`.
-fn index_lock(repo: &gix::Repository, owned: &git::Owned) -> Result<gix::lock::File> {
-    let path = repo.index_path();
-    owned.lock(repo, &path, None).map_err(|e| {
-        let lock = path.with_extension("lock");
-        match lock.exists() {
-            true => anyhow::anyhow!(
-                "git's {} is held: a git command is using {}'s index. Let it finish; if none \
-                 is running, one that was cut short left the lock behind, and it can go.",
-                pretty(&lock),
-                pretty(repo.workdir().unwrap_or(repo.git_dir()))
-            ),
-            false => e,
+/// What the git command `c` gave, run with no stdin.
+fn output(c: &mut Command) -> Result<Output> {
+    c.stdin(Stdio::null()).output().map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => {
+            anyhow!("No git program on PATH. Install git: ai commits with it.")
         }
+        _ => anyhow!(e).context("Cannot run git."),
     })
 }
 
-/// The index of `repo` as its file holds it now; an empty one when there is no file.
-fn read_index(repo: &gix::Repository) -> Result<gix::index::File> {
-    let path = repo.index_path();
-    match path.exists() {
-        true => Ok(repo.open_index()?),
-        false => Ok(gix::index::File::from_state(
-            gix::index::State::new(repo.object_hash()),
-            path,
-        )),
+/// The error of the git command `name` that gave `out`: how it ended and what it said, on one
+/// line.
+fn failure(name: &str, out: &Output) -> anyhow::Error {
+    let said = [&out.stderr, &out.stdout].map(|b| String::from_utf8_lossy(b).into_owned());
+    let mut said = said
+        .iter()
+        .flat_map(|s| s.lines())
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !said.ends_with(['.', '!', '?']) {
+        said.push('.');
     }
+    anyhow!("git {name} failed ({}): {said}", out.status)
 }
 
 /// HEAD's commit of the repository at `dir` when its tree holds `rel`, relative to `dir`; `None`
@@ -901,168 +844,11 @@ fn files_under(dir: &Path, rel: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(out)
 }
 
-/// Every file under `dir` but `.git` and what its ignore files leave out, by its path relative
-/// to `dir`.
-fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let walker = WalkBuilder::new(dir)
-        .standard_filters(false)
-        .git_ignore(true)
-        .git_exclude(true)
-        .require_git(false)
-        .filter_entry(|e| e.depth() != 1 || e.file_name() != GIT)
-        .build();
-    let mut out = Vec::new();
-    for e in walker {
-        let e = e?;
-        if !e.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let rel = e.path().strip_prefix(dir).expect("under the walk's root");
-        if let Some(rel) = rel.to_str() {
-            out.push((rel.to_string(), e.path().to_path_buf()));
-        }
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use std::{io::Write, os::unix::fs::MetadataExt};
 
     use super::*;
-
-    /// The lock of the branch HEAD of the repository at `dir` names.
-    fn branch_lock(dir: &Path) -> PathBuf {
-        let branch = gix::open(dir).unwrap().head_name().unwrap().unwrap();
-        git_dir(dir).join(format!("{}.lock", branch.as_bstr()))
-    }
-
-    #[test]
-    fn a_commit_that_cannot_move_head_leaves_head_and_the_index_as_they_were() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("store");
-        create(&dir).unwrap();
-        fs::write(dir.join("a"), "1\n").unwrap();
-        commit(&dir, "ai", "one").unwrap();
-        assert_eq!(staged(&dir), ["a"]);
-
-        let held = branch_lock(&dir);
-        fs::write(&held, "").unwrap();
-        fs::write(dir.join("b"), "2\n").unwrap();
-        assert!(commit(&dir, "ai", "two").is_err());
-        assert_eq!(head(&dir, "a").0, "one");
-        assert_eq!(staged(&dir), ["a"]);
-        assert!(!git_dir(&dir).join("index.lock").exists());
-        assert!(!git_dir(&dir).join("HEAD.lock").exists());
-
-        fs::remove_file(&held).unwrap();
-        commit(&dir, "ai", "two").unwrap();
-        assert_eq!(head(&dir, "b"), ("two".into(), "2\n".into()));
-        assert_eq!(staged(&dir), ["a", "b"]);
-    }
-
-    #[test]
-    fn a_commit_is_logged_as_git_logs_one() {
-        let (_tmp, dir) = first_commit();
-        fs::write(dir.join("a"), "1\n").unwrap();
-        commit(&dir, "ai", "one\n\nbody").unwrap();
-        let branch = gix::open(&dir).unwrap().head_name().unwrap().unwrap();
-        let ids = git(&dir, &["rev-list", "HEAD"]);
-        let ids: Vec<&str> = ids.lines().collect();
-        let none = "0".repeat(40);
-        for log in ["HEAD".to_string(), branch.to_string()] {
-            let text = fs::read_to_string(git_dir(&dir).join("logs").join(&log)).unwrap();
-            let lines: Vec<&str> = text.lines().collect();
-            assert_eq!(lines.len(), 2, "{log}: {text}");
-            for (line, (from, to, why)) in lines.iter().zip([
-                (none.as_str(), ids[1], "commit (initial): first"),
-                (ids[1], ids[0], "commit: one"),
-            ]) {
-                let (moved, said) = line.split_once('\t').unwrap();
-                assert_eq!(said, why, "{log}");
-                let who = git(
-                    &dir,
-                    &["log", "-1", "--date=raw", "--format=%cn <%ce> %cd", to],
-                );
-                assert_eq!(moved, format!("{from} {to} {}", who.trim()), "{log}");
-            }
-            assert_eq!(
-                git(&dir, &["reflog", "show", "--format=%gs", &log]),
-                "commit: one\ncommit (initial): first\n"
-            );
-        }
-    }
-
-    #[test]
-    fn a_commit_makes_no_reflog_where_git_makes_none_but_adds_to_one_there_is() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("store");
-        create(&dir).unwrap();
-        git(&dir, &["config", "core.logAllRefUpdates", "false"]);
-        fs::write(dir.join("a"), "1\n").unwrap();
-        commit(&dir, "ai", "one").unwrap();
-        let logs = git_dir(&dir).join("logs");
-        assert!(!logs.exists());
-        fs::create_dir(&logs).unwrap();
-        fs::write(logs.join("HEAD"), "").unwrap();
-        fs::write(dir.join("a"), "2\n").unwrap();
-        commit(&dir, "ai", "two").unwrap();
-        assert_eq!(
-            git(&dir, &["reflog", "show", "--format=%gs", "HEAD"]),
-            "commit: two\n"
-        );
-        assert!(!logs.join("refs").exists());
-    }
-
-    #[test]
-    fn a_commit_on_a_detached_head_moves_head_alone() {
-        let (_tmp, dir) = first_commit();
-        let branch = gix::open(&dir).unwrap().head_name().unwrap().unwrap();
-        let first = git(&dir, &["rev-parse", "HEAD"]);
-        fs::write(git_dir(&dir).join("HEAD"), &first).unwrap();
-        fs::write(dir.join("a"), "1\n").unwrap();
-        commit(&dir, "ai", "one").unwrap();
-        let head = fs::read_to_string(git_dir(&dir).join("HEAD")).unwrap();
-        assert_ne!(head, first);
-        assert_eq!(git(&dir, &["rev-parse", "HEAD~1"]), first);
-        assert_eq!(git(&dir, &["rev-parse", &branch.to_string()]), first);
-        assert_eq!(
-            git(&dir, &["reflog", "show", "--format=%gs", "HEAD"]),
-            "commit: one\ncommit (initial): first\n"
-        );
-    }
-
-    #[test]
-    fn a_commit_waits_for_head_s_lock_as_git_does() {
-        let (_tmp, dir) = first_commit();
-        let held = git_dir(&dir).join("HEAD.lock");
-        fs::write(&held, "").unwrap();
-        fs::write(dir.join("a"), "1\n").unwrap();
-        let l = error::line(&commit(&dir, "ai", "one").unwrap_err());
-        assert!(l.contains(&held.display().to_string()), "{l}");
-        assert_eq!(head(&dir, "first").0, "first");
-        assert_eq!(staged(&dir), ["first"]);
-        fs::remove_file(&held).unwrap();
-        commit(&dir, "ai", "one").unwrap();
-        assert_eq!(head(&dir, "a").0, "one");
-    }
-
-    #[test]
-    fn a_branch_git_packed_moves_on_from_its_packed_commit() {
-        let (_tmp, dir) = first_commit();
-        git(&dir, &["pack-refs", "--all", "--prune"]);
-        assert!(!branch_lock(&dir).with_extension("").exists());
-        fs::write(dir.join("a"), "1\n").unwrap();
-        commit(&dir, "ai", "one").unwrap();
-        assert_eq!(subjects(&dir), "one\nfirst\n");
-    }
-
-    /// The paths the index of the repository at `dir` holds, in its order.
-    fn staged(dir: &Path) -> Vec<String> {
-        let index = gix::open(dir).unwrap().index_or_empty().unwrap();
-        let paths = index.entries().iter().map(|e| e.path(&index).to_string());
-        paths.collect()
-    }
 
     /// HEAD's subject and the blob at `path` in its tree.
     fn head(dir: &Path, path: &str) -> (String, String) {
@@ -1285,119 +1071,6 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_of_paths_that_cannot_move_head_leaves_the_index_as_it_was() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("store");
-        create(&dir).unwrap();
-        let t = Path::new("t");
-        fs::create_dir_all(dir.join(t)).unwrap();
-        fs::write(dir.join("t/a"), "1\n").unwrap();
-        commit_paths(&dir, &[t], "ai", "one").unwrap();
-
-        let held = branch_lock(&dir);
-        fs::write(&held, "").unwrap();
-        fs::write(dir.join("t/b"), "2\n").unwrap();
-        assert!(commit_paths(&dir, &[t], "ai", "two").is_err());
-        assert_eq!(head(&dir, "t/a").0, "one");
-        assert_eq!(staged(&dir), ["t/a"]);
-        assert!(!git_dir(&dir).join("index.lock").exists());
-
-        fs::remove_file(&held).unwrap();
-        commit_paths(&dir, &[t], "ai", "two").unwrap();
-        assert_eq!(head(&dir, "t/b"), ("two".into(), "2\n".into()));
-        assert_eq!(staged(&dir), ["t/a", "t/b"]);
-    }
-
-    #[test]
-    fn git_holding_the_index_lock_fails_a_commit_which_leaves_the_lock_alone() {
-        let (_tmp, dir) = first_commit();
-        let held = git_dir(&dir).join("index.lock");
-        fs::write(&held, "git's").unwrap();
-        let status = || {
-            let work = dir.to_str().unwrap();
-            git(&dir, &["--work-tree", work, "status", "--porcelain"])
-        };
-        commit(&dir, "ai", "nothing").unwrap();
-        commit_paths(&dir, &[Path::new("first")], "ai", "nothing").unwrap();
-        assert_eq!(subjects(&dir), "first\n", "nothing to commit needs no lock");
-
-        fs::write(dir.join("a"), "1\n").unwrap();
-        let e = error::line(&commit(&dir, "ai", "one").unwrap_err());
-        let want = format!(
-            "git's {} is held: a git command is using {}'s index. Let it finish; if none is \
-             running, one that was cut short left the lock behind, and it can go.",
-            pretty(&held),
-            pretty(&dir)
-        );
-        assert_eq!(e, want);
-        put(&dir, "t/b", "2\n");
-        assert!(commit_paths(&dir, &[Path::new("t")], "ai", "two").is_err());
-        assert_eq!(fs::read_to_string(&held).unwrap(), "git's");
-        assert_eq!(subjects(&dir), "first\n");
-        assert_eq!(staged(&dir), ["first"]);
-
-        fs::remove_file(&held).unwrap();
-        commit(&dir, "ai", "one").unwrap();
-        assert_eq!(head(&dir, "a"), ("one".into(), "1\n".into()));
-        assert_eq!(staged(&dir), ["a", "first", "t/b"]);
-        assert_eq!(status(), "");
-    }
-
-    #[test]
-    fn the_locks_a_commit_cut_short_left_go_with_the_next_commit_and_git_s_stay() {
-        let (_tmp, dir) = first_commit();
-        let repo = gix::open(&dir).unwrap();
-        let (index_left, head_left) = {
-            let held = lock(&dir).unwrap();
-            let owned = git::Owned::claim(git_dir(&dir).join(OWNED), &held).unwrap();
-            let index = index_lock(&repo, &owned).unwrap();
-            let head = owned
-                .lock(&repo, &git_dir(&dir).join("HEAD"), None)
-                .unwrap();
-            let paths = (index.lock_path().to_owned(), head.lock_path().to_owned());
-            std::mem::forget((index, head, owned));
-            paths
-        };
-        let name = fs::read_to_string(git_dir(&dir).join("HEAD")).unwrap();
-        let name = name.trim().strip_prefix("ref: ").unwrap().to_owned();
-        let branch = git_dir(&dir).join(format!("{name}.lock"));
-        fs::write(&branch, "git's").unwrap();
-        fs::write(dir.join("a"), "1\n").unwrap();
-        assert!(commit(&dir, "ai", "one").is_err(), "git holds the branch");
-        assert!(
-            !index_left.exists() && !head_left.exists(),
-            "ai's own leftovers went"
-        );
-        assert_eq!(fs::read_to_string(&branch).unwrap(), "git's");
-        assert_eq!(subjects(&dir), "first\n");
-
-        fs::remove_file(&branch).unwrap();
-        commit(&dir, "ai", "one").unwrap();
-        assert_eq!(head(&dir, "a"), ("one".into(), "1\n".into()));
-        assert_eq!(staged(&dir), ["a", "first"]);
-    }
-
-    #[test]
-    fn a_commit_waits_for_the_index_lock_while_git_holds_it() {
-        let (_tmp, dir) = first_commit();
-        git(&dir, &["config", "core.filesRefLockTimeout", "60000"]);
-        let held = git_dir(&dir).join("index.lock");
-        fs::write(&held, "git's").unwrap();
-        fs::write(dir.join("a"), "1\n").unwrap();
-        let committer = {
-            let dir = dir.clone();
-            std::thread::spawn(move || commit(&dir, "ai", "one"))
-        };
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(subjects(&dir), "first\n");
-        assert_eq!(fs::read_to_string(&held).unwrap(), "git's");
-        fs::remove_file(&held).unwrap();
-        committer.join().unwrap().unwrap();
-        assert_eq!(head(&dir, "a"), ("one".into(), "1\n".into()));
-        assert_eq!(staged(&dir), ["a", "first"]);
-    }
-
-    #[test]
     fn a_commit_takes_what_changed_leaves_out_what_is_ignored_and_none_when_nothing_did() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("store");
@@ -1421,6 +1094,165 @@ mod tests {
         let repo = gix::open(&dir).unwrap();
         let tree = repo.head_commit().unwrap().tree().unwrap();
         assert!(tree.lookup_entry_by_path("a.lock").unwrap().is_none());
+    }
+
+    /// `git args` run by hand in the work tree of the repository at `dir`.
+    fn by_hand(dir: &Path, args: &[&str]) -> Output {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=Hand", "-c", "user.email=hand@localhost"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap()
+    }
+
+    /// What `git status` tells of the repository at `dir`, a line for each path not as HEAD has
+    /// it.
+    fn status(dir: &Path) -> String {
+        let out = by_hand(dir, &["status", "--porcelain"]);
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn a_commit_of_paths_holds_their_new_changed_and_deleted_files_and_nothing_else() {
+        let (_tmp, dir) = first_commit();
+        put(&dir, "t/kept", "1\n");
+        put(&dir, "t/changed", "1\n");
+        put(&dir, "t/sub/deleted", "1\n");
+        put(&dir, "u/gone", "1\n");
+        let paths = ["t", "u", "never there"].map(Path::new);
+        commit_paths(&dir, &paths, "ai", "one").unwrap();
+        assert_eq!(status(&dir), "");
+
+        put(&dir, "t/changed", "2\n");
+        put(&dir, "t/new/we[ird]*", "3\n");
+        fs::remove_dir_all(dir.join("t/sub")).unwrap();
+        fs::remove_dir_all(dir.join("u")).unwrap();
+        put(&dir, "elsewhere", "staged by hand\n");
+        assert!(by_hand(&dir, &["add", "elsewhere"]).status.success());
+        fs::create_dir(dir.join("empty")).unwrap();
+        let paths = ["t", "u", "never there", "empty"].map(Path::new);
+        commit_paths(&dir, &paths, "ai", "two").unwrap();
+        assert_eq!(subjects(&dir), "two\none\nfirst\n");
+        assert_eq!(
+            git(&dir, &["ls-tree", "-r", "--name-only", "-z", "HEAD"]),
+            "first\0t/changed\0t/kept\0t/new/we[ird]*\0"
+        );
+        assert_eq!(head(&dir, "t/changed").1, "2\n");
+        assert_eq!(head(&dir, "t/new/we[ird]*").1, "3\n");
+        assert_eq!(status(&dir), "A  elsewhere\n");
+
+        commit_paths(&dir, &paths, "ai", "three").unwrap();
+        assert_eq!(subjects(&dir), "two\none\nfirst\n", "nothing changed");
+    }
+
+    #[test]
+    fn commits_made_at_once_all_land() {
+        let (_tmp, dir) = first_commit();
+        let n = 8;
+        std::thread::scope(|s| {
+            for i in 0..n {
+                let dir = &dir;
+                s.spawn(move || {
+                    let path = format!("p{i}");
+                    put(dir, &format!("{path}/x"), &format!("{i}\n"));
+                    commit_paths(dir, &[Path::new(&path)], "ai", &path).unwrap();
+                });
+            }
+        });
+        let mut made: Vec<String> = subjects(&dir).lines().map(String::from).collect();
+        made.sort();
+        let mut want: Vec<String> = (0..n).map(|i| format!("p{i}")).collect();
+        want.insert(0, "first".into());
+        assert_eq!(made, want);
+        for i in 0..n {
+            assert_eq!(head(&dir, &format!("p{i}/x")).1, format!("{i}\n"));
+        }
+        assert_eq!(status(&dir), "");
+        git(&dir, &["fsck", "--strict"]);
+    }
+
+    #[test]
+    fn git_is_set_to_sync_what_it_writes_by_ensure_and_again_by_the_next_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        create(&dir).unwrap();
+        guard(&dir).unwrap();
+        let config = git_dir(&dir).join("config");
+        let guarded = fs::read_to_string(&config).unwrap();
+        let fsync = || git(&dir, &["config", "--get-all", FSYNC]);
+        ensure(&dir).unwrap();
+        assert_eq!(fsync(), "all\n");
+        let written = fs::read_to_string(&config).unwrap();
+        assert_eq!(written.replace("\tfsync = all\n", ""), guarded);
+
+        let inode = || fs::metadata(&config).unwrap().ino();
+        let before = inode();
+        ensure(&dir).unwrap();
+        assert_eq!(inode(), before, "not written again");
+
+        git(&dir, &["config", "--unset", FSYNC]);
+        put(&dir, "a/x", "1\n");
+        ask(&dir, Path::new("a"), "one").unwrap();
+        assert_eq!(commit_queued(&dir, "ai").unwrap(), 1);
+        assert_eq!(fsync(), "all\n");
+
+        git(&dir, &["config", FSYNC, "none"]);
+        ensure(&dir).unwrap();
+        assert_eq!(fsync(), "all\n");
+        assert!(!git_dir(&dir).join("config.lock").exists());
+    }
+
+    #[test]
+    fn ai_s_commit_passes_the_guard_and_one_by_hand_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        ensure(&dir).unwrap();
+        put(&dir, "a/x", "1\n");
+        ask(&dir, Path::new("a"), "one").unwrap();
+        assert_eq!(commit_queued(&dir, "ai").unwrap(), 1);
+        assert_eq!(subjects(&dir), "one\n");
+
+        put(&dir, "a/x", "2\n");
+        let hand = by_hand(&dir, &["commit", "--all", "--message", "by hand"]);
+        assert!(!hand.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&hand.stderr),
+            "~/ai is committed by ai, not by hand.\n"
+        );
+        assert_eq!(subjects(&dir), "one\n");
+
+        ask(&dir, Path::new("a"), "two").unwrap();
+        assert_eq!(commit_queued(&dir, "ai").unwrap(), 1);
+        assert_eq!(subjects(&dir), "two\none\n");
+        assert_eq!(head(&dir, "a/x").1, "2\n");
+    }
+
+    #[test]
+    fn a_left_over_index_lock_fails_each_commit_naming_it_until_it_is_removed() {
+        let (_tmp, dir) = first_commit();
+        let left = git_dir(&dir).join("index.lock");
+        fs::write(&left, "").unwrap();
+        put(&dir, "a/x", "1\n");
+        ask(&dir, Path::new("a"), "one").unwrap();
+        for _ in 0..2 {
+            let e = error::line(&commit_queued(&dir, "ai").unwrap_err());
+            let began = format!("Cannot commit {}: git add failed ", pretty(&dir.join("a")));
+            assert!(e.starts_with(&began), "{e}");
+            assert!(e.contains(&left.display().to_string()), "{e}");
+            assert_eq!(e.lines().count(), 1, "{e}");
+            assert_eq!(failed(&dir).unwrap().as_deref(), Some(e.as_str()));
+            assert!(left.exists(), "the lock is left alone");
+            assert_eq!(asked(&dir).unwrap().len(), 1, "what failed stays queued");
+        }
+        fs::remove_file(&left).unwrap();
+        assert_eq!(commit_queued(&dir, "ai").unwrap(), 1);
+        assert_eq!(failed(&dir).unwrap(), None);
+        assert_eq!(subjects(&dir), "one\nfirst\n");
     }
 
     #[test]
