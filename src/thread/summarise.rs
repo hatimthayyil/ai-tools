@@ -13,7 +13,7 @@ use crate::{
     config::Settings,
     error, log,
     progress::{Level, Progress},
-    summariser::{self, Backend, Block, Done, JOBS, Pool, Spend, TRIES, Who, limit, write_line},
+    summariser::{self, Backend, Block, Done, Pool, Spend, TRIES, Who, limit, write_line},
     thread::{
         record::{Key, Line},
         rollup::{PROMPT, Rollup},
@@ -62,12 +62,15 @@ impl Store {
     }
 }
 
+/// Calls failing in a row that stop a run under [`OnFail::Continue`].
+pub const STREAK: usize = 8;
+
 /// What a run does once a line fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnFail {
     /// Starts no more calls: a request someone waits on.
     Stop,
-    /// Builds what does not need the failed line, until [`JOBS`] calls fail in a row: the
+    /// Builds what does not need the failed line, until [`STREAK`] calls fail in a row: the
     /// background summariser, which only logs.
     Continue,
 }
@@ -492,11 +495,11 @@ impl<'t, 'o> Run<'t, 'o> {
         self.built.lines as usize + self.built.failed.len()
     }
 
-    /// Whether failures stop new calls: one under [`OnFail::Stop`], else [`JOBS`] in a row.
+    /// Whether failures stop new calls: one under [`OnFail::Stop`], else [`STREAK`] in a row.
     fn halted(&self) -> bool {
         match self.on_fail {
             OnFail::Stop => !self.built.failed.is_empty(),
-            OnFail::Continue => self.streak >= JOBS,
+            OnFail::Continue => self.streak >= STREAK,
         }
     }
 
@@ -659,8 +662,8 @@ impl<'t, 'o> Run<'t, 'o> {
                     OnFail::Stop if self.built.failed.len() == 1 => {
                         warn!("stopping: a line failed")
                     }
-                    OnFail::Continue if self.streak == JOBS => {
-                        warn!(failures = JOBS, "stopping: calls keep failing")
+                    OnFail::Continue if self.streak == STREAK => {
+                        warn!(failures = STREAK, "stopping: calls keep failing")
                     }
                     _ => {}
                 }
