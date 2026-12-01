@@ -31,7 +31,7 @@ use crate::{
 /// How long a model call may take before it fails.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 const KILL_GRACE: Duration = Duration::from_millis(200);
-/// The directory of a store that keeps its summariser's calls, one [`Record`] each.
+/// The directory of a store that keeps its summariser's calls, one record each.
 pub const CALLS: &str = "calls";
 
 /// A random (version 4) UUID, as Claude Code's session ids.
@@ -438,6 +438,8 @@ impl ClaudeCode {
         ClaudeCode { jobs, ..self }
     }
 
+    /// This backend's `claude -p` for session `session`, without tools, in safe mode, its
+    /// system prompt read from `system_file`.
     pub fn command(&self, system_file: &Path, session: &str) -> Command {
         let mut c = command(&self.program, &self.model, &self.effort, system_file, "");
         c.args(["--safe-mode", "--session-id", session]);
@@ -536,6 +538,7 @@ pub fn reply(ev: &Value) -> Result<String> {
     Ok(text)
 }
 
+/// At most the last `n` bytes of `s`, trimmed, starting on a character boundary.
 pub fn tail(s: &str, n: usize) -> &str {
     let s = s.trim();
     &s[s.ceil_char_boundary(s.len().saturating_sub(n))..]
