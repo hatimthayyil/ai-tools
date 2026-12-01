@@ -26,10 +26,11 @@ use crate::{
     git, jsonl,
     memory::{
         meta::stamp,
-        record::{Kind, Message, Node, Place, Who, field, flat, now, valid_ts},
+        record::{Kind, Message, Node, Place, Who, field, now, valid_ts},
         tree::{Coord, LEVELS, free, joined},
     },
     repo,
+    text::flat,
 };
 
 pub const ME: &str = "ai memory";

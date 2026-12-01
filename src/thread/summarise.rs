@@ -16,8 +16,8 @@ use tracing::{Span, dispatcher, info, info_span, warn};
 
 use crate::{
     config::Settings,
-    error,
-    memory::{Backend, Block, JOBS, Spend, TRIES, Who, limit, log, write_line},
+    error, log,
+    memory::{Backend, Block, JOBS, Spend, TRIES, Who, limit, write_line},
     progress::{Level, Progress},
     summariser,
     thread::{

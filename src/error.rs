@@ -36,6 +36,14 @@ fn push(out: &mut String, part: &str) {
     out.push_str(part);
 }
 
+/// Whether `e` comes from writing to a closed pipe, as when a pager quits before the output
+/// ends.
+pub fn broken_pipe(e: &anyhow::Error) -> bool {
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<std::io::Error>())
+        .any(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, io};

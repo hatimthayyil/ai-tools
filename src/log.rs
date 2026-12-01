@@ -1,3 +1,6 @@
+//! The log a background run writes: its file, the events sent to it, and the detached process
+//! that writes its stderr there.
+
 use std::{
     fs::{File, OpenOptions},
     os::unix::process::CommandExt,
@@ -12,6 +15,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::file::AtPath;
 
+/// The file a store's summariser logs to, in the store's directory.
 pub const SUMMARISE_LOG: &str = "summarise.log";
 
 /// The log at `path`, opened for appending.
@@ -77,9 +81,9 @@ macro_rules! spend {
             retries = s.retries,
             tokens = s.all.tokens(),
             thinking = s.all.thinking,
-            cost = $crate::memory::log::usd(s.all.cost),
+            cost = $crate::log::usd(s.all.cost),
             retry_tokens = s.retried.tokens(),
-            retry_cost = $crate::memory::log::usd(s.retried.cost),
+            retry_cost = $crate::log::usd(s.retried.cost),
             $msg
         )
     }};

@@ -15,10 +15,8 @@ use crate::{
     file::pretty,
     git::hash,
     grep::{self as pattern, Around, Pattern, Shown, Trouble, passages},
-    memory::{
-        Backend, CALLS, MakeBackend, PLACEHOLDER, broken_pipe, excerpt, log, plural,
-        spawn_summariser,
-    },
+    log,
+    memory::{Backend, CALLS, MakeBackend, PLACEHOLDER, excerpt, plural, spawn_summariser},
     notes::{
         leaf::{Confidence, Front, Leaf, check_body, check_title, is_id, new_id},
         store::{ME, Node, SUMMARY, Store},
@@ -151,7 +149,7 @@ impl Cli {
             self.run_with(&homes, &mut io::stdout().lock(), &rt)
         };
         match Homes::user().and_then(run) {
-            Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
+            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }

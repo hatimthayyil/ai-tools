@@ -15,16 +15,16 @@ use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 use tracing::{Span, dispatcher, warn};
 
 use crate::{
-    error,
+    error, log,
     memory::{
         backend::{Backend, Block, Conversation, Usage},
-        log,
-        record::{Message, Who, flat},
+        record::{Message, Who},
         store::Store,
         tree::{Coord, WORDS, limit},
         view::{Mem, VIEW},
         witness::settle,
     },
+    text::flat,
 };
 
 pub const COMPACT: &str = include_str!("prompts/compact.txt");

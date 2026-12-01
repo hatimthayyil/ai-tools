@@ -3,10 +3,12 @@ use std::{fmt, sync::Arc};
 use anyhow::{Result, bail};
 use tracing::info;
 
-use crate::memory::{
-    backend::{Backend, Block, Conversation},
-    compact::{Spend, TRIES, ask},
+use crate::{
     log,
+    memory::{
+        backend::{Backend, Block, Conversation},
+        compact::{Spend, TRIES, ask},
+    },
 };
 
 pub const WITNESS: &str = include_str!("prompts/witness.txt");
