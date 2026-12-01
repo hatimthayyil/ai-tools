@@ -317,6 +317,8 @@ impl Proc {
         Ok(proc)
     }
 
+    /// The child's process id, 0 once it is gone.
+    #[cfg(test)]
     pub fn pid(&self) -> u32 {
         self.child.as_ref().map_or(0, Child::id)
     }
@@ -331,13 +333,6 @@ impl Proc {
         stdin
             .send(line)
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
-    }
-
-    /// Sends SIGTERM to the child group; dropping it bounds the wait and reaps it.
-    pub fn kill(&self) {
-        if let Some(c) = &self.child {
-            terminate(c.id());
-        }
     }
 
     /// Why the child ended without a result: its exit code and the tail of its stderr.
