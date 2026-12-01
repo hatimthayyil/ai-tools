@@ -1,5 +1,5 @@
 {
-  description = "ai: all-in-one AI tool";
+  description = "ai: memory, threads and transcript backup for AI coding agents";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -109,7 +109,7 @@
                 test -f $out/share/ai/plugins/claude/prompts/fold.txt
               '';
               meta = {
-                description = "All-in-one AI tool: permanent memory for AI agents";
+                description = "Memory, threads and transcript backup for AI coding agents";
                 homepage = "https://github.com/hatimthayyil/ai-tools";
                 license = lib.licenses.cc0;
                 mainProgram = "ai";
