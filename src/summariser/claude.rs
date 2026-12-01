@@ -411,9 +411,9 @@ pub struct ClaudeCode {
 }
 
 impl ClaudeCode {
-    /// The compactor: `model` at medium effort, [`JOBS`] calls at once, through `program`,
+    /// `model` at medium effort, [`JOBS`] calls at once, through `program`,
     /// keeping its calls in `calls`.
-    pub fn compactor_at(program: OsString, model: &str, calls: &Path) -> Result<ClaudeCode> {
+    pub fn new(program: OsString, model: &str, calls: &Path) -> Result<ClaudeCode> {
         Ok(ClaudeCode {
             program,
             model: model.into(),
@@ -626,11 +626,11 @@ mod tests {
         assert!(sh.wait().unwrap().success());
     }
 
-    /// The compactor through `program`, its calls and its prompts kept under `dir`.
-    fn compactor(program: OsString, dir: &Path) -> ClaudeCode {
+    /// Claude Code through `program`, its calls and its prompts kept under `dir`.
+    fn claude_code(program: OsString, dir: &Path) -> ClaudeCode {
         ClaudeCode {
             prompts: Prompts(dir.join("prompts")),
-            ..ClaudeCode::compactor_at(program, "sonnet", &dir.join(CALLS)).unwrap()
+            ..ClaudeCode::new(program, "sonnet", &dir.join(CALLS)).unwrap()
         }
     }
 
@@ -652,7 +652,7 @@ done
 "#,
         );
         let calls = tmp.path().join(CALLS);
-        let c = compactor(program.into(), tmp.path());
+        let c = claude_code(program.into(), tmp.path());
         let mut conv = c.open("Write a line.").unwrap();
         assert_eq!(conv.say(&[Block::new("a")]).unwrap(), "r1");
         let first = conv.used();
@@ -723,9 +723,9 @@ done
     }
 
     #[test]
-    fn the_compactor_runs_isolated_without_tools() {
+    fn claude_code_runs_isolated_without_tools() {
         let tmp = TempDir::new().unwrap();
-        let c = compactor("claude".into(), tmp.path());
+        let c = claude_code("claude".into(), tmp.path());
         let file = c.prompts.file("You write the memory.").unwrap();
         let cmd = c.command(&file, "s1");
         assert_eq!(cmd.get_program(), "claude");
