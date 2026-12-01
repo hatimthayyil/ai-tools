@@ -25,7 +25,7 @@ use crate::{
     page,
     progress::{About, Mode, Past, Progress},
     repo,
-    summariser::{Backend, WAIT, claude::uuid},
+    summariser::{Backend, WAIT, uuid},
     text::plural,
     thread::{
         claude,

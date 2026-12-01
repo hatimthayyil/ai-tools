@@ -3,7 +3,7 @@
 
 mod api;
 mod backend;
-pub mod claude;
+mod claude;
 mod line;
 mod spend;
 mod witness;
@@ -20,8 +20,8 @@ use crate::{config::positive, error};
 pub(crate) use api::tests as fake_api;
 use api::{Api, Provider};
 pub use backend::{Backend, Block, Conversation, JOBS, MakeBackend, Usage};
-pub use claude::CALLS;
 use claude::ClaudeCode;
+pub use claude::{CALLS, uuid};
 pub use line::{NODE, SCALE, WORDS, Who, limit, ruler, write_line};
 pub(crate) use spend::spend;
 pub use spend::{Spend, TRIES};
