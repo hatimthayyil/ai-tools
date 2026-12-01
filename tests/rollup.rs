@@ -14,7 +14,7 @@ use ai_tools::progress::{Level, Progress};
 use ai_tools::{
     config::Homes,
     project::Project,
-    summariser::{Backend, Block, Conversation, JOBS, NODE, SCALE, Usage},
+    summariser::{Backend, Block, Config, Conversation, JOBS, NODE, SCALE, Usage},
     thread::{
         Built, Id, Key, Line, LineKind, Mark, OnFail, Rollup, STREAK, Source, Store, Table, Thread,
         build, plan, preview, rebuild, rewrite, rollup, summarise,
@@ -1122,7 +1122,7 @@ fn ai_toml_sets_the_model_and_switches_the_summariser_off() {
     let s = store.settings();
     assert_eq!(
         (
-            s.summariser().unwrap().model().as_str(),
+            Config::read(&s).unwrap().model().as_str(),
             Table::read(&s).unwrap().background()
         ),
         ("haiku", false)
