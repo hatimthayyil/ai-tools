@@ -68,6 +68,18 @@ pub struct Item {
     pub ends_turn: bool,
 }
 
+/// A subagent a session started: its id and type, the description it was given, and the items
+/// of its own transcript.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subagent {
+    pub agent: String,
+    pub agent_type: String,
+    pub description: String,
+    /// The id of the Agent tool call that started it, in the parent's items.
+    pub call: Option<String>,
+    pub items: Vec<Item>,
+}
+
 /// Where an item sits on the branch from its root: its turn, numbered from 0, and its number
 /// in the turn, 0 for the message that opens it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
