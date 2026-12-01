@@ -1,3 +1,6 @@
+//! Notes: a global knowledge store for agents, claims filed in a tree of summarised topics, kept
+//! in `~/.ai/notes`.
+
 mod cli;
 mod leaf;
 mod store;

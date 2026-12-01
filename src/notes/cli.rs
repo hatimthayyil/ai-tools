@@ -1,3 +1,5 @@
+//! The `ai notes` command.
+
 use std::{
     io::{self, IsTerminal, Write},
     process::{self, ExitCode},

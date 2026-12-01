@@ -207,6 +207,9 @@ pub fn restore(
     Ok((aside, files.len()))
 }
 
+/// The files of the session whose transcript is at `path`, by their path in the transcript's
+/// directory: the transcript, and every file under its companion folder, the transcript's path
+/// without its extension.
 pub(super) fn capture(path: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
     let parent = path
         .parent()

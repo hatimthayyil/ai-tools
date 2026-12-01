@@ -1,3 +1,6 @@
+//! Making topics' summaries: which topics are due, what each summary is made from, and asking
+//! the model for one in the format asked.
+
 use anyhow::{Result, bail};
 
 use crate::{
@@ -10,6 +13,7 @@ use crate::{
     text::flat,
 };
 
+/// The system prompt for writing a topic's summary.
 pub const PROMPT: &str = include_str!("prompts/summary.txt");
 /// The longest scope line, in characters.
 pub const SCOPE_MAX: usize = 160;
