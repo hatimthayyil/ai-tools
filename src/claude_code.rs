@@ -1,17 +1,36 @@
-//! What `ai` knows about Claude Code as a harness, for every module that meets it: the variable
-//! that names the session running `ai`, Claude Code's configuration directory, and where in it
-//! Claude Code keeps a session's transcript.
+//! What `ai` knows about Claude Code as a harness, for every module that meets it: the form of a
+//! session id, the variable that names the session running `ai`, Claude Code's configuration
+//! directory, and where in it Claude Code keeps a session's transcript.
 
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
+use anyhow::Result;
+
 /// The variable that names Claude Code's configuration directory.
 pub const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
 
 /// The variable Claude Code sets to the id of the session it runs a command in.
 const SESSION: &str = "CLAUDE_CODE_SESSION_ID";
+
+/// A new random (version 4) UUID, the form of a Claude Code session id.
+pub fn uuid() -> Result<String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b)?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    ))
+}
 
 /// The Claude Code session running this process, read through `var`.
 pub fn session_id(var: impl Fn(&str) -> Option<String>) -> Option<String> {
@@ -79,6 +98,20 @@ pub fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uuids_are_version_4() {
+        let u = uuid().unwrap();
+        assert_eq!(u.len(), 36);
+        let parts: Vec<&str> = u.split('-').collect();
+        assert_eq!(
+            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+            [8, 4, 4, 4, 12]
+        );
+        assert!(parts[2].starts_with('4'));
+        assert!("89ab".contains(&parts[3][..1]));
+        assert_ne!(uuid().unwrap(), u);
+    }
 
     #[test]
     fn transcripts_are_found_by_session_and_start_dir() {
