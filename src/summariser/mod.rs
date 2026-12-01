@@ -17,11 +17,12 @@ use crate::{config::positive, error};
 
 #[cfg(test)]
 pub(crate) use api::tests as fake_api;
-pub use api::{Api, Provider};
+use api::{Api, Provider};
 pub use backend::{Backend, Block, Conversation, JOBS, MakeBackend, Usage};
-pub use claude::{CALLS, ClaudeCode};
+pub use claude::CALLS;
+use claude::ClaudeCode;
 pub(crate) use line::spend;
-pub use line::{NODE, SCALE, Spend, TRIES, WORDS, Who, limit, retry_text, ruler, write_line};
+pub use line::{NODE, SCALE, Spend, TRIES, WORDS, Who, limit, ruler, write_line};
 pub use witness::{Witnessed, settle};
 
 /// How long `build --rebuild` waits for a running summariser.

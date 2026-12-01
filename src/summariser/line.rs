@@ -55,7 +55,7 @@ pub fn ruler(words: usize) -> String {
 
 /// Asks for `target` words, or fewer for a line whose words are long enough to overrun its
 /// [`limit`] in fewer: as many as fill the room `target` words take on average.
-pub fn retry_text(line: &str, target: usize) -> String {
+pub(super) fn retry_text(line: &str, target: usize) -> String {
     let words = line.split_whitespace().count();
     let want = (words * target * 73 / 10 / line.chars().count()).clamp(1, target);
     format!(

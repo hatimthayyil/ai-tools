@@ -13,7 +13,7 @@ use crate::{
     },
 };
 
-pub const WITNESS: &str = include_str!("prompts/witness.txt");
+const WITNESS: &str = include_str!("prompts/witness.txt");
 
 /// What the witness is told when its reply is neither `OK` nor findings.
 const FORMAT: &str =
