@@ -5,6 +5,7 @@ mod api;
 mod backend;
 pub mod claude;
 mod line;
+mod spend;
 mod witness;
 
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
@@ -21,8 +22,9 @@ use api::{Api, Provider};
 pub use backend::{Backend, Block, Conversation, JOBS, MakeBackend, Usage};
 pub use claude::CALLS;
 use claude::ClaudeCode;
-pub(crate) use line::spend;
-pub use line::{NODE, SCALE, Spend, TRIES, WORDS, Who, limit, ruler, write_line};
+pub use line::{NODE, SCALE, WORDS, Who, limit, ruler, write_line};
+pub(crate) use spend::spend;
+pub use spend::{Spend, TRIES};
 pub use witness::{Witnessed, settle};
 
 /// How long `build --rebuild` waits for a running summariser.

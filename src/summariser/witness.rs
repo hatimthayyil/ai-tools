@@ -9,7 +9,7 @@ use crate::{
     log,
     summariser::{
         backend::{Backend, Block, Conversation},
-        line::{Spend, TRIES, ask},
+        spend::{Spend, TRIES, ask},
     },
 };
 
