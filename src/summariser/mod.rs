@@ -83,7 +83,7 @@ pub struct Config {
 pub enum Kind {
     /// Claude Code in print mode, `claude -p`.
     Claude,
-    /// A provider's API through `genai`; see [`Api`].
+    /// A provider's API through `genai`; see `Api`.
     Api,
 }
 
@@ -96,6 +96,7 @@ pub struct Effort(String);
 const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 impl Effort {
+    /// This effort as genai takes it.
     pub fn reasoning(&self) -> ReasoningEffort {
         self.0.parse().expect("an effort is checked as it is read")
     }
@@ -165,14 +166,17 @@ fn keys<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::
 }
 
 impl Config {
+    /// The backend, Claude Code unless set.
     pub fn kind(&self) -> Kind {
         self.backend.unwrap_or(Kind::Claude)
     }
 
+    /// The model, `sonnet` unless set.
     pub fn model(&self) -> String {
         self.model.clone().unwrap_or_else(|| "sonnet".into())
     }
 
+    /// Calls at once, [`JOBS`] unless set.
     pub fn jobs(&self) -> usize {
         self.jobs.unwrap_or(JOBS)
     }
