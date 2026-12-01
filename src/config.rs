@@ -15,7 +15,6 @@ use serde::{
 use toml::Spanned;
 
 use crate::{
-    backup,
     file::{AtPath, pretty},
     project::{self, CONVERTER, Project},
     thread,
@@ -358,14 +357,19 @@ pub(crate) fn project_table(p: &Path) -> Result<Option<project::Table>> {
     }
 }
 
-/// `[backup]` of the user's own `ai.toml` at `file`, the only file that may hold the table; its
-/// defaults without the file or the table. Only the file as a whole and that table are checked.
-pub(crate) fn backup(file: &Path) -> Result<backup::config::Table> {
+/// Table `key` of the one `ai.toml` at `file`, which sits at `layer`; `None` without the file or
+/// the table. Only the file as a whole and that table are checked: a bad key elsewhere in it
+/// stops nothing that reads this table.
+pub(crate) fn file_part<T: DeserializeOwned>(
+    file: &Path,
+    layer: Layer,
+    key: &str,
+) -> Result<Option<T>> {
     let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
-    Ok(match Source::read(file, dir, Layer::User)? {
-        Some(s) => s.part("backup")?.unwrap_or_default(),
-        None => backup::config::Table::default(),
-    })
+    match Source::read(file, dir, layer)? {
+        Some(s) => s.part(key),
+        None => Ok(None),
+    }
 }
 
 /// What `ai.toml` sets: the project's private settings over its `ai.toml` over the user's, key by
