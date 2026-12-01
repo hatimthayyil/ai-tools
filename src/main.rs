@@ -8,7 +8,7 @@ mod convert;
 mod signal;
 
 #[derive(Parser)]
-#[command(name = "ai", version, about = "All-in-one AI tool.")]
+#[command(name = "ai", version, about = "Memory, threads and transcript backup for AI coding agents.")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
