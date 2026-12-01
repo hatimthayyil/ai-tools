@@ -9,11 +9,12 @@ use crate::{
     memory::{
         cli::plural,
         meta::{Line, Meta},
-        record::{Kind, Message, Who, flat, midnight},
+        record::{Kind, Message, Who, midnight},
         store::{ME, Store},
         tree::Coord,
     },
     page,
+    text::flat,
 };
 
 const EXCERPT: usize = 400;

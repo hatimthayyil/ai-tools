@@ -2,8 +2,9 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     git::hash,
-    memory::{Backend, Block, Conversation, NODE, Spend, TRIES, flat, settle},
+    memory::{Backend, Block, Conversation, NODE, Spend, TRIES, settle},
     notes::{leaf::Front, store::Node, topic::Topic},
+    text::flat,
 };
 
 pub const PROMPT: &str = include_str!("prompts/summary.txt");

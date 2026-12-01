@@ -10,6 +10,7 @@ use clap::Args;
 
 use crate::{
     config::Settings,
+    error,
     memory::{self, Site, Who, prov},
     page, thread,
 };
@@ -38,7 +39,7 @@ impl Cli {
         let terminal = io::stdout().is_terminal();
         let out = &mut io::stdout().lock();
         match self.run(&Site::user()?, &cwd, out, terminal, prov::env_who) {
-            Err(e) if memory::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
+            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             r => r,
         }
     }

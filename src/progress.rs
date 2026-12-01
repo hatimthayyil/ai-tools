@@ -18,7 +18,8 @@ use indicatif::{MultiProgress, ProgressBar, ProgressState, ProgressStyle};
 
 use crate::{
     file::{AtPath, pretty},
-    memory::{Spend, flat, plural},
+    memory::{Spend, plural},
+    text::flat,
 };
 
 /// How many of a log's newest `built` events [`Past`] averages.

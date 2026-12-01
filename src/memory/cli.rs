@@ -15,6 +15,7 @@ use crate::{
     error,
     file::{AtPath, pretty},
     grep::{self as pattern, Trouble},
+    log,
     memory::{
         backend::MakeBackend,
         claude::CALLS,
@@ -23,7 +24,6 @@ use crate::{
         cover::cover,
         grep::{Grep, grep},
         hook::{REMINDED, hook},
-        log,
         meta::{Line, Meta, dash, dated},
         prov,
         record::{Kind, Message, Node, Place, Who, midnight},
@@ -375,7 +375,7 @@ impl Cli {
             self.run_with(&site, &mut io::stdout().lock(), &rt)
         };
         match Site::user().and_then(run) {
-            Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
+            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
@@ -448,12 +448,6 @@ impl Command {
             Command::Stats(st) => stats(&s.snapshot()?, s.dir(), out, &st),
         }
     }
-}
-
-pub fn broken_pipe(e: &anyhow::Error) -> bool {
-    e.chain()
-        .filter_map(|c| c.downcast_ref::<io::Error>())
-        .any(|e| e.kind() == io::ErrorKind::BrokenPipe)
 }
 
 pub fn plural(n: u64, word: &str) -> String {
