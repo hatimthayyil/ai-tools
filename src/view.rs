@@ -60,7 +60,7 @@ impl Cli {
         let thread = thread::thread_view(&memory.0, cwd, self.thread, self.session)?;
         let settings = Settings::find(&memory.0, cwd);
         let rt = memory::Runtime {
-            config: Box::new(move || settings.memory()),
+            config: Box::new(move || memory::Config::read(&settings)),
             who: Box::new(who),
             ..memory::Runtime::default()
         };

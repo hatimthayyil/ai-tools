@@ -7,7 +7,7 @@ use std::{
 use ai_tools::{
     config::{Homes, Mention, Settings, Thread},
     file::pretty,
-    memory::Knob,
+    memory::{self, Knob},
     project::Project,
     summariser::{self, Kind},
     thread::Counts,
@@ -84,7 +84,7 @@ fn without_a_file_every_key_has_its_default() {
     let t = Tree::new();
     let s = t.load();
     assert_eq!(s.summariser().unwrap(), Default::default());
-    assert_eq!(s.memory().unwrap(), Default::default());
+    assert_eq!(memory::Config::read(&s).unwrap(), Default::default());
     assert_eq!(s.thread_table().unwrap(), Default::default());
     assert_eq!(s.hierarchy().unwrap(), Default::default());
     assert_eq!(s.thread("developer").unwrap(), None);
@@ -99,8 +99,8 @@ fn without_a_file_every_key_has_its_default() {
     assert_eq!(s.thread_table().unwrap().default_thread(), "main");
     assert_eq!(
         (
-            s.memory().unwrap().get(Knob::ViewLines),
-            s.memory().unwrap().get(Knob::EntryChars)
+            memory::Config::read(&s).unwrap().get(Knob::ViewLines),
+            memory::Config::read(&s).unwrap().get(Knob::EntryChars)
         ),
         (96, 280)
     );
@@ -303,7 +303,7 @@ fn only_the_users_file_sets_the_keys() {
                 pretty(&t.user())
             )
         );
-        s.memory().unwrap();
+        memory::Config::read(&s).unwrap();
         s.thread_table().unwrap();
     }
     fs::write(&project, &base).unwrap();
@@ -492,8 +492,8 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     );
     assert_eq!(
         (
-            s.memory().unwrap().get(Knob::ViewLines),
-            s.memory().unwrap().get(Knob::EntryChars)
+            memory::Config::read(&s).unwrap().get(Knob::ViewLines),
+            memory::Config::read(&s).unwrap().get(Knob::EntryChars)
         ),
         (50, 100),
         "only the nearest project file counts"
@@ -522,7 +522,7 @@ const PARTS: [&str; 6] = [
 fn read(s: &Settings, name: &str) -> anyhow::Result<()> {
     match name {
         "summariser" => s.summariser().map(drop),
-        "memory" => s.memory().map(drop),
+        "memory" => memory::Config::read(s).map(drop),
         "thread" => s.thread_table().map(drop),
         "threads.a" => s.thread("a").map(drop),
         "hierarchy" => s.hierarchy().map(drop),
@@ -782,8 +782,8 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     );
     assert_eq!(
         (
-            s.memory().unwrap().get(Knob::ViewLines),
-            s.memory().unwrap().get(Knob::EntryChars)
+            memory::Config::read(&s).unwrap().get(Knob::ViewLines),
+            memory::Config::read(&s).unwrap().get(Knob::EntryChars)
         ),
         (10, 200)
     );
