@@ -1,20 +1,9 @@
 use std::fmt;
 
+use crate::summariser::NODE;
+
 /// Levels a tree can hold: a message count fits in 64 bits.
 pub const LEVELS: u32 = 64;
-
-/// The longest line of a memory view, in characters.
-pub const NODE: usize = 512;
-
-/// The length a summariser is asked for, the only one it sees: about 365 characters at the 7.3
-/// characters a word summary lines average, so a model overshooting it still fits [`NODE`].
-pub const WORDS: usize = 50;
-
-/// The most characters a line asked for in `words` words is accepted at: [`NODE`] for [`WORDS`], in
-/// proportion, so every target keeps the same margin.
-pub fn limit(words: usize) -> usize {
-    words * NODE / WORDS
-}
 
 /// Node `(l, i)`: messages `[i·2^l, (i+1)·2^l)`, printed `id+n`, a leaf as a bare `id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

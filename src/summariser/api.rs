@@ -1,3 +1,5 @@
+//! The backend that reaches a model through its provider's API, by `genai`.
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -20,7 +22,7 @@ use tokio::{runtime::Runtime, sync::watch};
 
 use crate::{
     command,
-    memory::{
+    summariser::{
         backend::{Backend, Block, Conversation, Usage},
         claude::{CALL_TIMEOUT, Record, tail, user_message, uuid},
     },

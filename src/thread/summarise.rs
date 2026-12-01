@@ -17,9 +17,8 @@ use tracing::{Span, dispatcher, info, info_span, warn};
 use crate::{
     config::Settings,
     error, log,
-    memory::{Backend, Block, JOBS, Spend, TRIES, Who, limit, write_line},
     progress::{Level, Progress},
-    summariser,
+    summariser::{self, Backend, Block, JOBS, Spend, TRIES, Who, limit, write_line},
     thread::{
         record::{Key, Line},
         rollup::{PROMPT, Rollup},
@@ -177,7 +176,7 @@ pub fn summarise(
         if run.halted() || thread.snapshot()?.mark() == seen {
             let b = &run.built;
             let secs = log::secs(start.elapsed());
-            log::spend!(info, b.spent, {
+            summariser::spend!(info, b.spent, {
                 lines = b.lines,
                 calls = b.calls,
                 failed = b.failed.len(),
@@ -221,7 +220,7 @@ pub fn rebuild(
     drop(run);
     drop(lock);
     let secs = log::secs(start.elapsed());
-    log::spend!(info, built.spent, {
+    summariser::spend!(info, built.spent, {
         lines = built.lines,
         calls = built.calls,
         failed = built.failed.len(),
@@ -290,7 +289,7 @@ pub fn rewrite(
     let built = run.built.clone();
     drop(run);
     drop(lock);
-    log::spend!(info, built.spent, { lines = built.lines, calls = built.calls }, "end");
+    summariser::spend!(info, built.spent, { lines = built.lines, calls = built.calls }, "end");
     Ok(Some(Rewrote {
         dropped,
         above: built_above.into_iter().filter(|&b| b).count(),
@@ -653,7 +652,7 @@ impl<'t, 'o> Run<'t, 'o> {
         match r {
             Ok((who, text)) => {
                 let chars = text.chars().count();
-                log::spend!(info, spent, { line = %k, chars, secs }, "built");
+                summariser::spend!(info, spent, { line = %k, chars, secs }, "built");
                 let text = match &mut self.preview {
                     None => {
                         let kind = roll.source(k).expect("a planned line").kind();
@@ -674,7 +673,7 @@ impl<'t, 'o> Run<'t, 'o> {
             }
             Err(e) => {
                 let error = error::line(&e);
-                log::spend!(warn, spent, { line = %k, error, secs }, "failed");
+                summariser::spend!(warn, spent, { line = %k, error, secs }, "failed");
                 self.progress.failed(&roll.id(k), &error, spent.all.cost)?;
                 self.failed.insert(k);
                 self.built.failed.push((k, error));

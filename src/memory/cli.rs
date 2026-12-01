@@ -17,16 +17,14 @@ use crate::{
     grep::{self as pattern, Trouble},
     log,
     memory::{
-        backend::MakeBackend,
-        claude::CALLS,
-        compact::{Compactor, Event, GaveUp, Options, Spend},
+        compact::{Compactor, Event, GaveUp, Options},
         config::{Config, Knob, note_limit},
         cover::cover,
         grep::{Grep, grep},
         hook::{REMINDED, hook},
         meta::{Line, Meta, dash, dated},
         prov,
-        record::{Kind, Message, Node, Place, Who, midnight},
+        record::{Kind, Message, Node, Place, midnight},
         stats::{Stats, stats},
         store::{ME, Site, Snapshot, Store},
         tree::{Coord, LEVELS, ancestors, overlapping},
@@ -37,7 +35,7 @@ use crate::{
     page,
     progress::{self, About, Level, Mode, Past, Progress},
     project::Project,
-    summariser,
+    summariser::{self, CALLS, MakeBackend, Spend, Who},
 };
 
 /// The view's opening: what the memory is and how to read it; `{memo}` is [`ME`].
@@ -707,14 +705,14 @@ fn build(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
             )?;
         }
         let (built, secs) = (ran.built, log::secs(start.elapsed()));
-        log::spend!(info, spent, { built, secs }, "end");
+        summariser::spend!(info, spent, { built, secs }, "end");
         return Ok(ExitCode::SUCCESS);
     };
     let Some(g) = e.downcast_ref::<GaveUp>() else {
-        log::spend!(error, spent, { error = error::line(&e) }, "failed");
+        summariser::spend!(error, spent, { error = error::line(&e) }, "failed");
         return Err(e);
     };
-    log::spend!(error, spent, { node = %g.node, tries = g.tries, error = g.error }, "gave up");
+    summariser::spend!(error, spent, { node = %g.node, tries = g.tries, error = g.error }, "gave up");
     progress.gave_up(&g.node, g.tries, &g.error)?;
     progress.end(None, spent)?;
     writeln!(

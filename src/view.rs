@@ -11,8 +11,10 @@ use clap::Args;
 use crate::{
     config::Settings,
     error,
-    memory::{self, Site, Who, prov},
-    page, thread,
+    memory::{self, Site, prov},
+    page,
+    summariser::Who,
+    thread,
 };
 
 /// `ai view`: the memory's whole view, read as `ai memory view`, then a thread's view

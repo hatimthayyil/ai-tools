@@ -9,11 +9,12 @@ use crate::{
     memory::{
         cli::plural,
         meta::{Line, Meta},
-        record::{Kind, Message, Who, midnight},
+        record::{Kind, Message, midnight},
         store::{ME, Store},
         tree::Coord,
     },
     page,
+    summariser::Who,
     text::flat,
 };
 

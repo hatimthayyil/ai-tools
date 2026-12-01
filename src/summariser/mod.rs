@@ -1,14 +1,28 @@
+//! Everything that calls a model to write a summary: the backends, the request for one line
+//! and its retries, the witness, what the calls spent, and `[summariser]` in `ai.toml`.
+
+mod api;
+mod backend;
+pub mod claude;
+mod line;
+mod witness;
+
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use genai::chat::ReasoningEffort;
 use serde::{Deserialize, Deserializer, de::Error};
 
-use crate::{
-    config::positive,
-    error,
-    memory::{Api, Backend, ClaudeCode, JOBS, MakeBackend, Provider, Witnessed, claude},
-};
+use crate::{config::positive, error};
+
+#[cfg(test)]
+pub(crate) use api::tests as fake_api;
+pub use api::{Api, Provider};
+pub use backend::{Backend, Block, Conversation, JOBS, MakeBackend, Usage};
+pub use claude::{CALLS, ClaudeCode};
+pub(crate) use line::spend;
+pub use line::{NODE, SCALE, Spend, TRIES, WORDS, Who, limit, retry_text, ruler, write_line};
+pub use witness::{Witnessed, settle};
 
 /// How long `build --rebuild` waits for a running summariser.
 pub const WAIT: Duration = Duration::from_secs(60);
