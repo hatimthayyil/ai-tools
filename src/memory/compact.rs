@@ -21,7 +21,7 @@ use crate::{
         tree::Coord,
         view::{Mem, VIEW},
     },
-    summariser::{self, Backend, Block, JOBS, Spend, WORDS, Who, ruler, write_line},
+    summariser::{self, Backend, Block, Spend, WORDS, Who, ruler, write_line},
     text::flat,
 };
 
@@ -72,7 +72,6 @@ pub fn summarize(backend: &dyn Backend, job: &Job, spent: &mut Spend) -> Result<
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
-    pub jobs: usize,
     /// The first wait after a node fails; each next one doubles, up to [`RETRY_MAX`], plus jitter.
     pub retry: Duration,
     /// Retries of a node failing in a row before the compactor gives up ([`GaveUp`]).
@@ -83,7 +82,6 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
-            jobs: JOBS,
             retry: RETRY,
             retries: RETRIES,
             budget: VIEW,
@@ -147,7 +145,7 @@ pub enum Event {
 type Done = (Coord, Duration, Spend, Result<(Who, String)>);
 
 /// The pump: builds every node whose sources exist and whose context is all summaries,
-/// up to `jobs` at once, each through `backend` on its own thread. One per memory.
+/// up to [`Backend::jobs`] at once, each through `backend` on its own thread. One per memory.
 pub struct Compactor<'s> {
     store: &'s Store,
     backend: Arc<dyn Backend>,
@@ -263,9 +261,9 @@ impl<'s> Compactor<'s> {
         Ok(Job { node: c, step })
     }
 
-    /// Starts every node that is due, up to `jobs` running.
+    /// Starts every node that is due, up to [`Backend::jobs`] running.
     pub fn pump(&mut self) -> Result<()> {
-        let room = self.opts.jobs.saturating_sub(self.busy.len());
+        let room = self.backend.jobs().saturating_sub(self.busy.len());
         for c in self.mem.due(|c| self.busy.contains(&c), room) {
             let job = self.job(c)?;
             self.busy.insert(c);
