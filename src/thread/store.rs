@@ -20,8 +20,7 @@ use crate::{
     repo,
     summariser::{CALLS, Who},
     thread::{
-        claude::Subagent,
-        model::{Item, Kind, SourceId, Tree},
+        model::{Item, Kind, SourceId, Subagent, Tree},
         record::{
             Agent, Binding, Event, Head, Key, Line, LineKind, LineOp, Pointer, Row, State, Tag,
             Track, check_id,

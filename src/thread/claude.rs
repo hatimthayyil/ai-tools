@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::thread::model::{Item, Kind, Marker, SourceId};
+use crate::thread::model::{Item, Kind, Marker, SourceId, Subagent};
 
 pub const HARNESS: &str = "claude";
 
@@ -201,18 +201,8 @@ pub fn rewrites(rel: &Path) -> bool {
     in_subagents && meta
 }
 
-/// A subagent's transcript, `<session>/subagents/agent-<agent>.jsonl`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Subagent {
-    pub agent: String,
-    pub agent_type: String,
-    pub description: String,
-    /// The id of the Agent tool call that started it, in the parent's items.
-    pub call: Option<String>,
-    pub items: Vec<Item>,
-}
-
-/// The subagents of the session whose transcript is at `path`, by agent id.
+/// The subagents of the session whose transcript is at `path`, by agent id, each read from its
+/// transcript, `<session>/subagents/agent-<agent>.jsonl`.
 pub fn subagents(path: &Path, session: &str) -> Result<Vec<Subagent>> {
     let files = super::source::capture(path)?;
     let name = Path::new(
