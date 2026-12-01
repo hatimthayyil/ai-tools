@@ -21,7 +21,7 @@ pub fn line(e: &anyhow::Error) -> String {
     out
 }
 
-/// Adds `part` to the message `out` as [`line`] does.
+/// Adds `part` to the message `out` as [`line()`] does.
 fn push(out: &mut String, part: &str) {
     let part = part.trim();
     if part.is_empty() || out.contains(part) {

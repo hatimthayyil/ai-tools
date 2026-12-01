@@ -37,7 +37,7 @@ pub fn word(s: &str) -> String {
     }
 }
 
-/// `text` on one line; past [`EXCERPT`] bytes, a window around the first match.
+/// `text` on one line; past `EXCERPT` bytes, a window around the first match.
 pub fn excerpt(text: &str, pat: Option<&Regex>) -> String {
     let text = flat(text);
     if text.len() <= EXCERPT {

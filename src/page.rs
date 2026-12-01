@@ -112,7 +112,7 @@ pub fn print(
     parted(out, views, command, &parts)
 }
 
-/// Prints `entries` joined, as [`print`] does `text`, but in parts cut only between entries
+/// Prints `entries` joined, as [`print()`] does `text`, but in parts cut only between entries
 /// ([`packed`]).
 pub fn print_entries(
     out: &mut dyn Write,

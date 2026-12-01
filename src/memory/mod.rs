@@ -1,3 +1,6 @@
+//! `ai memory`: the user's memory, an append-only store of notes that every thread of every
+//! project reads, with a tree of summaries over the notes that a view rolls up to one read.
+
 mod cli;
 mod compact;
 mod config;
