@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use schematic::ConfigError;
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
@@ -259,7 +260,7 @@ impl Source {
     }
 
     /// `message` about the bytes `span` of the file, told at their place in it.
-    fn mistake(&self, span: Range<usize>, message: &str) -> anyhow::Error {
+    pub(crate) fn mistake(&self, span: Range<usize>, message: &str) -> anyhow::Error {
         Located::new(&self.path, &self.text, Some(span), message).into()
     }
 
@@ -314,6 +315,24 @@ impl Source {
     /// The line of its text that byte `offset` falls on, from 1.
     pub(crate) fn line(&self, offset: usize) -> usize {
         self.text[..offset].matches('\n').count() + 1
+    }
+}
+
+/// `e` as `ai` tells it: a key or value schematic refused, at its place in the file that holds
+/// it, under the key's path through the tables.
+pub(crate) fn located(e: ConfigError) -> anyhow::Error {
+    match e {
+        ConfigError::Parser {
+            location, error, ..
+        } => {
+            let message = match error.path.as_str() {
+                "." => error.message,
+                key => format!("{key}: {}", error.message),
+            };
+            let span = error.span.map(|s| s.offset()..s.offset() + s.len());
+            Located::new(Path::new(&location), error.content.inner(), span, &message).into()
+        }
+        e => e.into(),
     }
 }
 

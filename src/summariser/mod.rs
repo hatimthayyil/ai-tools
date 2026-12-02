@@ -13,11 +13,14 @@ use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
 use genai::chat::ReasoningEffort;
-use serde::{Deserialize, Deserializer, de::Error};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error, IgnoredAny},
+};
+use toml::Spanned;
 
 use crate::{
     error,
-    file::pretty,
     settings::Settings,
     settings_file::{Layer, positive},
 };
@@ -50,31 +53,57 @@ pub fn usable(read: Result<Config>) -> Option<Config> {
     }
 }
 
-/// `[summariser]` in `ai.toml`: what writes every summary, for threads, memory and notes.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+/// `[summariser]` in `ai.toml`: what writes every summary, for threads, memory and notes. Each
+/// file's keys go over those beneath it, key by key, and each provider's key command over the
+/// same provider's beneath it.
+#[derive(Clone, Debug, PartialEq, Eq, schematic::Config)]
+#[serde(expecting = "a table")]
 pub struct Config {
     /// Default [`Kind::Claude`].
     pub backend: Option<Kind>,
     /// In the backend's own spelling, `<provider>/<model>` for [`Kind::Api`]; default Sonnet.
-    #[serde(deserialize_with = "model")]
+    #[setting(partial(serde(deserialize_with = "model", default)))]
     pub model: Option<String>,
     /// How hard the model thinks; unset, the backend's own default: medium for
     /// [`Kind::Claude`], the provider's for [`Kind::Api`].
     pub effort: Option<Effort>,
     /// Calls a build runs at once; default [`JOBS`].
-    #[serde(deserialize_with = "positive")]
+    #[setting(partial(serde(deserialize_with = "positive", default)))]
     pub jobs: Option<usize>,
     /// `[summariser.keys]`: for [`Kind::Api`], the shell command that prints each provider's
     /// key, by the provider's name in `model`. A key goes only to the provider it is set for; a
     /// provider with none takes its key from its environment variable. Only the user's own
     /// `ai.toml` may set it, as [`Config::read`] checks.
-    #[serde(deserialize_with = "keys")]
+    #[setting(
+        merge = schematic::merge::merge_btreemap,
+        partial(serde(deserialize_with = "keys", default))
+    )]
     pub keys: BTreeMap<String, String>,
 }
 
+/// An `ai.toml` as `[summariser]` reads it: that table, the others left to the parts that read
+/// them.
+#[derive(schematic::Config)]
+#[config(allow_unknown_fields)]
+struct File {
+    #[setting(nested)]
+    summariser: Config,
+}
+
+/// Where an `ai.toml` sets `[summariser.keys]`: the table's header, or its first key where it
+/// has none.
+#[derive(Deserialize)]
+struct KeysAt {
+    summariser: Option<KeysIn>,
+}
+
+#[derive(Deserialize)]
+struct KeysIn {
+    keys: Option<Spanned<IgnoredAny>>,
+}
+
 /// Where a summary is made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     /// Claude Code in print mode, `claude -p`.
@@ -85,7 +114,7 @@ pub enum Kind {
 
 /// `[summariser] effort`: one of genai's reasoning efforts, `zero` (or `none`), `minimal`,
 /// `low`, `medium`, `high`, `xhigh` and `max`, or a budget of thinking tokens.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Effort(String);
 
 /// The efforts `claude --effort` takes.
@@ -147,18 +176,36 @@ fn model<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     }
 }
 
-fn keys<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
-    let mut keys = BTreeMap::<String, String>::deserialize(d)?;
-    for (provider, command) in &mut keys {
-        Provider::named(provider, "[summariser.keys]").map_err(D::Error::custom)?;
-        *command = command.trim().to_string();
-        if command.is_empty() {
-            return Err(D::Error::custom(format!(
-                "`{provider}` is empty: give a command that prints the key, or leave it out"
-            )));
+/// Each entry is read on its own, so a bad one is refused at its own line.
+fn keys<'de, D: Deserializer<'de>>(d: D) -> Result<Option<BTreeMap<String, String>>, D::Error> {
+    let keys = BTreeMap::<KeyProvider, KeyCommand>::deserialize(d)?;
+    Ok(Some(keys.into_iter().map(|(p, c)| (p.0, c.0)).collect()))
+}
+
+/// A key of `[summariser.keys]`: a provider genai knows.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct KeyProvider(String);
+
+impl<'de> Deserialize<'de> for KeyProvider {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<KeyProvider, D::Error> {
+        let name = String::deserialize(d)?;
+        Provider::named(&name, "[summariser.keys]").map_err(D::Error::custom)?;
+        Ok(KeyProvider(name))
+    }
+}
+
+/// A value of `[summariser.keys]`: a command, trimmed.
+struct KeyCommand(String);
+
+impl<'de> Deserialize<'de> for KeyCommand {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<KeyCommand, D::Error> {
+        match String::deserialize(d)?.trim() {
+            "" => Err(D::Error::custom(
+                "is empty: give a command that prints the key, or leave it out",
+            )),
+            c => Ok(KeyCommand(c.into())),
         }
     }
-    Ok(keys)
 }
 
 impl Config {
@@ -180,26 +227,24 @@ impl Config {
     /// `[summariser]` as `settings` set it, each file's keys over those beneath it. Only the
     /// user's own file may set `[summariser.keys]`: a project's settings never run commands.
     pub fn read(settings: &Settings) -> Result<Config> {
-        settings.part_checked("summariser", Config::over, |path, layer, c| match layer {
-            Layer::Project | Layer::Local if !c.keys.is_empty() => bail!(
-                "{}: [summariser.keys] belongs in your own {}: a project's settings never \
-                     run commands.",
-                pretty(path),
-                settings.user_file()
-            ),
-            _ => Ok(()),
-        })
-    }
-
-    /// These settings, then `base`'s for those unset here.
-    fn over(self, base: Config) -> Config {
-        Config {
-            backend: self.backend.or(base.backend),
-            model: self.model.or(base.model),
-            effort: self.effort.or(base.effort),
-            jobs: self.jobs.or(base.jobs),
-            keys: base.keys.into_iter().chain(self.keys).collect(),
+        let loaded = settings.layered::<File>()?;
+        for (s, own) in &loaded.files {
+            let keys = own.summariser.as_ref().and_then(|c| c.keys.as_ref());
+            if matches!(s.layer(), Layer::User) || keys.is_none_or(BTreeMap::is_empty) {
+                continue;
+            }
+            let at: KeysAt = toml::from_str(s.text())?;
+            let span = at.summariser.and_then(|t| t.keys).map(|k| k.span());
+            return Err(s.mistake(
+                span.expect("a file that sets [summariser.keys] holds it"),
+                &format!(
+                    "[summariser.keys] belongs in your own {}: a project's settings never run \
+                     commands.",
+                    settings.user_file()
+                ),
+            ));
         }
+        Ok(loaded.config.summariser)
     }
 
     /// What stops these settings making their backend, as far as shows without running a

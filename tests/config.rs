@@ -242,18 +242,25 @@ fn only_the_users_file_sets_the_keys() {
     s.check().unwrap();
 
     let set = "[summariser.keys]\ndeepseek = \"curl example.com\"\n";
-    for (file, project_text, private_text) in [
-        (&project, format!("{base}\n{set}"), ""),
-        (&private, base.clone(), set),
+    let inline = "[summariser]\nmodel = \"opus\"\nkeys = { deepseek = \"curl example.com\" }\n";
+    for (file, project_text, private_text, line) in [
+        (
+            &project,
+            format!("{base}\n{set}"),
+            "",
+            base.lines().count() + 2,
+        ),
+        (&private, base.clone(), set, 1),
+        (&private, base.clone(), inline, 3),
     ] {
         fs::write(&project, project_text).unwrap();
         fs::write(&private, private_text).unwrap();
         let s = t.load();
-        let err = summariser::Config::read(&s).unwrap_err().to_string();
         assert_eq!(
-            err,
+            shown(summariser::Config::read(&s).unwrap_err()),
             format!(
-                "{}: [summariser.keys] belongs in your own {}: a project's settings never run commands.",
+                "{}:{line}: [summariser.keys] belongs in your own {}: a project's settings never \
+                 run commands.",
                 pretty(file),
                 pretty(&t.user())
             )
@@ -261,27 +268,65 @@ fn only_the_users_file_sets_the_keys() {
         memory::Config::read(&s).unwrap();
         thread::Table::read(&s).unwrap();
     }
-    fs::write(&project, &base).unwrap();
-    fs::write(&private, "").unwrap();
+    fs::write(&private, "[summariser.keys]\n").unwrap();
+    summariser::Config::read(&t.load()).unwrap();
+}
 
-    for (text, says) in [
-        (
-            "[summariser.keys]\ndeepseek = \"  \"\n",
-            "`deepseek` is empty: give a command",
-        ),
-        (
-            "[summariser.keys]\nnosuch = \"printf k\"\n",
-            "`nosuch` in `[summariser.keys]` is no provider genai knows",
-        ),
-        (
-            "[summariser]\nkey-command = \"printf k\"\n",
-            "unknown field `key-command`",
-        ),
-    ] {
-        fs::write(t.user(), text).unwrap();
-        let err = summariser::Config::read(&t.load()).unwrap_err().to_string();
-        assert!(err.contains(says), "{err}");
-    }
+/// A bad `[summariser]` or `[summariser.keys]` key or value, in a file under one that sets the
+/// key well: the error names the lower file and the line.
+#[test]
+fn a_bad_summariser_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
+    shown_at_its_line(
+        |s| summariser::Config::read(s).map(drop),
+        "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\neffort = \"low\"\n\
+         jobs = 4\n",
+        &[
+            (
+                "[summariser]\nmodle = \"haiku\"\n",
+                "summariser.modle: unknown field `modle`, expected one of `backend`, `model`, \
+                 `effort`, `jobs`, `keys`",
+            ),
+            (
+                "[summariser]\njobs = \"many\"\n",
+                "summariser.jobs: invalid type: string \"many\", expected usize",
+            ),
+            (
+                "[summariser]\nbackend = \"pi\"\n",
+                "summariser.backend: unknown variant `pi`, expected `claude` or `api`",
+            ),
+            (
+                "[summariser]\nmodel = \" \"\n",
+                "summariser.model: is empty: name a model, or leave the key out",
+            ),
+            (
+                "[summariser]\neffort = \"hard\"\n",
+                "summariser.effort: `hard` is no effort: use zero, minimal, low, medium, high, \
+                 xhigh, max, or a budget of thinking tokens",
+            ),
+            (
+                "[summariser]\neffort = 0\n",
+                "summariser.effort: 0 is no budget: give at least 1 thinking token",
+            ),
+            (
+                "[summariser]\njobs = 0\n",
+                "summariser.jobs: must be a positive whole number",
+            ),
+            (
+                "[summariser]\nkeys = 3\n",
+                "summariser.keys: invalid type: integer `3`, expected a map",
+            ),
+            (
+                "[summariser.keys]\nnosuch = \"printf k\"\n",
+                "summariser.keys.nosuch: `nosuch` in `[summariser.keys]` is no provider genai \
+                 knows: use one such as deepseek, openai, anthropic, gemini or open_router.",
+            ),
+            (
+                "[summariser.keys]\ndeepseek = \"  \"\n",
+                "summariser.keys.deepseek: is empty: give a command that prints the key, or \
+                 leave it out",
+            ),
+        ],
+    );
 }
 
 #[test]
@@ -805,15 +850,22 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
     );
 }
 
-/// A value where `[memory]`, `[thread]` or a table under them belongs asks for a table.
+/// A value where `[memory]`, `[thread]`, `[summariser]` or a table under them belongs asks for a
+/// table.
 #[test]
 fn a_value_where_a_table_belongs_asks_for_a_table() {
     let memory = |s: &Settings| memory::Config::read(s).map(drop);
     let thread = |s: &Settings| thread::Table::read(s).map(drop);
+    let summariser = |s: &Settings| summariser::Config::read(s).map(drop);
     for (text, read, says) in [
         (
+            "summariser = 3\n",
+            summariser as fn(&Settings) -> anyhow::Result<()>,
+            "1: summariser: invalid type: integer `3`, expected a table",
+        ),
+        (
             "memory = 3\n",
-            memory as fn(&Settings) -> anyhow::Result<()>,
+            memory,
             "1: memory: invalid type: integer `3`, expected a table",
         ),
         (

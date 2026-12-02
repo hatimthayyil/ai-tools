@@ -2,11 +2,13 @@
 //! view shows.
 
 use anyhow::{Result, bail};
-use schematic::{ConfigLoadResult, Source};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::{
-    file::pretty, settings::Settings, settings_file::positive, thread::record::check_name,
+    file::pretty,
+    settings::{Layered, Settings},
+    settings_file::positive,
+    thread::record::check_name,
 };
 
 /// `[thread]` in `ai.toml`. Each file's keys go over those beneath it, key by key.
@@ -144,18 +146,15 @@ impl Counts {
 }
 
 /// The files that set a key of `[thread.view]`, lowest first, joined by "and".
-fn setters(loaded: &ConfigLoadResult<File>) -> String {
+fn setters(loaded: &Layered<File>) -> String {
     loaded
-        .layers
+        .files
         .iter()
-        .filter_map(|l| {
-            let v = l.partial.thread.as_ref()?.view.as_ref()?;
+        .filter_map(|(s, own)| {
+            let v = own.thread.as_ref()?.view.as_ref()?;
             let sets =
                 v.total.is_some() || v.latest.is_some() || v.recent.is_some() || v.single.is_some();
-            match &l.source {
-                Source::Code { path, .. } if sets => Some(pretty(path)),
-                _ => None,
-            }
+            sets.then(|| pretty(s.path()))
         })
         .collect::<Vec<_>>()
         .join(" and ")
