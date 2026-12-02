@@ -18,15 +18,15 @@ pub fn ai(root: &Path) -> Command {
 /// `program` run in `root`, a test's temporary directory, by a user whose home is `root/home`.
 /// Of the tester's environment it sees `PATH` alone. `HOME`, `AI_HOME` and the XDG homes are in
 /// `root/home`; git reads no config but that home's and finds no repository above `root`; and
-/// `ai notes` starts no summariser in the background. A test that needs more sets it on the
-/// command; one whose memory notes could start the memory's summariser sets `[memory]
-/// summarise-in-background` in its `ai.toml`.
+/// `ai notes` starts no summariser in the background. Its `PATH` is [`path`]. A test that needs
+/// more sets it on the command; one whose memory notes could start the memory's summariser sets
+/// `[memory] summarise-in-background` in its `ai.toml`.
 pub fn isolated(program: impl AsRef<OsStr>, root: &Path) -> Command {
     let home = root.join("home");
     let mut c = Command::new(program);
     c.env_clear()
         .current_dir(root)
-        .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
+        .env("PATH", path())
         .env("HOME", &home)
         .env("AI_HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
@@ -38,6 +38,17 @@ pub fn isolated(program: impl AsRef<OsStr>, root: &Path) -> Command {
         )
         .env("AI_NOTES_SUMMARISE", "0");
     c
+}
+
+/// The tester's `PATH` behind `tests/fixtures/stub-bin`, whose `claude` fails and says a test
+/// ran it, so that no test runs the tester's own `claude`. A test with a fake `claude` puts its
+/// folder before this.
+pub fn path() -> String {
+    format!(
+        "{}/tests/fixtures/stub-bin:{}",
+        env!("CARGO_MANIFEST_DIR"),
+        std::env::var("PATH").expect("PATH is set")
+    )
 }
 
 pub fn stdout(o: &Output) -> String {

@@ -219,7 +219,7 @@ done
     /// `ai` run in `dir`.
     fn bin(&self, dir: &Path) -> Command {
         let mut c = common::ai(&self.root);
-        let path = std::env::var("PATH").unwrap();
+        let path = common::path();
         c.current_dir(dir)
             .env("CLAUDE_CONFIG_DIR", self.root.join("claude"))
             .env(
