@@ -1,5 +1,5 @@
 //! The `ai thread` commands, and the commands of threads outside it: `ai resume`, `ai reply`, and
-//! `ai commit`, which packs `~/ai` as `[thread] gc-after-mib` says.
+//! `ai commit`, which packs `~/ai` as `[store] gc-threshold` says.
 
 use std::{
     cmp::Reverse,

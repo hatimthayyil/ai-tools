@@ -22,6 +22,7 @@ use crate::{
     repo::{self, Gc},
     settings::Settings,
     settings_file::Homes,
+    store,
     summariser::{CALLS, Who},
     thread::{
         model::{Item, Kind, SourceId, Subagent, Tree},
@@ -30,7 +31,6 @@ use crate::{
             Track, check_id, check_name,
         },
         source::{self, Version},
-        table::Table,
     },
 };
 
@@ -1539,13 +1539,13 @@ pub fn commit_asked(homes: &Homes, settings: &Settings) -> Result<usize> {
 }
 
 /// After a commit to `~/ai`, starts `git gc` on it once the loose objects written since the last
-/// one pass `[thread] gc-after-mib` as `settings` read it ([`repo::gc`]). The commit stands
-/// whatever happens here, so a problem is only told: a bad `[thread]` table each time, a missing
+/// one pass `[store] gc-threshold` as `settings` read it ([`repo::gc`]). The commit stands
+/// whatever happens here, so a problem is only told: a bad `[store]` table each time, a missing
 /// `git` once per process.
 fn pack(homes: &Homes, settings: &Settings) {
     static NO_GIT: AtomicBool = AtomicBool::new(false);
-    let limit = match Table::read(settings) {
-        Ok(t) => t.gc_after(),
+    let limit = match store::Table::read(settings) {
+        Ok(t) => t.gc_threshold(),
         Err(e) => {
             eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e));
             return;
@@ -1557,7 +1557,7 @@ fn pack(homes: &Homes, settings: &Settings) {
             if !NO_GIT.swap(true, Ordering::Relaxed) {
                 eprintln!(
                     "Cannot pack {}: no git program on PATH. Install git: ai runs git gc on it \
-                     once more than [thread] gc-after-mib of loose objects have been written \
+                     once more than [store] gc-threshold of loose objects have been written \
                      since its last one.",
                     pretty(&homes.repo)
                 );

@@ -23,9 +23,6 @@ pub struct Table {
     pub default: Option<String>,
     #[setting(nested)]
     pub view: View,
-    /// The MiB of loose objects written to `~/ai` since the last `git gc` before a commit starts the
-    /// next.
-    pub gc_after_mib: Option<u64>,
 }
 
 /// `[thread.view]` in `ai.toml`: how many entries the view shows at each level, as [`Counts`].
@@ -51,9 +48,6 @@ struct File {
 /// The default thread while `[thread] default` is unset.
 pub const DEFAULT_THREAD: &str = "main";
 
-/// [`Table::gc_after_mib`] unset.
-const GC_AFTER_MIB: u64 = 32;
-
 /// A [thread name](check_name).
 fn thread_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let name = String::deserialize(d)?;
@@ -75,13 +69,6 @@ impl Table {
     /// The thread `ai thread resume` resumes when given none.
     pub fn default_thread(&self) -> &str {
         self.default.as_deref().unwrap_or(DEFAULT_THREAD)
-    }
-
-    /// The bytes of loose objects `~/ai` holds before a commit starts `git gc` on it.
-    pub fn gc_after(&self) -> u64 {
-        self.gc_after_mib
-            .unwrap_or(GC_AFTER_MIB)
-            .saturating_mul(1 << 20)
     }
 }
 

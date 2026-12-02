@@ -156,6 +156,8 @@ struct Tables {
     _summariser: Option<IgnoredAny>,
     #[serde(rename = "threads")]
     _threads: Option<IgnoredAny>,
+    #[serde(rename = "store")]
+    _store: Option<IgnoredAny>,
     /// Its span is the table's header, or its first key where it has none.
     backup: Option<Spanned<IgnoredAny>>,
 }
