@@ -85,7 +85,7 @@ impl Sandbox {
 
     /// Installs `body` as a bash `claude` in `bin/` and returns a `PATH` that finds it first.
     fn fake_claude(&self, body: &str) -> String {
-        let path = std::env::var("PATH").unwrap();
+        let path = common::path();
         let bash = std::env::split_paths(&path)
             .map(|d| d.join("bash"))
             .find(|p| p.is_file())

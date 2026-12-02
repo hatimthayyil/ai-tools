@@ -194,7 +194,7 @@ impl Listing {
 
     /// `ai thread args`, run in the project.
     fn ai(&self, args: &[&str]) -> Command {
-        let path = std::env::var("PATH").unwrap();
+        let path = common::path();
         let mut c = common::ai(self.tmp.path());
         c.current_dir(self.repo())
             .env("CLAUDE_CONFIG_DIR", self.path("claude"))
