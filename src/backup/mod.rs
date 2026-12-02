@@ -1,9 +1,9 @@
 //! `ai backup`: every harness's transcripts backed up with restic, which `ai` runs as a program.
 //!
 //! A run backs up each harness's folders ([`harness::HARNESSES`], under each harness's default
-//! folder) and the folders `[backup] folders` names, each where it really sits, into the local
-//! repository as one snapshot of this machine ([`host`]). A harness's database goes in as a copy
-//! made first ([`db`]), never as the file its harness is writing. With `[backup.remote]`, the
+//! folder) and the folders `[backup] extra-folders` names, each where it really sits, into the
+//! local repository as one snapshot of this machine ([`host`]). A harness's database goes in as a
+//! copy made first ([`db`]), never as the file its harness is writing. With `[backup.remote]`, the
 //! run then copies every snapshot the remote repository lacks into it. Nothing is ever forgotten
 //! or pruned.
 //!
@@ -154,7 +154,7 @@ struct Place {
     path: PathBuf,
     /// Whether it is a database.
     db: bool,
-    /// Whether `[backup] folders` names it.
+    /// Whether `[backup] extra-folders` names it.
     named: bool,
 }
 
@@ -169,7 +169,7 @@ fn places(homes: &Homes, cfg: &Config) -> Vec<Place> {
             named: false,
         })
     });
-    let named = cfg.folders.iter().map(|f| Place {
+    let named = cfg.extra_folders.iter().map(|f| Place {
         path: f.clone(),
         db: false,
         named: true,
@@ -316,7 +316,7 @@ fn gather(homes: &Homes, cfg: &Config, problems: &mut Vec<String>) -> Result<Vec
         let Some(at) = real(&place.path)? else {
             if place.named {
                 problems.push(format!(
-                    "[backup] folders names {}, which does not exist.",
+                    "[backup] extra-folders names {}, which does not exist.",
                     pretty(&place.path)
                 ));
             }

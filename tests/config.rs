@@ -1130,7 +1130,7 @@ fn a_bad_backup_setting_is_shown_at_its_line() {
             "[backup]\nretention = 3\n",
             2,
             "backup.retention: unknown field `retention`, expected one of `repository`, \
-             `password-command`, `every`, `on-session-end`, `folders`, `remote`",
+             `password-command`, `every`, `on-session-end`, `extra-folders`, `remote`",
         ),
         (
             "[backup]\non-session-end = \"yes\"\n",
@@ -1176,14 +1176,14 @@ fn a_bad_backup_setting_is_shown_at_its_line() {
             "backup.repository: '~/a/../b' holds '..': name the folder without it.",
         ),
         (
-            "[backup]\nfolders = [\"/a\", \"b\"]\n",
+            "[backup]\nextra-folders = [\"/a\", \"b\"]\n",
             2,
-            "backup.folders[1]: 'b' is neither an absolute path nor one under ~/.",
+            "backup.extra-folders[1]: 'b' is neither an absolute path nor one under ~/.",
         ),
         (
-            "[backup]\nfolders = [\"/a\",\n  \"~/a/../b\"]\n",
+            "[backup]\nextra-folders = [\"/a\",\n  \"~/a/../b\"]\n",
             2,
-            "backup.folders[1]: '~/a/../b' holds '..': name the folder without it.",
+            "backup.extra-folders[1]: '~/a/../b' holds '..': name the folder without it.",
         ),
         (
             "[backup]\npassword-command = \" \"\n",
