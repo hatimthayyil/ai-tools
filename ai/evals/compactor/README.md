@@ -71,18 +71,15 @@ Raw data (notes input, the three stores with their trees, `calls/` and logs, eve
 
 2026-10-27 result (same 256 notes and prompts; DeepSeek Flash 1017 through `backend = "api"`, thinking on, 64 calls at once; judged against the 2026-10-26 Sonnet 5.5 tree):
 
-| | Sonnet 5.5 (10-26) | Flash, effort medium | Flash, effort max | Flash medium + Flash medium witness |
-|-|-|-|-|-|
-| wall | 113 s (8 at once) | 447 s | 948 s, stopped, top line unbuilt | 1,280 s |
-| lines | 177 | 177 | 176 | 177 |
-| summariser requests (retries) | 199 (22) | 187 (10) | 206 (29) | 316 (139, of them 125 answers to the witness) |
-| witness requests | – | – | – | 302 (125 rechecks) |
-| final lines over 512 / unpunctuated / filler leaks | 0 / 0 / 0 | 0 / 0 / 0, longest 505 | 0 / 0 / 0, longest 511 | 0 / 0 / 0, longest 511 |
-| tokens: uncached, cache read, output (thinking) | 398, 162,749, 47,928 (12,791) | 106,014, 67,584, 665,030 (643,355) | 112,306, 82,688, 1,999,823 (1,975,042) | summariser 142,370, 206,848, 1,009,767 (973,281); witness 115,789, 139,904, 1,128,419 (1,118,927) |
-| cost at list price | $1.01 (subscription) | $0.83 | $2.43 | $1.26 + $1.39 witness |
-| hard facts kept, 2/4/…/256 notes | 86/38/19/8/3/1/1/0% | 85/40/21/10/5/3/3/1% | 84/40/18/8/3/1/1/–% | 86/37/19/9/5/1/1/1% |
-
-Witness rounds per line: 0 for 85 lines, 1 for 72, 2 for 13, 3 for 3, 4 for 3, 6 for 1; 193 findings, 3 contested. Every line resolved.
+| | Sonnet 5.5 (10-26) | Flash, effort medium | Flash, effort max |
+|-|-|-|-|
+| wall | 113 s (8 at once) | 447 s | 948 s, stopped, top line unbuilt |
+| lines | 177 | 177 | 176 |
+| summariser requests (retries) | 199 (22) | 187 (10) | 206 (29) |
+| final lines over 512 / unpunctuated / filler leaks | 0 / 0 / 0 | 0 / 0 / 0, longest 505 | 0 / 0 / 0, longest 511 |
+| tokens: uncached, cache read, output (thinking) | 398, 162,749, 47,928 (12,791) | 106,014, 67,584, 665,030 (643,355) | 112,306, 82,688, 1,999,823 (1,975,042) |
+| cost at list price | $1.01 (subscription) | $0.83 | $2.43 |
+| hard facts kept, 2/4/…/256 notes | 86/38/19/8/3/1/1/0% | 85/40/21/10/5/3/3/1% | 84/40/18/8/3/1/1/–% |
 
 Judges as on 10-26, each run against Sonnet in one random order shared by both judges. Neither judge finished: the V4 Pro judge stopped when DeepSeek cut the account to 32 requests at once on a low balance, the Opus judge on the Claude monthly spend limit. Counts are on the nodes both judged.
 
@@ -109,8 +106,6 @@ Same pick on 107 of 172 (62%). Position: Opus judge A 82, B 88, same 2; V4 Pro A
 | judged better | 71 | 58 | 77 | 92 |
 
 Same pick on 117 of 151 (77%). Position: Opus judge A 78, B 70, same 3; V4 Pro A 92, B 58, same 1. Judge cost: Opus $5.96, V4 Pro $5.54.
-
-Sonnet vs Flash with witness, Opus judge only, 32 of 177 nodes (V4 Pro judged none): unsupported 2 vs 1, contradictions 1 vs 1, meaning changed 11 vs 20, dropped negations or rules 3 vs 8, facts lost 25 vs 24, any of the first four 12 vs 24, judged better 18 vs 12 (2 the same). Position A 16, B 14. Judge cost $0.95.
 
 DeepSeek spend over both days at list price: about $25, of it $18.89 on V4 Pro judging and $5.95 on Flash summarising (with thinking on, thinking tokens are 96–99% of Flash's output).
 

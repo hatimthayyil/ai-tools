@@ -1,6 +1,6 @@
 //! Everything that calls a model to write a summary: the backends, the request for one line
-//! and its retries, the witness, the pool that runs calls at once, what the calls spent, and
-//! `[summariser]` in `ai.toml`.
+//! and its retries, the pool that runs calls at once, what the calls spent, and `[summariser]` in
+//! `ai.toml`.
 
 mod api;
 mod backend;
@@ -8,11 +8,10 @@ mod claude;
 mod line;
 mod pool;
 mod spend;
-mod witness;
 
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use genai::chat::ReasoningEffort;
 use serde::{Deserialize, Deserializer, de::Error};
 
@@ -23,8 +22,6 @@ use crate::{
     settings_file::{Layer, positive},
 };
 
-#[cfg(test)]
-pub(crate) use api::tests as fake_api;
 use api::{Api, Provider};
 pub use backend::{Backend, Block, Conversation, JOBS, MakeBackend, Usage};
 pub use claude::CALLS;
@@ -33,13 +30,9 @@ pub use line::{NODE, SCALE, WORDS, Who, limit, ruler, write_line};
 pub use pool::{Done, Pool};
 pub(crate) use spend::spend;
 pub use spend::{Spend, TRIES};
-pub use witness::{Witnessed, settle};
 
 /// How long `build --rebuild` waits for a running summariser.
 pub const WAIT: Duration = Duration::from_secs(60);
-
-/// What an error of the witness's own settings is told under.
-const WITNESS: &str = "Cannot start the witness of `[summariser.witness]`";
 
 /// The settings `read` gave, if they can make a backend ([`Config::check`]). If they can't, says
 /// why on stderr and gives none: the summariser a command starts in the background tells its
@@ -78,10 +71,6 @@ pub struct Config {
     /// `ai.toml` may set it, as [`Config::read`] checks.
     #[serde(deserialize_with = "keys")]
     pub keys: BTreeMap<String, String>,
-    /// `[summariser.witness]`: the model that checks every summary ([`Witnessed`]), set by
-    /// `backend`, `model` and `effort`, whose defaults are those above, its key the one
-    /// `[summariser.keys]` sets for its provider; unset, no witness.
-    pub witness: Option<Box<Config>>,
 }
 
 /// Where a summary is made.
@@ -191,16 +180,14 @@ impl Config {
     /// `[summariser]` as `settings` set it, each file's keys over those beneath it. Only the
     /// user's own file may set `[summariser.keys]`: a project's settings never run commands.
     pub fn read(settings: &Settings) -> Result<Config> {
-        settings.part_checked("summariser", Config::over, |path, layer, c| {
-            match (layer, c.keys_table()) {
-                (Layer::Project | Layer::Local, Some(table)) => bail!(
-                    "{}: {table} belongs in your own {}: a project's settings never run \
-                     commands.",
-                    pretty(path),
-                    settings.user_file()
-                ),
-                _ => Ok(()),
-            }
+        settings.part_checked("summariser", Config::over, |path, layer, c| match layer {
+            Layer::Project | Layer::Local if !c.keys.is_empty() => bail!(
+                "{}: [summariser.keys] belongs in your own {}: a project's settings never \
+                     run commands.",
+                pretty(path),
+                settings.user_file()
+            ),
+            _ => Ok(()),
         })
     }
 
@@ -212,80 +199,26 @@ impl Config {
             effort: self.effort.or(base.effort),
             jobs: self.jobs.or(base.jobs),
             keys: base.keys.into_iter().chain(self.keys).collect(),
-            witness: match (self.witness, base.witness) {
-                (Some(w), Some(b)) => Some(Box::new(w.over(*b))),
-                (w, b) => w.or(b),
-            },
         }
-    }
-
-    /// The first table of these settings that names a key's command, as a file names it:
-    /// `[summariser.keys]`, else `[summariser.witness.keys]`.
-    fn keys_table(&self) -> Option<&'static str> {
-        match (self.keys.is_empty(), self.witness.as_deref()) {
-            (false, _) => Some("[summariser.keys]"),
-            (true, Some(w)) if !w.keys.is_empty() => Some("[summariser.witness.keys]"),
-            _ => None,
-        }
-    }
-
-    /// `[summariser.witness]`, if set; an error if it sets `jobs`, keys or a witness of its own.
-    pub fn witness(&self) -> Result<Option<&Config>> {
-        let Some(w) = self.witness.as_deref() else {
-            return Ok(None);
-        };
-        if w.jobs.is_some() || w.witness.is_some() || !w.keys.is_empty() {
-            bail!(
-                "`[summariser.witness]` takes `backend`, `model` and `effort` alone: the witness \
-                 checks within each summariser call, so it has no `jobs`, and no witness of its \
-                 own, and its key is the one `[summariser.keys]` sets for its provider."
-            );
-        }
-        Ok(Some(w))
     }
 
     /// What stops these settings making their backend, as far as shows without running a
-    /// command or a model: a witness table with a key it can't take, an effort or a model the
-    /// backend can't take, a provider with no key set.
+    /// command or a model: an effort or a model the backend can't take, a provider with no key
+    /// set.
     pub fn check(&self) -> Result<()> {
-        self.checked(&self.keys)?;
-        match self.witness()? {
-            Some(w) => w.checked(&self.keys).context(WITNESS),
-            None => Ok(()),
-        }
-    }
-
-    /// [`Config::check`] for the model these settings name, alone, its key among `keys`.
-    fn checked(&self, keys: &BTreeMap<String, String>) -> Result<()> {
         match self.kind() {
             Kind::Claude => self
                 .effort
                 .as_ref()
                 .map_or(Ok(()), |e| e.claude().map(drop)),
-            Kind::Api => Provider::of(&self.model())?.key_command(keys).map(drop),
+            Kind::Api => Provider::of(&self.model())?
+                .key_command(&self.keys)
+                .map(drop),
         }
     }
 
-    /// The backend, with `model` over the configured one, keeping its calls in `calls`; with
-    /// `[summariser.witness]`, the [`Witnessed`] pair, the witness keeping its calls there too.
+    /// The backend, with `model` over the configured one, keeping its calls in `calls`.
     pub fn backend(&self, model: Option<&str>, calls: &Path) -> Result<Arc<dyn Backend>> {
-        let writer = self.writer(model, &self.keys, calls)?;
-        Ok(match self.witness()? {
-            None => writer,
-            Some(w) => {
-                let witness = w.writer(None, &self.keys, calls).context(WITNESS)?;
-                Arc::new(Witnessed::new(writer, witness))
-            }
-        })
-    }
-
-    /// The model these settings name, alone, its key among `keys`.
-    fn writer(
-        &self,
-        model: Option<&str>,
-        keys: &BTreeMap<String, String>,
-        calls: &Path,
-    ) -> Result<Arc<dyn Backend>> {
         let model = model.map_or_else(|| self.model(), str::to_string);
         let jobs = self.jobs();
         Ok(match self.kind() {
@@ -299,7 +232,7 @@ impl Config {
             }
             Kind::Api => {
                 let effort = self.effort.as_ref().map(Effort::reasoning);
-                Arc::new(Api::new(&model, effort, jobs, keys, calls)?)
+                Arc::new(Api::new(&model, effort, jobs, &self.keys, calls)?)
             }
         })
     }
