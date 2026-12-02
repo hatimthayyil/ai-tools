@@ -14,6 +14,7 @@ pub mod page;
 pub mod progress;
 pub mod project;
 pub mod repo;
+pub mod settings;
 pub mod summariser;
 pub mod text;
 pub mod thread;

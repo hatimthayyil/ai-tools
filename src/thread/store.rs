@@ -16,12 +16,13 @@ use serde::Serialize;
 
 use crate::{
     backup,
-    config::{Homes, Settings},
+    config::Homes,
     error,
     file::{self, AtPath, human, pretty},
     jsonl,
     project::{PROJECTS, Project, read_id},
     repo::{self, Gc},
+    settings::Settings,
     summariser::{CALLS, Who},
     thread::{
         model::{Item, Kind, SourceId, Subagent, Tree},
