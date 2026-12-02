@@ -1,0 +1,10 @@
+# Every process cargo runs, tests included, reads no git config, ignore file or attributes of the
+# user's or the system's: tests run git and gix in their own process, with the tester's HOME.
+[env]
+GIT_CONFIG_GLOBAL = { value = "/dev/null", force = true }
+GIT_CONFIG_NOSYSTEM = { value = "1", force = true }
+GIT_CONFIG_COUNT = { value = "2", force = true }
+GIT_CONFIG_KEY_0 = { value = "core.excludesFile", force = true }
+GIT_CONFIG_VALUE_0 = { value = "/dev/null", force = true }
+GIT_CONFIG_KEY_1 = { value = "core.attributesFile", force = true }
+GIT_CONFIG_VALUE_1 = { value = "/dev/null", force = true }
