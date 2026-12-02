@@ -1,3 +1,6 @@
+//! A thread's view: a session's branch of the thread, its turns folded under the summary lines
+//! built over them, and the zooms and searches that read it.
+
 use std::{collections::HashMap, ops::Range};
 
 use anyhow::Result;

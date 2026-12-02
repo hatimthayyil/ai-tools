@@ -50,6 +50,7 @@ impl Table {
         }
     }
 
+    /// Whether `sync-session` starts the background summariser: `background`, else true.
     pub fn background(&self) -> bool {
         self.background.unwrap_or(true)
     }
