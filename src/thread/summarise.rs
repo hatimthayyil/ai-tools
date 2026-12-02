@@ -43,10 +43,10 @@ impl Store {
     }
 
     /// Starts `ai thread build -t <name> --background`, unless `ai.toml` sets
-    /// `thread.background` false or its `[summariser]` can make no backend
+    /// `[thread] summarise-in-background` false or its `[summariser]` can make no backend
     /// ([`summariser::usable`]); whether it started.
     pub fn spawn_summariser(&self, thread: &Thread) -> Result<bool> {
-        if !Table::read(&self.settings())?.background()
+        if !Table::read(&self.settings())?.summarise_in_background()
             || summariser::usable(summariser::Config::read(&self.settings())).is_none()
         {
             return Ok(false);

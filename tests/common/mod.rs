@@ -18,7 +18,9 @@ pub fn ai(root: &Path) -> Command {
 /// `program` run in `root`, a test's temporary directory, by a user whose home is `root/home`.
 /// Of the tester's environment it sees `PATH` alone. `HOME`, `AI_HOME` and the XDG homes are in
 /// `root/home`; git reads no config but that home's and finds no repository above `root`; and
-/// `ai` starts no summariser in the background. A test that needs more sets it on the command.
+/// `ai notes` starts no summariser in the background. A test that needs more sets it on the
+/// command; one whose memory notes could start the memory's summariser sets `[memory]
+/// summarise-in-background` in its `ai.toml`.
 pub fn isolated(program: impl AsRef<OsStr>, root: &Path) -> Command {
     let home = root.join("home");
     let mut c = Command::new(program);
@@ -34,7 +36,6 @@ pub fn isolated(program: impl AsRef<OsStr>, root: &Path) -> Command {
             "GIT_CEILING_DIRECTORIES",
             root.parent().expect("root has a parent"),
         )
-        .env("AI_MEMORY_SUMMARISE", "0")
         .env("AI_NOTES_SUMMARISE", "0");
     c
 }

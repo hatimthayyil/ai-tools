@@ -69,9 +69,8 @@ fn runtime(backend: Arc<dyn Backend>) -> Runtime {
         terminal: false,
         bars: false,
         opts: opts(VIEW),
-        config: Box::new(|| Ok(Config::default())),
+        config: Box::new(|| Ok(quiet(Config::default()))),
         summariser: Box::new(|| Ok(Default::default())),
-        summarise_on_note: false,
         before_release: Box::new(|| {}),
         stdin: Box::new(|| Ok(String::new())),
         views: Box::new(|| Ok(views())),
@@ -139,8 +138,18 @@ fn ended(out: &str) -> (u64, u64, u64, Option<u64>) {
     (n(1).unwrap(), n(2).unwrap(), n(3).unwrap(), n(4))
 }
 
+/// `config` with no summariser started in the background: a note would start this test
+/// program.
+fn quiet(config: Config) -> Config {
+    Config {
+        summarise_in_background: Some(false),
+        ..config
+    }
+}
+
 /// [`run`] with the sizes `config` sets.
 fn run_sized(dir: &Path, config: Config, args: &[&str]) -> Out {
+    let config = quiet(config);
     let rt = Runtime {
         config: Box::new(move || Ok(config.clone())),
         ..runtime(Arc::new(Model(Arc::new(Fake::summaries()))))
