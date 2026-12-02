@@ -1,6 +1,10 @@
-use std::process::ExitCode;
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+};
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 
 // Declared by the binary alone, so the `ai_tools` library never holds the converter.
 #[path = "../tools/convert/mod.rs"]
@@ -56,6 +60,11 @@ enum Command {
         about = "Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's threads and settings."
     )]
     Convert(convert::Cli),
+    #[command(about = "Print a completion script for a shell: ai completions bash.")]
+    Completions {
+        #[arg(help = "the shell to complete for")]
+        shell: Shell,
+    },
 }
 
 fn main() -> ExitCode {
@@ -74,6 +83,7 @@ fn main() -> ExitCode {
         Command::Commit(cli) => cli.exec(),
         Command::Backup(cli) => cli.exec(),
         Command::Convert(cli) => cli.exec(),
+        Command::Completions { shell } => completions(shell),
     };
     match result {
         Ok(code) => code,
@@ -83,4 +93,33 @@ fn main() -> ExitCode {
             ai_tools::grep::status(&e)
         }
     }
+}
+
+/// `cmd` without its hidden commands and arguments, rebuilt from the parts the completion
+/// generators read.
+fn visible(cmd: &clap::Command) -> clap::Command {
+    // clap_complete completes what `hide` hides.
+    let mut out = clap::Command::new(cmd.get_name().to_owned())
+        .args(cmd.get_arguments().filter(|a| !a.is_hide_set()).cloned())
+        .subcommands(
+            cmd.get_subcommands()
+                .filter(|c| !c.is_hide_set())
+                .map(visible),
+        );
+    if let Some(about) = cmd.get_about() {
+        out = out.about(about.clone());
+    }
+    if let Some(version) = cmd.get_version() {
+        out = out.version(version.to_owned());
+    }
+    out
+}
+
+/// Prints the completion script for `shell`. It reads no settings and no store, so a package
+/// build can run it.
+fn completions(shell: Shell) -> anyhow::Result<ExitCode> {
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut visible(&Cli::command()), "ai", &mut script);
+    io::stdout().write_all(&script)?;
+    Ok(ExitCode::SUCCESS)
 }
