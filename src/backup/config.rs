@@ -25,9 +25,9 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::{
-    config::{self, Homes, Layer},
     error,
     file::pretty,
+    settings_file::{self, Homes, Layer},
 };
 
 /// The local repository's folder under `~/.ai`, with `repository` unset.
@@ -86,7 +86,7 @@ impl Config {
     /// file.
     pub fn load(homes: &Homes) -> Result<Config> {
         let file = homes.settings();
-        config::file_part::<Table>(&file, Layer::User, "backup")?
+        settings_file::file_part::<Table>(&file, Layer::User, "backup")?
             .unwrap_or_default()
             .resolve(homes)
             .map_err(|e| anyhow!("{}: [backup] {}", pretty(&file), error::line(&e)))

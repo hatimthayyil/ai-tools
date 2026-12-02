@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::{
-    config::Homes,
     error,
     file::{self, AtPath, pretty},
     git, jsonl,
@@ -29,6 +28,7 @@ use crate::{
         record::{Kind, Message, Node, Place, field, free, joined, now, valid_ts},
     },
     repo,
+    settings_file::Homes,
     summariser::Who,
     text::flat,
     tree::{Coord, LEVELS},

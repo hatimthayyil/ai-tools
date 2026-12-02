@@ -16,9 +16,9 @@ use anyhow::Result;
 use super::{Version, everywhere};
 use crate::{
     backup::{host, read::Backup},
-    config::Homes,
     error,
     file::{human, pretty},
+    settings_file::Homes,
     text::plural,
 };
 

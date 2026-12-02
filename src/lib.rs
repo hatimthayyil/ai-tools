@@ -1,7 +1,6 @@
 pub mod backup;
 pub mod claude_code;
 pub mod command;
-pub mod config;
 pub mod error;
 pub mod file;
 pub mod git;
@@ -15,6 +14,7 @@ pub mod progress;
 pub mod project;
 pub mod repo;
 pub mod settings;
+pub mod settings_file;
 pub mod summariser;
 pub mod text;
 pub mod thread;

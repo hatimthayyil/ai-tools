@@ -15,14 +15,13 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::{
-    backup,
-    config::Homes,
-    error,
+    backup, error,
     file::{self, AtPath, human, pretty},
     jsonl,
     project::{PROJECTS, Project, read_id},
     repo::{self, Gc},
     settings::Settings,
+    settings_file::Homes,
     summariser::{CALLS, Who},
     thread::{
         model::{Item, Kind, SourceId, Subagent, Tree},

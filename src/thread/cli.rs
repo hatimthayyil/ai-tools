@@ -17,15 +17,14 @@ use dialoguer::Select;
 use jiff::Timestamp;
 
 use crate::{
-    backup, claude_code,
-    config::{FILE, Homes},
-    error,
+    backup, claude_code, error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
     page,
     progress::{About, Mode, Past, Progress},
     repo,
     settings::Settings,
+    settings_file::{FILE, Homes},
     summariser::{self, Backend, WAIT},
     text::plural,
     thread::{

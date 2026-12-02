@@ -12,8 +12,8 @@ use std::{
 
 use ai_tools::progress::{Level, Progress};
 use ai_tools::{
-    config::Homes,
     project::Project,
+    settings_file::Homes,
     summariser::{Backend, Block, Config, Conversation, JOBS, NODE, SCALE, Usage},
     thread::{
         Built, Id, Key, Line, LineKind, Mark, OnFail, Rollup, STREAK, Source, Store, Table, Thread,

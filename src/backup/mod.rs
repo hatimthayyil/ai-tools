@@ -49,9 +49,9 @@ use self::{
 };
 use crate::{
     command::{self, LIMIT},
-    config::Homes,
     error,
     file::{self, AtPath, human, pretty},
+    settings_file::Homes,
 };
 
 /// The lock a run holds, in `~/.ai`.

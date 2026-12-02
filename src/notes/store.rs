@@ -10,13 +10,13 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    config::Homes,
     file::{self, AtPath, pretty},
     notes::{
         leaf::{Front, Leaf, parse_name},
         topic::{Topic, is_slug},
     },
     repo,
+    settings_file::Homes,
 };
 
 /// The author of the notes' commits.

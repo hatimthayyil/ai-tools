@@ -5,9 +5,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use ai_tools::config::Homes;
 use ai_tools::memory::PLACEHOLDER;
 use ai_tools::notes::{Cli, LEAF_MAX, PROMPT, Runtime, SCOPE_MAX, SUMMARY};
+use ai_tools::settings_file::Homes;
 use ai_tools::summariser::{Backend, Block, Conversation};
 use anyhow::Result;
 use clap::Parser;

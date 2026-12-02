@@ -4,7 +4,7 @@ use std::{
     process::{Command, Output},
 };
 
-use ai_tools::{config::Homes, project::Project, settings::Settings, summariser};
+use ai_tools::{project::Project, settings::Settings, settings_file::Homes, summariser};
 use common::ISOLATE;
 use tempfile::TempDir;
 

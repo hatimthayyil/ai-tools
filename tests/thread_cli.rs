@@ -17,11 +17,11 @@ use std::{
 
 use ai_tools::{
     claude_code,
-    config::Homes,
     file::human,
     memory::Site,
     project::Project,
     repo,
+    settings_file::Homes,
     summariser::Who,
     thread::{Key, LineKind, NOT_ATTACHED, Store, Tree, turns},
     view,

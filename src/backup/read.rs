@@ -25,8 +25,8 @@ use super::{
     restic::{self, In, Repo},
 };
 use crate::{
-    config::Homes,
     file::{AtPath, sha256},
+    settings_file::Homes,
 };
 
 /// How many paths one `restic find` is asked for.
