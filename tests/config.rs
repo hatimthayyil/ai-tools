@@ -699,6 +699,97 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
         ),
         (10, 200)
     );
+    fs::write(t.user(), "[thread]\nbackground = false\n").unwrap();
+    fs::write(t.private(&t.inner()), "").unwrap();
+    let m = memory::Config::read(&t.load()).unwrap();
+    assert_eq!(
+        (
+            m.overridden(Knob::ViewLines),
+            m.overridden(Knob::EntryChars)
+        ),
+        (Some(10), Some(100))
+    );
+    fs::write(t.inner().join("ai.toml"), "[memory.view]\nlines = 10\n").unwrap();
+    let m = memory::Config::read(&t.load()).unwrap();
+    assert_eq!(
+        (m.overridden(Knob::EntryChars), m.get(Knob::EntryChars)),
+        (None, 280),
+        "a key no file sets is reported at its default"
+    );
+}
+
+/// A bad `[memory]` key or value, in a file under one that sets the key well: the error names
+/// the lower file and the line, and shows that line.
+#[test]
+fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
+    let good = "[memory]\nview.lines = 10\nentry-chars = 100\n";
+    for (text, says, at) in [
+        (
+            "[memory]\nview-lines = 3\n",
+            "memory.view-lines: unknown field `view-lines`, expected `view` or `entry-chars`",
+            "view-lines = 3",
+        ),
+        (
+            "[memory]\nentry-chars = \"many\"\n",
+            "memory.entry-chars: invalid type: string \"many\", expected u64",
+            "entry-chars = \"many\"",
+        ),
+        (
+            "[memory.view]\nlines = 0\n",
+            "memory.view.lines: must be a positive whole number",
+            "lines = 0",
+        ),
+        (
+            "[memory]\nentry-chars = 513\n",
+            "memory.entry-chars: is at most 512: a note has to fit one line of the view",
+            "entry-chars = 513",
+        ),
+    ] {
+        for lower in ["user", "project"] {
+            let t = Tree::new();
+            let project = t.inner().join("ai.toml");
+            fs::write(&project, "").unwrap();
+            let private = t.private(&t.inner());
+            let (bad, over) = match lower {
+                "user" => (t.user(), project),
+                _ => (project, private),
+            };
+            let before = fs::read_to_string(&bad).unwrap_or_default();
+            fs::write(&bad, format!("{before}{text}")).unwrap();
+            let above = fs::read_to_string(&over).unwrap();
+            fs::write(&over, format!("{above}{good}")).unwrap();
+            let line = before.lines().count() + 2;
+            let err = shown(memory::Config::read(&t.load()).unwrap_err());
+            assert!(
+                err.starts_with(&format!("  × {}:{line}: {says}\n", pretty(&bad))),
+                "{lower}: {err}"
+            );
+            assert!(err.contains(&format!("{line} │ {at}\n")), "{lower}: {err}");
+        }
+    }
+}
+
+/// A value where `[memory]` or `[memory.view]` belongs asks for a table.
+#[test]
+fn a_value_where_a_memory_table_belongs_asks_for_a_table() {
+    for (text, says) in [
+        (
+            "memory = 3\n",
+            "1: memory: invalid type: integer `3`, expected a table",
+        ),
+        (
+            "[memory]\nview = 3\n",
+            "2: memory.view: invalid type: integer `3`, expected a table",
+        ),
+    ] {
+        let t = Tree::new();
+        fs::write(t.user(), text).unwrap();
+        let err = shown(memory::Config::read(&t.load()).unwrap_err());
+        assert!(
+            err.starts_with(&format!("  × {}:{says}\n", pretty(&t.user()))),
+            "{err}"
+        );
+    }
 }
 
 #[test]
