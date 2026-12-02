@@ -1032,7 +1032,7 @@ fn show(s: &Snapshot, out: &mut dyn Write, id: &str) -> Result<ExitCode> {
         )
     } else {
         let Some(n) = s.node(c)? else {
-            bail!("{c} is not summarized yet. Run: {ME} zoom {c}");
+            bail!("{c} is not summarised yet. Run: {ME} zoom {c}");
         };
         (
             vec![
