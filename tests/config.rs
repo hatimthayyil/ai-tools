@@ -5,10 +5,11 @@ use std::{
 };
 
 use ai_tools::{
-    config::{Homes, Mention, Settings, Thread},
+    config::Homes,
     file::pretty,
     memory::{self, Knob},
     project::Project,
+    settings::{Mention, Settings, Thread},
     summariser::{self, Kind},
     thread::{self, Counts},
 };

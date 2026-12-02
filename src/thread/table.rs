@@ -4,10 +4,7 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
-use crate::{
-    config::{Settings, positive},
-    thread::record::check_name,
-};
+use crate::{config::positive, settings::Settings, thread::record::check_name};
 
 /// `[thread]` in `ai.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]

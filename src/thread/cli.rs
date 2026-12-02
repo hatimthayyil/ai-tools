@@ -18,13 +18,14 @@ use jiff::Timestamp;
 
 use crate::{
     backup, claude_code,
-    config::{FILE, Homes, Settings},
+    config::{FILE, Homes},
     error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
     page,
     progress::{About, Mode, Past, Progress},
     repo,
+    settings::Settings,
     summariser::{self, Backend, WAIT},
     text::plural,
     thread::{
