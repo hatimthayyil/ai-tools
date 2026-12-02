@@ -193,6 +193,8 @@ pub fn check_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
+/// `s` if it can be the id of a `what`, such as a harness or a session: letters, digits, `.`, `_` and
+/// `-`, not starting with `.`.
 pub fn check_id<'s>(s: &'s str, what: &str) -> Result<&'s str> {
     let ok = !s.is_empty()
         && !s.starts_with('.')

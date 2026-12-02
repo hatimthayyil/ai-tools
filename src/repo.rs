@@ -50,6 +50,7 @@ const FSYNC_ALL: &str = "all";
 /// nothing.
 const COMMIT: [&str; 4] = ["commit", "--quiet", "--no-verify", "--no-gpg-sign"];
 
+/// Whether `dir` is a git repository: it holds a `.git` directory.
 pub fn exists(dir: &Path) -> bool {
     git_dir(dir).is_dir()
 }
