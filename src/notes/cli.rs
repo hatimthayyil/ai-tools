@@ -155,7 +155,6 @@ impl Cli {
             self.run_with(&homes, &mut io::stdout().lock(), &rt)
         };
         match Homes::user().and_then(run) {
-            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }

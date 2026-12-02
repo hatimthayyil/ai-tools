@@ -470,7 +470,6 @@ impl Cli {
         let terminal = io::stdout().is_terminal();
         let grep = matches!(self.command, Some(Command::Grep { .. }));
         match Homes::user().and_then(|h| self.run(&h, &cwd, &mut io::stdout().lock(), terminal)) {
-            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
@@ -1629,16 +1628,13 @@ impl Reply {
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let homes = Homes::user();
-        match reply(
+        reply(
             &homes,
             &cwd,
             &mut io::stdout().lock(),
             &self.refs,
             self.session,
-        ) {
-            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
-            r => r,
-        }
+        )
     }
 }
 

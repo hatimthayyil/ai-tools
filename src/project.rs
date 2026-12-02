@@ -442,7 +442,7 @@ impl Init {
     /// Makes the current directory a project, printing its id.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
-        println!("{}", Project::init(&cwd)?.id);
+        writeln!(io::stdout(), "{}", Project::init(&cwd)?.id)?;
         Ok(ExitCode::SUCCESS)
     }
 }
