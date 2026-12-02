@@ -205,18 +205,22 @@ impl Branch {
     }
 
     /// Each entry of the view with its level, oldest first: the fold over the turns before the
-    /// recent ones in its share of the entries, the recent turns, then the newest turns.
+    /// quoted ones in its share of the entries, the quoted turns, then the newest turns.
     fn levels(&self) -> Vec<(Coord, Level)> {
         let n = self.xs.len();
-        let latest = n.saturating_sub(self.counts.latest);
-        let recent = latest.saturating_sub(self.counts.recent);
-        let fold = fold(recent as u64, self.counts.fold(), self.counts.single as u64)
-            .into_iter()
-            .map(|c| match c.l {
-                0 => (c, Level::Older),
-                _ => (c, Level::Oldest),
-            });
-        let turns = (recent..n).map(|e| match e < latest {
+        let itemised = n.saturating_sub(self.counts.itemised);
+        let quoted = itemised.saturating_sub(self.counts.quoted);
+        let fold = fold(
+            quoted as u64,
+            self.counts.fold(),
+            self.counts.one_line as u64,
+        )
+        .into_iter()
+        .map(|c| match c.l {
+            0 => (c, Level::Older),
+            _ => (c, Level::Oldest),
+        });
+        let turns = (quoted..n).map(|e| match e < itemised {
             true => (Coord::leaf(e as u64), Level::Recent),
             false => (Coord::leaf(e as u64), Level::Newest),
         });
@@ -870,11 +874,11 @@ mod tests {
         assert_eq!(at, n, "{levels:?}");
         assert!(levels.windows(2).all(|w| w[0].1 <= w[1].1), "{levels:?}");
         let count = |level| levels.iter().filter(|(_, l)| *l == level).count();
-        let latest = b.counts.latest.min(n as usize);
-        assert_eq!(count(Level::Newest), latest);
+        let itemised = b.counts.itemised.min(n as usize);
+        assert_eq!(count(Level::Newest), itemised);
         assert_eq!(
             count(Level::Recent),
-            b.counts.recent.min(n as usize - latest)
+            b.counts.quoted.min(n as usize - itemised)
         );
 
         let mut last: Option<(Range<u64>, bool)> = None;
@@ -930,9 +934,9 @@ mod tests {
                 &[],
                 Counts {
                     total: 12,
-                    latest: 2,
-                    recent: 4,
-                    single: 5,
+                    itemised: 2,
+                    quoted: 4,
+                    one_line: 5,
                 },
             ),
         ] {
@@ -944,9 +948,9 @@ mod tests {
     fn each_level_holds_its_count_back_from_the_newest() {
         let counts = Counts {
             total: 10,
-            latest: 2,
-            recent: 3,
-            single: 3,
+            itemised: 2,
+            quoted: 3,
+            one_line: 3,
         };
         let levels = |turns: usize| -> Vec<(String, Level)> {
             counted(chain(&"ue".repeat(turns), short), &[], counts)
