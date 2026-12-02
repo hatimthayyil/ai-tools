@@ -1,0 +1,12 @@
+---
+source: tests/memory.rs
+expression: r.stdout
+---
+Building memory with sonnet, 8 calls at once.
+  level             lines  written  to write
+  L0  1 message         4        2         2
+  L1  2 messages        2        1         1
+  L2  4 messages        1        0         1
+Up to 4 model calls: a line whose sources fit in one is joined without a call.
+About $0.0400 and [DURATION], at the average of the last 3 calls.
+Log: [TMP]/.ai/memory/summarise.log

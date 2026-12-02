@@ -1,0 +1,8 @@
+---
+source: tests/cli.rs
+expression: "s.user_git(&[\"log\", \"--format=%s|%cn <%ce>\"])"
+---
+memory: note|ai <ai@localhost>
+memory: import|ai <ai@localhost>
+memory: init|ai <ai@localhost>
+a thread|T <t@t>

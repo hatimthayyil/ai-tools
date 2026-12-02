@@ -5,7 +5,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use ai_tools::memory::PLACEHOLDER;
 use ai_tools::notes::{Cli, LEAF_MAX, PROMPT, Runtime, SCOPE_MAX, SUMMARY};
 use ai_tools::settings_file::Homes;
 use ai_tools::summariser::{Backend, Block, Conversation};
@@ -13,6 +12,8 @@ use anyhow::Result;
 use clap::Parser;
 use regex::Regex;
 use tempfile::TempDir;
+
+mod common;
 
 struct Out {
     code: u8,
@@ -426,9 +427,7 @@ fn summaries_build_bottom_up_and_only_when_out_of_date() {
         "{order:?}"
     );
     let sum = n.read(&format!("a/b/{SUMMARY}"));
-    let hash =
-        Regex::new(r"^---\nhash: [0-9a-f]{40}\n---\nscope of b\n\ngist of b: 2 items\n$").unwrap();
-    assert!(hash.is_match(&sum), "{sum}");
+    common::snapshot!(sum);
     assert_eq!(
         n.log().iter().filter(|m| m.starts_with("summary ")).count(),
         4
@@ -578,13 +577,7 @@ fn view_zoom_grep_and_show_read_the_tree() {
         "Decoherence explains collapse",
         "Entanglement with the environment makes collapse apparent.",
     );
-    assert_eq!(
-        n.ok(&["view"]),
-        format!(
-            "linguistics (1): {PLACEHOLDER}\n  linguistics.syntax (1): {PLACEHOLDER}\n\
-             physics (1): {PLACEHOLDER}\n  physics.qm (1): {PLACEHOLDER}\n    physics.qm.decoherence (1): {PLACEHOLDER}\n"
-        )
-    );
+    common::snapshot!(n.ok(&["view"]));
     n.ok(&["build"]);
     assert_eq!(n.ok(&[]), n.ok(&["view"]));
     assert_eq!(
@@ -592,17 +585,8 @@ fn view_zoom_grep_and_show_read_the_tree() {
         "linguistics.syntax (1): scope of syntax\nphysics.qm.decoherence (1): scope of decoherence\n",
         "chains of copied summaries collapse into one line"
     );
-    assert_eq!(
-        n.ok(&["zoom", "physics.qm"]),
-        "physics.qm (1): scope of decoherence\ngist of decoherence: 1 items\n\n\
-         physics.qm.decoherence (1): scope of decoherence\ngist of decoherence: 1 items\n"
-    );
-    assert_eq!(
-        n.ok(&["zoom", "linguistics.syntax"]),
-        format!(
-            "linguistics.syntax (1): scope of syntax\ngist of syntax: 1 items\n\n{merge} [verified] Merge is binary\n"
-        )
-    );
+    common::snapshot!(n.ok(&["zoom", "physics.qm"]));
+    common::snapshot!(n.ok(&["zoom", "linguistics.syntax"]));
     assert!(
         n.fail(&["zoom", "chemistry"])
             .starts_with("No topic chemistry.")
