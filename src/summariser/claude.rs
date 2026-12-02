@@ -442,7 +442,7 @@ impl Backend for ClaudeCode {
     }
 
     fn open(&self, system: &str) -> Result<Box<dyn Conversation>> {
-        let id = claude_code::uuid()?;
+        let id = claude_code::uuid();
         let cmd = self.command(&self.prompts.file(system)?, &id);
         let record = Record::create(&self.calls, &id, &cmd, system)?;
         let (tx, lines) = channel();
