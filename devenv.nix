@@ -14,6 +14,8 @@
   # packages = [ pkgs.git ];
   packages = [
     pkgs.bacon
+    pkgs.cargo-insta
+    pkgs.cargo-machete
     pkgs.cargo-nextest
     pkgs.git-cliff
     pkgs.restic
