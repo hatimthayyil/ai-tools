@@ -416,13 +416,23 @@ const GIT_ENV: [&str; 5] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
-/// `git` run on the git directory `git_dir`, whatever repository its environment names.
+/// `git` run on the git directory `git_dir`, whatever repository its environment names. Of git's
+/// settings it reads the repository's alone: no config, ignore file or attributes of the user's
+/// or the system's, so none of their hooks, templates, signing or filters.
 pub fn git(git_dir: &Path) -> Command {
     let mut c = Command::new("git");
     for k in GIT_ENV {
         c.env_remove(k);
     }
-    c.arg("--git-dir").arg(git_dir);
+    c.arg("--git-dir")
+        .arg(git_dir)
+        .args(["-c", "core.excludesFile=/dev/null"])
+        .args(["-c", "core.attributesFile=/dev/null"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS");
     c
 }
 
@@ -608,24 +618,16 @@ fn identity(dir: &Path, me: &str) -> Result<(String, String)> {
 }
 
 /// `git` for a commit by `who`, a name and an email, in the repository at `dir`: run there, with
-/// each path taken as written, not as a pattern. Of git's settings it reads the repository's
-/// alone: no config, ignore file or attributes of the user's or the system's, so none of their
-/// hooks, templates or signing. It starts no maintenance of git's own after a commit: [`gc`]
-/// is what packs the repository.
+/// each path taken as written, not as a pattern, and as [`git`], none of the user's or the
+/// system's settings. It starts no maintenance of git's own after a commit: [`gc`] is what packs
+/// the repository.
 fn git_apart(dir: &Path, who: &(String, String)) -> Command {
     let mut c = git(&git_dir(dir));
     c.arg("--work-tree")
         .arg(dir)
         .arg("--literal-pathspecs")
-        .args(["-c", "core.excludesFile=/dev/null"])
-        .args(["-c", "core.attributesFile=/dev/null"])
         .args(["-c", "maintenance.auto=false"])
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_ATTR_NOSYSTEM", "1")
-        .env_remove("GIT_CONFIG_COUNT")
-        .env_remove("GIT_CONFIG_PARAMETERS");
+        .current_dir(dir);
     for role in ["AUTHOR", "COMMITTER"] {
         c.env(format!("GIT_{role}_NAME"), &who.0)
             .env(format!("GIT_{role}_EMAIL"), &who.1);
@@ -783,7 +785,10 @@ fn files_under(dir: &Path, rel: &Path) -> Result<Vec<(String, PathBuf)>> {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Write, os::unix::fs::MetadataExt};
+    use std::{
+        io::Write,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
 
     use super::*;
 
@@ -964,6 +969,34 @@ mod tests {
         assert_eq!(gc(&dir, limit).unwrap(), Gc::Started);
         assert_ne!(fs::read_to_string(&mark).unwrap(), recorded);
         settled(&dir, left);
+    }
+
+    /// A gc reads none of the user's attributes: an attributes file of theirs it cannot read
+    /// would make git warn. The run leaves out the attributes file cargo sets for every test, as
+    /// the user's environment has none.
+    #[test]
+    fn gc_reads_none_of_the_users_attributes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        create(&dir).unwrap();
+        fs::write(dir.join("a"), "a\n").unwrap();
+        commit_paths(&dir, &[Path::new("a")], "ai", "a").unwrap();
+        let config = tmp.path().join("config");
+        let attributes = config.join("git/attributes");
+        fs::create_dir_all(attributes.parent().unwrap()).unwrap();
+        fs::write(&attributes, "* filter=broken\n").unwrap();
+        fs::set_permissions(&attributes, fs::Permissions::from_mode(0o000)).unwrap();
+        let out = super::git(&git_dir(&dir))
+            .args(["gc", "--quiet"])
+            .env("XDG_CONFIG_HOME", &config)
+            .env_remove("GIT_CONFIG_COUNT")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]
