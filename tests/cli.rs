@@ -878,7 +878,7 @@ fn a_broken_setting_stops_only_the_commands_that_read_it() {
     reads.into_iter().for_each(works);
     stops(&["build"], "modle");
 
-    s.user_toml("[memory]\nentry-chars = 513\n");
+    s.user_toml("[memory]\nnote-chars = 513\n");
     works(&["grep", "note"]);
     works(&["stats"]);
     for args in [&["view"][..], &["note", "x"], &["config"]] {
@@ -915,27 +915,27 @@ fn an_error_on_a_piped_stderr_has_no_escape_codes() {
 fn a_projects_ai_toml_overrides_the_users_key_by_key() {
     let s = Sandbox::new();
     assert!(s.ai(&["init"]).status.success());
-    s.user_toml("[memory]\nentry-chars = 100\n\n[memory.view]\nlines = 50\n");
+    s.user_toml("[memory]\nnote-chars = 100\n\n[memory.view]\nlines = 50\n");
     let work = s.path().join("work");
     let sub = work.join("sub");
     fs::create_dir_all(&sub).unwrap();
-    fs::write(work.join("ai.toml"), "[memory]\nentry-chars = 10\n").unwrap();
+    fs::write(work.join("ai.toml"), "[memory]\nnote-chars = 10\n").unwrap();
     let config = |cwd: &Path| s.cmd(cwd).arg("config").output().unwrap();
     assert_eq!(
         stdout(&config(&sub)),
         "view.lines   50      how many lines view prints (default 96)\n\
-         entry-chars  10      the length a note aims for, in characters; 40 more are accepted (default 280)\n"
+         note-chars   10      the length a note aims for, in characters; 40 more are accepted (default 280)\n"
     );
-    assert!(stdout(&config(s.path())).contains("entry-chars  100 "));
+    assert!(stdout(&config(s.path())).contains("note-chars   100 "));
 
-    fs::write(work.join("ai.toml"), "[memory]\nentry-chars = 513\n").unwrap();
+    fs::write(work.join("ai.toml"), "[memory]\nnote-chars = 513\n").unwrap();
     let r = s.cmd(&sub).args(["note", "x"]).output().unwrap();
     let err = stderr(&r);
     assert!(!r.status.success(), "{err}");
     assert_eq!(
         err,
         format!(
-            "{}:2: memory.entry-chars: is at most 512: a note has to fit one line of the view\n",
+            "{}:2: memory.note-chars: is at most 512: a note has to fit one line of the view\n",
             work.join("ai.toml").display()
         )
     );

@@ -489,7 +489,7 @@ fn init(site: &Site, out: &mut dyn Write, cfg: &Config) -> Result<ExitCode> {
     )?;
     let block = TEMPLATE
         .replace("{memo}", ME)
-        .replace("{chars}", &cfg.get(Knob::EntryChars).to_string());
+        .replace("{chars}", &cfg.get(Knob::NoteChars).to_string());
     writeln!(out, "{block}")?;
     Ok(ExitCode::SUCCESS)
 }
@@ -565,7 +565,7 @@ fn note(
     place: &Place,
     who: &Who,
 ) -> Result<ExitCode> {
-    let text = check(text, (rt.config)()?.get(Knob::EntryChars))?;
+    let text = check(text, (rt.config)()?.get(Knob::NoteChars))?;
     let m = Message {
         place: place.clone(),
         who: who.clone(),

@@ -8,10 +8,10 @@ use crate::{settings::Settings, summariser::NODE};
 /// The longest note: one node, so it is its own line of the view.
 pub const NOTE_MAX: u64 = NODE as u64;
 
-/// How far past `entry-chars` a note may run before it is refused.
+/// How far past `note-chars` a note may run before it is refused.
 pub const NOTE_GRACE: u64 = 40;
 
-/// The longest note accepted for a target of `entry-chars` characters.
+/// The longest note accepted for a target of `note-chars` characters.
 pub fn note_limit(target: u64) -> u64 {
     (target + NOTE_GRACE).min(NOTE_MAX)
 }
@@ -19,31 +19,31 @@ pub fn note_limit(target: u64) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Knob {
     ViewLines,
-    EntryChars,
+    NoteChars,
 }
 
 impl Knob {
-    pub const ALL: [Knob; 2] = [Knob::ViewLines, Knob::EntryChars];
+    pub const ALL: [Knob; 2] = [Knob::ViewLines, Knob::NoteChars];
 
     /// Its key under `[memory]` in `ai.toml`, dotted through nested tables.
     pub fn key(self) -> &'static str {
         match self {
             Knob::ViewLines => "view.lines",
-            Knob::EntryChars => "entry-chars",
+            Knob::NoteChars => "note-chars",
         }
     }
 
     pub fn default(self) -> u64 {
         match self {
             Knob::ViewLines => 96,
-            Knob::EntryChars => 280,
+            Knob::NoteChars => 280,
         }
     }
 
     pub fn what(self) -> String {
         match self {
             Knob::ViewLines => "how many lines view prints".into(),
-            Knob::EntryChars => {
+            Knob::NoteChars => {
                 format!("the length a note aims for, in characters; {NOTE_GRACE} more are accepted")
             }
         }
@@ -53,7 +53,7 @@ impl Knob {
         if n == 0 {
             return Err("must be a positive whole number".into());
         }
-        if self == Knob::EntryChars && n > NOTE_MAX {
+        if self == Knob::NoteChars && n > NOTE_MAX {
             return Err(format!(
                 "is at most {NOTE_MAX}: a note has to fit one line of the view"
             ));
@@ -76,8 +76,8 @@ impl Knob {
 pub struct Config {
     #[setting(nested)]
     pub view: View,
-    #[setting(partial(serde(deserialize_with = "entry_chars", default)))]
-    pub entry_chars: Option<u64>,
+    #[setting(partial(serde(deserialize_with = "note_chars", default)))]
+    pub note_chars: Option<u64>,
 }
 
 /// `[memory.view]`: the sizes of `ai memory view`.
@@ -100,8 +100,8 @@ fn view_lines<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> 
     Knob::ViewLines.read(d)
 }
 
-fn entry_chars<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
-    Knob::EntryChars.read(d)
+fn note_chars<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Knob::NoteChars.read(d)
 }
 
 impl Config {
@@ -112,7 +112,7 @@ impl Config {
     pub fn overridden(&self, k: Knob) -> Option<u64> {
         match k {
             Knob::ViewLines => self.view.lines,
-            Knob::EntryChars => self.entry_chars,
+            Knob::NoteChars => self.note_chars,
         }
     }
 
