@@ -5,7 +5,7 @@ use std::{
 };
 
 use ai_tools::{project::Project, settings::Settings, settings_file::Homes, summariser};
-use common::ok;
+use common::{ok, unframed};
 use tempfile::TempDir;
 
 mod common;
@@ -55,7 +55,7 @@ fn fails(o: &Output) -> String {
         "{}",
         String::from_utf8_lossy(&o.stdout)
     );
-    String::from_utf8(o.stderr.clone()).unwrap()
+    unframed(o)
 }
 
 #[test]

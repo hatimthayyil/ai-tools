@@ -1,4 +1,103 @@
-//! Errors as `ai` reports them: one message that names every cause.
+//! Errors as `ai` reports them: one message that names every cause, and under it, for a mistake
+//! at a place in a file, the lines around that place.
+
+use std::{
+    fmt,
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+use miette::{Diagnostic, LabeledSpan, SourceCode, SourceSpan};
+
+use crate::file::pretty;
+
+/// A mistake at a place in a file, such as a bad key in a settings file: the file, its text, the
+/// span of the text at fault, and what is wrong there. Its message names the file and the line;
+/// [`Shown`] draws the lines around the span under it.
+#[derive(Debug)]
+pub struct Located {
+    path: PathBuf,
+    text: String,
+    span: Option<SourceSpan>,
+    message: String,
+}
+
+impl Located {
+    /// `message` about the bytes `span` of `text`, the text of the file at `path`; without a
+    /// span, about the file as a whole.
+    pub fn new(path: &Path, text: &str, span: Option<Range<usize>>, message: &str) -> Located {
+        Located {
+            path: path.to_path_buf(),
+            text: text.to_string(),
+            span: span.map(SourceSpan::from),
+            message: message.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for Located {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}", pretty(&self.path))?;
+        if let Some(s) = self.span {
+            let line = self.text[..s.offset()].matches('\n').count() + 1;
+            write!(f, ":{line}")?;
+        }
+        write!(f, ": {}", self.message)
+    }
+}
+
+impl std::error::Error for Located {}
+
+impl Diagnostic for Located {
+    fn source_code(&self) -> Option<&dyn SourceCode> {
+        Some(&self.text)
+    }
+
+    fn labels(&self) -> Option<Box<dyn Iterator<Item = LabeledSpan> + '_>> {
+        let span = self.span?;
+        Some(Box::new(std::iter::once(LabeledSpan::underline(span))))
+    }
+}
+
+/// An error as `ai` prints it, for miette to draw: [`line()`] as its message, and under it the
+/// lines of the first [`Located`] among its causes.
+pub struct Shown(anyhow::Error);
+
+impl Shown {
+    fn located(&self) -> Option<&Located> {
+        self.0.chain().find_map(|c| c.downcast_ref::<Located>())
+    }
+}
+
+impl From<anyhow::Error> for Shown {
+    fn from(e: anyhow::Error) -> Shown {
+        Shown(e)
+    }
+}
+
+impl fmt::Debug for Shown {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Debug::fmt(&self.0, f)
+    }
+}
+
+impl fmt::Display for Shown {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&line(&self.0))
+    }
+}
+
+impl std::error::Error for Shown {}
+
+impl Diagnostic for Shown {
+    fn source_code(&self) -> Option<&dyn SourceCode> {
+        self.located()?.source_code()
+    }
+
+    fn labels(&self) -> Option<Box<dyn Iterator<Item = LabeledSpan> + '_>> {
+        self.located()?.labels()
+    }
+}
 
 /// `e` followed by every cause under it, outermost first. A cause comes after a space when the
 /// message before it ends a sentence, else after `: `; one whose text is already in the message
@@ -105,6 +204,43 @@ mod tests {
         );
         assert!(!l.contains("Message {"), "no debug forms: {l}");
         assert!(!l.contains(".rs:"), "no source locations: {l}");
+    }
+
+    fn drawn(e: anyhow::Error) -> String {
+        let mut out = String::new();
+        miette::GraphicalReportHandler::new_themed(miette::GraphicalTheme::unicode_nocolor())
+            .render_report(&mut out, &Shown::from(e))
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn an_error_is_drawn_as_its_line() {
+        let e = Err::<(), _>(io::Error::other("disk full"))
+            .context("Cannot commit ~/ai")
+            .unwrap_err();
+        assert_eq!(drawn(e), "  × Cannot commit ~/ai: disk full\n");
+    }
+
+    #[test]
+    fn a_mistake_in_a_file_is_drawn_with_its_lines_under_every_cause() {
+        let text = "[memory]\nentry-chars = 0\n";
+        let e = anyhow::Error::new(Located::new(
+            Path::new("/x/ai.toml"),
+            text,
+            Some(23..24),
+            "memory.entry-chars: must be a positive whole number",
+        ))
+        .context("Cannot read the settings");
+        let out = drawn(e);
+        assert!(
+            out.starts_with(
+                "  × Cannot read the settings: /x/ai.toml:2: memory.entry-chars: must be a \
+                 positive whole number\n"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("2 │ entry-chars = 0\n"), "{out}");
     }
 
     #[test]

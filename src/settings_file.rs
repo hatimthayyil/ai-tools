@@ -14,7 +14,10 @@ use serde::{
     de::{DeserializeOwned, DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
 };
 
-use crate::file::{AtPath, pretty};
+use crate::{
+    error::Located,
+    file::{AtPath, pretty},
+};
 
 /// The settings file: the user's in `~/.ai`, a project's at or above where `ai` runs.
 pub const FILE: &str = "ai.toml";
@@ -216,13 +219,14 @@ impl Source {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).at(path),
         };
+        let tables: Tables =
+            toml::from_str(&text).map_err(|e| Located::new(path, &text, e.span(), e.message()))?;
         let s = Source {
             path: path.to_path_buf(),
             dir,
             layer,
             text,
         };
-        let tables: Tables = s.de(PhantomData)?;
         if tables.project.is_some() {
             match layer {
                 Layer::User => bail!(

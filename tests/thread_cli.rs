@@ -27,7 +27,7 @@ use ai_tools::{
     view,
 };
 use clap::Parser;
-use common::{code, stderr, stdout};
+use common::{code, stdout, unframed};
 use regex::Regex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -367,7 +367,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_COMMITTER_EMAIL", "t@t")
         .output()
         .unwrap();
-    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(o.status.success(), "{}", unframed(&o));
     stdout(&o)
 }
 
@@ -379,14 +379,14 @@ fn branch_lock(dir: &Path) -> PathBuf {
 
 /// Exit 0 with this stdout.
 fn ok(o: Output, want: &str) {
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{}", stdout(&o));
+    assert_eq!((code(&o), unframed(&o).as_str()), (0, ""), "{}", stdout(&o));
     assert_eq!(stdout(&o), want);
 }
 
 /// Exit 0, with a build's plan and lines, then an end that says `want`: its first line
 /// without the time it took, then what follows its log.
 fn build_ends(o: Output, want: &str) {
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{}", stdout(&o));
+    assert_eq!((code(&o), unframed(&o).as_str()), (0, ""), "{}", stdout(&o));
     let out = stdout(&o);
     let end =
         Regex::new(r"(?s)\nBuilt (\d+ lines?) in [^:]+: ([^\n]*)\n[^\n]*\nLog: [^\n]*\n(.*)$")
@@ -409,15 +409,15 @@ fn fails(o: Output, err: &str) {
 /// Exit `status` with this message.
 fn fails_with(o: Output, status: i32, err: &str) {
     assert_eq!(
-        (code(&o), stdout(&o).as_str(), stderr(&o).as_str()),
+        (code(&o), stdout(&o).as_str(), unframed(&o).as_str()),
         (status, "", err)
     );
 }
 
 /// Exit 3, nothing printed.
 fn unattached(o: Output) {
-    assert_eq!(code(&o), i32::from(NOT_ATTACHED), "{}", stderr(&o));
-    assert_eq!((stdout(&o).as_str(), stderr(&o).as_str()), ("", ""));
+    assert_eq!(code(&o), i32::from(NOT_ATTACHED), "{}", unframed(&o));
+    assert_eq!((stdout(&o).as_str(), unframed(&o).as_str()), ("", ""));
 }
 
 fn fixture(name: &str) -> String {
@@ -684,10 +684,10 @@ fn attach_sync_and_detach() {
     }
     let o = s.ai_in("s-1", &["attach", "a/b"]);
     assert_eq!(code(&o), 1);
-    assert!(stderr(&o).contains("is not a thread name"));
+    assert!(unframed(&o).contains("is not a thread name"));
     let o = s.outside(&["attach", "dev", "--session", "s-1"]);
     assert_eq!(code(&o), 1);
-    assert!(stderr(&o).starts_with("Not in a project"));
+    assert!(unframed(&o).starts_with("Not in a project"));
 }
 
 /// A transcript's first row as `/fold` leaves it: the view the plugin appended, in a session
@@ -860,7 +860,7 @@ fn compact_session_syncs_and_prints_the_view() {
     let ends = turn_ends(&s, "dev");
     s.line("dev", 1, ends[0], "user asked to run the tests; two failed");
     let o = s.ai(&["compact-session", "--harness", "claude", "--session", "s-1"]);
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    assert_eq!((code(&o), unframed(&o).as_str()), (0, ""));
     let view = stdout(&o);
     assert!(view.starts_with("# Thread `dev`\n\nThis is the thread `dev`"));
     assert!(view.contains("`ai thread zoom 8+4`"));
@@ -954,9 +954,9 @@ fn reply_quotes_answers_from_an_unattached_session_s_transcript_anywhere() {
     let o = s.top(Some("s-1"), &["reply", "--", "--help"]);
     assert_eq!((code(&o), stdout(&o).as_str()), (1, ""));
     assert!(
-        stderr(&o).starts_with("Not a reply reference: --help."),
+        unframed(&o).starts_with("Not a reply reference: --help."),
         "{}",
-        stderr(&o)
+        unframed(&o)
     );
     let bare = s.bin(&s.root.join("out")).arg("reply").output().unwrap();
     fails(bare, "No Claude Code session: run this inside one.\n");
@@ -1263,7 +1263,7 @@ fn reply_counts_back_in_the_transcript_alone_and_says_so_when_the_threads_cannot
     let warned = |o: &Output| {
         let alone = "ai reply read this session's transcript alone, as it cannot read this \
                      project's threads: ";
-        let e = stderr(o);
+        let e = unframed(o);
         assert!(
             e.starts_with(&format!("{alone}{refused}")) && e.ends_with(". Upgrade ai.\n"),
             "{e}"
@@ -1286,7 +1286,7 @@ fn reply_counts_back_in_the_transcript_alone_and_says_so_when_the_threads_cannot
     for refs in [&["7"][..], &["-1", "7"]] {
         let o = s.top(Some("s-1"), &[&["reply"][..], refs].concat());
         assert_eq!((code(&o), stdout(&o).as_str()), (1, ""), "{refs:?}");
-        let e = stderr(&o);
+        let e = unframed(&o);
         assert!(
             e.starts_with(refused) && e.ends_with(". Upgrade ai.\n"),
             "a turn's number is the thread's: {e}"
@@ -1361,7 +1361,7 @@ fn view_prints_a_thread_in_parts_from_one_state() {
         s.line("long-one", 3, ends[4 * i + 3], &text(i));
     }
     let o = s.ai(&["compact-session", "--session", "s-2"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(code(&o), 0, "{}", unframed(&o));
     let view = stdout(&o);
     assert!(
         view.len() > 2 * 20_000 && view.len() < 3 * 19_000,
@@ -1512,7 +1512,7 @@ fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
         ("ai view in the session", session(whole)),
     ] {
         let o = ends(c, what);
-        assert_eq!(code(&o), 0, "{what}: {}", stderr(&o));
+        assert_eq!(code(&o), 0, "{what}: {}", unframed(&o));
         let turns: Vec<String> = section(&stdout(&o), "Turns")
             .into_iter()
             .take_while(|l| !l.is_empty())
@@ -1549,7 +1549,7 @@ fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
     assert_eq!(lines(&s), 0, "view writes no line");
 
     let o = s.ai(&["compact-session", "--session", "s-1"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(code(&o), 0, "{}", unframed(&o));
     assert_eq!(
         lines(&s),
         3,
@@ -1575,7 +1575,7 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
     }
 
     let alone = s.top(None, &["view", "--whole"]);
-    assert_eq!((code(&alone), stderr(&alone).as_str()), (0, ""));
+    assert_eq!((code(&alone), unframed(&alone).as_str()), (0, ""));
     let alone = stdout(&alone);
     assert!(alone.starts_with("# Memory\n\n"), "{alone}");
     assert!(alone.contains("\n0|note 0 n") && alone.contains("\n79|note 79 n"));
@@ -1697,7 +1697,7 @@ fn paged(s: &Sandbox, session: Option<&str>, args: &[&str]) -> String {
     let mut out = String::new();
     let mut o = s.top(session, args);
     loop {
-        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        assert_eq!(code(&o), 0, "{}", unframed(&o));
         let text = stdout(&o);
         let Some(h) = header.find(&text) else {
             return out + &text;
@@ -1994,7 +1994,7 @@ fn resuming_a_new_thread_binds_a_new_session_and_starts_claude() {
     fs::remove_file(&want).unwrap();
     let o = s.ai(&["resume", "dev"]);
     assert_eq!(
-        (code(&o), stderr(&o)),
+        (code(&o), unframed(&o)),
         (
             1,
             format!(
@@ -2026,7 +2026,7 @@ fn resuming_a_new_thread_binds_a_new_session_and_starts_claude() {
     );
     let o = s.ai(&["compact-session", "--session", second]);
     let seed = stdout(&o);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(code(&o), 0, "{}", unframed(&o));
     assert!(seed.starts_with("# Thread `dev`"), "{seed}");
     assert!(
         section(&seed, "Turns")
@@ -2037,7 +2037,7 @@ fn resuming_a_new_thread_binds_a_new_session_and_starts_claude() {
 
     let o = s.ai(&["resume", "a b"]);
     assert_eq!(code(&o), 1);
-    assert!(stderr(&o).contains("is not a thread name"));
+    assert!(unframed(&o).contains("is not a thread name"));
 }
 
 #[test]
@@ -2075,7 +2075,7 @@ fn resume_continues_the_newest_session_in_its_directory_or_starts_one() {
     let sub = s.repo().join("sub");
     fs::create_dir(&sub).unwrap();
     let o = s.cmd(&sub).args(["resume", "dev"]).output().unwrap();
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    assert_eq!((code(&o), unframed(&o).as_str()), (0, ""));
     assert_eq!(s.argv(), ["--resume", "s-2", "--name=repo.dev"]);
     assert_eq!(
         s.claude_dir(),
@@ -2152,7 +2152,7 @@ fn ai_resume_is_ai_thread_resume() {
     let o = s.top(None, &["resume", "dev"]);
     assert_eq!(code(&o), 1);
     assert_eq!(
-        stderr(&o),
+        unframed(&o),
         "No thread dev in this project. Create it: ai thread new dev\n"
     );
     s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
@@ -2164,7 +2164,7 @@ fn ai_resume_is_ai_thread_resume() {
     ok(s.ai_in("s-1", &["detach"]), "Detached from dev.\n");
 
     let o = s.top(None, &["resume", "dev", "--", "--model", "haiku"]);
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    assert_eq!((code(&o), unframed(&o).as_str()), (0, ""));
     assert_eq!(
         s.argv(),
         ["--resume", "s-1", "--name=repo.dev", "--model", "haiku"]
@@ -2177,7 +2177,7 @@ fn resume_without_a_name_resumes_the_default_thread() {
     let s = Sandbox::new();
     let started = |args: &[&str], thread: &str| {
         let o = s.top(None, args);
-        assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{args:?}");
+        assert_eq!((code(&o), unframed(&o).as_str()), (0, ""), "{args:?}");
         assert_eq!(s.argv()[2..], [format!("--name=repo.{thread}")], "{args:?}");
     };
     for args in [&["resume"][..], &["thread", "resume"]] {
@@ -2222,7 +2222,7 @@ fn resume_without_a_name_resumes_the_default_thread() {
     fs::write(&toml, format!("{project}\n[thread]\ndefault = \"a b\"\n")).unwrap();
     for args in [&["resume"][..], &["thread", "resume"]] {
         let o = s.top(None, args);
-        let err = stderr(&o);
+        let err = unframed(&o);
         assert!(
             code(&o) == 1
                 && err.starts_with(&format!("{}: ", toml.display()))
@@ -2258,9 +2258,9 @@ fn a_session_is_named_by_its_threads_address() {
     let o = s.ai(&["session-name", "a.b"]);
     assert_eq!(code(&o), 1);
     assert!(
-        stderr(&o).contains("is not a thread name"),
+        unframed(&o).contains("is not a thread name"),
         "{}",
-        stderr(&o)
+        unframed(&o)
     );
 
     let dotted = s.root.join("quran.thayyil.net");
@@ -2339,7 +2339,7 @@ fn another_threads_table_stops_no_thread_command() {
         "Created thread qa. Start it: ai thread resume qa\n",
     );
     let o = s.ai(&["resume", "qa"]);
-    let err = stderr(&o);
+    let err = unframed(&o);
     assert!(
         code(&o) == 1
             && err.starts_with(&format!("{}: ", toml.display()))
@@ -2546,7 +2546,7 @@ fn threads_resolve_in_the_current_repository_only() {
         ("0.0|user: here 0\n", "0.0|user: there 0\n")
     );
     let o = s.cmd(&other).args(["resume", "dev"]).output().unwrap();
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    assert_eq!((code(&o), unframed(&o).as_str()), (0, ""));
     assert_eq!(s.argv(), ["--resume", "s-2", "--name=other.dev"]);
     assert_eq!(s.claude_dir(), other);
 }
@@ -2564,7 +2564,7 @@ fn build_writes_rewrites_and_previews_the_lines() {
     let fresh = "0|user: question 0 ai: reply 0\n";
     let o = s.ai_in("s-1", &["build", "--preview", "--model", "opus"]);
     let shown = stdout(&o);
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    assert_eq!((code(&o), unframed(&o).as_str()), (0, ""));
     assert!(
         !shown.contains(fresh),
         "the line written by hand stays: {shown}"
@@ -2633,7 +2633,7 @@ fn a_build_that_finds_another_at_work_runs_no_key_s_command() {
     let lock = s.store().thread("dev").unwrap().try_lock().unwrap();
     assert!(lock.is_some());
     let r = s.ai_in("s-1", &["build"]);
-    assert_eq!(code(&r), 0, "{}", stderr(&r));
+    assert_eq!(code(&r), 0, "{}", unframed(&r));
     assert!(
         stdout(&r).contains("A summariser is already running on dev; it writes these lines too."),
         "{}",
@@ -2645,9 +2645,9 @@ fn a_build_that_finds_another_at_work_runs_no_key_s_command() {
     let r = s.ai_in("s-1", &["build"]);
     assert_eq!(code(&r), 1, "{}", stdout(&r));
     assert!(
-        stderr(&r).contains("` failed: exit status: 1."),
+        unframed(&r).contains("` failed: exit status: 1."),
         "{}",
-        stderr(&r)
+        unframed(&r)
     );
     assert!(ran.exists());
 }
@@ -2756,7 +2756,7 @@ fn built(s: &Sandbox, ends: &[u64], n: usize) -> Vec<bool> {
 /// The plan `o` printed, up to its log line, after a run that succeeded and printed nothing
 /// else.
 fn plan_of(o: &Output) -> String {
-    assert_eq!((code(o), stderr(o).as_str()), (0, ""), "{}", stdout(o));
+    assert_eq!((code(o), unframed(o).as_str()), (0, ""), "{}", stdout(o));
     let out = stdout(o);
     let (plan, log) = out.rsplit_once("Log: ").expect("a log line");
     assert!(
@@ -2848,11 +2848,11 @@ fn a_dry_run_prints_the_plan_and_calls_no_model() {
 fn dry_run_and_preview_cannot_be_used_together() {
     let s = Sandbox::new();
     let o = s.ai(&["build", "-t", "dev", "--dry-run", "--preview"]);
-    assert_eq!(code(&o), 2, "{}", stderr(&o));
+    assert_eq!(code(&o), 2, "{}", unframed(&o));
     assert!(
-        stderr(&o).contains("'--dry-run' cannot be used with '--preview'"),
+        unframed(&o).contains("'--dry-run' cannot be used with '--preview'"),
         "{}",
-        stderr(&o)
+        unframed(&o)
     );
 }
 
@@ -2861,7 +2861,7 @@ fn build_stops_at_the_first_line_that_fails() {
     let s = Sandbox::new();
     let ends = failing(&s, 10);
     let o = s.ai_in("s-1", &["build"]);
-    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    assert_eq!(code(&o), 1, "{}", unframed(&o));
     assert!(
         stdout(&o).ends_with("Failed 0: claude: overloaded\n"),
         "{}",
@@ -2881,7 +2881,7 @@ fn the_background_summariser_builds_past_a_failed_line() {
     let s = Sandbox::new();
     let ends = failing(&s, 10);
     let o = s.ai(&["build", "-t", "dev", "--background"]);
-    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    assert_eq!(code(&o), 1, "{}", unframed(&o));
     assert_eq!(
         built(&s, &ends, 10),
         [false, true, true, true, true, true, true, true, true, true]
@@ -2958,7 +2958,7 @@ fn a_line_still_over_the_limit_fails_and_is_not_stored() {
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let ends = turn_ends(&s, "dev");
     let o = s.ai_in("s-1", &["build"]);
-    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    assert_eq!(code(&o), 1, "{}", unframed(&o));
     assert!(
         stdout(&o)
             .ends_with("Failed 0: 600 characters after 5 tries; this line holds at most 512\n"),
@@ -3075,7 +3075,7 @@ fn an_ai_toml_without_an_id_has_no_threads() {
     let out = s.ai_at(&bare, "s-1", &["attach", "dev"]);
     assert!(!out.status.success());
     assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
+        unframed(&out),
         format!(
             "{0}/ai.toml has no project id. Run `ai init` in {0}.\n",
             bare.display()
@@ -3156,10 +3156,10 @@ fn a_projects_name_held_by_another_project_is_refused() {
     let other = s.root.join("elsewhere/repo");
     fs::create_dir_all(&other).unwrap();
     let o = s.bin(&other).arg("init").output().unwrap();
-    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    assert_eq!(code(&o), 1, "{}", unframed(&o));
     let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
     assert_eq!(
-        stderr(&o),
+        unframed(&o),
         format!(
             "Another project ({id}) holds the name repo in ~/ai/projects, so the project at {} \
              can't take it. Give this one another name: set [project] name in {}.\n",
@@ -3199,9 +3199,9 @@ fn a_project_whose_name_another_holds_reads_its_settings_and_only_its_threads_fa
         .args(["memory", "note", "a fact"])
         .output()
         .unwrap();
-    assert_eq!(code(&note), 0, "{}", stderr(&note));
+    assert_eq!(code(&note), 0, "{}", unframed(&note));
     let view = s.bin(&other).args(["memory", "view"]).output().unwrap();
-    assert_eq!(code(&view), 0, "{}", stderr(&view));
+    assert_eq!(code(&view), 0, "{}", unframed(&view));
     assert!(stdout(&view).contains("a fact"), "{}", stdout(&view));
 
     fails(
@@ -3261,7 +3261,7 @@ fn a_turns_sync_waits_for_the_next_event_to_be_committed() {
         turns(n);
         ok(s.ai_in("s-1", &["sync-session"]), "");
         let o = s.ai_in("s-1", args);
-        assert!(o.status.success(), "{msg}: {}", stderr(&o));
+        assert!(o.status.success(), "{msg}: {}", unframed(&o));
         until(msg, || top() == msg);
         until("its committer to end", || !repo::committing(&ai).unwrap());
         assert!(clean(), "{msg} commits the turn synced before it");
@@ -3281,7 +3281,7 @@ fn a_commit_a_stale_git_lock_stops_names_the_lock_on_one_line() {
     fs::write(&lock, "").unwrap();
     s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
     let o = s.ai_in("s-1", &["attach", "dev"]);
-    let e = stderr(&o);
+    let e = unframed(&o);
     assert_eq!(code(&o), 1, "{e}");
     let began = "Cannot commit ~/ai/projects/repo: git commit failed (exit status: 128): ";
     assert!(e.starts_with(began), "{e}");
@@ -3371,7 +3371,7 @@ fn a_hooks_commit_is_made_outside_its_processes_so_ending_them_leaves_no_lock() 
     let hook = end_session_hook(&s);
     let pgid = hook.id();
     let o = hook.wait_with_output().unwrap();
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    assert_eq!((code(&o), unframed(&o).as_str()), (0, ""));
     until("the committer's commit to begin", || {
         git_dir.join("HEAD.lock").exists()
     });
@@ -3427,7 +3427,7 @@ fn a_hook_killed_mid_run_leaves_no_lock_and_the_next_event_commits_what_it_wrote
     assert_eq!(log(), before);
 
     let o = end_session_hook(&s).wait_with_output().unwrap();
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    assert_eq!((code(&o), unframed(&o).as_str()), (0, ""));
     until("the next event's commit", || log() != before);
     assert_eq!(log(), format!("ai thread end-session\n{before}"));
     until("the committer to end", || !repo::committing(&ai).unwrap());
@@ -3447,7 +3447,7 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
         repo::failed(&ai).unwrap().is_some()
     });
     let told = |o: &Output| {
-        let e = stderr(o);
+        let e = unframed(o);
         assert!(
             e.starts_with(
                 "The last commit of ~/ai failed, so what ai wrote since waits uncommitted: \
@@ -3472,9 +3472,9 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
     let o = s.top(None, &["commit"]);
     assert_eq!(code(&o), 1);
     assert!(
-        stderr(&o).starts_with("Cannot commit ~/ai/projects/repo: "),
+        unframed(&o).starts_with("Cannot commit ~/ai/projects/repo: "),
         "{}",
-        stderr(&o)
+        unframed(&o)
     );
 
     fs::remove_file(&stale).unwrap();
@@ -3487,7 +3487,7 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
     assert_eq!(git(&ai, &["status", "--porcelain"]), "");
     assert_eq!(repo::failed(&ai).unwrap(), None);
     let list = s.ai(&["list"]);
-    assert_eq!(stderr(&list), "");
+    assert_eq!(unframed(&list), "");
     ok(
         s.top(None, &["commit"]),
         "Nothing waits to be committed to ~/ai.\n",
@@ -3716,7 +3716,7 @@ fn ai_convert_moves_threads_kept_as_format_6_into_threads() {
     let printed = |outs: Vec<Output>| -> Vec<String> {
         outs.into_iter()
             .map(|o| {
-                assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{}", stdout(&o));
+                assert_eq!((code(&o), unframed(&o).as_str()), (0, ""), "{}", stdout(&o));
                 stdout(&o)
             })
             .collect()
@@ -3862,7 +3862,7 @@ fn ai_convert_moves_a_restored_thread_beside_the_threads_and_refuses_a_taken_nam
     let o = s.top(None, &["convert"]);
     assert_eq!(code(&o), 1);
     assert_eq!(
-        stderr(&o),
+        unframed(&o),
         "threads: Cannot convert ~/ai/projects/repo/agents/threads/dev: \
          ~/ai/projects/repo/threads/dev is a thread of the same name. Move one of them to a \
          name no thread has, then run ai convert again. Nothing was converted.\n"
@@ -3986,7 +3986,7 @@ fn without_git_a_commit_fails_saying_so_and_waits_for_one_with_git() {
     let o = without_git(&s, &["thread", "new", "dev"]);
     assert_eq!(code(&o), 1, "{}", stdout(&o));
     assert_eq!(
-        stderr(&o),
+        unframed(&o),
         "Cannot commit ~/ai/projects/repo: No git program on PATH. Install git: ai commits with \
          it.\n"
     );
@@ -3999,10 +3999,10 @@ fn without_git_a_commit_fails_saying_so_and_waits_for_one_with_git() {
 
     gc_after(&s, Some(0));
     let o = without_git(&s, &["commit"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(code(&o), 0, "{}", unframed(&o));
     assert_eq!(stdout(&o), "Nothing waits to be committed to ~/ai.\n");
     assert_eq!(
-        stderr(&o),
+        unframed(&o),
         "Cannot pack ~/ai: no git program on PATH. Install git: ai runs git gc on it once more \
          than [thread] gc-after-mib of loose objects have been written since its last one.\n"
     );
@@ -4077,7 +4077,11 @@ fn rename_refuses_a_missing_thread_a_taken_name_and_a_bad_one() {
     );
     let o = s.outside(&["rename", "dev", "x"]);
     assert_eq!(code(&o), 1);
-    assert!(stderr(&o).starts_with("Not in a project"), "{}", stderr(&o));
+    assert!(
+        unframed(&o).starts_with("Not in a project"),
+        "{}",
+        unframed(&o)
+    );
     assert_eq!(git(&ai, &["log", "--format=%H"]), before);
     let list = stdout(&s.ai(&["list"]));
     assert!(
@@ -4114,11 +4118,11 @@ fn rename_names_each_setting_that_still_names_the_thread_and_changes_none() {
         |text: &str, needle: &str| text.lines().position(|l| l.contains(needle)).unwrap() + 1;
 
     let o = s.ai(&["rename", "dev", "reviewer"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(code(&o), 0, "{}", unframed(&o));
     assert_eq!(stdout(&o), "Renamed thread dev to reviewer.\n");
     let project_at = project.display();
     assert_eq!(
-        stderr(&o),
+        unframed(&o),
         format!(
             "~/.ai/ai.toml:{}: [threads.dev] no longer applies here: reviewer reads [threads.reviewer].\n\
              {project_at}:{}: [threads.dev] no longer applies here: reviewer reads [threads.reviewer].\n\
@@ -4141,12 +4145,13 @@ fn rename_goes_ahead_when_a_settings_file_cannot_be_read() {
     );
     fs::write(s.root.join("home/.ai/ai.toml"), "[memroy]\n").unwrap();
     let o = s.ai(&["rename", "dev", "reviewer"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(code(&o), 0, "{}", unframed(&o));
     assert_eq!(stdout(&o), "Renamed thread dev to reviewer.\n");
-    let err = stderr(&o);
+    let err = unframed(&o);
     assert!(
-        err.starts_with("Cannot check the settings for dev: ~/.ai/ai.toml: ")
-            && err.contains("memroy"),
+        err.starts_with(
+            "Cannot check the settings for dev: ~/.ai/ai.toml:1: unknown field `memroy`"
+        ),
         "{err}"
     );
     assert!(s.store().thread("reviewer").unwrap().exists().unwrap());
@@ -4180,7 +4185,7 @@ fn remove_takes_a_thread_out_and_its_restore_command_brings_it_back() {
     let bytes = fs::read(&transcript).unwrap();
 
     let o = s.ai(&["remove", "dev"]);
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    assert_eq!((code(&o), unframed(&o).as_str()), (0, ""));
     let ai = s.homes().repo;
     let kept = git(&ai, &["rev-parse", "HEAD~1"]);
     assert_eq!(
@@ -4267,7 +4272,7 @@ fn remove_refuses_while_an_attached_session_runs() {
     ok(s.ai_in("s-2", &["detach"]), "Detached from dev.\n");
     fs::write(&agents, r#"[{"sessionId":"s-2"}]"#).unwrap();
     let o = s.ai(&["remove", "dev"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(code(&o), 0, "{}", unframed(&o));
     assert!(stdout(&o).starts_with("Removed thread dev. Restore it: "));
 }
 
@@ -4288,7 +4293,11 @@ fn remove_of_a_thread_that_holds_nothing_says_how_to_make_it_again() {
     );
     let o = s.outside(&["remove", "dev"]);
     assert_eq!(code(&o), 1);
-    assert!(stderr(&o).starts_with("Not in a project"), "{}", stderr(&o));
+    assert!(
+        unframed(&o).starts_with("Not in a project"),
+        "{}",
+        unframed(&o)
+    );
 }
 
 #[test]
@@ -4308,14 +4317,14 @@ fn remove_names_each_setting_that_still_names_the_thread_and_changes_none() {
     let line_of = |needle: &str| text.lines().position(|l| l.contains(needle)).unwrap() + 1;
 
     let o = s.ai(&["remove", "dev"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(code(&o), 0, "{}", unframed(&o));
     assert_eq!(
         stdout(&o),
         "Removed thread dev, which held nothing. Make it again: ai thread new dev\n"
     );
     let at = project.display();
     assert_eq!(
-        stderr(&o),
+        unframed(&o),
         format!(
             "{at}:{}: [threads.dev] applies to no thread now.\n",
             line_of("[threads.dev]"),
@@ -4366,7 +4375,7 @@ fn list_tells_the_files_a_session_read_that_no_longer_hold_it() {
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let line = |session: &str| {
         let o = s.ai_in(session, &["list"]);
-        assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+        assert_eq!((code(&o), unframed(&o).as_str()), (0, ""));
         stdout(&o)
             .lines()
             .find(|l| l.contains(&format!("  {session}  ")))
@@ -4381,13 +4390,13 @@ fn list_tells_the_files_a_session_read_that_no_longer_hold_it() {
     let o = s.ai_in("s-2", &["sync-session"]);
     assert_eq!(code(&o), 0);
     assert!(
-        stderr(&o).starts_with(&format!(
+        unframed(&o).starts_with(&format!(
             "Thread dev: {} is gone; this thread read ",
             gone.display()
-        )) && stderr(&o)
+        )) && unframed(&o)
             .ends_with(" of it. `ai thread backup` tells whether the backup holds them.\n"),
         "{}",
-        stderr(&o)
+        unframed(&o)
     );
     assert!(
         line("s-2").ends_with("this session  1 file changed or gone"),
@@ -4419,9 +4428,9 @@ fn list_goes_on_past_a_thread_whose_source_records_cannot_be_read() {
     let o = s.ai(&["list"]);
     assert_eq!(code(&o), 1, "the listing fails");
     assert!(
-        stderr(&o).starts_with("Thread other: source record 1 is corrupt"),
+        unframed(&o).starts_with("Thread other: source record 1 is corrupt"),
         "{}",
-        stderr(&o)
+        unframed(&o)
     );
     let out = stdout(&o);
     assert!(
@@ -4452,18 +4461,18 @@ fn resume_refuses_a_damaged_transcript_and_restores_it_only_when_asked() {
     fs::write(&artifact, "kept\n").unwrap();
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let o = s.top(None, &["backup", "run"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(code(&o), 0, "{}", unframed(&o));
     // The file grew after the thread read it; what comes back is the file as last backed up.
     let grown = format!("{text}{{\"type\":\"future-event\"}}\n");
     fs::write(&transcript, &grown).unwrap();
     let o = s.top(None, &["backup", "run"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(code(&o), 0, "{}", unframed(&o));
     fs::remove_file(&transcript).unwrap();
 
     // Gone: refused, saying the backup holds it; put back only when asked.
     let o = s.ai(&["resume", "dev"]);
     assert_eq!(
-        (code(&o), stderr(&o)),
+        (code(&o), unframed(&o)),
         (
             1,
             format!(
@@ -4482,7 +4491,7 @@ fn resume_refuses_a_damaged_transcript_and_restores_it_only_when_asked() {
     );
     let o = s.ai(&["resume", "dev", "--restore"]);
     assert_eq!(
-        (code(&o), stderr(&o).as_str()),
+        (code(&o), unframed(&o).as_str()),
         (0, "Brought 1 file of session s-1 back from the backup.\n")
     );
     assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
@@ -4492,7 +4501,7 @@ fn resume_refuses_a_damaged_transcript_and_restores_it_only_when_asked() {
     // Emptied, as a crash leaves it: refused; --restore sets the empty file aside first.
     fs::write(&transcript, "").unwrap();
     let o = s.ai(&["resume", "dev"]);
-    let e = stderr(&o);
+    let e = unframed(&o);
     assert_eq!(code(&o), 1, "{e}");
     assert!(
         e.starts_with(&format!(
@@ -4504,7 +4513,7 @@ fn resume_refuses_a_damaged_transcript_and_restores_it_only_when_asked() {
     let aside = PathBuf::from(format!("{}.damaged", transcript.display()));
     let o = s.ai(&["resume", "dev", "--restore"]);
     assert_eq!(
-        (code(&o), stderr(&o)),
+        (code(&o), unframed(&o)),
         (
             0,
             format!(
@@ -4528,7 +4537,7 @@ fn resume_refuses_a_damaged_transcript_and_restores_it_only_when_asked() {
     ok(s.ai_in("s-2", &["attach", "other"]), "Attached to other.\n");
     fs::remove_file(&never).unwrap();
     let o = s.ai(&["resume", "other"]);
-    let e = stderr(&o);
+    let e = unframed(&o);
     assert_eq!(code(&o), 1, "{e}");
     assert!(
         e.contains("\nIt can't be put back: the backup does not hold the ")
@@ -4540,7 +4549,7 @@ fn resume_refuses_a_damaged_transcript_and_restores_it_only_when_asked() {
         "{e}"
     );
     let o = s.ai(&["resume", "other", "--restore"]);
-    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    assert_eq!(code(&o), 1, "{}", unframed(&o));
     assert!(
         !s.root.join("out/argv").exists(),
         "Claude Code did not start"
@@ -4557,7 +4566,7 @@ fn restore_refuses_while_a_thread_has_the_name_and_keeps_that_thread_whole() {
     s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let removed = s.ai(&["remove", "dev"]);
-    assert_eq!(code(&removed), 0, "{}", stderr(&removed));
+    assert_eq!(code(&removed), 0, "{}", unframed(&removed));
     ok(
         s.ai(&["new", "dev"]),
         "Created thread dev. Start it: ai thread resume dev\n",
@@ -4601,12 +4610,12 @@ fn restore_leaves_a_session_attached_elsewhere_where_it_is() {
     s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let removed = s.ai(&["remove", "dev"]);
-    assert_eq!(code(&removed), 0, "{}", stderr(&removed));
+    assert_eq!(code(&removed), 0, "{}", unframed(&removed));
     ok(s.ai_in("s-1", &["attach", "two"]), "Attached to two.\n");
 
     let o = restore(&s, &removed);
     assert_eq!(
-        (code(&o), stdout(&o).as_str(), stderr(&o).as_str()),
+        (code(&o), stdout(&o).as_str(), unframed(&o).as_str()),
         (
             0,
             "Restored thread dev.\n",
@@ -4677,7 +4686,7 @@ fn remove_sees_a_session_that_runs_under_another_configuration_directory() {
     );
     fs::remove_file(s.root.join("out/agents-work.json")).unwrap();
     let o = s.ai(&["remove", "dev"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(code(&o), 0, "{}", unframed(&o));
 }
 
 #[test]
@@ -4701,7 +4710,7 @@ fn rename_names_each_running_session_that_keeps_its_old_name() {
     .unwrap();
     let o = s.ai(&["rename", "dev", "reviewer"]);
     assert_eq!(
-        (code(&o), stdout(&o).as_str(), stderr(&o).as_str()),
+        (code(&o), stdout(&o).as_str(), unframed(&o).as_str()),
         (
             0,
             "Renamed thread dev to reviewer.\n",
@@ -4714,7 +4723,7 @@ fn rename_names_each_running_session_that_keeps_its_old_name() {
     fs::write(s.root.join("out/agents.fail"), "").unwrap();
     let o = s.ai(&["rename", "reviewer", "dev"]);
     assert_eq!(
-        (code(&o), stdout(&o).as_str(), stderr(&o).as_str()),
+        (code(&o), stdout(&o).as_str(), unframed(&o).as_str()),
         (
             0,
             "Renamed thread reviewer to dev.\n",

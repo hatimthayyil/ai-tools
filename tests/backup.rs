@@ -15,7 +15,7 @@ use std::{
 };
 
 use ai_tools::{backup::host, file::sha256};
-use common::{isolated, ok};
+use common::{isolated, ok, stdout, unframed};
 use rusqlite::Connection;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -118,11 +118,7 @@ impl Machine {
     /// What `ai thread backup` prints, and whether it went well.
     fn thread_backup(&self) -> (String, String, bool) {
         let o = self.command(&["thread", "backup"]).output().unwrap();
-        (
-            String::from_utf8(o.stdout).unwrap(),
-            String::from_utf8(o.stderr).unwrap(),
-            o.status.success(),
-        )
+        (stdout(&o), unframed(&o), o.status.success())
     }
 
     /// What the last run left in `~/.ai/backup.json`.
@@ -141,7 +137,7 @@ fn failed(o: &Output) -> String {
         "{}",
         String::from_utf8_lossy(&o.stdout)
     );
-    String::from_utf8(o.stderr.clone()).unwrap()
+    unframed(o)
 }
 
 fn append(p: &Path, text: &str) {
