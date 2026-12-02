@@ -2,7 +2,7 @@
 source: tests/help.rs
 expression: help
 ---
-make tree N the current tree, stale or not
+make tree N the current tree, stale or not.
 
 Usage: ai memory tree use <N>
 

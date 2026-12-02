@@ -2,7 +2,7 @@
 source: tests/help.rs
 expression: help
 ---
-mark one summary stale, keeping its children: rebuilt from them, as a re-roll
+mark one summary stale, keeping its children: rebuilt from them, as a re-roll.
 
 Usage: ai memory tree reroll <ID>
 

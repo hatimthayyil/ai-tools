@@ -2,7 +2,7 @@
 source: tests/help.rs
 expression: help
 ---
-mark notes stale in the tree being built, and the summaries above them
+mark notes stale in the tree being built, and the summaries above them.
 
 Usage: ai memory tree rebuild [RANGE]
 

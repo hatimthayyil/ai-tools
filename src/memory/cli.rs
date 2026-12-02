@@ -181,7 +181,7 @@ enum Command {
 #[derive(Subcommand, Debug)]
 enum TreeCmd {
     #[command(
-        about = "mark notes stale in the tree being built, and the summaries above them",
+        about = "mark notes stale in the tree being built, and the summaries above them.",
         after_help = "A range `a..b` covers notes a up to b, b not included; a line id like \
                       2184+8 covers the notes under that summary; a bare id covers one note. \
                       Notes are never rebuilt: the summaries above them are. With no range, every \
@@ -195,7 +195,7 @@ enum TreeCmd {
         range: Option<String>,
     },
     #[command(
-        about = "mark one summary stale, keeping its children: rebuilt from them, as a re-roll",
+        about = "mark one summary stale, keeping its children: rebuilt from them, as a re-roll.",
         after_help = "The summaries above it are marked stale too. Build then rewrites them."
     )]
     Reroll {
@@ -203,7 +203,7 @@ enum TreeCmd {
         id: String,
     },
     #[command(
-        about = "make tree N the current tree, stale or not",
+        about = "make tree N the current tree, stale or not.",
         after_help = "Nothing is built by it: a stale summary keeps its old text, and a missing \
                       one shows the placeholder, until `ai memory build`. A tree being built is \
                       left as it is."
@@ -213,13 +213,13 @@ enum TreeCmd {
         n: u64,
     },
     #[command(
-        about = "drop tree N: the current tree cannot be dropped; the tree being built is cancelled"
+        about = "drop tree N: the current tree cannot be dropped; the tree being built is cancelled."
     )]
     Drop {
         #[arg(help = "a tree's number, as `tree` lists it")]
         n: u64,
     },
-    #[command(about = "show the summaries that differ between two trees")]
+    #[command(about = "show the summaries that differ between two trees.")]
     Diff {
         #[arg(help = "a tree's number")]
         a: u64,
