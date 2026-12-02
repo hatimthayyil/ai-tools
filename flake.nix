@@ -87,12 +87,22 @@
               inherit version cargoArtifacts;
               # checks.tests runs the tests.
               doCheck = false;
-              nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.makeBinaryWrapper ];
+              nativeBuildInputs = common.nativeBuildInputs ++ [
+                pkgs.makeBinaryWrapper
+                pkgs.installShellFiles
+              ];
               # git: ai commits ~/ai with it and runs git gc there. restic: ai backup runs it. A git or
               # restic of the user's own on PATH comes first.
               postInstall = ''
                 mkdir -p $out/share/ai
                 cp -r --no-preserve=mode ${./plugins} $out/share/ai/plugins
+                installShellCompletion --cmd ai \
+                  --bash <($out/bin/ai completions bash) \
+                  --fish <($out/bin/ai completions fish) \
+                  --zsh <($out/bin/ai completions zsh)
+                mkdir man-pages
+                $out/bin/ai man man-pages
+                installManPage man-pages/*
                 wrapProgram $out/bin/ai --suffix PATH : ${
                   lib.makeBinPath [
                     pkgs.gitMinimal
