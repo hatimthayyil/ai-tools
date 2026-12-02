@@ -13,7 +13,7 @@ use ai_tools::{
     settings_file::Homes,
     tree::Coord,
 };
-use common::{isolated, stderr, stdout, unframed};
+use common::{isolated, stderr, stdout};
 use tempfile::TempDir;
 
 mod common;
@@ -196,7 +196,7 @@ fn the_first_command_on_a_new_machine_makes_no_memory_and_init_makes_the_users_r
         let status = if args[0] == "grep" { 2 } else { 1 };
         assert_eq!(r.status.code(), Some(status), "{args:?}");
         assert_eq!(
-            unframed(&r),
+            stderr(&r),
             "No memory at ~/ai/memory.\nTo create one, run: ai memory init\n"
         );
     }
@@ -230,7 +230,7 @@ fn a_memory_from_another_machine_is_taken_up_by_init_alone() {
     for args in [&["view"][..], &["note", "from here"]] {
         let r = s.ai(args);
         assert_eq!(r.status.code(), Some(1), "{args:?}");
-        assert!(unframed(&r).starts_with("No memory at ~/ai/memory.\n"));
+        assert!(stderr(&r).starts_with("No memory at ~/ai/memory.\n"));
     }
     assert!(!machine.exists());
 
@@ -324,7 +324,7 @@ fn every_write_of_the_users_memory_is_committed_beside_the_repositorys_own_commi
 
     let r = s.ai(&["note", "before init"]);
     assert!(
-        unframed(&r).starts_with("No memory at ~/ai/memory.\nTo create one, run: ai memory init\n")
+        stderr(&r).starts_with("No memory at ~/ai/memory.\nTo create one, run: ai memory init\n")
     );
     assert!(!s.home().join(".ai/memory").exists());
     assert!(stdout(&s.ai(&["init"])).starts_with("Created ~/ai/memory: your memory."));
@@ -564,7 +564,7 @@ fn exit_codes_and_streams() {
     assert!(s.ai(&["note", "memory 0"]).status.success());
     let r = s.ai(&["zoom", "0+2"]);
     assert_eq!(r.status.code(), Some(1));
-    assert_eq!(unframed(&r), "No line 0+2.\n");
+    assert_eq!(stderr(&r), "No line 0+2.\n");
     assert!(!s.ai(&["frobnicate"]).status.success());
 }
 
@@ -892,8 +892,8 @@ fn a_broken_setting_stops_only_the_commands_that_read_it() {
     }
 }
 
-/// An error on a stderr that is not a terminal is drawn without colour, whatever the terminal
-/// the environment names.
+/// An error on a stderr that is not a terminal is plain text: no frame, no lines of the file and
+/// no colour, whatever the terminal the environment names.
 #[test]
 fn an_error_on_a_piped_stderr_has_no_escape_codes() {
     let s = Sandbox::new();
@@ -908,8 +908,7 @@ fn an_error_on_a_piped_stderr_has_no_escape_codes() {
         .unwrap();
     let err = stderr(&r);
     assert!(!r.status.success(), "{err}");
-    assert!(err.contains("1 │ [memory\n"), "{err}");
-    assert!(!err.contains('\x1b'), "{err:?}");
+    assert_eq!(err, "~/.ai/ai.toml:1: unclosed table, expected `]`\n");
 }
 
 #[test]
@@ -933,13 +932,12 @@ fn a_projects_ai_toml_overrides_the_users_key_by_key() {
     let r = s.cmd(&sub).args(["note", "x"]).output().unwrap();
     let err = stderr(&r);
     assert!(!r.status.success(), "{err}");
-    assert!(
-        err.starts_with(&format!(
-            "  × {}:2: memory.entry-chars: is at most 512: a note has to fit one line of the \
-             view\n",
+    assert_eq!(
+        err,
+        format!(
+            "{}:2: memory.entry-chars: is at most 512: a note has to fit one line of the view\n",
             work.join("ai.toml").display()
-        )) && err.contains("2 │ entry-chars = 513\n"),
-        "{err}"
+        )
     );
     assert_eq!(s.memories().len(), 0);
 }
@@ -1087,7 +1085,7 @@ fn an_empty_or_relative_ai_home_is_refused_before_anything_is_written() {
             // A grep exits 2 on an error, as grep does.
             let status = if args.contains(&"grep") { 2 } else { 1 };
             assert_eq!(
-                (r.status.code(), stdout(&r), unframed(&r)),
+                (r.status.code(), stdout(&r), stderr(&r)),
                 (Some(status), String::new(), says.clone()),
                 "AI_HOME={value:?} {args:?}"
             );
@@ -1251,7 +1249,7 @@ fn grep_reads_patterns_and_flags_as_gnu_grep() {
     ] {
         let r = s.ai(&[&["grep"][..], args].concat());
         assert_eq!(
-            (r.status.code(), unframed(&r)),
+            (r.status.code(), stderr(&r)),
             (Some(2), err.into()),
             "{args:?}"
         );
@@ -1553,7 +1551,7 @@ fn a_record_of_another_format_is_refused_before_any_write() {
         ] {
             let r = s.ai(args);
             assert_eq!(
-                (r.status.success(), unframed(&r).as_str()),
+                (r.status.success(), stderr(&r).as_str()),
                 (false, said),
                 "{args:?}"
             );
@@ -1645,7 +1643,7 @@ fn the_memory_converted_from_its_ref_reads_as_the_format_3_store_printed_it() {
     for args in [&["view"][..], &["init"]] {
         let r = s.cmd(s.path()).args(args).output().unwrap();
         assert_eq!(
-            (r.status.code(), stdout(&r), unframed(&r)),
+            (r.status.code(), stdout(&r), stderr(&r)),
             (Some(1), String::new(), refused.to_string()),
             "{args:?}"
         );

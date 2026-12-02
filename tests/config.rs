@@ -13,18 +13,12 @@ use ai_tools::{
     summariser::{self, Kind},
     thread::{self, Counts},
 };
-use miette::{GraphicalReportHandler, GraphicalTheme};
 use mti::prelude::*;
 use tempfile::TempDir;
 
-/// `e` as `ai` draws it, without colour, each line whole.
+/// `e` as `ai` writes it where stderr is not a terminal.
 fn shown(e: anyhow::Error) -> String {
-    let mut out = String::new();
-    GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor())
-        .with_wrap_lines(false)
-        .render_report(&mut out, &ai_tools::error::Shown::from(e))
-        .unwrap();
-    out
+    ai_tools::error::line(&e)
 }
 
 /// A user's `ai.toml` path and a project tree `outer/inner/cwd`, no file written.
@@ -485,12 +479,7 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             "unknown field",
             &PARTS[..],
         ),
-        (
-            "[memory\nview = 3\n",
-            "[memory",
-            "unclosed table",
-            &PARTS[..],
-        ),
+        ("[memory\nview = 3\n", ":1:", "unclosed table", &PARTS[..]),
         (
             "[memory]\nview-lines = 3\n",
             "view-lines",
@@ -623,7 +612,7 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
                     (true, Err(err)) => {
                         let err = shown(err);
                         assert!(
-                            err.contains(&format!("× {}:", pretty(&p)))
+                            err.starts_with(&format!("{}:", pretty(&p)))
                                 && err.contains(key)
                                 && err.contains(why),
                             "{text} in {at}, {part}: {err}"
@@ -657,8 +646,7 @@ fn a_project_is_found_whatever_its_files_other_tables_hold() {
     .unwrap();
     let err = shown(Project::find(&t.homes(), &t.cwd()).unwrap_err());
     assert!(
-        err.contains(&format!("{}:4: unknown field `memroy`", pretty(&p)))
-            && err.contains("4 │ [memroy]"),
+        err.starts_with(&format!("{}:4: unknown field `memroy`", pretty(&p))),
         "a table no part has leaves the project in doubt too: {err}"
     );
 }
@@ -715,15 +703,15 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     );
 }
 
-/// Writes each `(text, says, at)` of `cases`, a bad key or value, into a file under one that
-/// holds `good`, and checks that `read` names the lower file and the line, says `says`, and
-/// shows the line `at`.
+/// Writes each `(text, says)` of `cases`, a bad key or value on the second line of `text`, into a
+/// file under one that holds `good`, and checks that `read` gives the lower file, the line and
+/// `says`.
 fn shown_at_its_line(
     read: fn(&Settings) -> anyhow::Result<()>,
     good: &str,
-    cases: &[(&str, &str, &str)],
+    cases: &[(&str, &str)],
 ) {
-    for (text, says, at) in cases {
+    for (text, says) in cases {
         for lower in ["user", "project"] {
             let t = Tree::new();
             let project = t.inner().join("ai.toml");
@@ -739,11 +727,7 @@ fn shown_at_its_line(
             fs::write(&over, format!("{above}{good}")).unwrap();
             let line = before.lines().count() + 2;
             let err = shown(read(&t.load()).unwrap_err());
-            assert!(
-                err.starts_with(&format!("  × {}:{line}: {says}\n", pretty(&bad))),
-                "{lower}: {err}"
-            );
-            assert!(err.contains(&format!("{line} │ {at}\n")), "{lower}: {err}");
+            assert_eq!(err, format!("{}:{line}: {says}", pretty(&bad)), "{lower}");
         }
     }
 }
@@ -759,22 +743,18 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             (
                 "[memory]\nview-lines = 3\n",
                 "memory.view-lines: unknown field `view-lines`, expected `view` or `entry-chars`",
-                "view-lines = 3",
             ),
             (
                 "[memory]\nentry-chars = \"many\"\n",
                 "memory.entry-chars: invalid type: string \"many\", expected u64",
-                "entry-chars = \"many\"",
             ),
             (
                 "[memory.view]\nlines = 0\n",
                 "memory.view.lines: must be a positive whole number",
-                "lines = 0",
             ),
             (
                 "[memory]\nentry-chars = 513\n",
                 "memory.entry-chars: is at most 512: a note has to fit one line of the view",
-                "entry-chars = 513",
             ),
         ],
     );
@@ -792,42 +772,34 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             (
                 "[thread]\nbackground = \"maybe\"\n",
                 "thread.background: invalid type: string \"maybe\", expected a boolean",
-                "background = \"maybe\"",
             ),
             (
                 "[thread]\ndefault = \"lead@quran\"\n",
                 "thread.default: 'lead@quran' is not a thread name: letters, digits, '-' and '_'.",
-                "default = \"lead@quran\"",
             ),
             (
                 "[thread]\nmodel = \"haiku\"\n",
                 "thread.model: unknown field `model`, expected one of `background`, `default`, `view`, `gc-after-mib`",
-                "model = \"haiku\"",
             ),
             (
                 "[thread]\ngc-after-mib = -1\n",
                 "thread.gc-after-mib: invalid value: integer `-1`, expected u64",
-                "gc-after-mib = -1",
             ),
             (
                 "[thread.view]\nlines = 3\n",
                 "thread.view.lines: unknown field `lines`, expected one of `total`, `latest`, `recent`, `single`",
-                "lines = 3",
             ),
             (
                 "[thread.view]\ntotal = 0\n",
                 "thread.view.total: must be a positive whole number",
-                "total = 0",
             ),
             (
                 "[thread.view]\nlatest = 0\n",
                 "thread.view.latest: must be a positive whole number",
-                "latest = 0",
             ),
             (
                 "[thread.view]\nsingle = \"all\"\n",
                 "thread.view.single: invalid type: string \"all\", expected usize",
-                "single = \"all\"",
             ),
         ],
     );
@@ -863,10 +835,7 @@ fn a_value_where_a_table_belongs_asks_for_a_table() {
         let t = Tree::new();
         fs::write(t.user(), text).unwrap();
         let err = shown(read(&t.load()).unwrap_err());
-        assert!(
-            err.starts_with(&format!("  × {}:{says}\n", pretty(&t.user()))),
-            "{err}"
-        );
+        assert_eq!(err, format!("{}:{says}", pretty(&t.user())));
     }
 }
 
@@ -1059,15 +1028,15 @@ fn a_backup_table_outside_the_users_file_is_shown_at_its_header() {
         .unwrap();
         let line = before.lines().count() + 4;
         for part in PARTS {
-            let err = shown(read(&t.load(), part).unwrap_err());
-            assert!(
-                err.starts_with(&format!(
-                    "  × {}:{line}: [backup] belongs in your own ai.toml, not in a project's: a \
+            assert_eq!(
+                shown(read(&t.load(), part).unwrap_err()),
+                format!(
+                    "{}:{line}: [backup] belongs in your own ai.toml, not in a project's: a \
                      project's settings never choose where backups go or what commands print \
-                     their passwords.\n",
+                     their passwords.",
                     pretty(file)
-                )) && err.contains(&format!("{line} │ [backup]\n")),
-                "{part}: {err}"
+                ),
+                "{part}"
             );
         }
         fs::write(file, before).unwrap();

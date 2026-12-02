@@ -7,13 +7,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use miette::{Diagnostic, LabeledSpan, SourceCode, SourceSpan};
+use miette::{
+    Diagnostic, LabeledSpan, MietteHandler, MietteHandlerOpts, ReportHandler, SourceCode,
+    SourceSpan,
+};
 
 use crate::file::pretty;
 
 /// A mistake at a place in a file, such as a bad key in a settings file: the file, its text, the
 /// span of the text at fault, and what is wrong there. Its message names the file and the line;
-/// [`Shown`] draws the lines around the span under it.
+/// on a terminal, [`render`] draws the lines around the span under it.
 #[derive(Debug)]
 pub struct Located {
     path: PathBuf,
@@ -61,7 +64,7 @@ impl Diagnostic for Located {
 
 /// An error as `ai` prints it, for miette to draw: [`line()`] as its message, and under it the
 /// lines of the first [`Located`] among its causes.
-pub struct Shown(anyhow::Error);
+struct Shown(anyhow::Error);
 
 impl Shown {
     fn located(&self) -> Option<&Located> {
@@ -96,6 +99,27 @@ impl Diagnostic for Shown {
 
     fn labels(&self) -> Option<Box<dyn Iterator<Item = LabeledSpan> + '_>> {
         self.located()?.labels()
+    }
+}
+
+/// `e` as `ai` writes it on stderr, ending in a newline. On a terminal, which `terminal` gives
+/// miette's options for, miette draws [`Shown`]: `  × ` before [`line()`], and under it the lines
+/// around a [`Located`] cause's span. Elsewhere, as where a program reads it, it is [`line()`]
+/// alone.
+pub fn render(e: anyhow::Error, terminal: Option<MietteHandlerOpts>) -> String {
+    let shown = Shown::from(e);
+    match terminal {
+        Some(opts) => format!("{:?}", Drawn(opts.build(), &shown)),
+        None => format!("{shown}\n"),
+    }
+}
+
+/// An error as a handler draws it, for `{:?}`.
+struct Drawn<'a>(MietteHandler, &'a Shown);
+
+impl fmt::Debug for Drawn<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.0.debug(self.1, f)
     }
 }
 
@@ -206,41 +230,67 @@ mod tests {
         assert!(!l.contains(".rs:"), "no source locations: {l}");
     }
 
+    /// `e` as a terminal 80 columns wide without colour shows it.
     fn drawn(e: anyhow::Error) -> String {
-        let mut out = String::new();
-        miette::GraphicalReportHandler::new_themed(miette::GraphicalTheme::unicode_nocolor())
-            .render_report(&mut out, &Shown::from(e))
-            .unwrap();
-        out
+        let opts = MietteHandlerOpts::new()
+            .force_graphical(true)
+            .color(false)
+            .unicode(true)
+            .terminal_links(false)
+            .width(80);
+        render(e, Some(opts))
     }
 
-    #[test]
-    fn an_error_is_drawn_as_its_line() {
-        let e = Err::<(), _>(io::Error::other("disk full"))
-            .context("Cannot commit ~/ai")
-            .unwrap_err();
-        assert_eq!(drawn(e), "  × Cannot commit ~/ai: disk full\n");
+    fn two_lines() -> anyhow::Error {
+        Err::<(), _>(io::Error::other("disk full"))
+            .context("Cannot commit ~/ai.\nRun `ai commit` once there is room.")
+            .unwrap_err()
     }
 
-    #[test]
-    fn a_mistake_in_a_file_is_drawn_with_its_lines_under_every_cause() {
+    fn mistake() -> anyhow::Error {
         let text = "[memory]\nentry-chars = 0\n";
-        let e = anyhow::Error::new(Located::new(
+        anyhow::Error::new(Located::new(
             Path::new("/x/ai.toml"),
             text,
             Some(23..24),
             "memory.entry-chars: must be a positive whole number",
         ))
-        .context("Cannot read the settings");
-        let out = drawn(e);
-        assert!(
-            out.starts_with(
-                "  × Cannot read the settings: /x/ai.toml:2: memory.entry-chars: must be a \
-                 positive whole number\n"
-            ),
-            "{out}"
+        .context("Cannot read the settings")
+    }
+
+    #[test]
+    fn an_error_is_drawn_as_its_line() {
+        assert_eq!(
+            drawn(two_lines()),
+            "  × Cannot commit ~/ai.\n  │ Run `ai commit` once there is room. disk full\n"
         );
-        assert!(out.contains("2 │ entry-chars = 0\n"), "{out}");
+    }
+
+    #[test]
+    fn a_mistake_in_a_file_is_drawn_with_its_lines_under_every_cause() {
+        assert_eq!(
+            drawn(mistake()),
+            "  × Cannot read the settings: /x/ai.toml:2: memory.entry-chars: must be a\n\
+             \x20 │ positive whole number\n\
+             \x20  ╭─[2:15]\n\
+             \x201 │ [memory]\n\
+             \x202 │ entry-chars = 0\n\
+             \x20  ·               ─\n\
+             \x20  ╰────\n"
+        );
+    }
+
+    #[test]
+    fn off_a_terminal_an_error_is_its_lines_alone() {
+        assert_eq!(
+            render(two_lines(), None),
+            "Cannot commit ~/ai.\nRun `ai commit` once there is room. disk full\n"
+        );
+        assert_eq!(
+            render(mistake(), None),
+            "Cannot read the settings: /x/ai.toml:2: memory.entry-chars: must be a positive \
+             whole number\n"
+        );
     }
 
     #[test]

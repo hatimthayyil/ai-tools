@@ -15,7 +15,7 @@ use std::{
 };
 
 use ai_tools::{backup::host, file::sha256};
-use common::{isolated, ok, stdout, unframed};
+use common::{isolated, ok, stderr, stdout};
 use rusqlite::Connection;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -118,7 +118,7 @@ impl Machine {
     /// What `ai thread backup` prints, and whether it went well.
     fn thread_backup(&self) -> (String, String, bool) {
         let o = self.command(&["thread", "backup"]).output().unwrap();
-        (stdout(&o), unframed(&o), o.status.success())
+        (stdout(&o), stderr(&o), o.status.success())
     }
 
     /// What the last run left in `~/.ai/backup.json`.
@@ -137,7 +137,7 @@ fn failed(o: &Output) -> String {
         "{}",
         String::from_utf8_lossy(&o.stdout)
     );
-    unframed(o)
+    stderr(o)
 }
 
 fn append(p: &Path, text: &str) {
@@ -459,7 +459,7 @@ fn broken_settings_fail_ai_backup_alone_and_a_projects_file_may_not_hold_the_tab
     assert!(
         e.starts_with(
             "~/project/ai.toml:1: [backup] belongs in your own ai.toml, not in a project's"
-        ) && e.contains("1 │ [backup]\n"),
+        ),
         "{e}"
     );
     let o = m
