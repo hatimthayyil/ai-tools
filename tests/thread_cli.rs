@@ -2225,9 +2225,11 @@ fn resume_without_a_name_resumes_the_default_thread() {
         let err = unframed(&o);
         assert!(
             code(&o) == 1
-                && err.starts_with(&format!("{}: ", toml.display()))
-                && err.contains("default")
-                && err.contains("'a b' is not a thread name"),
+                && err.starts_with(&format!(
+                    "{}:5: thread.default: 'a b' is not a thread name",
+                    toml.display()
+                ))
+                && err.contains("5 │ default = \"a b\"\n"),
             "{args:?}: {err}"
         );
     }

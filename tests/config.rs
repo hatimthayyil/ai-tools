@@ -115,10 +115,7 @@ fn without_a_file_every_key_has_its_default() {
         ),
         (96, 280)
     );
-    assert_eq!(
-        thread::Table::read(&s).unwrap().view.counts().unwrap(),
-        Counts::default()
-    );
+    assert_eq!(Counts::read(&s).unwrap(), Counts::default());
 }
 
 #[test]
@@ -430,7 +427,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
         "only the nearest project file counts"
     );
     assert_eq!(
-        thread::Table::read(&s).unwrap().view.counts().unwrap(),
+        Counts::read(&s).unwrap(),
         Counts {
             total: 16,
             recent: 5,
@@ -718,33 +715,15 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     );
 }
 
-/// A bad `[memory]` key or value, in a file under one that sets the key well: the error names
-/// the lower file and the line, and shows that line.
-#[test]
-fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
-    let good = "[memory]\nview.lines = 10\nentry-chars = 100\n";
-    for (text, says, at) in [
-        (
-            "[memory]\nview-lines = 3\n",
-            "memory.view-lines: unknown field `view-lines`, expected `view` or `entry-chars`",
-            "view-lines = 3",
-        ),
-        (
-            "[memory]\nentry-chars = \"many\"\n",
-            "memory.entry-chars: invalid type: string \"many\", expected u64",
-            "entry-chars = \"many\"",
-        ),
-        (
-            "[memory.view]\nlines = 0\n",
-            "memory.view.lines: must be a positive whole number",
-            "lines = 0",
-        ),
-        (
-            "[memory]\nentry-chars = 513\n",
-            "memory.entry-chars: is at most 512: a note has to fit one line of the view",
-            "entry-chars = 513",
-        ),
-    ] {
+/// Writes each `(text, says, at)` of `cases`, a bad key or value, into a file under one that
+/// holds `good`, and checks that `read` names the lower file and the line, says `says`, and
+/// shows the line `at`.
+fn shown_at_its_line(
+    read: fn(&Settings) -> anyhow::Result<()>,
+    good: &str,
+    cases: &[(&str, &str, &str)],
+) {
+    for (text, says, at) in cases {
         for lower in ["user", "project"] {
             let t = Tree::new();
             let project = t.inner().join("ai.toml");
@@ -759,7 +738,7 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             let above = fs::read_to_string(&over).unwrap();
             fs::write(&over, format!("{above}{good}")).unwrap();
             let line = before.lines().count() + 2;
-            let err = shown(memory::Config::read(&t.load()).unwrap_err());
+            let err = shown(read(&t.load()).unwrap_err());
             assert!(
                 err.starts_with(&format!("  × {}:{line}: {says}\n", pretty(&bad))),
                 "{lower}: {err}"
@@ -769,27 +748,160 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
     }
 }
 
-/// A value where `[memory]` or `[memory.view]` belongs asks for a table.
+/// A bad `[memory]` key or value, in a file under one that sets the key well: the error names
+/// the lower file and the line, and shows that line.
 #[test]
-fn a_value_where_a_memory_table_belongs_asks_for_a_table() {
-    for (text, says) in [
+fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
+    shown_at_its_line(
+        |s| memory::Config::read(s).map(drop),
+        "[memory]\nview.lines = 10\nentry-chars = 100\n",
+        &[
+            (
+                "[memory]\nview-lines = 3\n",
+                "memory.view-lines: unknown field `view-lines`, expected `view` or `entry-chars`",
+                "view-lines = 3",
+            ),
+            (
+                "[memory]\nentry-chars = \"many\"\n",
+                "memory.entry-chars: invalid type: string \"many\", expected u64",
+                "entry-chars = \"many\"",
+            ),
+            (
+                "[memory.view]\nlines = 0\n",
+                "memory.view.lines: must be a positive whole number",
+                "lines = 0",
+            ),
+            (
+                "[memory]\nentry-chars = 513\n",
+                "memory.entry-chars: is at most 512: a note has to fit one line of the view",
+                "entry-chars = 513",
+            ),
+        ],
+    );
+}
+
+/// A bad `[thread]` or `[thread.view]` key or value, in a file under one that sets the key
+/// well: the error names the lower file and the line, and shows that line.
+#[test]
+fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
+    shown_at_its_line(
+        |s| thread::Table::read(s).map(drop),
+        "[thread]\nbackground = true\ndefault = \"lead\"\ngc-after-mib = 8\n\n\
+         [thread.view]\ntotal = 20\nlatest = 2\nrecent = 4\nsingle = 1\n",
+        &[
+            (
+                "[thread]\nbackground = \"maybe\"\n",
+                "thread.background: invalid type: string \"maybe\", expected a boolean",
+                "background = \"maybe\"",
+            ),
+            (
+                "[thread]\ndefault = \"lead@quran\"\n",
+                "thread.default: 'lead@quran' is not a thread name: letters, digits, '-' and '_'.",
+                "default = \"lead@quran\"",
+            ),
+            (
+                "[thread]\nmodel = \"haiku\"\n",
+                "thread.model: unknown field `model`, expected one of `background`, `default`, `view`, `gc-after-mib`",
+                "model = \"haiku\"",
+            ),
+            (
+                "[thread]\ngc-after-mib = -1\n",
+                "thread.gc-after-mib: invalid value: integer `-1`, expected u64",
+                "gc-after-mib = -1",
+            ),
+            (
+                "[thread.view]\nlines = 3\n",
+                "thread.view.lines: unknown field `lines`, expected one of `total`, `latest`, `recent`, `single`",
+                "lines = 3",
+            ),
+            (
+                "[thread.view]\ntotal = 0\n",
+                "thread.view.total: must be a positive whole number",
+                "total = 0",
+            ),
+            (
+                "[thread.view]\nlatest = 0\n",
+                "thread.view.latest: must be a positive whole number",
+                "latest = 0",
+            ),
+            (
+                "[thread.view]\nsingle = \"all\"\n",
+                "thread.view.single: invalid type: string \"all\", expected usize",
+                "single = \"all\"",
+            ),
+        ],
+    );
+}
+
+/// A value where `[memory]`, `[thread]` or a table under them belongs asks for a table.
+#[test]
+fn a_value_where_a_table_belongs_asks_for_a_table() {
+    let memory = |s: &Settings| memory::Config::read(s).map(drop);
+    let thread = |s: &Settings| thread::Table::read(s).map(drop);
+    for (text, read, says) in [
         (
             "memory = 3\n",
+            memory as fn(&Settings) -> anyhow::Result<()>,
             "1: memory: invalid type: integer `3`, expected a table",
         ),
         (
             "[memory]\nview = 3\n",
+            memory,
             "2: memory.view: invalid type: integer `3`, expected a table",
+        ),
+        (
+            "thread = 3\n",
+            thread,
+            "1: thread: invalid type: integer `3`, expected a table",
+        ),
+        (
+            "[thread]\nview = 3\n",
+            thread,
+            "2: thread.view: invalid type: integer `3`, expected a table",
         ),
     ] {
         let t = Tree::new();
         fs::write(t.user(), text).unwrap();
-        let err = shown(memory::Config::read(&t.load()).unwrap_err());
+        let err = shown(read(&t.load()).unwrap_err());
         assert!(
             err.starts_with(&format!("  × {}:{says}\n", pretty(&t.user()))),
             "{err}"
         );
     }
+}
+
+/// `[thread.view]` counts that add up to more than `total` once the files are layered: the
+/// error names the keys and the files that set them, and stops only the view.
+#[test]
+fn thread_view_counts_over_the_total_name_the_files_that_set_them() {
+    let t = Tree::new();
+    fs::write(t.user(), "[thread.view]\nrecent = 10\n").unwrap();
+    let project = t.inner().join("ai.toml");
+    fs::write(
+        &project,
+        "[thread.view]\ntotal = 8\n\n[thread]\ndefault = \"dev\"\n",
+    )
+    .unwrap();
+    let s = t.load();
+    assert_eq!(
+        Counts::read(&s).unwrap_err().to_string(),
+        format!(
+            "[thread.view] in {} and {}: latest + recent + single (1 + 10 + 0 = 11) is more than \
+             total (8).",
+            pretty(&t.user()),
+            pretty(&project)
+        )
+    );
+    assert_eq!(thread::Table::read(&s).unwrap().default_thread(), "dev");
+    fs::write(t.private(&t.inner()), "[thread.view]\ntotal = 11\n").unwrap();
+    assert_eq!(
+        Counts::read(&t.load()).unwrap(),
+        Counts {
+            total: 11,
+            recent: 10,
+            ..Counts::default()
+        }
+    );
 }
 
 #[test]
