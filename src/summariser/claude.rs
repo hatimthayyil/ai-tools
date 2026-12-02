@@ -17,11 +17,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 
 use crate::{
     claude_code,
-    file::AtPath,
+    file::{self, AtPath},
     git, page,
     summariser::{
         JOBS,
@@ -375,9 +374,7 @@ impl Prompts {
             return Ok(p);
         }
         fs::create_dir_all(&self.0).at(&self.0)?;
-        let mut tmp = NamedTempFile::new_in(&self.0).at(&self.0)?;
-        tmp.write_all(system.as_bytes()).at(tmp.path())?;
-        tmp.persist(&p).map_err(|e| e.error).at(&p)?;
+        file::replace(&p, system.as_bytes())?;
         Ok(p)
     }
 }

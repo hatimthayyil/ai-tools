@@ -142,12 +142,9 @@ impl State {
     }
 
     fn save(&self, file: &Path) -> Result<()> {
-        let dir = file.parent().unwrap_or(Path::new(""));
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).at(dir)?;
-        serde_json::to_writer_pretty(&mut tmp, self)?;
-        tmp.write_all(b"\n").at(tmp.path())?;
-        tmp.persist(file).map_err(|e| e.error).at(file)?;
-        Ok(())
+        let mut json = serde_json::to_vec_pretty(self)?;
+        json.push(b'\n');
+        file::replace(file, &json)
     }
 }
 

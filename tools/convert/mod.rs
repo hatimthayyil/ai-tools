@@ -437,11 +437,7 @@ fn sync(dir: &Path) -> Result<()> {
 fn write_record(p: &Path, r: &Record) -> Result<()> {
     let dir = p.parent().expect("a record sits in a directory");
     fs::create_dir_all(dir).at(dir)?;
-    let mut f = tempfile::NamedTempFile::new_in(dir).at(dir)?;
-    serde_json::to_writer_pretty(&mut f, r)?;
-    f.as_file().sync_all().at(f.path())?;
-    f.persist(p).map_err(|e| e.error).at(p)?;
-    Ok(())
+    file::replace(p, &serde_json::to_vec_pretty(r)?)
 }
 
 /// Links the project's `ai.local.toml` to the converted `folder`'s private settings and commits
