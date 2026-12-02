@@ -150,18 +150,9 @@ impl Settings {
         Ok(out)
     }
 
-    /// Table `key` of every file, each over those beneath it by `over`; `T::default()` when no
-    /// file has the table. Only the files as a whole and that table are checked.
-    pub(crate) fn part<T: DeserializeOwned + Default>(
-        &self,
-        key: &str,
-        over: fn(T, T) -> T,
-    ) -> Result<T> {
-        self.part_checked(key, over, |_, _, _| Ok(()))
-    }
-
-    /// [`Settings::part`], each file's table first passing `check`, which gets the file's path
-    /// and layer.
+    /// Table `key` of every file, each over those beneath it by `over`, each file's table first
+    /// passing `check`, which gets the file's path and layer; `T::default()` when no file has the
+    /// table. Only the files as a whole and that table are checked.
     pub(crate) fn part_checked<T: DeserializeOwned + Default>(
         &self,
         key: &str,

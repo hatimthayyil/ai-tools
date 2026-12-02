@@ -1140,8 +1140,11 @@ fn ai_toml_sets_the_model_and_switches_the_summariser_off() {
     )
     .unwrap();
     let err = ai_tools::error::line(&Table::read(&store.settings()).unwrap_err());
-    assert!(
-        err.contains("ai.toml: ") && err.contains("background = \"maybe\""),
-        "{err}"
+    assert_eq!(
+        err,
+        format!(
+            "{}:5: thread.background: invalid type: string \"maybe\", expected a boolean",
+            toml.display()
+        )
     );
 }

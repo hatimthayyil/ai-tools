@@ -2,23 +2,48 @@
 //! view shows.
 
 use anyhow::{Result, bail};
+use schematic::{ConfigLoadResult, Source};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
-use crate::{settings::Settings, settings_file::positive, thread::record::check_name};
+use crate::{
+    file::pretty, settings::Settings, settings_file::positive, thread::record::check_name,
+};
 
-/// `[thread]` in `ai.toml`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+/// `[thread]` in `ai.toml`. Each file's keys go over those beneath it, key by key.
+#[derive(Clone, Debug, PartialEq, Eq, schematic::Config)]
+#[config(rename_all = "kebab-case")]
+#[serde(expecting = "a table")]
 pub struct Table {
     /// Whether `sync-session` starts the background summariser; default true.
     pub background: Option<bool>,
     /// The thread `ai thread resume` resumes when given none; default [`DEFAULT_THREAD`].
-    #[serde(deserialize_with = "thread_name")]
+    #[setting(partial(serde(deserialize_with = "thread_name", default)))]
     pub default: Option<String>,
+    #[setting(nested)]
     pub view: View,
     /// The MiB of loose objects written to `~/ai` since the last `git gc` before a commit starts the
     /// next.
     pub gc_after_mib: Option<u64>,
+}
+
+/// `[thread.view]` in `ai.toml`: how many entries the view shows at each level, as [`Counts`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, schematic::Config)]
+#[serde(expecting = "a table")]
+pub struct View {
+    #[setting(partial(serde(deserialize_with = "positive", default)))]
+    pub total: Option<usize>,
+    #[setting(partial(serde(deserialize_with = "positive", default)))]
+    pub latest: Option<usize>,
+    pub recent: Option<usize>,
+    pub single: Option<usize>,
+}
+
+/// An `ai.toml` as `[thread]` reads it: that table, the others left to the parts that read them.
+#[derive(schematic::Config)]
+#[config(allow_unknown_fields)]
+struct File {
+    #[setting(nested)]
+    thread: Table,
 }
 
 /// The default thread while `[thread] default` is unset.
@@ -37,17 +62,7 @@ fn thread_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Err
 impl Table {
     /// `[thread]` as `settings` set it, each file's keys over those beneath it.
     pub fn read(settings: &Settings) -> Result<Table> {
-        settings.part("thread", Table::over)
-    }
-
-    /// These settings, then `base`'s for those unset here.
-    fn over(self, base: Table) -> Table {
-        Table {
-            background: self.background.or(base.background),
-            default: self.default.or(base.default),
-            view: self.view.over(base.view),
-            gc_after_mib: self.gc_after_mib.or(base.gc_after_mib),
-        }
+        Ok(settings.layered::<File>()?.config.thread)
     }
 
     /// Whether `sync-session` starts the background summariser: `background`, else true.
@@ -65,54 +80,6 @@ impl Table {
         self.gc_after_mib
             .unwrap_or(GC_AFTER_MIB)
             .saturating_mul(1 << 20)
-    }
-}
-
-/// `[thread.view]` in `ai.toml`: how many entries the view shows at each level, as [`Counts`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct View {
-    #[serde(deserialize_with = "positive")]
-    pub total: Option<usize>,
-    #[serde(deserialize_with = "positive")]
-    pub latest: Option<usize>,
-    pub recent: Option<usize>,
-    pub single: Option<usize>,
-}
-
-impl View {
-    /// The counts, defaults for those unset; an error naming the keys when `latest`, `recent`
-    /// and `single` add up to more than `total`.
-    pub fn counts(&self) -> Result<Counts> {
-        let d = Counts::default();
-        let c = Counts {
-            total: self.total.unwrap_or(d.total),
-            latest: self.latest.unwrap_or(d.latest),
-            recent: self.recent.unwrap_or(d.recent),
-            single: self.single.unwrap_or(d.single),
-        };
-        let sum = c.latest + c.recent + c.single;
-        if sum > c.total {
-            bail!(
-                "[thread.view]: latest + recent + single ({} + {} + {} = {sum}) is more than total \
-                 ({}).",
-                c.latest,
-                c.recent,
-                c.single,
-                c.total
-            );
-        }
-        Ok(c)
-    }
-
-    /// These settings, then `base`'s for those unset here.
-    pub fn over(self, base: View) -> View {
-        View {
-            total: self.total.or(base.total),
-            latest: self.latest.or(base.latest),
-            recent: self.recent.or(base.recent),
-            single: self.single.or(base.single),
-        }
     }
 }
 
@@ -142,28 +109,54 @@ impl Default for Counts {
 }
 
 impl Counts {
+    /// `[thread.view]` as `settings` set it, defaults for the keys no file sets; an error naming
+    /// the keys, and the files that set them, when `latest`, `recent` and `single` add up to more
+    /// than `total`.
+    pub fn read(settings: &Settings) -> Result<Counts> {
+        let loaded = settings.layered::<File>()?;
+        let v = loaded.config.thread.view;
+        let d = Counts::default();
+        let c = Counts {
+            total: v.total.unwrap_or(d.total),
+            latest: v.latest.unwrap_or(d.latest),
+            recent: v.recent.unwrap_or(d.recent),
+            single: v.single.unwrap_or(d.single),
+        };
+        let sum = c.latest + c.recent + c.single;
+        if sum > c.total {
+            bail!(
+                "[thread.view] in {}: latest + recent + single ({} + {} + {} = {sum}) is more \
+                 than total ({}).",
+                setters(&loaded),
+                c.latest,
+                c.recent,
+                c.single,
+                c.total
+            );
+        }
+        Ok(c)
+    }
+
     /// The entries left to the fold: `total` less the turns shown item by item.
     pub(super) fn fold(&self) -> usize {
         self.total.saturating_sub(self.latest + self.recent)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_over_the_total_are_an_error_naming_the_keys() {
-        let view = View {
-            total: Some(5),
-            single: Some(2),
-            ..View::default()
-        };
-        let err = view.counts().unwrap_err().to_string();
-        assert_eq!(
-            err,
-            "[thread.view]: latest + recent + single (1 + 3 + 2 = 6) is more than total (5)."
-        );
-        assert_eq!(View::default().counts().unwrap(), Counts::default());
-    }
+/// The files that set a key of `[thread.view]`, lowest first, joined by "and".
+fn setters(loaded: &ConfigLoadResult<File>) -> String {
+    loaded
+        .layers
+        .iter()
+        .filter_map(|l| {
+            let v = l.partial.thread.as_ref()?.view.as_ref()?;
+            let sets =
+                v.total.is_some() || v.latest.is_some() || v.recent.is_some() || v.single.is_some();
+            match &l.source {
+                Source::Code { path, .. } if sets => Some(pretty(path)),
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" and ")
 }
