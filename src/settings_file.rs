@@ -4,6 +4,7 @@
 use std::{
     fmt, fs, io,
     marker::PhantomData,
+    ops::Range,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -13,6 +14,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
 };
+use toml::Spanned;
 
 use crate::{
     error::Located,
@@ -152,7 +154,8 @@ struct Tables {
     _summariser: Option<IgnoredAny>,
     #[serde(rename = "threads")]
     _threads: Option<IgnoredAny>,
-    backup: Option<IgnoredAny>,
+    /// Its span is the table's header, or its first key where it has none.
+    backup: Option<Spanned<IgnoredAny>>,
 }
 
 /// A whole number of 1 or more.
@@ -211,8 +214,8 @@ pub(crate) struct Source {
 
 impl Source {
     /// The `ai.toml` at `path`, `None` without the file. Refuses text that is not TOML, a table
-    /// no part of the settings has, and `[project]` outside a project's own file: each leaves
-    /// every part of the file in doubt.
+    /// no part of the settings has, `[project]` outside a project's own file, and `[backup]`
+    /// outside the user's own: each leaves every part of the file in doubt.
     pub(crate) fn read(path: &Path, dir: PathBuf, layer: Layer) -> Result<Option<Source>> {
         let text = match fs::read_to_string(path) {
             Ok(t) => t,
@@ -240,14 +243,24 @@ impl Source {
                 Layer::Project => {}
             }
         }
-        if tables.backup.is_some() && !matches!(layer, Layer::User) {
-            bail!(
-                "{}: [backup] belongs in your own {FILE}, not in a project's: a project's \
-                 settings never choose where backups go or what commands print their passwords.",
-                pretty(path)
-            );
+        if let Some(backup) = &tables.backup
+            && !matches!(layer, Layer::User)
+        {
+            return Err(s.mistake(
+                backup.span(),
+                &format!(
+                    "[backup] belongs in your own {FILE}, not in a project's: a project's \
+                     settings never choose where backups go or what commands print their \
+                     passwords."
+                ),
+            ));
         }
         Ok(Some(s))
+    }
+
+    /// `message` about the bytes `span` of the file, told at their place in it.
+    fn mistake(&self, span: Range<usize>, message: &str) -> anyhow::Error {
+        Located::new(&self.path, &self.text, Some(span), message).into()
     }
 
     /// What `seed` reads from the file; a bad key or value names the file.

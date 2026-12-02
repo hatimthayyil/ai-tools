@@ -930,6 +930,43 @@ fn the_private_file_holds_no_project_table() {
 }
 
 #[test]
+fn a_backup_table_outside_the_users_file_is_shown_at_its_header() {
+    let t = Tree::new();
+    let project = t.inner().join("ai.toml");
+    fs::write(&project, "").unwrap();
+    let private = t.private(&t.inner());
+    let backup = "[backup]\nrepository = \"/tmp/elsewhere\"\n";
+    for (file, before) in [
+        (&project, fs::read_to_string(&project).unwrap()),
+        (&private, String::new()),
+    ] {
+        fs::write(
+            file,
+            format!("{before}[memory]\nentry-chars = 100\n\n{backup}"),
+        )
+        .unwrap();
+        let line = before.lines().count() + 4;
+        for part in PARTS {
+            let err = shown(read(&t.load(), part).unwrap_err());
+            assert!(
+                err.starts_with(&format!(
+                    "  × {}:{line}: [backup] belongs in your own ai.toml, not in a project's: a \
+                     project's settings never choose where backups go or what commands print \
+                     their passwords.\n",
+                    pretty(file)
+                )) && err.contains(&format!("{line} │ [backup]\n")),
+                "{part}: {err}"
+            );
+        }
+        fs::write(file, before).unwrap();
+    }
+    fs::write(t.user(), backup).unwrap();
+    for part in PARTS {
+        read(&t.load(), part).unwrap();
+    }
+}
+
+#[test]
 fn a_local_file_of_its_own_is_refused() {
     let t = Tree::new();
     fs::write(t.inner().join("ai.toml"), "").unwrap();
