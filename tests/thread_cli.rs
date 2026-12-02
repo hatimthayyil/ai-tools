@@ -2310,7 +2310,7 @@ fn a_session_is_named_by_its_threads_address() {
 }
 
 #[test]
-fn another_threads_table_stops_no_thread_command() {
+fn a_mistake_in_any_threads_table_stops_the_commands_that_read_them_alone() {
     let s = Sandbox::new();
     s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
     ok(
@@ -2321,32 +2321,24 @@ fn another_threads_table_stops_no_thread_command() {
     let view = stdout(&s.ai_in("s-1", &["view"]));
     let toml = s.repo().join("ai.toml");
     let project = fs::read_to_string(&toml).unwrap();
-    fs::write(
-        &toml,
-        format!(
-            "{project}\n[summariser]\nmodle = \"haiku\"\n\n[threads.lead]\nharness = \"pi\"\n\n\
-             [threads.qa]\nworktree = \"\"\n"
-        ),
-    )
-    .unwrap();
+    let text =
+        format!("{project}\n[summariser]\nmodle = \"haiku\"\n\n[threads.qa]\nworktree = \"\"\n");
+    fs::write(&toml, &text).unwrap();
     ok(s.ai_in("s-1", &["view"]), &view);
     ok(s.ai_in("s-1", &["sync-session"]), "");
     let listed = stdout(&s.ai(&["list"]));
     assert!(listed.contains("dev"), "{listed}");
-    ok(s.ai(&["resume", "dev"]), "");
-    assert_eq!(s.argv()[..2], ["--resume", "s-1"]);
-    ok(
-        s.ai(&["new", "qa"]),
-        "Created thread qa. Start it: ai thread resume qa\n",
-    );
-    let o = s.ai(&["resume", "qa"]);
-    let err = stderr(&o);
-    assert!(
-        code(&o) == 1
-            && err.starts_with(&format!("{}: ", toml.display()))
-            && err.contains("worktree")
-            && err.contains("is empty"),
-        "qa's own table stops qa: {err}"
+    let line = text.lines().position(|l| l == "worktree = \"\"").unwrap() + 1;
+    let o = s.ai(&["resume", "dev"]);
+    assert_eq!(
+        (code(&o), stderr(&o)),
+        (
+            1,
+            format!(
+                "{}:{line}: threads.qa.worktree: is empty: name a path, or leave the key out\n",
+                toml.display()
+            )
+        )
     );
 }
 
