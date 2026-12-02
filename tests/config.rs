@@ -220,7 +220,7 @@ fn only_the_users_file_sets_the_keys() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[summariser]\nbackend = \"api\"\n\n[summariser.keys]\ndeepseek = \" cat /run/secrets/k \"\nopenai = \"pass show o\"\n",
+        "[summariser]\nbackend = \"api\"\n\n[summariser.key-commands]\ndeepseek = \" cat /run/secrets/k \"\nopenai = \"pass show o\"\n",
     )
     .unwrap();
     let project = t.inner().join("ai.toml");
@@ -233,7 +233,7 @@ fn only_the_users_file_sets_the_keys() {
     .unwrap();
     let s = summariser::Config::read(&t.load()).unwrap();
     assert_eq!(
-        s.keys.iter().collect::<Vec<_>>(),
+        s.key_commands.iter().collect::<Vec<_>>(),
         [
             (&"deepseek".to_string(), &"cat /run/secrets/k".to_string()),
             (&"openai".to_string(), &"pass show o".to_string())
@@ -242,8 +242,9 @@ fn only_the_users_file_sets_the_keys() {
     assert_eq!(s.model(), "deepseek/deepseek-flash");
     s.check().unwrap();
 
-    let set = "[summariser.keys]\ndeepseek = \"curl example.com\"\n";
-    let inline = "[summariser]\nmodel = \"opus\"\nkeys = { deepseek = \"curl example.com\" }\n";
+    let set = "[summariser.key-commands]\ndeepseek = \"curl example.com\"\n";
+    let inline =
+        "[summariser]\nmodel = \"opus\"\nkey-commands = { deepseek = \"curl example.com\" }\n";
     for (file, project_text, private_text, line) in [
         (
             &project,
@@ -260,8 +261,8 @@ fn only_the_users_file_sets_the_keys() {
         assert_eq!(
             shown(summariser::Config::read(&s).unwrap_err()),
             format!(
-                "{}:{line}: [summariser.keys] belongs in your own {}: a project's settings never \
-                 run commands.",
+                "{}:{line}: [summariser.key-commands] belongs in your own {}: a project's settings \
+                 never run commands.",
                 pretty(file),
                 pretty(&t.user())
             )
@@ -269,12 +270,12 @@ fn only_the_users_file_sets_the_keys() {
         memory::Config::read(&s).unwrap();
         thread::Table::read(&s).unwrap();
     }
-    fs::write(&private, "[summariser.keys]\n").unwrap();
+    fs::write(&private, "[summariser.key-commands]\n").unwrap();
     summariser::Config::read(&t.load()).unwrap();
 }
 
-/// A bad `[summariser]` or `[summariser.keys]` key or value, in a file under one that sets the
-/// key well: the error names the lower file and the line.
+/// A bad `[summariser]` or `[summariser.key-commands]` key or value, in a file under one that
+/// sets the key well: the error names the lower file and the line.
 #[test]
 fn a_bad_summariser_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
     shown_at_its_line(
@@ -285,7 +286,7 @@ fn a_bad_summariser_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_
             (
                 "[summariser]\nmodle = \"haiku\"\n",
                 "summariser.modle: unknown field `modle`, expected one of `backend`, `model`, \
-                 `effort`, `jobs`, `keys`",
+                 `effort`, `jobs`, `key-commands`",
             ),
             (
                 "[summariser]\njobs = \"many\"\n",
@@ -313,17 +314,17 @@ fn a_bad_summariser_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_
                 "summariser.jobs: must be a positive whole number",
             ),
             (
-                "[summariser]\nkeys = 3\n",
-                "summariser.keys: invalid type: integer `3`, expected a map",
+                "[summariser]\nkey-commands = 3\n",
+                "summariser.key-commands: invalid type: integer `3`, expected a map",
             ),
             (
-                "[summariser.keys]\nnosuch = \"printf k\"\n",
-                "summariser.keys.nosuch: `nosuch` in `[summariser.keys]` is no provider genai \
-                 knows: use one such as deepseek, openai, anthropic, gemini or open_router.",
+                "[summariser.key-commands]\nnosuch = \"printf k\"\n",
+                "summariser.key-commands.nosuch: `nosuch` in `[summariser.key-commands]` is no \
+                 provider genai knows: use one such as deepseek, openai, anthropic, gemini or open_router.",
             ),
             (
-                "[summariser.keys]\ndeepseek = \"  \"\n",
-                "summariser.keys.deepseek: is empty: give a command that prints the key, or \
+                "[summariser.key-commands]\ndeepseek = \"  \"\n",
+                "summariser.key-commands.deepseek: is empty: give a command that prints the key, or \
                  leave it out",
             ),
         ],
@@ -341,7 +342,7 @@ fn a_project_s_provider_gets_no_key_set_for_another() {
     fs::write(
         t.user(),
         format!(
-            "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n\n[summariser.keys]\ndeepseek = \"touch '{}'; printf k-deepseek\"\n",
+            "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n\n[summariser.key-commands]\ndeepseek = \"touch '{}'; printf k-deepseek\"\n",
             ran.display()
         ),
     )
@@ -371,7 +372,7 @@ fn the_claude_backend_leaves_the_keys_alone() {
     fs::write(
         t.user(),
         format!(
-            "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n\n[summariser.keys]\ndeepseek = \"touch '{}'; printf k\"\n",
+            "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n\n[summariser.key-commands]\ndeepseek = \"touch '{}'; printf k\"\n",
             ran.display()
         ),
     )
@@ -421,7 +422,7 @@ fn settings_that_can_make_no_backend_are_found_without_running_anything() {
     for text in [
         "",
         "[summariser]\nmodel = \"opus\"\neffort = \"high\"\n",
-        "[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.keys]\nheabsy = \"exit 1\"\n",
+        "[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.key-commands]\nheabsy = \"exit 1\"\n",
     ] {
         fs::write(t.user(), text).unwrap();
         assert!(

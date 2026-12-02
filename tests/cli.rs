@@ -1500,7 +1500,7 @@ fn a_build_that_finds_another_at_work_runs_no_key_s_command() {
     }
     let ran = s.path().join("ran");
     s.user_toml(&format!(
-        "[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.keys]\nheabsy = \"touch '{}'; exit 1\"\n",
+        "[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.key-commands]\nheabsy = \"touch '{}'; exit 1\"\n",
         ran.display()
     ));
     let lock = Store::open(&s.user()).unwrap().try_lock().unwrap();
