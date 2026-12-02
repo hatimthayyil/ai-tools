@@ -797,7 +797,7 @@ mod tests {
             chain(&"ut".repeat(67), short),
             &[(2, 3, "first two"), (1, 5, "third"), (1, 131, "newest")],
             Counts {
-                total: 68,
+                entries: 68,
                 ..Counts::default()
             },
         );
@@ -933,7 +933,7 @@ mod tests {
                 chain(&"ue".repeat(40), short),
                 &[],
                 Counts {
-                    total: 12,
+                    entries: 12,
                     itemised: 2,
                     quoted: 4,
                     one_line: 5,
@@ -947,7 +947,7 @@ mod tests {
     #[test]
     fn each_level_holds_its_count_back_from_the_newest() {
         let counts = Counts {
-            total: 10,
+            entries: 10,
             itemised: 2,
             quoted: 3,
             one_line: 3,
@@ -961,7 +961,7 @@ mod tests {
         };
         let names = |v: &[(String, Level)]| v.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>();
         let all = levels(32);
-        assert_eq!(all.len(), counts.total);
+        assert_eq!(all.len(), counts.entries);
         assert_eq!(
             names(&all),
             [

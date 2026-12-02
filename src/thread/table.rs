@@ -31,7 +31,7 @@ pub struct Table {
 #[serde(expecting = "a table")]
 pub struct View {
     #[setting(partial(serde(deserialize_with = "positive", default)))]
-    pub total: Option<usize>,
+    pub entries: Option<usize>,
     #[setting(partial(serde(deserialize_with = "positive", default)))]
     pub itemised: Option<usize>,
     pub quoted: Option<usize>,
@@ -79,7 +79,7 @@ impl Table {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Counts {
     /// Entries in the view.
-    pub total: usize,
+    pub entries: usize,
     /// The newest turns, every item.
     pub itemised: usize,
     /// The turns before them, message and final reply word for word.
@@ -91,7 +91,7 @@ pub struct Counts {
 impl Default for Counts {
     fn default() -> Counts {
         Counts {
-            total: 64,
+            entries: 64,
             itemised: 1,
             quoted: 3,
             one_line: 0,
@@ -102,35 +102,35 @@ impl Default for Counts {
 impl Counts {
     /// `[thread.view]` as `settings` set it, defaults for the keys no file sets; an error naming
     /// the keys, and the files that set them, when `itemised`, `quoted` and `one-line` add up to
-    /// more than `total`.
+    /// more than `entries`.
     pub fn read(settings: &Settings) -> Result<Counts> {
         let loaded = settings.layered::<File>()?;
         let v = loaded.config.thread.view;
         let d = Counts::default();
         let c = Counts {
-            total: v.total.unwrap_or(d.total),
+            entries: v.entries.unwrap_or(d.entries),
             itemised: v.itemised.unwrap_or(d.itemised),
             quoted: v.quoted.unwrap_or(d.quoted),
             one_line: v.one_line.unwrap_or(d.one_line),
         };
         let sum = c.itemised + c.quoted + c.one_line;
-        if sum > c.total {
+        if sum > c.entries {
             bail!(
                 "[thread.view] in {}: itemised + quoted + one-line ({} + {} + {} = {sum}) is more \
-                 than total ({}).",
+                 than entries ({}).",
                 setters(&loaded),
                 c.itemised,
                 c.quoted,
                 c.one_line,
-                c.total
+                c.entries
             );
         }
         Ok(c)
     }
 
-    /// The entries left to the fold: `total` less the itemised and quoted turns.
+    /// The entries left to the fold: `entries` less the itemised and quoted turns.
     pub(super) fn fold(&self) -> usize {
-        self.total.saturating_sub(self.itemised + self.quoted)
+        self.entries.saturating_sub(self.itemised + self.quoted)
     }
 }
 
@@ -141,7 +141,7 @@ fn setters(loaded: &Layered<File>) -> String {
         .iter()
         .filter_map(|(s, own)| {
             let v = own.thread.as_ref()?.view.as_ref()?;
-            let sets = v.total.is_some()
+            let sets = v.entries.is_some()
                 || v.itemised.is_some()
                 || v.quoted.is_some()
                 || v.one_line.is_some();
