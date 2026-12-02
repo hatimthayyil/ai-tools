@@ -617,7 +617,7 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             "[threads.b]\nworktree = \"\"\n",
             "worktree",
             "is empty",
-            &[],
+            &["threads.a"],
         ),
         (
             "[thread.view]\nlines = 3\n",
@@ -858,6 +858,47 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
     );
 }
 
+/// A bad `[threads.<name>]` key or value, in a file under one that sets the key well: the error
+/// names the lower file and the line, and shows that line. A mistake in another thread's table
+/// stops the reading too: the threads' tables are read whole.
+#[test]
+fn a_bad_threads_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
+    shown_at_its_line(
+        |s| s.thread("a").map(drop),
+        "[threads.a]\ninstructions = \"a.md\"\nworktree = \"w\"\n",
+        &[
+            (
+                "[threads.a]\nharness = \"pi\"\n",
+                "threads.a.harness: unknown field `harness`, expected `instructions` or `worktree`",
+            ),
+            (
+                "[threads.a]\nworktree = 3\n",
+                "threads.a.worktree: invalid type: integer `3`, expected a string",
+            ),
+            (
+                "[threads.a]\ninstructions = [\"a.md\"]\n",
+                "threads.a.instructions: invalid type: sequence, expected a string",
+            ),
+            (
+                "[threads.a]\ninstructions = \" \"\n",
+                "threads.a.instructions: is empty: name a path, or leave the key out",
+            ),
+            (
+                "[threads.a]\nworktree = \"\"\n",
+                "threads.a.worktree: is empty: name a path, or leave the key out",
+            ),
+            (
+                "[threads.b]\nworktree = \"\"\n",
+                "threads.b.worktree: is empty: name a path, or leave the key out",
+            ),
+            (
+                "[threads]\na = 3\n",
+                "threads.a: invalid type: integer `3`, expected a table",
+            ),
+        ],
+    );
+}
+
 /// A bad `[store]` key or value, in a file under one that sets the key well: the error names the
 /// lower file and the line, shows that line, and says what a size is.
 #[test]
@@ -1028,7 +1069,7 @@ fn a_thread_adds_up_instructions_and_overrides_its_worktree() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[threads.stabiliser]\ninstructions = \"/home/me/stabiliser.md\"\nworktree = \"../mine\"\n\n[threads.solo]\nworktree = \"/w\"\n",
+        "[threads.stabiliser]\ninstructions = \"agents/stabiliser.md\"\nworktree = \"../mine\"\n\n[threads.solo]\ninstructions = \"/home/me/solo.md\"\nworktree = \"/w\"\n",
     )
     .unwrap();
     fs::write(
@@ -1046,7 +1087,7 @@ fn a_thread_adds_up_instructions_and_overrides_its_worktree() {
         s.thread("stabiliser").unwrap(),
         Some(Thread {
             instructions: vec![
-                "/home/me/stabiliser.md".into(),
+                t.tmp.path().join("agents/stabiliser.md"),
                 t.inner().join("ai/agents/stabiliser.md"),
                 t.inner().join("mine.md"),
             ],
@@ -1056,7 +1097,7 @@ fn a_thread_adds_up_instructions_and_overrides_its_worktree() {
     assert_eq!(
         s.thread("solo").unwrap(),
         Some(Thread {
-            instructions: vec![],
+            instructions: vec!["/home/me/solo.md".into()],
             worktree: Some("/w".into()),
         })
     );

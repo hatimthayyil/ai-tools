@@ -2,19 +2,15 @@
 //! the tables each may hold; and reading one table of one file.
 
 use std::{
-    fmt, fs, io,
-    marker::PhantomData,
+    fs, io,
     ops::Range,
     path::{Path, PathBuf},
     process::Command,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use schematic::{ConfigError, ConfigLoader};
-use serde::{
-    Deserialize, Deserializer,
-    de::{DeserializeOwned, DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
-};
+use serde::{Deserialize, Deserializer, de::Error as _, de::IgnoredAny};
 use toml::Spanned;
 
 use crate::{
@@ -170,43 +166,6 @@ pub(crate) fn positive<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>,
     }
 }
 
-/// What `seed` reads from key `key` of a table, the table's other keys skipped unread; `None`
-/// without the key.
-struct Only<'a, S> {
-    key: &'a str,
-    seed: S,
-}
-
-impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for Only<'_, S> {
-    type Value = Option<S::Value>;
-
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-        d.deserialize_map(self)
-    }
-}
-
-impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for Only<'_, S> {
-    type Value = Option<S::Value>;
-
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a table")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut seed = Some(self.seed);
-        let mut found = None;
-        while let Some(k) = map.next_key::<String>()? {
-            match seed.take_if(|_| k == self.key) {
-                Some(s) => found = Some(map.next_value_seed(s)?),
-                None => {
-                    map.next_value::<IgnoredAny>()?;
-                }
-            }
-        }
-        Ok(found)
-    }
-}
-
 /// One `ai.toml` that exists: where it is, the folder its relative instructions are from, its
 /// place, and its text, which is TOML holding only the tables its place allows.
 pub(crate) struct Source {
@@ -266,34 +225,6 @@ impl Source {
     /// `message` about the bytes `span` of the file, told at their place in it.
     pub(crate) fn mistake(&self, span: Range<usize>, message: &str) -> anyhow::Error {
         Located::new(&self.path, &self.text, Some(span), message).into()
-    }
-
-    /// What `seed` reads from the file; a bad key or value names the file.
-    fn de<'a, S: DeserializeSeed<'a>>(&'a self, seed: S) -> Result<S::Value> {
-        toml::Deserializer::parse(&self.text)
-            .and_then(|d| seed.deserialize(d))
-            .map_err(|e| anyhow!("{}: {e}", pretty(&self.path)))
-    }
-
-    /// Table `key`, `None` when the file has none.
-    pub(crate) fn part<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        self.de(Only {
-            key,
-            seed: PhantomData,
-        })
-    }
-
-    /// Key `key` of table `table`, `None` when the file has neither. Of the table, only that
-    /// key is checked.
-    pub(crate) fn entry<T: DeserializeOwned>(&self, table: &str, key: &str) -> Result<Option<T>> {
-        let found = self.de(Only {
-            key: table,
-            seed: Only {
-                key,
-                seed: PhantomData,
-            },
-        })?;
-        Ok(found.flatten())
     }
 
     /// Where the file is.
