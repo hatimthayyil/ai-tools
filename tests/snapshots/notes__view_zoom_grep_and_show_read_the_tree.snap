@@ -1,0 +1,9 @@
+---
+source: tests/notes.rs
+expression: "n.ok(&[\"view\"])"
+---
+linguistics (1): (not summarized yet: zoom it)
+  linguistics.syntax (1): (not summarized yet: zoom it)
+physics (1): (not summarized yet: zoom it)
+  physics.qm (1): (not summarized yet: zoom it)
+    physics.qm.decoherence (1): (not summarized yet: zoom it)

@@ -1,0 +1,10 @@
+---
+source: tests/notes.rs
+expression: sum
+---
+---
+hash: [HASH]
+---
+scope of b
+
+gist of b: 2 items

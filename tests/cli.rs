@@ -341,13 +341,7 @@ fn every_write_of_the_users_memory_is_committed_beside_the_repositorys_own_commi
     }
     s.committed();
 
-    assert_eq!(
-        s.user_git(&["log", "--format=%s|%cn <%ce>"]),
-        "memory: note|ai <ai@localhost>\n\
-         memory: import|ai <ai@localhost>\n\
-         memory: init|ai <ai@localhost>\n\
-         a thread|T <t@t>"
-    );
+    common::snapshot!(s.user_git(&["log", "--format=%s|%cn <%ce>"]));
     assert_eq!(
         s.user_git(&["ls-tree", "-r", "--name-only", "HEAD"]),
         "memory/format\nmemory/notes.jsonl\nmemory/trees/1.jsonl\nprojects/p/id"
@@ -1170,20 +1164,7 @@ fn every_command_logs_one_usage_line() {
     assert!(fields("ts").iter().all(ts), "{:?}", fields("ts"));
 
     let r = s.ai(&["stats", "--since", "2020-01-01", "--by", "agent"]);
-    assert_eq!(
-        stdout(&r),
-        "Since 2020-01-01, UTC.\n\
-         agent  view  note  zoom  grep  show\n\
-         pi        1     1     1     1     1\n\
-         all       1     1     1     1     1\n\
-         \n\
-         2 sessions, 1 woke.\n\
-         Per woken session: 1.0 notes, 1.0 zooms, 1.0 greps, 0.0 shows.\n\
-         Of these, 100% noted, 100% zoomed, 100% grepped, 0% showed.\n\
-         Failed: 1 note, 1 zoom.\n",
-        "{}",
-        stderr(&r)
-    );
+    common::snapshot!(common::shown(&r));
     assert_eq!(usage(&s).last().unwrap()["cmd"], "stats");
     assert_eq!(
         usage(&s).last().unwrap()["args"],
