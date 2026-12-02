@@ -7,15 +7,14 @@ use std::{
 };
 
 use anyhow::Result;
-use schematic::{ConfigError, ConfigLoadResult, ConfigLoader};
-use serde::{Deserialize, Deserializer, de::DeserializeOwned, de::Error as _, de::IgnoredAny};
+use schematic::ConfigLoader;
+use serde::{Deserialize, Deserializer, de::Error as _, de::IgnoredAny};
 use toml::Spanned;
 
 use crate::{
-    error::Located,
     file::pretty,
     project::{self, Project},
-    settings_file::{FILE, Homes, Layer, Source, check_link, nearest},
+    settings_file::{FILE, Homes, Layer, Source, check_link, located, nearest},
 };
 
 /// `[threads.<name>]`: what a thread runs with. A relative `instructions` is from the folder of the
@@ -150,39 +149,27 @@ impl Settings {
         Ok(out)
     }
 
-    /// Table `key` of every file, each over those beneath it by `over`, each file's table first
-    /// passing `check`, which gets the file's path and layer; `T::default()` when no file has the
-    /// table. Only the files as a whole and that table are checked.
-    pub(crate) fn part_checked<T: DeserializeOwned + Default>(
-        &self,
-        key: &str,
-        over: fn(T, T) -> T,
-        check: impl Fn(&Path, Layer, &T) -> Result<()>,
-    ) -> Result<T> {
-        let (sources, _) = self.sources()?;
-        sources.iter().try_fold(T::default(), |base, s| {
-            Ok(match s.part(key)? {
-                Some(t) => {
-                    check(s.path(), s.layer(), &t)?;
-                    over(t, base)
-                }
-                None => base,
-            })
-        })
-    }
-
     /// What `F`, a reading of one table of a whole file, reads from every file, each file's
-    /// keys over those beneath it as `F`'s merge rules say; the result's layers hold each file's
-    /// own reading. Each file is read on its own, so a bad key or value is refused in the file
-    /// that holds it, even where a file above sets the key again. Only the files as a whole and
-    /// `F`'s table are checked.
-    pub(crate) fn layered<F: schematic::Config>(&self) -> Result<ConfigLoadResult<F>> {
+    /// keys over those beneath it as `F`'s merge rules say, with each file's own reading. Each
+    /// file is read on its own, so a bad key or value is refused in the file that holds it, even
+    /// where a file above sets the key again. Only the files as a whole and `F`'s table are
+    /// checked.
+    pub(crate) fn layered<F: schematic::Config>(&self) -> Result<Layered<F>> {
         let (sources, _) = self.sources()?;
         let mut loader = ConfigLoader::<F>::new();
         for s in &sources {
             loader.code(s.text(), s.path()).map_err(located)?;
         }
-        loader.load().map_err(located)
+        let loaded = loader.load().map_err(located)?;
+        let own = loaded
+            .layers
+            .into_iter()
+            .filter(|l| matches!(l.source, schematic::Source::Code { .. }))
+            .map(|l| l.partial);
+        Ok(Layered {
+            config: loaded.config,
+            files: sources.into_iter().zip(own).collect(),
+        })
     }
 
     /// The files that exist, lowest first: the user's, the nearest project's, its private one;
@@ -227,22 +214,12 @@ impl Settings {
     }
 }
 
-/// `e` as `ai` tells it: a key or value schematic refused, at its place in the file that holds
-/// it, under the key's path through the tables.
-fn located(e: ConfigError) -> anyhow::Error {
-    match e {
-        ConfigError::Parser {
-            location, error, ..
-        } => {
-            let message = match error.path.as_str() {
-                "." => error.message,
-                key => format!("{key}: {}", error.message),
-            };
-            let span = error.span.map(|s| s.offset()..s.offset() + s.len());
-            Located::new(Path::new(&location), error.content.inner(), span, &message).into()
-        }
-        e => e.into(),
-    }
+/// What [`Settings::layered`] reads.
+pub(crate) struct Layered<F: schematic::Config> {
+    /// Every file's keys, each file's over those beneath it.
+    pub config: F,
+    /// Each file and its own reading, lowest first.
+    pub files: Vec<(Source, F::Partial)>,
 }
 
 /// A thread's table in a settings file, as [`Settings::mentions`] finds it.
