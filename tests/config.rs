@@ -13,8 +13,19 @@ use ai_tools::{
     summariser::{self, Kind},
     thread::{self, Counts},
 };
+use miette::{GraphicalReportHandler, GraphicalTheme};
 use mti::prelude::*;
 use tempfile::TempDir;
+
+/// `e` as `ai` draws it, without colour, each line whole.
+fn shown(e: anyhow::Error) -> String {
+    let mut out = String::new();
+    GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor())
+        .with_wrap_lines(false)
+        .render_report(&mut out, &ai_tools::error::Shown::from(e))
+        .unwrap();
+    out
+}
 
 /// A user's `ai.toml` path and a project tree `outer/inner/cwd`, no file written.
 struct Tree {
@@ -613,9 +624,9 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             for part in PARTS {
                 match (fails.contains(&part), read(&s, part)) {
                     (true, Err(err)) => {
-                        let err = err.to_string();
+                        let err = shown(err);
                         assert!(
-                            err.starts_with(&format!("{}: ", p.display()))
+                            err.contains(&format!("× {}:", pretty(&p)))
                                 && err.contains(key)
                                 && err.contains(why),
                             "{text} in {at}, {part}: {err}"
@@ -647,9 +658,10 @@ fn a_project_is_found_whatever_its_files_other_tables_hold() {
         "[project]\nid = \"project_01m5h1sxw1eh2rcnjyd5hb8fy4\"\n\n[memroy]\n",
     )
     .unwrap();
-    let err = Project::find(&t.homes(), &t.cwd()).unwrap_err().to_string();
+    let err = shown(Project::find(&t.homes(), &t.cwd()).unwrap_err());
     assert!(
-        err.starts_with(&format!("{}: ", p.display())) && err.contains("memroy"),
+        err.contains(&format!("{}:4: unknown field `memroy`", pretty(&p)))
+            && err.contains("4 │ [memroy]"),
         "a table no part has leaves the project in doubt too: {err}"
     );
 }

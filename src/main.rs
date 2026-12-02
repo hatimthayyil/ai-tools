@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -103,8 +103,9 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(e) if ai_tools::error::broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{}", ai_tools::error::line(&e));
-            ai_tools::grep::status(&e)
+            let code = ai_tools::grep::status(&e);
+            report(e);
+            code
         }
     }
 }
@@ -160,4 +161,16 @@ fn pages(cmd: &clap::Command, version: &str, dir: &Path) -> io::Result<()> {
         .source(format!("{name} {version}"))
         .generate_to(dir)?;
     Ok(())
+}
+
+/// Draws `e` on stderr with miette, which takes colour and Unicode only where stderr is a
+/// terminal that shows them and `NO_COLOR` is unset; the message wraps at the terminal's width,
+/// and elsewhere stays on its line.
+fn report(e: anyhow::Error) {
+    let wrap = io::stderr().is_terminal();
+    miette::set_hook(Box::new(move |_| {
+        Box::new(miette::MietteHandlerOpts::new().wrap_lines(wrap).build())
+    }))
+    .expect("only this sets miette's hook");
+    eprint!("{:?}", miette::Report::new(ai_tools::error::Shown::from(e)));
 }

@@ -47,6 +47,19 @@ pub fn stderr(o: &Output) -> String {
     String::from_utf8(o.stderr.clone()).expect("stderr is UTF-8")
 }
 
+/// The stderr of `o` without the frame miette draws around an error on a stderr that is not a
+/// terminal: `  × ` before its first line and `  │ ` before each line after.
+pub fn unframed(o: &Output) -> String {
+    stderr(o)
+        .split_inclusive('\n')
+        .map(|l| {
+            l.strip_prefix("  × ")
+                .or_else(|| l.strip_prefix("  │ "))
+                .unwrap_or(l)
+        })
+        .collect()
+}
+
 /// The exit code; a run killed by a signal has none, and fails the test.
 pub fn code(o: &Output) -> i32 {
     o.status.code().expect("exited, not killed")
