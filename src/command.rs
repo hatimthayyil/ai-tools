@@ -1,13 +1,17 @@
-//! Commands run with a time limit: those a setting names to print a secret, a password or an
-//! API key, and Claude Code's listing of its sessions. Each runs with no input and is ended,
-//! with everything it started, if it takes too long, so a command that waits for someone to
-//! answer it can't hold up everything after it.
+//! Programs `ai` runs in a process group of their own, which end when `ai` does, and commands
+//! run with a time limit: those a setting names to print a secret, a password or an API key,
+//! and Claude Code's listing of its sessions. Each command runs with no input and is ended, with
+//! everything it started, if it takes too long, so a command that waits for someone to answer
+//! it can't hold up everything after it.
 
 use std::{
     io::{self, Read},
     os::unix::process::CommandExt,
     process::{Child, Command, Output, Stdio},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicI32, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -39,16 +43,92 @@ pub fn printed(key: &str, command: &str, limit: Duration) -> Result<String> {
         .map_err(|_| anyhow!("{} printed something that is not text.", says()))
 }
 
-/// Runs `command` with no input, in a process group of its own, for what it prints to stdout,
-/// and to stderr if `command` pipes it; `None` if it has not ended within `limit`, when it and
-/// everything it started are killed.
+/// The process groups [`Group`]s hold, 0 in a free slot. A signal handler reads them, so they
+/// are atomics rather than behind a lock.
+static GROUPS: [AtomicI32; 64] = [const { AtomicI32::new(0) }; 64];
+
+/// Has what `command` starts run in a process group of its own, out of reach of the signals the
+/// terminal sends `ai`'s group; [`Group`] has it killed when `ai` ends. On Linux the kernel
+/// also kills the program, though not what it started, when the thread that started it ends,
+/// so even when `ai` is killed by a signal it cannot catch.
+pub fn own_group(command: &mut Command) {
+    command.process_group(0);
+    #[cfg(target_os = "linux")]
+    {
+        let parent = std::process::id() as libc::pid_t;
+        // SAFETY: prctl and getppid are async-signal-safe, and the closure touches no other
+        // state.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // A parent that died before prctl sends no signal.
+                if libc::getppid() != parent {
+                    return Err(io::Error::other("ai has ended"));
+                }
+                Ok(())
+            });
+        }
+    }
+}
+
+/// The process group of a running child that [`own_group`] set up: until this is dropped,
+/// [`kill_groups`] kills it with everything in it.
+pub struct Group(&'static AtomicI32);
+
+impl Group {
+    /// Holds the process group `child` leads.
+    pub fn hold(child: &Child) -> io::Result<Group> {
+        let pgid = child.id() as i32;
+        GROUPS
+            .iter()
+            .find(|g| {
+                g.compare_exchange(0, pgid, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            })
+            .map(Group)
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "ai runs {} programs in groups of their own already",
+                    GROUPS.len()
+                ))
+            })
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::SeqCst);
+    }
+}
+
+/// Kills every process group a [`Group`] holds, with everything in it: for `ai`'s exit and its
+/// handlers of terminating signals, as it is async-signal-safe.
+pub fn kill_groups() {
+    for g in &GROUPS {
+        let pgid = g.load(Ordering::SeqCst);
+        if pgid != 0 {
+            // SAFETY: killpg is async-signal-safe and touches no memory, whatever the id. The id
+            // is a child's group, held from the child's spawn until just after it is reaped.
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// Runs `command` with no input, in a process group of its own ([`own_group`]), for what it
+/// prints to stdout, and to stderr if `command` pipes it; `None` if it has not ended within
+/// `limit`, when it and everything it started are killed.
 pub fn output(command: &mut Command, limit: Duration) -> io::Result<Option<Output>> {
     let deadline = Instant::now() + limit;
+    own_group(command);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .process_group(0)
         .spawn()?;
+    let _group = Group::hold(&child).inspect_err(|_| end(&mut child))?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let left = || deadline.saturating_duration_since(Instant::now());

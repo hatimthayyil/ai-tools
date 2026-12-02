@@ -79,7 +79,10 @@ enum Command {
 
 fn main() -> ExitCode {
     if let Err(e) = signal::clean_up_on_termination() {
-        eprintln!("Cannot handle termination signals, so one may leave a git lock behind: {e}");
+        eprintln!(
+            "Cannot handle termination, so ai may leave a git lock or a program it started \
+             behind: {e}"
+        );
     }
     let result = match Cli::parse().command {
         Command::Memory(cli) => cli.exec(),
