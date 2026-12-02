@@ -9,7 +9,10 @@ use std::{
     thread,
 };
 
+use common::text;
 use tempfile::TempDir;
+
+mod common;
 
 struct Sandbox {
     tmp: TempDir,
@@ -31,17 +34,8 @@ impl Sandbox {
 
     /// `ai notes add` of a note `title`.
     fn add(&self, title: &str) -> Command {
-        let home = self.tmp.path().join("home");
-        let mut c = Command::new(env!("CARGO_BIN_EXE_ai"));
-        c.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .env("HOME", &home)
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("XDG_CACHE_HOME", home.join(".cache"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("AI_NOTES_SUMMARISE", "0")
-            .current_dir(self.tmp.path())
-            .args(["notes", "add", "a.b", "A claim."])
+        let mut c = common::ai(self.tmp.path());
+        c.args(["notes", "add", "a.b", "A claim."])
             .args(["--confidence", "reported", "--title", title])
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -74,14 +68,6 @@ fn git_in(dir: &Path, args: &[&str]) -> Output {
         .env("GIT_COMMITTER_EMAIL", "hand@localhost")
         .output()
         .unwrap()
-}
-
-fn text(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
 }
 
 /// Tells the helpers to stop when dropped, as on a failed assertion, so the scope ends.

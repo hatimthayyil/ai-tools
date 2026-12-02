@@ -27,7 +27,7 @@ use ai_tools::{
     view,
 };
 use clap::Parser;
-use common::ISOLATE;
+use common::{code, stderr, stdout};
 use regex::Regex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -218,18 +218,10 @@ done
 
     /// `ai` run in `dir`.
     fn bin(&self, dir: &Path) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_ai"));
-        for k in ISOLATE {
-            c.env_remove(k);
-        }
+        let mut c = common::ai(&self.root);
         let path = std::env::var("PATH").unwrap();
         c.current_dir(dir)
-            .env("HOME", self.root.join("home"))
             .env("CLAUDE_CONFIG_DIR", self.root.join("claude"))
-            .env("XDG_CACHE_HOME", self.root.join("cache"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CEILING_DIRECTORIES", &self.root)
-            .env("AI_MEMORY_SUMMARISE", "0")
             .env(
                 "PATH",
                 format!("{}:{path}", self.root.join("bin").display()),
@@ -362,10 +354,6 @@ fn canonical(t: &File) -> bool {
     unsafe { tio.assume_init() }.c_lflag & libc::ICANON != 0
 }
 
-fn stdout(o: &Output) -> String {
-    String::from_utf8(o.stdout.clone()).unwrap()
-}
-
 /// `git args` in `dir`, which must succeed: its stdout.
 fn git(dir: &Path, args: &[&str]) -> String {
     let o = Command::new("git")
@@ -387,14 +375,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn branch_lock(dir: &Path) -> PathBuf {
     let head = git(dir, &["symbolic-ref", "HEAD"]);
     dir.join(".git").join(format!("{}.lock", head.trim()))
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8(o.stderr.clone()).unwrap()
-}
-
-fn code(o: &Output) -> i32 {
-    o.status.code().unwrap()
 }
 
 /// Exit 0 with this stdout.

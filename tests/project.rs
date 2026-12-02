@@ -1,11 +1,11 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Output,
 };
 
 use ai_tools::{project::Project, settings::Settings, settings_file::Homes, summariser};
-use common::ISOLATE;
+use common::ok;
 use tempfile::TempDir;
 
 mod common;
@@ -41,21 +41,12 @@ impl Sandbox {
 
     /// `ai args` run in `dir`, with this home.
     fn ai(&self, dir: &Path, args: &[&str]) -> Output {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_ai"));
-        for k in ISOLATE {
-            c.env_remove(k);
-        }
-        c.current_dir(dir)
+        common::ai(&self.root)
+            .current_dir(dir)
             .args(args)
-            .env("HOME", self.root.join("home"))
             .output()
             .unwrap()
     }
-}
-
-fn ok(o: &Output) -> String {
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    String::from_utf8(o.stdout.clone()).unwrap()
 }
 
 fn fails(o: &Output) -> String {
