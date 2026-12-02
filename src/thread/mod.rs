@@ -16,7 +16,9 @@ mod summarise;
 mod sync;
 mod view;
 
-pub use cli::{Cli, NOT_ATTACHED, Reply, Resume, Session, THREAD_HELP, VIEW_HELP, thread_view};
+pub use cli::{
+    Cli, Commit, NOT_ATTACHED, Reply, Resume, Session, THREAD_HELP, VIEW_HELP, thread_view,
+};
 pub use id::Id;
 pub use model::{Item, Kind, Marker, Place, SourceId, Tree, Turn, turns};
 pub use record::{Agent, Binding, Head, Key, Line, LineKind};
