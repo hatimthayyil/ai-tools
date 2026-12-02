@@ -163,14 +163,12 @@ fn pages(cmd: &clap::Command, version: &str, dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Draws `e` on stderr with miette, which takes colour and Unicode only where stderr is a
-/// terminal that shows them and `NO_COLOR` is unset; the message wraps at the terminal's width,
-/// and elsewhere stays on its line.
+/// Writes `e` on stderr as [`ai_tools::error::render`] gives it. On a terminal, miette takes
+/// colour and Unicode where the terminal shows them and `NO_COLOR` is unset, and wraps at the
+/// terminal's width; elsewhere `e` is plain text.
 fn report(e: anyhow::Error) {
-    let wrap = io::stderr().is_terminal();
-    miette::set_hook(Box::new(move |_| {
-        Box::new(miette::MietteHandlerOpts::new().wrap_lines(wrap).build())
-    }))
-    .expect("only this sets miette's hook");
-    eprint!("{:?}", miette::Report::new(ai_tools::error::Shown::from(e)));
+    let terminal = io::stderr()
+        .is_terminal()
+        .then(miette::MietteHandlerOpts::new);
+    eprint!("{}", ai_tools::error::render(e, terminal));
 }
