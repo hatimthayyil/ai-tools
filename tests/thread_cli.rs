@@ -4431,7 +4431,7 @@ fn list_tells_the_files_a_session_read_that_no_longer_hold_it() {
             "Thread dev: {} is gone; this thread read ",
             gone.display()
         )) && stderr(&o)
-            .ends_with(" of it. `ai backup threads` tells whether the backup holds them.\n"),
+            .ends_with(" of it. `ai thread backup` tells whether the backup holds them.\n"),
         "{}",
         stderr(&o)
     );
@@ -4443,7 +4443,7 @@ fn list_tells_the_files_a_session_read_that_no_longer_hold_it() {
     assert!(line("s-1").ends_with("this session"), "{}", line("s-1"));
     assert!(
         stdout(&s.ai(&["list"])).ends_with(
-            "Files changed or gone: `ai backup threads` tells whether the backup holds what was \
+            "Files changed or gone: `ai thread backup` tells whether the backup holds what was \
              read of them.\n"
         ),
         "{}",

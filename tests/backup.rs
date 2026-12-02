@@ -130,9 +130,9 @@ impl Machine {
         append(&sources, &format!("{record}\n"));
     }
 
-    /// What `ai backup threads` prints, and whether it went well.
-    fn threads(&self) -> (String, String, bool) {
-        let o = self.backup(&["threads"]);
+    /// What `ai thread backup` prints, and whether it went well.
+    fn thread_backup(&self) -> (String, String, bool) {
+        let o = self.command(&["thread", "backup"]).output().unwrap();
         (
             String::from_utf8(o.stdout).unwrap(),
             String::from_utf8(o.stderr).unwrap(),
@@ -701,14 +701,14 @@ fn status_on_a_home_that_never_ran_a_backup_says_so_and_writes_nothing() {
 }
 
 #[test]
-fn threads_tells_where_what_each_thread_read_is_and_fails_on_what_is_lost() {
+fn thread_backup_tells_where_what_each_thread_read_is_and_fails_on_what_is_lost() {
     let m = Machine::new();
     let host = host().unwrap();
     let a = m.claude().join("p/a.jsonl");
     append(&a, "one\n");
     m.read_by("dev", &host, &a, 0, b"one\n");
 
-    let (out, err, ok_) = m.threads();
+    let (out, err, ok_) = m.thread_backup();
     assert_eq!(
         out,
         "Threads in ~/ai read 1 file: 0 backed up, 1 with no backup.\n\
@@ -718,14 +718,14 @@ fn threads_tells_where_what_each_thread_read_is_and_fails_on_what_is_lost() {
     assert!(!m.repo().exists(), "a check makes no repository");
 
     ok(&m.backup(&["run"]));
-    let (out, err, ok_) = m.threads();
+    let (out, err, ok_) = m.thread_backup();
     assert_eq!(out, "Threads in ~/ai read 1 file: 1 backed up.\n");
     assert!(ok_ && err.is_empty(), "{err}");
 
     // The file grew, and the thread read on: not in a snapshot until the next run.
     append(&a, "two\n");
     m.read_by("dev", &host, &a, 4, b"one\ntwo\n");
-    let (out, _, ok_) = m.threads();
+    let (out, _, ok_) = m.thread_backup();
     assert_eq!(
         out,
         "Threads in ~/ai read 1 file: 0 backed up, 1 not yet backed up.\n"
@@ -748,7 +748,7 @@ fn threads_tells_where_what_each_thread_read_is_and_fails_on_what_is_lost() {
         "another file the pattern must not match\n",
     );
     ok(&m.backup(&["run"]));
-    let (out, err, ok_) = m.threads();
+    let (out, err, ok_) = m.thread_backup();
     assert_eq!(out, "Threads in ~/ai read 2 files: 2 backed up.\n");
     assert!(ok_ && err.is_empty(), "{err}");
 
@@ -762,7 +762,7 @@ fn threads_tells_where_what_each_thread_read_is_and_fails_on_what_is_lost() {
         &m.home().join("ai/projects/repo/threads/bad/sources.jsonl"),
         "{\"hash\":\"abc\"}\n",
     );
-    let (out, err, ok_) = m.threads();
+    let (out, err, ok_) = m.thread_backup();
     assert_eq!(
         out,
         "Threads in ~/ai read 5 files: 2 backed up, 1 on another machine, 2 lost.\n\
@@ -810,14 +810,14 @@ fn what_a_thread_read_comes_back_from_the_remote_and_a_database_from_its_copy() 
     // The database itself may differ from its copy by then; the copy in the snapshot serves.
     fs::remove_file(&db).unwrap();
     fs::remove_file(&transcript).unwrap();
-    let (out, err, ok_) = m.threads();
+    let (out, err, ok_) = m.thread_backup();
     assert_eq!(out, "Threads in ~/ai read 2 files: 2 backed up.\n");
     assert!(ok_ && err.is_empty(), "{err}");
 
     // With the local repository gone, the remote one holds them still.
     fs::remove_dir_all(m.repo()).unwrap();
     fs::remove_dir_all(m.ai().join("backup-staging")).unwrap();
-    let (out, err, ok_) = m.threads();
+    let (out, err, ok_) = m.thread_backup();
     assert_eq!(out, "Threads in ~/ai read 2 files: 2 backed up.\n");
     assert!(ok_ && err.is_empty(), "{err}");
 
@@ -826,7 +826,7 @@ fn what_a_thread_read_comes_back_from_the_remote_and_a_database_from_its_copy() 
         "[backup.remote]\nrepository = \"{}\"\npassword-command = \"exit 3\"\n",
         remote.display()
     ));
-    let (out, err, ok_) = m.threads();
+    let (out, err, ok_) = m.thread_backup();
     assert_eq!(out, "");
     assert_eq!(
         err,
@@ -836,13 +836,13 @@ fn what_a_thread_read_comes_back_from_the_remote_and_a_database_from_its_copy() 
 }
 
 #[test]
-fn threads_needs_no_restic_while_every_file_holds_what_was_read() {
+fn thread_backup_needs_no_restic_while_every_file_holds_what_was_read() {
     let m = Machine::new();
     let transcript = m.claude().join("s.jsonl");
     append(&transcript, "one\n");
     m.read_by("dev", &host().unwrap(), &transcript, 0, b"one\n");
     let o = m
-        .command(&["backup", "threads"])
+        .command(&["thread", "backup"])
         .env("PATH", m.root.join("empty"))
         .output()
         .unwrap();

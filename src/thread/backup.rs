@@ -1,8 +1,8 @@
-//! `ai backup threads`: where the bytes every thread in `~/ai` read of harness files are.
+//! `ai thread backup`: where the bytes every thread in `~/ai` read of harness files are.
 //!
 //! A thread keeps no copy of what it read of a session's file, only what finds it again
-//! ([`Want`](super::read::Want)). The file holds those bytes while it begins with them; once
-//! it does not, a repository must, or they are lost.
+//! ([`Want`](crate::backup::read::Want)). The file holds those bytes while it begins with them;
+//! once it does not, a repository must, or they are lost.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -13,13 +13,13 @@ use std::{
 
 use anyhow::Result;
 
-use super::{host, read::Backup};
+use super::{Version, everywhere};
 use crate::{
+    backup::{host, read::Backup},
     config::Homes,
     error,
     file::{human, pretty},
     text::plural,
-    thread::{self, Version},
 };
 
 /// Where the bytes a thread read of a file are, from best to worst.
@@ -93,7 +93,7 @@ fn states(versions: &[Version], host: &str, backup: &mut Option<Backup>) -> Resu
 /// the check. A file counts once for each thread that read it, as its version that stands worst.
 pub fn check(homes: &Homes, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     let host = host()?;
-    let threads = thread::everywhere(homes)?;
+    let threads = everywhere(homes)?;
     let mut backup = Backup::open(homes, &host)?;
     let mut failed = false;
     let mut worst: BTreeMap<(&str, &Path), (State, &Version)> = BTreeMap::new();

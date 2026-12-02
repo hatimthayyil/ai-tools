@@ -8,8 +8,8 @@
 //! or pruned.
 //!
 //! What a reader took of a harness's file is read back from the file while it still holds it,
-//! else from the repositories ([`read`]); `ai backup threads` tells where the bytes every thread
-//! read are ([`threads`]).
+//! else from the repositories ([`read`]); `ai thread backup` tells where the bytes every thread
+//! read are.
 //!
 //! One run goes at a time, under `~/.ai/backup.lock`; a second waits for the first. Each run
 //! leaves what it did in `~/.ai/backup.json`, so `ai backup status` tells of a failed run that
@@ -22,7 +22,6 @@ pub mod db;
 pub mod harness;
 pub mod read;
 pub mod restic;
-pub mod threads;
 
 use std::{
     collections::BTreeSet,
@@ -85,11 +84,6 @@ enum Command {
         #[arg(long, help = "Read and verify every byte the repositories hold.")]
         read_data: bool,
     },
-    #[command(
-        about = "Where the bytes every thread in ~/ai read of harness files are: backed up, not yet, or lost.",
-        after_help = "A file counts once for each thread that read it. Bytes a file still holds are read and compared in full; bytes it no longer holds are read back from the local repository, then the remote one. It fails if any are lost."
-    )]
-    Threads,
 }
 
 impl Cli {
@@ -101,7 +95,6 @@ impl Cli {
             Command::Watch => watch(&homes, &mut out, &mut io::stderr()).map(|n| match n {}),
             Command::Status => status(&homes, &mut out),
             Command::Check { read_data } => check(&homes, &mut out, read_data),
-            Command::Threads => threads::check(&homes, &mut out, &mut io::stderr()),
         }
     }
 }
