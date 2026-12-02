@@ -1044,21 +1044,27 @@ fn outside_a_project_a_relative_worktree_stays_as_written() {
     );
 }
 
+/// `[project]` in the private file, or in the user's, is told at its header, and stops every
+/// part.
 #[test]
-fn the_private_file_holds_no_project_table() {
+fn only_a_projects_own_file_holds_a_project_table() {
     let t = Tree::new();
     fs::write(t.inner().join("ai.toml"), "[project]\nname = \"widget\"\n").unwrap();
     let local = t.private(&t.inner());
-    fs::write(&local, "[project]\nname = \"mine\"\n").unwrap();
-    for part in PARTS {
-        assert_eq!(
-            read(&t.load(), part).unwrap_err().to_string(),
-            format!(
-                "{}: [project] belongs in the project's ai.toml, not in its private one.",
-                local.display()
-            ),
-            "{part}"
-        );
+    let table = "[memory]\nentry-chars = 100\n\n[project]\nname = \"mine\"\n";
+    for (file, place) in [
+        (&local, "the project's ai.toml, not in its private one"),
+        (&t.user(), "a project's ai.toml, not in your own"),
+    ] {
+        fs::write(file, table).unwrap();
+        for part in PARTS {
+            assert_eq!(
+                shown(read(&t.load(), part).unwrap_err()),
+                format!("{}:4: [project] belongs in {place}.", pretty(file)),
+                "{part}"
+            );
+        }
+        fs::write(file, "").unwrap();
     }
 }
 
