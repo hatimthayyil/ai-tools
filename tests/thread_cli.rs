@@ -4441,7 +4441,7 @@ fn resume_refuses_a_damaged_transcript_and_restores_it_only_when_asked() {
     let config = s.root.join("home/.ai/ai.toml");
     let mut settings = fs::read_to_string(&config).unwrap();
     settings.push_str(&format!(
-        "[backup]\nfolders = [\"{}\"]\n",
+        "[backup]\nextra-folders = [\"{}\"]\n",
         s.root.join("claude/projects").display()
     ));
     fs::write(&config, settings).unwrap();
