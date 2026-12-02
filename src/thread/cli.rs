@@ -36,7 +36,8 @@ use crate::{
         store::{Snapshot, Store, Thread, ThreadInfo, commit_asked},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
         sync::Synced,
-        view::{Branch, Counts, DEFAULT_THREAD, Table},
+        table::{Counts, DEFAULT_THREAD, Table},
+        view::Branch,
     },
 };
 

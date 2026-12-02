@@ -27,10 +27,10 @@ use crate::{
         model::{Item, Kind, SourceId, Subagent, Tree},
         record::{
             Agent, Binding, Event, Head, Key, Line, LineKind, LineOp, Pointer, Row, State, Tag,
-            Track, check_id,
+            Track, check_id, check_name,
         },
         source::{self, Version},
-        view::Table,
+        table::Table,
     },
 };
 
@@ -63,21 +63,6 @@ const WRITE_LOCK: &str = "write.lock";
 /// The compactor's lock on a thread, and its log.
 const COMPACT_LOCK: &str = "compact.lock";
 const COMPACT_LOG: &str = "compact.log";
-
-/// `name` if it names a thread: letters, digits, `-` and `_`, starting with a letter or digit.
-pub fn check_name(name: &str) -> Result<&str> {
-    let ok = name
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if !ok {
-        bail!("'{name}' is not a thread name: letters, digits, '-' and '_'.");
-    }
-    Ok(name)
-}
 
 /// The items nothing follows, in order.
 fn tips(heads: &[Head]) -> Vec<u64> {

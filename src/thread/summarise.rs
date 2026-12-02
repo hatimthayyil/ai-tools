@@ -18,7 +18,7 @@ use crate::{
         record::{Key, Line},
         rollup::{PROMPT, Rollup},
         store::{Mark, Snapshot, Store, Thread},
-        view::Table,
+        table::Table,
     },
 };
 
