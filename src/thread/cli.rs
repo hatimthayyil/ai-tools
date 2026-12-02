@@ -151,6 +151,11 @@ enum Command {
     )]
     Build(Build),
     #[command(
+        about = "Where the bytes every thread in ~/ai read of harness files are: backed up, not yet, or lost.",
+        after_help = "A file counts once for each thread that read it. Bytes a file still holds are read and compared in full; bytes it no longer holds are read back from the local repository, then the remote one. It fails if any are lost."
+    )]
+    Backup,
+    #[command(
         hide = true,
         about = "plumbing: copy this session's new entries into its thread."
     )]
@@ -477,7 +482,9 @@ impl Cli {
             Command::CompactSession { .. } => ("ai thread compact-session".into(), When::Later),
             Command::EndSession { .. } => ("ai thread end-session".into(), When::Later),
             Command::CarrySession { .. } => ("ai thread carry-session".into(), When::Later),
-            Command::Resume(_) => return command.dispatch(homes, cwd, out, terminal),
+            Command::Resume(_) | Command::Backup => {
+                return command.dispatch(homes, cwd, out, terminal);
+            }
             Command::List { .. }
             | Command::View { .. }
             | Command::Zoom { .. }
@@ -535,6 +542,7 @@ impl Command {
                 terminal,
             ),
             Command::Build(a) => build_cmd(homes, cwd, out, a),
+            Command::Backup => super::backup::check(homes, out, &mut io::stderr()),
             Command::SyncSession { session } => sync_session(homes, cwd, session),
             Command::EndSession { session } => end_session(homes, cwd, session),
             Command::CarrySession { from, session } => {
@@ -1202,7 +1210,7 @@ fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<Ex
     if any {
         writeln!(
             out,
-            "Files changed or gone: `ai backup threads` tells whether the backup holds what \
+            "Files changed or gone: `ai thread backup` tells whether the backup holds what \
              was read of them."
         )?;
     }

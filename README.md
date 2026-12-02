@@ -58,13 +58,13 @@ ai thread attach <name>        # attach this session to a thread
 ai thread detach               # detach this session from its thread
 ai thread rename <old> <new>   # rename a thread
 ai thread remove <name>        # remove a thread
+ai thread backup               # where the transcripts each thread read are: backed up, not yet, or lost
 
 # Backup
 ai backup run                  # back up what every harness wrote since the last run
 ai backup watch                # run again and again, a set time apart
 ai backup status               # what is backed up, where to, and how the last run went
 ai backup check                # have restic check the repositories
-ai backup threads              # where the transcripts each thread read are: backed up, not yet, or lost
 
 # Projects and the rest
 ai init                        # make this directory a project, once
