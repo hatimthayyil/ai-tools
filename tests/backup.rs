@@ -457,7 +457,9 @@ fn broken_settings_fail_ai_backup_alone_and_a_projects_file_may_not_hold_the_tab
         .unwrap();
     let e = failed(&o);
     assert!(
-        e.contains("ai.toml: [backup] belongs in your own ai.toml, not in a project's"),
+        e.starts_with(
+            "~/project/ai.toml:1: [backup] belongs in your own ai.toml, not in a project's"
+        ) && e.contains("1 │ [backup]\n"),
         "{e}"
     );
     let o = m
