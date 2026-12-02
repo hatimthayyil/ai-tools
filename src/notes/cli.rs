@@ -585,7 +585,7 @@ fn round(s: &Store, pool: &mut Pool<usize, Option<(String, String)>>, jobs: &[Jo
         let job = job.clone();
         pool.start(n, move |backend, _| match (job.copy, job.input) {
             (Some(c), _) => Ok(Some(c)),
-            (None, Some(i)) => summarise(backend, &i, &job.topic).map(Some),
+            (None, Some(i)) => summarise(backend, &i).map(Some),
             (None, None) => Ok(None),
         });
     }
