@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::{memory::store::Snapshot, tree::Coord};
 
 pub const VIEW: u64 = 128_000;
-pub const PLACEHOLDER: &str = "(not summarized yet: zoom it)";
+pub const PLACEHOLDER: &str = "(not summarised yet: zoom it)";
 /// What zoom shows for a line of tool calls only, which the view leaves out.
 pub const HIDDEN: &str = "(tool calls: zoom it)";
 
