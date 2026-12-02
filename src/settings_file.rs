@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use schematic::ConfigError;
+use schematic::{ConfigError, ConfigLoader};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
@@ -146,7 +146,8 @@ fn same(a: &Path, b: &Path) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tables {
-    project: Option<IgnoredAny>,
+    /// Its span is the table's header, or its first key where it has none.
+    project: Option<Spanned<IgnoredAny>>,
     #[serde(rename = "thread")]
     _thread: Option<IgnoredAny>,
     #[serde(rename = "memory")]
@@ -231,17 +232,18 @@ impl Source {
             layer,
             text,
         };
-        if tables.project.is_some() {
-            match layer {
-                Layer::User => bail!(
-                    "{}: [project] belongs in a project's {FILE}, not in your own.",
-                    pretty(path)
-                ),
-                Layer::Local => bail!(
-                    "{}: [project] belongs in the project's {FILE}, not in its private one.",
-                    pretty(path)
-                ),
-                Layer::Project => {}
+        if let Some(project) = &tables.project {
+            let wrong = match layer {
+                Layer::User => Some(format!(
+                    "[project] belongs in a project's {FILE}, not in your own."
+                )),
+                Layer::Local => Some(format!(
+                    "[project] belongs in the project's {FILE}, not in its private one."
+                )),
+                Layer::Project => None,
+            };
+            if let Some(m) = wrong {
+                return Err(s.mistake(project.span(), &m));
             }
         }
         if let Some(backup) = &tables.backup
@@ -334,6 +336,18 @@ pub(crate) fn located(e: ConfigError) -> anyhow::Error {
         }
         e => e.into(),
     }
+}
+
+/// What `F`, a reading of one table of a whole file, reads from the one `ai.toml` at `file`,
+/// which sits at `layer`; `F`'s defaults without the file. Only the file as a whole and `F`'s
+/// table are checked: a bad key elsewhere in it stops nothing that reads this table.
+pub(crate) fn file_config<F: schematic::Config>(file: &Path, layer: Layer) -> Result<F> {
+    let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+    let mut loader = ConfigLoader::<F>::new();
+    if let Some(s) = Source::read(file, dir, layer)? {
+        loader.code(s.text(), s.path()).map_err(located)?;
+    }
+    Ok(loader.load().map_err(located)?.config)
 }
 
 /// Table `key` of the one `ai.toml` at `file`, which sits at `layer`; `None` without the file or
