@@ -424,11 +424,11 @@ fn broken_settings_fail_ai_backup_alone_and_a_projects_file_may_not_hold_the_tab
     let m = Machine::new();
     m.settings("[backup]\nevery = \"soon\"\n");
     for command in ["run", "status", "check", "watch"] {
-        let e = failed(&m.backup(&[command]));
-        assert!(e.contains("~/.ai/ai.toml"), "{command}: {e}");
-        assert!(
-            e.contains("`soon` is no time between runs"),
-            "{command}: {e}"
+        assert_eq!(
+            failed(&m.backup(&[command])),
+            "~/.ai/ai.toml:2: backup.every: `soon` is no time between runs: give a second or \
+             more, such as 5m or 1h\n",
+            "{command}"
         );
     }
     assert!(!m.repo().exists());
@@ -436,10 +436,10 @@ fn broken_settings_fail_ai_backup_alone_and_a_projects_file_may_not_hold_the_tab
     ok(&m.command(&["memory", "config"]).output().unwrap());
 
     m.settings("[backup]\nrepository = \"backups\"\n");
-    let e = failed(&m.backup(&["run"]));
-    assert!(
-        e.contains("~/.ai/ai.toml: [backup] repository: 'backups' is neither an absolute path"),
-        "{e}"
+    assert_eq!(
+        failed(&m.backup(&["run"])),
+        "~/.ai/ai.toml:2: backup.repository: 'backups' is neither an absolute path nor one \
+         under ~/.\n"
     );
 
     m.settings("");

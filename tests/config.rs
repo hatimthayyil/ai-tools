@@ -1068,6 +1068,115 @@ fn only_a_projects_own_file_holds_a_project_table() {
     }
 }
 
+/// A bad `[backup]` or `[backup.remote]` key or value, under another table of the user's file:
+/// the error names the file, the line and the key's path.
+#[test]
+fn a_bad_backup_setting_is_shown_at_its_line() {
+    let t = Tree::new();
+    let homes = t.homes();
+    let file = homes.settings();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for (text, line, says) in [
+        (
+            "[backup]\nretention = 3\n",
+            2,
+            "backup.retention: unknown field `retention`, expected one of `repository`, \
+             `password-command`, `every`, `on-session-end`, `folders`, `remote`",
+        ),
+        (
+            "[backup]\non-session-end = \"yes\"\n",
+            2,
+            "backup.on-session-end: invalid type: string \"yes\", expected a boolean",
+        ),
+        (
+            "[backup]\nevery = 5\n",
+            2,
+            "backup.every: invalid type: integer `5`, expected a string",
+        ),
+        (
+            "[backup]\nevery = \"soon\"\n",
+            2,
+            "backup.every: `soon` is no time between runs: give a second or more, such as 5m \
+             or 1h",
+        ),
+        (
+            "[backup]\nevery = \"0s\"\n",
+            2,
+            "backup.every: `0s` is no time between runs: give a second or more, such as 5m or \
+             1h",
+        ),
+        (
+            "[backup]\nevery = \"-5m\"\n",
+            2,
+            "backup.every: `-5m` is no time between runs: give a second or more, such as 5m or \
+             1h",
+        ),
+        (
+            "[backup]\nrepository = \"\"\n",
+            2,
+            "backup.repository: is empty",
+        ),
+        (
+            "[backup]\nrepository = \"b\"\n",
+            2,
+            "backup.repository: 'b' is neither an absolute path nor one under ~/.",
+        ),
+        (
+            "[backup]\nrepository = \"~/a/../b\"\n",
+            2,
+            "backup.repository: '~/a/../b' holds '..': name the folder without it.",
+        ),
+        (
+            "[backup]\nfolders = [\"/a\", \"b\"]\n",
+            2,
+            "backup.folders[1]: 'b' is neither an absolute path nor one under ~/.",
+        ),
+        (
+            "[backup]\nfolders = [\"/a\",\n  \"~/a/../b\"]\n",
+            2,
+            "backup.folders[1]: '~/a/../b' holds '..': name the folder without it.",
+        ),
+        (
+            "[backup]\npassword-command = \" \"\n",
+            2,
+            "backup.password-command: is empty",
+        ),
+        (
+            "[backup.remote]\nrepository = \"s3:x\"\n",
+            1,
+            "backup.remote: missing field `password-command`",
+        ),
+        (
+            "[backup.remote]\nrepository = \"s3:x\"\npassword-command = \"x\"\nenv = \"y\"\n",
+            4,
+            "backup.remote.env: unknown field `env`, expected one of `repository`, \
+             `password-command`, `env-command`",
+        ),
+        (
+            "[backup.remote]\nrepository = \" \"\npassword-command = \"x\"\n",
+            2,
+            "backup.remote.repository: is empty",
+        ),
+        (
+            "[backup.remote]\nrepository = \"s3:x\"\npassword-command = 3\n",
+            3,
+            "backup.remote.password-command: invalid type: integer `3`, expected a string",
+        ),
+        (
+            "[backup]\nremote = 3\n",
+            2,
+            "backup.remote: invalid type: integer `3`, expected struct Remote",
+        ),
+    ] {
+        fs::write(&file, format!("[memory]\nentry-chars = 100\n\n{text}")).unwrap();
+        assert_eq!(
+            shown(ai_tools::backup::Config::load(&homes).unwrap_err()),
+            format!("{}:{}: {says}", pretty(&file), line + 3),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn a_backup_table_outside_the_users_file_is_shown_at_its_header() {
     let t = Tree::new();
