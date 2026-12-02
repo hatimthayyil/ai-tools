@@ -7,11 +7,11 @@ list the memory's trees, or change them: rebuild, reroll, use, drop, diff.
 Usage: ai memory tree [COMMAND]
 
 Commands:
-  rebuild  mark notes stale in the tree being built, and the summaries above them
-  reroll   mark one summary stale, keeping its children: rebuilt from them, as a re-roll
-  use      make tree N the current tree, stale or not
-  drop     drop tree N: the current tree cannot be dropped; the tree being built is cancelled
-  diff     show the summaries that differ between two trees
+  rebuild  mark notes stale in the tree being built, and the summaries above them.
+  reroll   mark one summary stale, keeping its children: rebuilt from them, as a re-roll.
+  use      make tree N the current tree, stale or not.
+  drop     drop tree N: the current tree cannot be dropped; the tree being built is cancelled.
+  diff     show the summaries that differ between two trees.
   help     Print this message or the help of the given subcommand(s)
 
 Options:

@@ -2,7 +2,7 @@
 source: tests/help.rs
 expression: help
 ---
-show the summaries that differ between two trees
+show the summaries that differ between two trees.
 
 Usage: ai memory tree diff <A> <B>
 
