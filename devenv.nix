@@ -51,7 +51,7 @@
 
   # https://devenv.sh/tests/
   enterTest = ''
-    cargo test
+    cargo nextest run
   '';
 
   # https://devenv.sh/git-hooks/
