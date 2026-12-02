@@ -436,7 +436,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[thread]\nbackground = false\ndefault = \"lead\"\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\ntotal = 20\nrecent = 5\n",
+        "[thread]\nbackground = false\ndefault = \"lead\"\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\ntotal = 20\nquoted = 5\n",
     )
     .unwrap();
     assert_eq!(
@@ -470,7 +470,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
         Counts::read(&s).unwrap(),
         Counts {
             total: 16,
-            recent: 5,
+            quoted: 5,
             ..Counts::default()
         }
     );
@@ -631,8 +631,8 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             &["thread"],
         ),
         (
-            "[thread.view]\nlatest = 0\n",
-            "latest",
+            "[thread.view]\nitemised = 0\n",
+            "itemised",
             "positive whole number",
             &["thread"],
         ),
@@ -821,7 +821,7 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
     shown_at_its_line(
         |s| thread::Table::read(s).map(drop),
         "[thread]\nbackground = true\ndefault = \"lead\"\n\n\
-         [thread.view]\ntotal = 20\nlatest = 2\nrecent = 4\nsingle = 1\n",
+         [thread.view]\ntotal = 20\nitemised = 2\nquoted = 4\none-line = 1\n",
         &[
             (
                 "[thread]\nbackground = \"maybe\"\n",
@@ -837,19 +837,19 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             ),
             (
                 "[thread.view]\nlines = 3\n",
-                "thread.view.lines: unknown field `lines`, expected one of `total`, `latest`, `recent`, `single`",
+                "thread.view.lines: unknown field `lines`, expected one of `total`, `itemised`, `quoted`, `one-line`",
             ),
             (
                 "[thread.view]\ntotal = 0\n",
                 "thread.view.total: must be a positive whole number",
             ),
             (
-                "[thread.view]\nlatest = 0\n",
-                "thread.view.latest: must be a positive whole number",
+                "[thread.view]\nitemised = 0\n",
+                "thread.view.itemised: must be a positive whole number",
             ),
             (
-                "[thread.view]\nsingle = \"all\"\n",
-                "thread.view.single: invalid type: string \"all\", expected usize",
+                "[thread.view]\none-line = \"all\"\n",
+                "thread.view.one-line: invalid type: string \"all\", expected usize",
             ),
         ],
     );
@@ -947,7 +947,7 @@ fn a_value_where_a_table_belongs_asks_for_a_table() {
 #[test]
 fn thread_view_counts_over_the_total_name_the_files_that_set_them() {
     let t = Tree::new();
-    fs::write(t.user(), "[thread.view]\nrecent = 10\n").unwrap();
+    fs::write(t.user(), "[thread.view]\nquoted = 10\n").unwrap();
     let project = t.inner().join("ai.toml");
     fs::write(
         &project,
@@ -958,7 +958,7 @@ fn thread_view_counts_over_the_total_name_the_files_that_set_them() {
     assert_eq!(
         Counts::read(&s).unwrap_err().to_string(),
         format!(
-            "[thread.view] in {} and {}: latest + recent + single (1 + 10 + 0 = 11) is more than \
+            "[thread.view] in {} and {}: itemised + quoted + one-line (1 + 10 + 0 = 11) is more than \
              total (8).",
             pretty(&t.user()),
             pretty(&project)
@@ -970,7 +970,7 @@ fn thread_view_counts_over_the_total_name_the_files_that_set_them() {
         Counts::read(&t.load()).unwrap(),
         Counts {
             total: 11,
-            recent: 10,
+            quoted: 10,
             ..Counts::default()
         }
     );
