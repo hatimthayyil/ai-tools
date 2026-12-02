@@ -106,7 +106,7 @@ fn without_a_file_every_key_has_its_default() {
     assert_eq!(
         (
             memory::Config::read(&s).unwrap().get(Knob::ViewLines),
-            memory::Config::read(&s).unwrap().get(Knob::EntryChars)
+            memory::Config::read(&s).unwrap().get(Knob::NoteChars)
         ),
         (96, 280)
     );
@@ -446,7 +446,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     fs::write(t.outer().join("ai.toml"), "[memory.view]\nlines = 10\n").unwrap();
     fs::write(
         t.inner().join("ai.toml"),
-        "[thread]\ndefault = \"dev\"\n\n[summariser]\nmodel = \"haiku\"\n\n[memory]\nentry-chars = 100\n\n[thread.view]\ntotal = 16\n",
+        "[thread]\ndefault = \"dev\"\n\n[summariser]\nmodel = \"haiku\"\n\n[memory]\nnote-chars = 100\n\n[thread.view]\ntotal = 16\n",
     )
     .unwrap();
     let s = t.load();
@@ -461,7 +461,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     assert_eq!(
         (
             memory::Config::read(&s).unwrap().get(Knob::ViewLines),
-            memory::Config::read(&s).unwrap().get(Knob::EntryChars)
+            memory::Config::read(&s).unwrap().get(Knob::NoteChars)
         ),
         (50, 100),
         "only the nearest project file counts"
@@ -510,7 +510,7 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             summariser,
         ),
         (
-            "[memroy]\nentry-chars = 3\n",
+            "[memroy]\nnote-chars = 3\n",
             "memroy",
             "unknown field",
             &PARTS[..],
@@ -643,8 +643,8 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             &["memory"],
         ),
         (
-            "[memory]\nentry-chars = 513\n",
-            "entry-chars",
+            "[memory]\nnote-chars = 513\n",
+            "note-chars",
             "is at most 512",
             &["memory"],
         ),
@@ -715,12 +715,12 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     .unwrap();
     fs::write(
         t.inner().join("ai.toml"),
-        "[summariser]\nmodel = \"haiku\"\n\n[memory]\nentry-chars = 100\n\n[memory.view]\nlines = 10\n",
+        "[summariser]\nmodel = \"haiku\"\n\n[memory]\nnote-chars = 100\n\n[memory.view]\nlines = 10\n",
     )
     .unwrap();
     fs::write(
         t.private(&t.inner()),
-        "[summariser]\nmodel = \"opus\"\n\n[memory]\nentry-chars = 200\n",
+        "[summariser]\nmodel = \"opus\"\n\n[memory]\nnote-chars = 200\n",
     )
     .unwrap();
     let s = t.load();
@@ -734,7 +734,7 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     assert_eq!(
         (
             memory::Config::read(&s).unwrap().get(Knob::ViewLines),
-            memory::Config::read(&s).unwrap().get(Knob::EntryChars)
+            memory::Config::read(&s).unwrap().get(Knob::NoteChars)
         ),
         (10, 200)
     );
@@ -742,16 +742,13 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     fs::write(t.private(&t.inner()), "").unwrap();
     let m = memory::Config::read(&t.load()).unwrap();
     assert_eq!(
-        (
-            m.overridden(Knob::ViewLines),
-            m.overridden(Knob::EntryChars)
-        ),
+        (m.overridden(Knob::ViewLines), m.overridden(Knob::NoteChars)),
         (Some(10), Some(100))
     );
     fs::write(t.inner().join("ai.toml"), "[memory.view]\nlines = 10\n").unwrap();
     let m = memory::Config::read(&t.load()).unwrap();
     assert_eq!(
-        (m.overridden(Knob::EntryChars), m.get(Knob::EntryChars)),
+        (m.overridden(Knob::NoteChars), m.get(Knob::NoteChars)),
         (None, 280),
         "a key no file sets is reported at its default"
     );
@@ -792,23 +789,23 @@ fn shown_at_its_line(
 fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
     shown_at_its_line(
         |s| memory::Config::read(s).map(drop),
-        "[memory]\nview.lines = 10\nentry-chars = 100\n",
+        "[memory]\nview.lines = 10\nnote-chars = 100\n",
         &[
             (
                 "[memory]\nview-lines = 3\n",
-                "memory.view-lines: unknown field `view-lines`, expected `view` or `entry-chars`",
+                "memory.view-lines: unknown field `view-lines`, expected `view` or `note-chars`",
             ),
             (
-                "[memory]\nentry-chars = \"many\"\n",
-                "memory.entry-chars: invalid type: string \"many\", expected u64",
+                "[memory]\nnote-chars = \"many\"\n",
+                "memory.note-chars: invalid type: string \"many\", expected u64",
             ),
             (
                 "[memory.view]\nlines = 0\n",
                 "memory.view.lines: must be a positive whole number",
             ),
             (
-                "[memory]\nentry-chars = 513\n",
-                "memory.entry-chars: is at most 512: a note has to fit one line of the view",
+                "[memory]\nnote-chars = 513\n",
+                "memory.note-chars: is at most 512: a note has to fit one line of the view",
             ),
         ],
     );
@@ -1102,7 +1099,7 @@ fn only_a_projects_own_file_holds_a_project_table() {
     let t = Tree::new();
     fs::write(t.inner().join("ai.toml"), "[project]\nname = \"widget\"\n").unwrap();
     let local = t.private(&t.inner());
-    let table = "[memory]\nentry-chars = 100\n\n[project]\nname = \"mine\"\n";
+    let table = "[memory]\nnote-chars = 100\n\n[project]\nname = \"mine\"\n";
     for (file, place) in [
         (&local, "the project's ai.toml, not in its private one"),
         (&t.user(), "a project's ai.toml, not in your own"),
@@ -1219,7 +1216,7 @@ fn a_bad_backup_setting_is_shown_at_its_line() {
             "backup.remote: invalid type: integer `3`, expected struct Remote",
         ),
     ] {
-        fs::write(&file, format!("[memory]\nentry-chars = 100\n\n{text}")).unwrap();
+        fs::write(&file, format!("[memory]\nnote-chars = 100\n\n{text}")).unwrap();
         assert_eq!(
             shown(ai_tools::backup::Config::load(&homes).unwrap_err()),
             format!("{}:{}: {says}", pretty(&file), line + 3),
@@ -1241,7 +1238,7 @@ fn a_backup_table_outside_the_users_file_is_shown_at_its_header() {
     ] {
         fs::write(
             file,
-            format!("{before}[memory]\nentry-chars = 100\n\n{backup}"),
+            format!("{before}[memory]\nnote-chars = 100\n\n{backup}"),
         )
         .unwrap();
         let line = before.lines().count() + 4;

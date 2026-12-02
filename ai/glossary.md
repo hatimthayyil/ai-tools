@@ -22,7 +22,7 @@
 - `show`: every field of one message or node.
 - `grep`: search over every message's text with GNU grep's patterns and flags (a basic regex by default, `-E`, `-F`, `-e`, `-i`, `-w`, `-c`, `-m`, `-A`, `-B`, `-C`; exit 0, 1 or 2), filters `--since`, `--kind`, `--origin`, `--agent`, `--session`, `--repo`; `-t` adds nodes); off a terminal, in parts newest first.
 - `snapshot`: the memory as read at one moment; every command reads one.
-- `knob`: a memory size set under `[memory]` in `ai.toml`, shown by `ai memory config`: `view.lines`, `entry-chars`.
+- `knob`: a memory size set under `[memory]` in `ai.toml`, shown by `ai memory config`: `view.lines`, `note-chars`.
 - `ai.toml`: `ai`'s settings, one table per tool (`[thread]`, `[memory]`, `[summariser]`, `[store]` for `~/ai` as a whole, and in the user's alone `[backup]`), and `[threads.<name>]` for each thread that needs one: the user's in `~/.ai`; the project's, the nearest one at or above the cwd (never the user's); and the project's private one, `ai.toml` in its folder of `~/ai`, linked from `ai.local.toml`; each later one's keys win. A project's also holds `[project]`: its `id` and `name`.
 - `provenance`: origin of a data item: who/what produced it, when, from which session, model and commit.
 - `attribution`: authorship of work (code, files) as AI-generated, AI-assisted or human.
