@@ -1,8 +1,10 @@
 use std::{
     io::{self, Write},
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
+use anyhow::Context;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
@@ -65,6 +67,14 @@ enum Command {
         #[arg(help = "the shell to complete for")]
         shell: Shell,
     },
+    #[command(
+        hide = true,
+        about = "Write a man page for each command into a directory."
+    )]
+    Man {
+        #[arg(help = "the directory to write them into")]
+        dir: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -84,6 +94,7 @@ fn main() -> ExitCode {
         Command::Backup(cli) => cli.exec(),
         Command::Convert(cli) => cli.exec(),
         Command::Completions { shell } => completions(shell),
+        Command::Man { dir } => man(&dir),
     };
     match result {
         Ok(code) => code,
@@ -122,4 +133,28 @@ fn completions(shell: Shell) -> anyhow::Result<ExitCode> {
     clap_complete::generate(shell, &mut visible(&Cli::command()), "ai", &mut script);
     io::stdout().write_all(&script)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Writes a man page for `ai` and for each of its commands into `dir`, as `ai.1`,
+/// `ai-thread.1`, `ai-thread-new.1` and so on. Like [`completions`], it reads no settings.
+fn man(dir: &Path) -> anyhow::Result<ExitCode> {
+    let mut cmd = Cli::command().disable_help_subcommand(true);
+    cmd.build();
+    let version = cmd.get_version().unwrap_or_default().to_owned();
+    pages(&cmd, &version, dir)
+        .with_context(|| format!("Cannot write the man pages into {}.", dir.display()))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Writes the man page of `cmd` and of each visible command below it, each headed by its full
+/// name and `version`.
+fn pages(cmd: &clap::Command, version: &str, dir: &Path) -> io::Result<()> {
+    for sub in cmd.get_subcommands().filter(|c| !c.is_hide_set()) {
+        pages(sub, version, dir)?;
+    }
+    let name = cmd.get_display_name().unwrap_or_else(|| cmd.get_name());
+    clap_mangen::Man::new(cmd.clone())
+        .source(format!("{name} {version}"))
+        .generate_to(dir)?;
+    Ok(())
 }
