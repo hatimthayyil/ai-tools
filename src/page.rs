@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use tempfile::NamedTempFile;
 
-use crate::{error, file::AtPath};
+use crate::file::AtPath;
 
 /// The largest part of a paged output, in bytes: under Claude Code's 30,000-character cap on
 /// a command's output.
@@ -36,10 +36,7 @@ pub struct Cli {
 impl Cli {
     /// Prints the part from the views in the cache folder to stdout.
     pub fn exec(self) -> Result<ExitCode> {
-        match show(&cache()?, &self.page, &mut io::stdout().lock()) {
-            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
-            r => r.map(|()| ExitCode::SUCCESS),
-        }
+        show(&cache()?, &self.page, &mut io::stdout().lock()).map(|()| ExitCode::SUCCESS)
     }
 }
 

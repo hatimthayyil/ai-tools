@@ -1365,6 +1365,25 @@ fn a_closed_pipe_is_quiet() {
 }
 
 #[test]
+fn a_closed_pipe_is_quiet_for_every_command() {
+    let s = Sandbox::new();
+    let project = s.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let mut child = s
+        .bin(&project)
+        .arg("init")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let r = child.wait_with_output().unwrap();
+    assert!(r.status.success(), "{:?}", r.status);
+    assert_eq!(text(&r.stderr), "");
+    assert!(project.join("ai.toml").exists());
+}
+
+#[test]
 fn the_api_backend_without_its_key_fails_before_building() {
     let s = Sandbox::new();
     assert!(s.ai(&["init"]).status.success());
