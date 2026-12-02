@@ -63,7 +63,7 @@ enum Command {
     },
     #[command(
         about = "rename a thread; its sessions stay attached.",
-        after_help = "A session of it that runs keeps the name it has in Claude Code: it prints the /rename to run in each. ai.toml files stay as they are: it prints the file and line of each [threads.<OLD>] table, and of each reports-to that names <OLD>."
+        after_help = "A session of it that runs keeps the name it has in Claude Code: it prints the /rename to run in each. ai.toml files stay as they are: it prints the file and line of each [threads.<OLD>] table."
     )]
     Rename {
         #[arg(help = "the thread")]
@@ -73,7 +73,7 @@ enum Command {
     },
     #[command(
         about = "remove a thread: it leaves the project, and ~/ai's history keeps it.",
-        after_help = "It refuses while a Claude Code session attached to the thread runs on this machine, and prints the command that restores the thread. ai.toml files stay as they are: it prints the file and line of each [threads.<NAME>] table, and of each reports-to that names <NAME>. Transcripts stay as they are, in the harness's own folder and in the backup."
+        after_help = "It refuses while a Claude Code session attached to the thread runs on this machine, and prints the command that restores the thread. ai.toml files stay as they are: it prints the file and line of each [threads.<NAME>] table. Transcripts stay as they are, in the harness's own folder and in the backup."
     )]
     Remove {
         #[arg(help = "the thread")]
@@ -794,10 +794,11 @@ fn rename(
         }
         Err(e) => eprintln!("{}", error::line(&e)),
     }
-    mentions(&store, old, |by| match by {
-        None => format!("[threads.{old}] no longer applies here: {new} reads [threads.{new}]."),
-        Some(by) => format!("{by}'s reports-to names {old}, now {new}."),
-    });
+    mentions(
+        &store,
+        old,
+        &format!("[threads.{old}] no longer applies here: {new} reads [threads.{new}]."),
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -820,10 +821,11 @@ fn remove(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<
             "Removed thread {name}, which held nothing. Make it again: ai thread new {name}"
         )?,
     }
-    mentions(&store, name, |by| match by {
-        None => format!("[threads.{name}] applies to no thread now."),
-        Some(by) => format!("{by}'s reports-to names {name}, which was removed."),
-    });
+    mentions(
+        &store,
+        name,
+        &format!("[threads.{name}] applies to no thread now."),
+    );
     removed.delete()?;
     Ok(ExitCode::SUCCESS)
 }
@@ -913,15 +915,13 @@ fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> R
     }
 }
 
-/// Names on stderr each place a settings file names thread `name`: its file and line, then what
-/// `say` makes of the thread whose reports-to names it, `None` for `name`'s own table. A file it
-/// cannot read stops only this check.
-fn mentions(store: &Store, name: &str, say: impl Fn(Option<&str>) -> String) {
+/// Names on stderr each `[threads.<name>]` table a settings file holds: its file and line, then
+/// `say`. A file it cannot read stops only this check.
+fn mentions(store: &Store, name: &str, say: &str) {
     match store.settings().mentions(name) {
         Ok(found) => {
             for m in found {
-                let at = format!("{}:{}", file::pretty(&m.path), m.line);
-                eprintln!("{at}: {}", say(m.by.as_deref()));
+                eprintln!("{}:{}: {say}", file::pretty(&m.path), m.line);
             }
         }
         Err(e) => eprintln!("Cannot check the settings for {name}: {}", error::line(&e)),
