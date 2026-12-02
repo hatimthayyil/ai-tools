@@ -30,12 +30,12 @@ pub fn open(path: &Path) -> Result<File> {
         .at(path)
 }
 
-/// Sends this thread's events to the log at `path`, filtered by `$AI_MEMORY_LOG` (default
+/// Sends this thread's events to the log at `path`, filtered by `$AI_LOG` (default
 /// `info`), until the guard drops.
 pub fn init(path: &Path) -> Result<DefaultGuard> {
     let filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::INFO.into())
-        .with_env_var("AI_MEMORY_LOG")
+        .with_env_var("AI_LOG")
         .from_env_lossy();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(open(path)?)
