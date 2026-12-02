@@ -2934,11 +2934,39 @@ fn build_off_a_terminal_prints_its_plan_each_line_and_its_end() {
         "Created thread dev. Start it: ai thread resume dev\n",
     );
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    let o = s.ai_in("s-1", &["build"]);
     // The two lines built by the model end in either order.
     let mut redactions = common::redactions();
     redactions.add_filter(r"built [01] ", "built [0 or 1] ");
-    redactions.bind(|| insta::assert_snapshot!(common::shown(&o)));
+    redactions.bind(|| {
+        insta_cmd::assert_cmd_snapshot!(
+            s.cmd(&s.repo())
+                .env("CLAUDE_CODE_SESSION_ID", "s-1")
+                .arg("build"),
+            @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        Building thread dev with sonnet, 8 calls at once.
+          level           lines  written  to write
+          L0  work            2        0         2
+          L1  1 turn          2        0         2
+          L2  2 turns         1        0         1
+        Up to 5 model calls: a line whose sources fit in one is joined without a call.
+        No past calls to estimate cost and time from.
+        Log: ~/.ai/projects/project_[ID]/threads/dev/compact.log
+        [1/5]  joined 0.1
+        [2/5]  joined 1.1
+        [3/5]   built [0 or 1]          [DURATION]  6 chars  $0.0000
+        [4/5]   built [0 or 1]          [DURATION]  6 chars  $0.0000
+        [5/5]  joined 0+2
+        Built 5 lines in [DURATION]: 2 by the model, 3 joined.
+        2 calls (0 to shorten a line, 0 after a failure), $0.0000, 0 tokens.
+        Log: ~/.ai/projects/project_[ID]/threads/dev/compact.log
+
+        ----- stderr -----
+        "
+        )
+    });
     let past = s.ai_in("s-1", &["build", "--rebuild"]);
     assert!(
         stdout(&past).contains("\nAbout $0.0000 and 0s, at the average of the last 2 calls.\n"),

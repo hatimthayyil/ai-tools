@@ -1184,8 +1184,26 @@ fn every_command_logs_one_usage_line() {
     let ts = |t: &String| t.len() == 16 && t[8..9] == *"T" && t.ends_with('Z');
     assert!(fields("ts").iter().all(ts), "{:?}", fields("ts"));
 
-    let r = s.ai(&["stats", "--since", "2020-01-01", "--by", "agent"]);
-    common::snapshot!(common::shown(&r));
+    common::cmd_snapshot!(
+        s.cmd(s.path())
+            .args(["stats", "--since", "2020-01-01", "--by", "agent"]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    Since [DATE], UTC.
+    agent  view  note  zoom  grep  show
+    pi        1     1     1     1     1
+    all       1     1     1     1     1
+
+    2 sessions, 1 woke.
+    Per woken session: 1.0 notes, 1.0 zooms, 1.0 greps, 0.0 shows.
+    Of these, 100% noted, 100% zoomed, 100% grepped, 0% showed.
+    Failed: 1 note, 1 zoom.
+
+    ----- stderr -----
+    "
+    );
     assert_eq!(usage(&s).last().unwrap()["cmd"], "stats");
     assert_eq!(
         usage(&s).last().unwrap()["args"],
