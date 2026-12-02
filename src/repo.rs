@@ -17,10 +17,10 @@ use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::Homes,
     error,
     file::{self, AtPath, pretty},
     git, log,
+    settings_file::Homes,
 };
 
 const GIT: &str = ".git";

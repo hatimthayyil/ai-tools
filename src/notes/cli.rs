@@ -11,7 +11,6 @@ use clap::{Args, Parser, Subcommand};
 use tracing::{error, info, info_span, warn};
 
 use crate::{
-    config::Homes,
     error,
     file::pretty,
     git::hash,
@@ -26,6 +25,7 @@ use crate::{
     },
     page,
     settings::Settings,
+    settings_file::Homes,
     summariser::{self, CALLS, MakeBackend, Pool},
     text::{excerpt, plural},
 };

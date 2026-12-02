@@ -11,14 +11,14 @@ use serde::{Deserialize, Deserializer, de::DeserializeOwned, de::Error as _, de:
 use toml::Spanned;
 
 use crate::{
-    config::{FILE, Homes, Layer, Source, check_link, nearest},
     file::pretty,
     project::{self, Project},
+    settings_file::{FILE, Homes, Layer, Source, check_link, nearest},
 };
 
 /// `[threads.<name>]`: what a thread runs with. A relative `instructions` is from the folder of the
 /// file that sets it, or for the private settings from the project's [`home`](project::home), where
-/// their [link](crate::config::LOCAL) sits; a relative `worktree` is from the home, so every
+/// their [link](crate::settings_file::LOCAL) sits; a relative `worktree` is from the home, so every
 /// checkout of the project names the same directory.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Thread {
