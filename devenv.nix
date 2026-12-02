@@ -16,6 +16,7 @@
     pkgs.cargo-insta
     pkgs.cargo-machete
     pkgs.git-cliff
+    pkgs.quint
     pkgs.restic
   ];
 
