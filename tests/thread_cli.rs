@@ -2626,7 +2626,7 @@ fn a_build_that_finds_another_at_work_runs_no_key_s_command() {
     fs::write(
         s.root.join("home/.ai/ai.toml"),
         format!(
-            "[thread]\nbackground = false\n\n[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.keys]\nheabsy = \"touch '{}'; exit 1\"\n",
+            "[thread]\nbackground = false\n\n[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.key-commands]\nheabsy = \"touch '{}'; exit 1\"\n",
             ran.display()
         ),
     )
