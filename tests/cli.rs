@@ -934,9 +934,11 @@ fn a_projects_ai_toml_overrides_the_users_key_by_key() {
     let err = stderr(&r);
     assert!(!r.status.success(), "{err}");
     assert!(
-        err.contains(&format!("{}: ", work.join("ai.toml").display()))
-            && err.contains("entry-chars = 513")
-            && err.contains("is at most 512"),
+        err.starts_with(&format!(
+            "  × {}:2: memory.entry-chars: is at most 512: a note has to fit one line of the \
+             view\n",
+            work.join("ai.toml").display()
+        )) && err.contains("2 │ entry-chars = 513\n"),
         "{err}"
     );
     assert_eq!(s.memories().len(), 0);

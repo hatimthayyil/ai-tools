@@ -283,6 +283,11 @@ impl Source {
         &self.path
     }
 
+    /// Its text.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
     /// The folder its relative paths are from.
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
