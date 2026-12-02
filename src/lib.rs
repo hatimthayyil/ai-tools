@@ -15,6 +15,7 @@ pub mod project;
 pub mod repo;
 pub mod settings;
 pub mod settings_file;
+pub mod store;
 pub mod summariser;
 pub mod text;
 pub mod thread;

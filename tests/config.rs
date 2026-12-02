@@ -10,6 +10,7 @@ use ai_tools::{
     project::Project,
     settings::{Mention, Settings, Thread},
     settings_file::Homes,
+    store,
     summariser::{self, Kind},
     thread::{self, Counts},
 };
@@ -476,7 +477,14 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
 }
 
 /// The parts of the settings, by name.
-const PARTS: [&str; 5] = ["summariser", "memory", "thread", "threads.a", "mentions.a"];
+const PARTS: [&str; 6] = [
+    "summariser",
+    "memory",
+    "thread",
+    "store",
+    "threads.a",
+    "mentions.a",
+];
 
 /// Part `name` of `s`, read: nothing, or its error.
 fn read(s: &Settings, name: &str) -> anyhow::Result<()> {
@@ -484,6 +492,7 @@ fn read(s: &Settings, name: &str) -> anyhow::Result<()> {
         "summariser" => summariser::Config::read(s).map(drop),
         "memory" => memory::Config::read(s).map(drop),
         "thread" => thread::Table::read(s).map(drop),
+        "store" => store::Table::read(s).map(drop),
         "threads.a" => s.thread("a").map(drop),
         "mentions.a" => s.mentions("a").map(drop),
         _ => unreachable!(),
@@ -811,7 +820,7 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
 fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
     shown_at_its_line(
         |s| thread::Table::read(s).map(drop),
-        "[thread]\nbackground = true\ndefault = \"lead\"\ngc-after-mib = 8\n\n\
+        "[thread]\nbackground = true\ndefault = \"lead\"\n\n\
          [thread.view]\ntotal = 20\nlatest = 2\nrecent = 4\nsingle = 1\n",
         &[
             (
@@ -824,11 +833,7 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             ),
             (
                 "[thread]\nmodel = \"haiku\"\n",
-                "thread.model: unknown field `model`, expected one of `background`, `default`, `view`, `gc-after-mib`",
-            ),
-            (
-                "[thread]\ngc-after-mib = -1\n",
-                "thread.gc-after-mib: invalid value: integer `-1`, expected u64",
+                "thread.model: unknown field `model`, expected one of `background`, `default`, `view`",
             ),
             (
                 "[thread.view]\nlines = 3\n",
@@ -848,6 +853,52 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             ),
         ],
     );
+}
+
+/// A bad `[store]` key or value, in a file under one that sets the key well: the error names the
+/// lower file and the line, shows that line, and says what a size is.
+#[test]
+fn a_bad_store_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
+    shown_at_its_line(
+        |s| store::Table::read(s).map(drop),
+        "[store]\ngc-threshold = \"8 MiB\"\n",
+        &[
+            (
+                "[store]\ngc-threshold = 32\n",
+                "store.gc-threshold: invalid type: integer `32`, expected a size: a number and one \
+                 of B, KiB, MiB, GiB, TiB, such as \"32 MiB\"",
+            ),
+            (
+                "[store]\ngc-threshold = \"32M\"\n",
+                "store.gc-threshold: invalid value: string \"32M\", expected a size: a number and \
+                 one of B, KiB, MiB, GiB, TiB, such as \"32 MiB\"",
+            ),
+            (
+                "[store]\ngc-after-mib = 32\n",
+                "store.gc-after-mib: unknown field `gc-after-mib`, expected `gc-threshold`",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn the_nearest_file_sets_the_gc_threshold() {
+    let t = Tree::new();
+    assert_eq!(
+        store::Table::read(&t.load()).unwrap().gc_threshold(),
+        32 << 20
+    );
+    fs::write(t.user(), "[store]\ngc-threshold = \"1 GiB\"\n").unwrap();
+    assert_eq!(
+        store::Table::read(&t.load()).unwrap().gc_threshold(),
+        1 << 30
+    );
+    fs::write(
+        t.inner().join("ai.toml"),
+        "[store]\ngc-threshold = \"0 B\"\n",
+    )
+    .unwrap();
+    assert_eq!(store::Table::read(&t.load()).unwrap().gc_threshold(), 0);
 }
 
 /// A value where `[memory]`, `[thread]`, `[summariser]` or a table under them belongs asks for a
