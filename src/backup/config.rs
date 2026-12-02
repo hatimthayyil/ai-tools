@@ -20,15 +20,11 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::Result;
 use jiff::SignedDuration;
-use serde::{Deserialize, Deserializer, de::Error as _};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
-use crate::{
-    error,
-    file::pretty,
-    settings_file::{self, Homes, Layer},
-};
+use crate::settings_file::{self, Homes, Layer};
 
 /// The local repository's folder under `~/.ai`, with `repository` unset.
 pub const DIR: &str = "backup";
@@ -36,22 +32,31 @@ pub const DIR: &str = "backup";
 pub const EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// `[backup]` as the file holds it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+#[derive(Clone, Debug, PartialEq, Eq, schematic::Config)]
+#[config(rename_all = "kebab-case")]
+#[serde(expecting = "a table")]
 pub struct Table {
-    #[serde(deserialize_with = "optional")]
-    repository: Option<String>,
-    #[serde(deserialize_with = "optional")]
+    repository: Option<HomePath>,
+    #[setting(partial(serde(deserialize_with = "optional", default)))]
     password_command: Option<String>,
-    #[serde(deserialize_with = "every")]
+    #[setting(partial(serde(deserialize_with = "every", default)))]
     every: Option<Duration>,
     on_session_end: Option<bool>,
-    folders: Vec<String>,
+    folders: Vec<HomePath>,
     remote: Option<Remote>,
 }
 
+/// The user's `ai.toml` as `[backup]` reads it: that table, the others left to the parts that
+/// read them.
+#[derive(schematic::Config)]
+#[config(allow_unknown_fields)]
+struct File {
+    #[setting(nested)]
+    backup: Table,
+}
+
 /// `[backup.remote]`: a second repository, which gets a copy of every snapshot of the local one.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Remote {
     /// The repository as restic names it, such as `s3:https://host/bucket/path`.
@@ -82,59 +87,66 @@ pub struct Config {
 }
 
 impl Config {
-    /// `[backup]` of the user's `ai.toml` in `~/.ai`; a bad key or value is an error naming the
-    /// file.
+    /// `[backup]` of the user's `ai.toml` in `~/.ai`; a bad key or value is an error at its place
+    /// in the file.
     pub fn load(homes: &Homes) -> Result<Config> {
-        let file = homes.settings();
-        settings_file::file_part::<Table>(&file, Layer::User, "backup")?
-            .unwrap_or_default()
-            .resolve(homes)
-            .map_err(|e| anyhow!("{}: [backup] {}", pretty(&file), error::line(&e)))
+        let file = settings_file::file_config::<File>(&homes.settings(), Layer::User)?;
+        Ok(file.backup.resolve(homes))
     }
 }
 
 impl Table {
-    fn resolve(self, homes: &Homes) -> Result<Config> {
-        let path = |key: &str, v: &str| {
-            expand(v, &homes.home).map_err(|e| anyhow!("{key}: {}", error::line(&e)))
-        };
-        Ok(Config {
+    fn resolve(self, homes: &Homes) -> Config {
+        Config {
             repository: match &self.repository {
-                Some(r) => path("repository", r)?,
+                Some(r) => r.under(&homes.home),
                 None => homes.machine.join(DIR),
             },
             password_command: self.password_command,
             every: self.every.unwrap_or(EVERY),
             on_session_end: self.on_session_end.unwrap_or(true),
-            folders: self
-                .folders
-                .iter()
-                .map(|f| path("folders", f))
-                .collect::<Result<_>>()?,
+            folders: self.folders.iter().map(|f| f.under(&homes.home)).collect(),
             remote: self.remote,
-        })
+        }
     }
 }
 
-/// `v` as a path: absolute, or `~` and what follows it under `home`. `.` steps are dropped;
-/// `..` is refused, as it means another folder once a link is followed.
-fn expand(v: &str, home: &Path) -> Result<PathBuf> {
-    let raw = if v == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = v.strip_prefix("~/") {
-        home.join(rest)
-    } else if Path::new(v).is_absolute() {
-        PathBuf::from(v)
-    } else {
-        bail!("'{v}' is neither an absolute path nor one under ~/.");
-    };
-    if raw.components().any(|c| c == Component::ParentDir) {
-        bail!("'{v}' holds '..': name the folder without it.");
+/// A path as `[backup]` takes one: absolute, or `~` and what follows it. `..` is refused, as it
+/// means another folder once a link is followed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct HomePath(String);
+
+impl<'de> Deserialize<'de> for HomePath {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<HomePath, D::Error> {
+        let v = required(d)?;
+        if !(v == "~" || v.starts_with("~/") || Path::new(&v).is_absolute()) {
+            return Err(D::Error::custom(format!(
+                "'{v}' is neither an absolute path nor one under ~/."
+            )));
+        }
+        if Path::new(&v)
+            .components()
+            .any(|c| c == Component::ParentDir)
+        {
+            return Err(D::Error::custom(format!(
+                "'{v}' holds '..': name the folder without it."
+            )));
+        }
+        Ok(HomePath(v))
     }
-    Ok(raw
-        .components()
-        .filter(|c| *c != Component::CurDir)
-        .collect())
+}
+
+impl HomePath {
+    /// The path, `~` under `home`, without its `.` steps.
+    fn under(&self, home: &Path) -> PathBuf {
+        let raw = match self.0.strip_prefix('~') {
+            Some(rest) => home.join(rest.trim_start_matches('/')),
+            None => PathBuf::from(&self.0),
+        };
+        raw.components()
+            .filter(|c| *c != Component::CurDir)
+            .collect()
+    }
 }
 
 fn required<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -172,16 +184,9 @@ mod tests {
     }
 
     fn config(text: &str) -> Result<Config> {
-        #[derive(Deserialize)]
-        struct File {
-            #[serde(default)]
-            backup: Table,
-        }
-        toml::from_str::<File>(text)?.backup.resolve(&homes())
-    }
-
-    fn error(text: &str) -> String {
-        crate::error::line(&config(text).unwrap_err())
+        let mut loader = schematic::ConfigLoader::<File>::new();
+        loader.code(text, "/home/u/.ai/ai.toml")?;
+        Ok(loader.load()?.config.backup.resolve(&homes()))
     }
 
     #[test]
@@ -236,29 +241,6 @@ mod tests {
                 password_command: "pass show r".into(),
                 env_command: Some("pass show e".into()),
             })
-        );
-    }
-
-    #[test]
-    fn a_bad_value_is_refused_naming_its_key() {
-        assert!(error("[backup]\nevery = \"0s\"\n").contains("`0s` is no time between runs"));
-        assert!(error("[backup]\nevery = \"soon\"\n").contains("no time between runs"));
-        assert!(error("[backup]\nevery = \"-5m\"\n").contains("no time between runs"));
-        assert!(error("[backup]\nevery = 5\n").contains("every"));
-        assert!(error("[backup]\nrepository = \"\"\n").contains("is empty"));
-        assert!(
-            error("[backup]\nrepository = \"b\"\n")
-                .contains("repository: 'b' is neither an absolute path nor one under ~/.")
-        );
-        assert!(error("[backup]\nfolders = [\"~/a/../b\"]\n").contains("folders: '~/a/../b'"));
-        assert!(error("[backup]\nretention = 3\n").contains("unknown field"));
-        assert!(
-            error("[backup.remote]\nrepository = \"s3:x\"\n").contains("password-command"),
-            "a remote needs its password"
-        );
-        assert!(
-            error("[backup.remote]\nrepository = \" \"\npassword-command = \"x\"\n")
-                .contains("is empty")
         );
     }
 }

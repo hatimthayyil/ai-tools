@@ -350,21 +350,6 @@ pub(crate) fn file_config<F: schematic::Config>(file: &Path, layer: Layer) -> Re
     Ok(loader.load().map_err(located)?.config)
 }
 
-/// Table `key` of the one `ai.toml` at `file`, which sits at `layer`; `None` without the file or
-/// the table. Only the file as a whole and that table are checked: a bad key elsewhere in it
-/// stops nothing that reads this table.
-pub(crate) fn file_part<T: DeserializeOwned>(
-    file: &Path,
-    layer: Layer,
-    key: &str,
-) -> Result<Option<T>> {
-    let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
-    match Source::read(file, dir, layer)? {
-        Some(s) => s.part(key),
-        None => Ok(None),
-    }
-}
-
 /// Where a settings file sits, which decides the tables and keys it may hold.
 #[derive(Clone, Copy)]
 pub(crate) enum Layer {
