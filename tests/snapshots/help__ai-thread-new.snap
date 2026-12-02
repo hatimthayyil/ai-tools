@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+create an empty thread that sessions attach to.
+
+Usage: ai thread new <NAME>
+
+Arguments:
+  <NAME>  the thread: letters, digits, '-' and '_'
+
+Options:
+  -h, --help  Print help

@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+record one memory: one short line.
+
+Usage: ai memory note <TEXT>
+
+Arguments:
+  <TEXT>  
+
+Options:
+  -h, --help  Print help

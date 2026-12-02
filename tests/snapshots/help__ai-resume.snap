@@ -1,0 +1,26 @@
+---
+source: tests/help.rs
+expression: help
+---
+Continue a thread's newest session, else start one: ai thread resume.
+
+Usage: ai resume [OPTIONS] [NAME] [-- <ARGS>...]
+
+Arguments:
+  [NAME]     the thread [default: thread.default in ai.toml, else main]
+  [ARGS]...  arguments for claude, after --
+
+Options:
+      --harness <HARNESS>  the harness to run it in [default: claude] [possible values: claude]
+      --restore            first put back from the backup the session's files that no longer hold
+                           what the thread read, each one still there renamed aside
+      --new                start a new session instead of continuing the newest
+  -h, --help               Print help
+
+A session resumes where it ran. When it can't be resumed, as when its transcript is gone or holds
+less than the thread read, it refuses and says why: --restore puts the files back from the backup,
+and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's
+[threads.<name>] names one, after writing the summary lines its view needs; if one fails, Claude
+Code does not start. Either way it gets the thread's instructions, and the thread's address as its
+name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other
+sessions send it messages by that name. A --name of your own after -- wins.

@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+drop tree N: the current tree cannot be dropped; the tree being built is cancelled
+
+Usage: ai memory tree drop <N>
+
+Arguments:
+  <N>  a tree's number, as `tree` lists it
+
+Options:
+  -h, --help  Print help

@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+Make this directory a project: mint its id into its ai.toml, once.
+
+Usage: ai init
+
+Options:
+  -h, --help  Print help

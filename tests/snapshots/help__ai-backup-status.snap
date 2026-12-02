@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+what is backed up, where to, and how the last run went.
+
+Usage: ai backup status
+
+Options:
+  -h, --help  Print help

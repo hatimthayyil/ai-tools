@@ -1,0 +1,16 @@
+---
+source: tests/help.rs
+expression: help
+---
+build every summary that can be built now, with Claude Code.
+
+Usage: ai memory build [OPTIONS]
+
+Options:
+      --dry-run  print the plan only; call no model and store nothing
+  -h, --help     Print help
+
+It builds the tree being built (see `tree rebuild`), else the current one. It prints its plan first:
+per level of the tree, the summaries it holds, those written and those to write, with the calls,
+cost and time that takes at the average of past calls. On a terminal it then shows a bar per level;
+off one, a line per summary. The full record is in summarise.log.

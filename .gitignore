@@ -23,3 +23,7 @@ devenv.local.yaml
 
 # Python
 __pycache__/
+
+# insta: snapshots awaiting review
+*.snap.new
+*.pending-snap

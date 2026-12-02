@@ -1,0 +1,14 @@
+---
+source: tests/help.rs
+expression: help
+---
+show the summaries that differ between two trees
+
+Usage: ai memory tree diff <A> <B>
+
+Arguments:
+  <A>  a tree's number
+  <B>  another tree's number
+
+Options:
+  -h, --help  Print help

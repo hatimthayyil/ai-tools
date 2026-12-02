@@ -1,0 +1,12 @@
+---
+source: tests/help.rs
+expression: help
+---
+show the memory's sizes.
+
+Usage: ai memory config
+
+Options:
+  -h, --help  Print help
+
+Set them under [memory] in ~/.ai/ai.toml, a project's ai.toml, or its ai.local.toml.

@@ -1,0 +1,47 @@
+---
+source: tests/help.rs
+expression: help
+---
+search every message ever recorded, newest first.
+
+Usage: ai memory grep [OPTIONS] [PATTERN]
+
+Arguments:
+  [PATTERN]  a basic regex, as grep reads one
+
+Options:
+  -e, --regexp <PATTERN>    match this pattern; repeat for more, any of which may match
+  -G, --basic-regexp        basic regexes (the default)
+  -E, --extended-regexp     extended regexes
+  -F, --fixed-strings       fixed strings, matched literally
+  -P, --perl-regexp         refused: no Perl regexes here
+  -i, --ignore-case         ignore case
+  -w, --word-regexp         match whole words only
+  -n, --line-number         accepted and ignored: every match shows its id
+  -t, --tree                also search the summaries
+      --since <YYYY-MM-DD>  only from this day on (UTC)
+      --kind <KIND>         only messages of this kind [possible values: user, ai, tool, note]
+      --origin <ORIGIN>     only from this store
+      --agent <AGENT>       only by this agent
+      --session <SESSION>   only from this session
+      --repo <OWNER/NAME>   only noted in this repo
+  -m, --max-count <N>       show only N matches: the newest, else the first listed
+  -A, --after-context <N>   show N neighbours after each match
+  -B, --before-context <N>  show N neighbours before each match
+  -C, --context <N>         show N neighbours before and after each match [default: 0]
+  -c, --count               print only the count
+      --time                add the time of day (UTC) to the dates
+      --fields <FIELD,...>  add these fields; mixed values show as the commonest and (+k) others
+                            [possible values: origin, repo, project, head, branch, agent, model,
+                            session, kind]
+  -h, --help                Print help
+
+Patterns and flags mean what they mean in GNU grep. A pattern is a basic regex: \| \( \) \{m,n\} \+
+\? are operators, and a bare | ( ) { } + ? matches itself; -E reads extended regexes, -F fixed
+strings, and -e adds a pattern. Case matters unless -i. Each match is a whole message, not a line:
+-m and -c count matches, and -A, -B and -C count messages. ^ and $ match at the start and end of a
+match's lines. Exit status: 0 when something matched, 1 when nothing did, 2 on an error.
+
+On a terminal it prints every match. Otherwise its output is bounded: parts of at most 20,000 bytes,
+each but the last ending with the command that prints the next. Don't pipe it through head, tail or
+grep.

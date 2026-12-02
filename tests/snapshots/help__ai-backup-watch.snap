@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+run again and again, [backup] every apart; its service runs this.
+
+Usage: ai backup watch
+
+Options:
+  -h, --help  Print help

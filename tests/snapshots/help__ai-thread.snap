@@ -1,0 +1,31 @@
+---
+source: tests/help.rs
+expression: help
+---
+Named threads that span harness sessions, kept in this project.
+
+Usage: ai thread [COMMAND]
+
+Commands:
+  new      create an empty thread that sessions attach to.
+  rename   rename a thread; its sessions stay attached.
+  remove   remove a thread: it leaves the project, and ~/ai's history keeps it.
+  restore  restore a removed thread as a commit of ~/ai holds it.
+  resume   continue the thread's newest Claude Code session; start one if it has none.
+  list     list this project's threads and their sessions.
+  view     print a thread's view, from the summaries written so far (the default).
+  attach   attach this session to a thread.
+  detach   detach this session from its thread.
+  zoom     open a line of the view, or any turn, item or range.
+  grep     search a thread: messages, replies, tool calls and summary lines, newest first.
+  build    write a thread's summary lines that are ready, or one line, stopping at the first that
+           fails.
+  backup   where the bytes every thread in ~/ai read of harness files are: backed up, not yet, or
+           lost.
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Each thread lives in ~/ai/projects/<project>/threads/<thread>, which ai commits; its locks and log
+are this machine's, in ~/.ai/projects/<project id>/threads/<thread>.

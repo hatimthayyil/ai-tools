@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+bulk-load dated notes (bootstrap only).
+
+Usage: ai memory import <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+  -h, --help  Print help
