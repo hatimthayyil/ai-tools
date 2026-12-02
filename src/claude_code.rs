@@ -7,8 +7,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::Result;
-
 /// The variable that names Claude Code's configuration directory.
 pub const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
 
@@ -16,20 +14,8 @@ pub const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
 const SESSION: &str = "CLAUDE_CODE_SESSION_ID";
 
 /// A new random (version 4) UUID, the form of a Claude Code session id.
-pub fn uuid() -> Result<String> {
-    let mut b = [0u8; 16];
-    getrandom::fill(&mut b)?;
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    ))
+pub fn uuid() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 
 /// The Claude Code session running this process, read through `var`.
@@ -101,7 +87,7 @@ mod tests {
 
     #[test]
     fn uuids_are_version_4() {
-        let u = uuid().unwrap();
+        let u = uuid();
         assert_eq!(u.len(), 36);
         let parts: Vec<&str> = u.split('-').collect();
         assert_eq!(
@@ -110,7 +96,7 @@ mod tests {
         );
         assert!(parts[2].starts_with('4'));
         assert!("89ab".contains(&parts[3][..1]));
-        assert_ne!(uuid().unwrap(), u);
+        assert_ne!(uuid(), u);
     }
 
     #[test]

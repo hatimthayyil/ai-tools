@@ -1056,7 +1056,7 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let session = claude_code::uuid()?;
+    let session = claude_code::uuid();
     let config = claude_config().context("No home directory: set CLAUDE_CONFIG_DIR.")?;
     let path = claude_code::transcript_path(&config, &session, &dir);
     store.attach(name, claude::HARNESS, &session, Some(&path))?;
