@@ -1,0 +1,14 @@
+---
+source: tests/help.rs
+expression: help
+---
+move a note (by id) or a topic (by name) to another topic.
+
+Usage: ai notes mv <FROM> <TO>
+
+Arguments:
+  <FROM>  
+  <TO>    
+
+Options:
+  -h, --help  Print help

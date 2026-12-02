@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+print the top of the tree: each topic's scope (the default).
+
+Usage: ai notes view
+
+Options:
+  -h, --help  Print help

@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+Print a part of a long output, as the part before it names it: ai page 17:2.
+
+Usage: ai page <PAGE>
+
+Arguments:
+  <PAGE>  a view and its part, as printed: 17:2
+
+Options:
+  -h, --help  Print help

@@ -1,0 +1,17 @@
+---
+source: tests/help.rs
+expression: help
+---
+mark notes stale in the tree being built, and the summaries above them
+
+Usage: ai memory tree rebuild [RANGE]
+
+Arguments:
+  [RANGE]  notes a..b, or a line id; every note if omitted
+
+Options:
+  -h, --help  Print help
+
+A range `a..b` covers notes a up to b, b not included; a line id like 2184+8 covers the notes under
+that summary; a bare id covers one note. Notes are never rebuilt: the summaries above them are. With
+no range, every note. Summaries that are not built yet are left for `build`.

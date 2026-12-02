@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+count how often agents view, note, zoom, grep and show.
+
+Usage: ai memory stats [OPTIONS]
+
+Options:
+      --since <YYYY-MM-DD>  only from this day on (UTC); default: the last 14 days
+      --by <BY>             a row per day, agent, repo or session [default: day] [possible values:
+                            day, agent, repo, session]
+  -h, --help                Print help

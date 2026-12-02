@@ -1,0 +1,32 @@
+---
+source: tests/help.rs
+expression: help
+---
+Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's threads and
+settings.
+
+Usage: ai convert [OPTIONS] [DIR]...
+
+Arguments:
+  [DIR]...  each project's directory, or one inside it; the current directory if none
+
+Options:
+      --dry-run  build and check each conversion in a temporary directory, change nothing, and tell
+                 what would happen
+  -h, --help     Print help
+
+Every run first converts your memory from refs/ai/memory of ~/ai, where ai 0.19 kept it, to files in
+~/ai/memory, and commits them: the ref and its commits stay as they are, and this machine's files of
+the memory stay in ~/.ai/memory. It converts only a memory of format 3, and once ~/ai/memory holds
+notes, takes it as converted.
+
+Every run then moves each project's threads from agents/ to threads/ of its folder of ~/ai, and
+commits them, and this machine's files for them from ~/.ai/agents to ~/.ai/projects, waiting for a
+summariser still writing them. A thread whose name threads/ already holds stops the move, and
+nothing moves.
+
+Run it once per project on each machine, with the project's sessions closed. With no DIR it converts
+the current directory's project, and given one DIR it says what it found there. `ai convert
+~/code/*/` converts every project there, telling of each, and counts in one closing line the
+directories that hold no project or nothing to convert. It never changes or removes .ai/local: once
+you have checked the conversion, the threads there are no longer read and are yours to delete.

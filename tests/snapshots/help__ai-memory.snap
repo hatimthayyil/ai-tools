@@ -1,0 +1,27 @@
+---
+source: tests/help.rs
+expression: help
+---
+Permanent memory for AI agents.
+
+Usage: ai memory [COMMAND]
+
+Commands:
+  init    create this memory; print the setup block.
+  view    read your memory: print the view (the default).
+  note    record one memory: one short line.
+  build   build every summary that can be built now, with Claude Code.
+  tree    list the memory's trees, or change them: rebuild, reroll, use, drop, diff.
+  grep    search every message ever recorded, newest first.
+  zoom    open a line of the view into the four lines two levels under it.
+  show    show where one message or summary came from.
+  config  show the memory's sizes.
+  import  bulk-load dated notes (bootstrap only).
+  stats   count how often agents view, note, zoom, grep and show.
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+The memories live in ~/ai/memory, files your git repository ~/ai keeps the history of, with this
+machine's logs in ~/.ai/memory.

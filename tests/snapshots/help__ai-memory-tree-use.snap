@@ -1,0 +1,16 @@
+---
+source: tests/help.rs
+expression: help
+---
+make tree N the current tree, stale or not
+
+Usage: ai memory tree use <N>
+
+Arguments:
+  <N>  a tree's number, as `tree` lists it
+
+Options:
+  -h, --help  Print help
+
+Nothing is built by it: a stale summary keeps its old text, and a missing one shows the placeholder,
+until `ai memory build`. A tree being built is left as it is.

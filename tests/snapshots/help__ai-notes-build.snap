@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+rebuild every summary out of date, with Claude Code.
+
+Usage: ai notes build
+
+Options:
+  -h, --help  Print help

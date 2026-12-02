@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+detach this session from its thread.
+
+Usage: ai thread detach
+
+Options:
+  -h, --help  Print help

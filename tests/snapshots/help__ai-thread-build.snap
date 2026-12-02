@@ -1,0 +1,21 @@
+---
+source: tests/help.rs
+expression: help
+---
+write a thread's summary lines that are ready, or one line, stopping at the first that fails.
+
+Usage: ai thread build [OPTIONS] [ID]
+
+Arguments:
+  [ID]  one line: 12 (a turn), 8+4 (a node), 12.1+7 (a turn's work)
+
+Options:
+  -t, --thread <NAME>  the thread [default: the one this session is attached to, else the project's
+                       only thread, else one you pick on a terminal]
+      --rebuild        rewrite lines already written, all or the one named, and drop the lines above
+                       them
+      --model <MODEL>  the model for this run [default: summariser.model in ai.toml, else sonnet]
+      --dry-run        print the plan only; call no model and store nothing
+      --preview        write each line with the model and print it beside the line it replaces;
+                       store nothing
+  -h, --help           Print help

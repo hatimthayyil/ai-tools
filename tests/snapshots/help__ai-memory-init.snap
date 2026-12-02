@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+create this memory; print the setup block.
+
+Usage: ai memory init
+
+Options:
+  -h, --help  Print help
