@@ -86,7 +86,6 @@ fn without_a_file_every_key_has_its_default() {
     assert_eq!(summariser::Config::read(&s).unwrap(), Default::default());
     assert_eq!(memory::Config::read(&s).unwrap(), Default::default());
     assert_eq!(thread::Table::read(&s).unwrap(), Default::default());
-    assert_eq!(s.hierarchy().unwrap(), Default::default());
     assert_eq!(s.thread("developer").unwrap(), None);
     assert_eq!(
         (
@@ -518,14 +517,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
 }
 
 /// The parts of the settings, by name.
-const PARTS: [&str; 6] = [
-    "summariser",
-    "memory",
-    "thread",
-    "threads.a",
-    "hierarchy",
-    "mentions.a",
-];
+const PARTS: [&str; 5] = ["summariser", "memory", "thread", "threads.a", "mentions.a"];
 
 /// Part `name` of `s`, read: nothing, or its error.
 fn read(s: &Settings, name: &str) -> anyhow::Result<()> {
@@ -534,7 +526,6 @@ fn read(s: &Settings, name: &str) -> anyhow::Result<()> {
         "memory" => memory::Config::read(s).map(drop),
         "thread" => thread::Table::read(s).map(drop),
         "threads.a" => s.thread("a").map(drop),
-        "hierarchy" => s.hierarchy().map(drop),
         "mentions.a" => s.mentions("a").map(drop),
         _ => unreachable!(),
     }
@@ -644,31 +635,19 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             "[threads.a]\nharness = \"pi\"\n",
             "harness",
             "unknown field",
-            &["threads.a", "hierarchy"],
+            &["threads.a"],
+        ),
+        (
+            "[threads.a]\nreports-to = [\"b\"]\n",
+            "reports-to",
+            "unknown field",
+            &["threads.a"],
         ),
         (
             "[threads.a]\nworktree = \"\"\n",
             "worktree",
             "is empty",
             &["threads.a"],
-        ),
-        (
-            "[threads.a]\nreports-to = \"b\"\n",
-            "reports-to",
-            "expected a sequence",
-            &["hierarchy"],
-        ),
-        (
-            "[threads.a]\nreports-to = [\"lead@quran\"]\n",
-            "reports-to",
-            "'lead@quran' is not a thread name",
-            &["hierarchy"],
-        ),
-        (
-            "[threads.a]\nreports-to = [\"b\", \"c\", \"b\"]\n",
-            "reports-to",
-            "names b twice",
-            &["hierarchy"],
         ),
         (
             "[threads.b]\nworktree = \"\"\n",
@@ -745,7 +724,7 @@ fn a_project_is_found_whatever_its_files_other_tables_hold() {
     fs::write(
         &p,
         "[project]\nid = \"project_01m5h1sxw1eh2rcnjyd5hb8fy4\"\n\n[summariser]\nmodle = \"x\"\n\n\
-         [threads.a]\nreports-to = [\"a\"]\n",
+         [threads.a]\nharness = \"pi\"\n",
     )
     .unwrap();
     let found = Project::find(&t.homes(), &t.cwd()).unwrap().unwrap();
@@ -1051,138 +1030,7 @@ fn a_linked_worktree_finds_a_threads_worktree_where_the_main_checkout_does() {
 }
 
 #[test]
-fn reports_to_is_overridden_key_by_key() {
-    let t = Tree::new();
-    fs::write(
-        t.user(),
-        "[threads.lead]\n\n[threads.engineer]\n\n[threads.developer]\nreports-to = [\"lead\"]\n",
-    )
-    .unwrap();
-    fs::write(
-        t.inner().join("ai.toml"),
-        "[threads.developer]\nreports-to = [\"lead\", \"engineer\"]\nworktree = \"../dev\"\n",
-    )
-    .unwrap();
-    let s = t.load();
-    let h = s.hierarchy().unwrap();
-    assert_eq!(h.superiors("developer"), ["lead", "engineer"]);
-    assert_eq!(h.superiors("lead"), [] as [&str; 0]);
-    assert_eq!(
-        s.thread("developer").unwrap().unwrap().worktree,
-        Some(t.inner().join("../dev"))
-    );
-
-    fs::write(
-        t.private(&t.inner()),
-        "[threads.developer]\nreports-to = []\n",
-    )
-    .unwrap();
-    let h = t.load().hierarchy().unwrap();
-    assert_eq!(h.superiors("developer"), [] as [&str; 0]);
-    assert!(h.below("lead").is_empty());
-}
-
-#[test]
-fn a_bad_hierarchy_stops_the_hierarchy_alone() {
-    for (user, project, err) in [
-        (
-            "[threads.lead]\nreports-to = [\"lead\"]\n",
-            "",
-            "Thread lead reports to itself. Take lead out of its reports-to.",
-        ),
-        (
-            "[threads.developer]\nreports-to = [\"lead\"]\n",
-            "",
-            "Thread developer reports to lead, which no [threads.lead] table defines. Add the \
-             table to an ai.toml, or take lead out of developer's reports-to.",
-        ),
-        (
-            "[threads.a]\nreports-to = [\"b\"]\n\n[threads.b]\nreports-to = [\"c\"]\n\n\
-             [threads.c]\nreports-to = [\"a\"]\n",
-            "",
-            "Threads report to each other in a cycle: a -> b -> c -> a. Take one name out of a \
-             reports-to.",
-        ),
-        (
-            "[threads.main]\n\n[threads.lead]\nreports-to = [\"main\"]\n\n[threads.developer]\n\
-             reports-to = [\"lead\"]\n",
-            "[threads.lead]\nreports-to = [\"main\", \"developer\"]\n",
-            "Threads report to each other in a cycle: developer -> lead -> developer. Take one \
-             name out of a reports-to.",
-        ),
-    ] {
-        let t = Tree::new();
-        fs::write(t.user(), user).unwrap();
-        fs::write(t.inner().join("ai.toml"), project).unwrap();
-        let s = t.load();
-        assert_eq!(
-            s.hierarchy().unwrap_err().to_string(),
-            err,
-            "{user}{project}"
-        );
-        for part in PARTS.into_iter().filter(|p| *p != "hierarchy") {
-            assert!(read(&s, part).is_ok(), "{part}: {user}{project}");
-        }
-    }
-}
-
-/// `main` over `quran` and `linguist`; `quran` over `lead`; `lead` over `developer` and
-/// `reviewer`; `engineer`, under `main`, also over `developer`.
-const TEAM: &str = "[threads.main]\n\n\
-    [threads.quran]\nreports-to = [\"main\"]\n\n\
-    [threads.linguist]\nreports-to = [\"main\"]\n\n\
-    [threads.engineer]\nreports-to = [\"main\"]\n\n\
-    [threads.lead]\nreports-to = [\"quran\"]\n\n\
-    [threads.developer]\nreports-to = [\"lead\", \"engineer\"]\n\n\
-    [threads.reviewer]\nreports-to = [\"lead\"]\n";
-
-#[test]
-fn a_thread_reads_every_thread_below_it_through_any_number_of_levels() {
-    let t = Tree::new();
-    fs::write(t.user(), TEAM).unwrap();
-    let h = t.load().hierarchy().unwrap();
-    let below = |n: &str| h.below(n).into_iter().collect::<Vec<_>>();
-    assert_eq!(
-        below("main"),
-        [
-            "developer",
-            "engineer",
-            "lead",
-            "linguist",
-            "quran",
-            "reviewer"
-        ]
-    );
-    assert_eq!(below("quran"), ["developer", "lead", "reviewer"]);
-    assert_eq!(below("lead"), ["developer", "reviewer"]);
-    assert!(
-        below("developer").is_empty(),
-        "never a sibling or a superior"
-    );
-    assert!(below("linguist").is_empty());
-    assert!(below("nobody").is_empty());
-}
-
-#[test]
-fn a_thread_with_several_superiors_is_below_each_of_them() {
-    let t = Tree::new();
-    fs::write(t.user(), TEAM).unwrap();
-    let h = t.load().hierarchy().unwrap();
-    assert_eq!(h.superiors("developer"), ["lead", "engineer"]);
-    assert_eq!(
-        h.below("engineer").into_iter().collect::<Vec<_>>(),
-        ["developer"]
-    );
-    assert!(h.below("lead").contains("developer"));
-    assert!(
-        !h.below("engineer").contains("reviewer"),
-        "lead's, not engineer's"
-    );
-    assert!(!h.below("quran").contains("engineer"), "a sibling of quran");
-}
-
-#[test]
-fn mentions_name_each_table_and_reports_to_of_a_thread_by_file_and_line() {
+fn mentions_name_each_table_of_a_thread_by_file_and_line() {
     let t = Tree::new();
     fs::write(
         t.user(),
@@ -1193,48 +1041,29 @@ fn mentions_name_each_table_and_reports_to_of_a_thread_by_file_and_line() {
     fs::write(
         &project,
         "[summariser]\nmodle = \"bad, but not read\"\n\n\
-         [threads.lead]\nharness = \"bad too\"\nreports-to = [\"main\", \"dev\"]\n\n\
-         [threads.qa]\nreports-to = [\n  \"dev\",\n]\n\n\
-         [threads.ops]\nreports-to = \"dev\"\n\n\
-         [threads]\nreviewer = { reports-to = [\"dev\"] }\ndevops = { reports-to = [\"lead\"] }\n",
+         [threads.lead]\nharness = \"bad too\"\n\n\
+         [threads.dev]\nharness = \"bad as well\"\n",
     )
     .unwrap();
     let local = t.private(&t.inner());
     fs::write(&local, "threads.dev.worktree = \"../dev\"\n").unwrap();
-    let at = |path: &Path, line, by: Option<&str>| Mention {
-        path: path.to_path_buf(),
+    let at = |path: &Path, line| Mention {
+        path: fs::canonicalize(path).unwrap(),
         line,
-        by: by.map(String::from),
     };
-    let line_of = |p: &Path, needle: &str| {
-        let text = fs::read_to_string(p).unwrap();
-        text.lines().position(|l| l.contains(needle)).unwrap() + 1
-    };
-    let lines = [
-        line_of(&project, "\"main\", \"dev\""),
-        line_of(&project, "[threads.qa]") + 1,
-        line_of(&project, "reviewer = "),
-    ];
-    let project = fs::canonicalize(&project).unwrap();
     let got: Vec<Mention> = t
         .load()
         .mentions("dev")
         .unwrap()
         .into_iter()
-        .map(|m| Mention {
-            path: fs::canonicalize(&m.path).unwrap(),
-            ..m
-        })
+        .map(|m| at(&m.path, m.line))
         .collect();
-    assert_eq!(
-        got,
-        [
-            at(&fs::canonicalize(t.user()).unwrap(), 4, None),
-            at(&project, lines[0], Some("lead")),
-            at(&project, lines[1], Some("qa")),
-            at(&project, lines[2], Some("reviewer")),
-            at(&fs::canonicalize(&local).unwrap(), 1, None),
-        ]
-    );
+    let dev = fs::read_to_string(&project)
+        .unwrap()
+        .lines()
+        .position(|l| l == "[threads.dev]")
+        .unwrap()
+        + 1;
+    assert_eq!(got, [at(&t.user(), 4), at(&project, dev), at(&local, 1)]);
     assert!(t.load().mentions("nobody").unwrap().is_empty());
 }
