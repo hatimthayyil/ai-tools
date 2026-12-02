@@ -50,7 +50,7 @@ impl Sandbox {
         }
         fs::write(
             root.join("home/.ai/ai.toml"),
-            "[thread]\nbackground = false\n",
+            "[thread]\nsummarise-in-background = false\n\n[memory]\nsummarise-in-background = false\n",
         )
         .unwrap();
         let s = Sandbox { _tmp: tmp, root };
@@ -2195,7 +2195,7 @@ fn resume_without_a_name_resumes_the_default_thread() {
 
     fs::write(
         s.root.join("home/.ai/ai.toml"),
-        "[thread]\nbackground = false\ndefault = \"lead\"\n",
+        "[thread]\nsummarise-in-background = false\ndefault = \"lead\"\n",
     )
     .unwrap();
     fails(
@@ -2626,7 +2626,7 @@ fn a_build_that_finds_another_at_work_runs_no_key_s_command() {
     fs::write(
         s.root.join("home/.ai/ai.toml"),
         format!(
-            "[thread]\nbackground = false\n\n[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.key-commands]\nheabsy = \"touch '{}'; exit 1\"\n",
+            "[thread]\nsummarise-in-background = false\n\n[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.key-commands]\nheabsy = \"touch '{}'; exit 1\"\n",
             ran.display()
         ),
     )
@@ -2896,7 +2896,7 @@ fn attaching_starts_a_background_summariser_that_builds() {
     let s = Sandbox::new();
     fs::write(
         s.repo().join("ai.local.toml"),
-        "[thread]\nbackground = true\n",
+        "[thread]\nsummarise-in-background = true\n",
     )
     .unwrap();
     s.fake_compactor("0");
@@ -3943,7 +3943,7 @@ fn gc_threshold(s: &Sandbox, size: Option<&str>) {
     });
     fs::write(
         s.root.join("home/.ai/ai.toml"),
-        format!("[thread]\nbackground = false\n{key}"),
+        format!("[thread]\nsummarise-in-background = false\n{key}"),
     )
     .unwrap();
 }

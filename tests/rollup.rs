@@ -1113,7 +1113,7 @@ fn ai_toml_sets_the_model_and_switches_the_summariser_off() {
     let project = fs::read_to_string(&toml).unwrap();
     fs::write(
         &toml,
-        format!("{project}\n[thread]\nbackground = false\n\n[summariser]\nmodel = \"haiku\"\n"),
+        format!("{project}\n[thread]\nsummarise-in-background = false\n\n[summariser]\nmodel = \"haiku\"\n"),
     )
     .unwrap();
     let sub = r.path().join("src");
@@ -1123,7 +1123,7 @@ fn ai_toml_sets_the_model_and_switches_the_summariser_off() {
     assert_eq!(
         (
             Config::read(&s).unwrap().model().as_str(),
-            Table::read(&s).unwrap().background()
+            Table::read(&s).unwrap().summarise_in_background()
         ),
         ("haiku", false)
     );
@@ -1136,14 +1136,14 @@ fn ai_toml_sets_the_model_and_switches_the_summariser_off() {
     );
     fs::write(
         &toml,
-        format!("{project}\n[thread]\nbackground = \"maybe\"\n"),
+        format!("{project}\n[thread]\nsummarise-in-background = \"maybe\"\n"),
     )
     .unwrap();
     let err = ai_tools::error::line(&Table::read(&store.settings()).unwrap_err());
     assert_eq!(
         err,
         format!(
-            "{}:5: thread.background: invalid type: string \"maybe\", expected a boolean",
+            "{}:5: thread.summarise-in-background: invalid type: string \"maybe\", expected a boolean",
             toml.display()
         )
     );

@@ -16,8 +16,8 @@ use crate::{
 #[config(rename_all = "kebab-case")]
 #[serde(expecting = "a table")]
 pub struct Table {
-    /// Whether `sync-session` starts the background summariser; default true.
-    pub background: Option<bool>,
+    /// Whether `sync-session` starts the thread's summariser in the background; default true.
+    pub summarise_in_background: Option<bool>,
     /// The thread `ai thread resume` resumes when given none; default [`DEFAULT_THREAD`].
     #[setting(partial(serde(deserialize_with = "thread_name", default)))]
     pub default: Option<String>,
@@ -62,9 +62,10 @@ impl Table {
         Ok(settings.layered::<File>()?.config.thread)
     }
 
-    /// Whether `sync-session` starts the background summariser: `background`, else true.
-    pub fn background(&self) -> bool {
-        self.background.unwrap_or(true)
+    /// Whether `sync-session` starts the thread's summariser in the background:
+    /// `summarise-in-background`, else true.
+    pub fn summarise_in_background(&self) -> bool {
+        self.summarise_in_background.unwrap_or(true)
     }
 
     /// The thread `ai thread resume` resumes when given none.

@@ -1,4 +1,5 @@
-//! `[memory]` in `ai.toml`: the sizes of the memory's view and notes.
+//! `[memory]` in `ai.toml`: the sizes of the memory's view and notes, and whether a note starts
+//! its summariser.
 
 use anyhow::Result;
 use serde::{Deserialize, Deserializer, de::Error};
@@ -68,8 +69,8 @@ impl Knob {
     }
 }
 
-/// `[memory]` in `ai.toml`: the sizes it sets; every other knob follows the tool's default.
-/// Each file's sizes go over those beneath it, key by key.
+/// `[memory]` in `ai.toml`: the sizes it sets, and whether a note starts the summariser; every
+/// other knob follows the tool's default. Each file's keys go over those beneath it, key by key.
 #[derive(Clone, Debug, PartialEq, Eq, schematic::Config)]
 #[config(rename_all = "kebab-case")]
 #[serde(expecting = "a table")]
@@ -78,6 +79,8 @@ pub struct Config {
     pub view: View,
     #[setting(partial(serde(deserialize_with = "note_chars", default)))]
     pub note_chars: Option<u64>,
+    /// Whether `ai memory note` starts the memory's summariser in the background; default true.
+    pub summarise_in_background: Option<bool>,
 }
 
 /// `[memory.view]`: the sizes of `ai memory view`.
@@ -116,7 +119,13 @@ impl Config {
         }
     }
 
-    /// `[memory]` as `settings` set it, each file's sizes over those beneath it.
+    /// Whether `ai memory note` starts the memory's summariser in the background:
+    /// `summarise-in-background`, else true.
+    pub fn summarise_in_background(&self) -> bool {
+        self.summarise_in_background.unwrap_or(true)
+    }
+
+    /// `[memory]` as `settings` set it, each file's keys over those beneath it.
     pub fn read(settings: &Settings) -> Result<Config> {
         Ok(settings.layered::<File>()?.config.memory)
     }

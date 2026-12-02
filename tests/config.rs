@@ -98,7 +98,7 @@ fn without_a_file_every_key_has_its_default() {
         (
             summariser::Config::read(&s).unwrap().kind(),
             summariser::Config::read(&s).unwrap().model(),
-            thread::Table::read(&s).unwrap().background()
+            thread::Table::read(&s).unwrap().summarise_in_background()
         ),
         (Kind::Claude, "sonnet".to_string(), true)
     );
@@ -437,7 +437,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[thread]\nbackground = false\ndefault = \"lead\"\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\ntotal = 20\nquoted = 5\n",
+        "[thread]\nsummarise-in-background = false\ndefault = \"lead\"\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\ntotal = 20\nquoted = 5\n",
     )
     .unwrap();
     assert_eq!(
@@ -454,7 +454,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     assert_eq!(
         (
             summariser::Config::read(&s).unwrap().model(),
-            thread::Table::read(&s).unwrap().background(),
+            thread::Table::read(&s).unwrap().summarise_in_background(),
             thread::Table::read(&s).unwrap().default_thread()
         ),
         ("haiku".into(), false, "dev")
@@ -542,8 +542,8 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             &["memory"],
         ),
         (
-            "[thread]\nbackground = \"maybe\"\n",
-            "background",
+            "[thread]\nsummarise-in-background = \"maybe\"\n",
+            "summarise-in-background",
             "expected a boolean",
             &["thread"],
         ),
@@ -711,7 +711,7 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[thread]\nbackground = false\n\n[memory.view]\nlines = 50\n",
+        "[thread]\nsummarise-in-background = false\n\n[memory.view]\nlines = 50\n",
     )
     .unwrap();
     fs::write(
@@ -728,7 +728,7 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     assert_eq!(
         (
             summariser::Config::read(&s).unwrap().model(),
-            thread::Table::read(&s).unwrap().background()
+            thread::Table::read(&s).unwrap().summarise_in_background()
         ),
         ("opus".into(), false)
     );
@@ -739,7 +739,7 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
         ),
         (10, 200)
     );
-    fs::write(t.user(), "[thread]\nbackground = false\n").unwrap();
+    fs::write(t.user(), "[thread]\nsummarise-in-background = false\n").unwrap();
     fs::write(t.private(&t.inner()), "").unwrap();
     let m = memory::Config::read(&t.load()).unwrap();
     assert_eq!(
@@ -794,7 +794,8 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
         &[
             (
                 "[memory]\nview-lines = 3\n",
-                "memory.view-lines: unknown field `view-lines`, expected `view` or `note-chars`",
+                "memory.view-lines: unknown field `view-lines`, expected one of `view`, \
+                 `note-chars`, `summarise-in-background`",
             ),
             (
                 "[memory]\nnote-chars = \"many\"\n",
@@ -808,6 +809,10 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
                 "[memory]\nnote-chars = 513\n",
                 "memory.note-chars: is at most 512: a note has to fit one line of the view",
             ),
+            (
+                "[memory]\nsummarise-in-background = \"no\"\n",
+                "memory.summarise-in-background: invalid type: string \"no\", expected a boolean",
+            ),
         ],
     );
 }
@@ -818,12 +823,12 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
 fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
     shown_at_its_line(
         |s| thread::Table::read(s).map(drop),
-        "[thread]\nbackground = true\ndefault = \"lead\"\n\n\
+        "[thread]\nsummarise-in-background = true\ndefault = \"lead\"\n\n\
          [thread.view]\ntotal = 20\nitemised = 2\nquoted = 4\none-line = 1\n",
         &[
             (
-                "[thread]\nbackground = \"maybe\"\n",
-                "thread.background: invalid type: string \"maybe\", expected a boolean",
+                "[thread]\nsummarise-in-background = \"maybe\"\n",
+                "thread.summarise-in-background: invalid type: string \"maybe\", expected a boolean",
             ),
             (
                 "[thread]\ndefault = \"lead@quran\"\n",
@@ -831,7 +836,7 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             ),
             (
                 "[thread]\nmodel = \"haiku\"\n",
-                "thread.model: unknown field `model`, expected one of `background`, `default`, `view`",
+                "thread.model: unknown field `model`, expected one of `summarise-in-background`, `default`, `view`",
             ),
             (
                 "[thread.view]\nlines = 3\n",
@@ -1383,7 +1388,7 @@ fn mentions_name_each_table_of_a_thread_by_file_and_line() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[thread]\nbackground = false\n\n[threads.dev]\ninstructions = \"dev.md\"\n",
+        "[thread]\nsummarise-in-background = false\n\n[threads.dev]\ninstructions = \"dev.md\"\n",
     )
     .unwrap();
     let project = t.inner().join("ai.toml");

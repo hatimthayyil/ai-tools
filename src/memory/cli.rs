@@ -294,8 +294,6 @@ pub struct Runtime {
     pub config: Box<dyn Fn() -> Result<Config>>,
     /// What `ai.toml` sets for the summariser, which `backend` makes, read by `build` alone.
     pub summariser: Box<dyn Fn() -> Result<summariser::Config>>,
-    /// Whether `note` starts a background `build`.
-    pub summarise_on_note: bool,
     /// Called by `build` when a round is done, while it still holds the compactor lock.
     pub before_release: Box<dyn Fn()>,
     pub stdin: Box<dyn Fn() -> io::Result<String>>,
@@ -314,7 +312,6 @@ impl Default for Runtime {
             opts: Options::default(),
             config: Box::new(|| Ok(Config::default())),
             summariser: Box::new(|| Ok(summariser::Config::default())),
-            summarise_on_note: std::env::var_os("AI_MEMORY_SUMMARISE").is_none_or(|v| v != "0"),
             before_release: Box::new(|| {}),
             stdin: Box::new(|| io::read_to_string(io::stdin())),
             views: Box::new(page::cache),
@@ -565,7 +562,8 @@ fn note(
     place: &Place,
     who: &Who,
 ) -> Result<ExitCode> {
-    let text = check(text, (rt.config)()?.get(Knob::NoteChars))?;
+    let config = (rt.config)()?;
+    let text = check(text, config.get(Knob::NoteChars))?;
     let m = Message {
         place: place.clone(),
         who: who.clone(),
@@ -573,7 +571,10 @@ fn note(
     };
     let (i, _, _) = s.append("note", &[m])?;
     writeln!(out, "Saved as {i}.")?;
-    if rt.summarise_on_note && pending(s)? && summariser::usable((rt.summariser)()).is_some() {
+    if config.summarise_in_background()
+        && pending(s)?
+        && summariser::usable((rt.summariser)()).is_some()
+    {
         spawn_summariser("memory", s.dir(), |c| s.site().name_to(c))?;
     }
     Ok(ExitCode::SUCCESS)
