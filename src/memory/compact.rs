@@ -11,7 +11,6 @@ use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 use crate::{
     error, log,
     memory::{
-        record::Message,
         store::Store,
         view::{Mem, VIEW},
     },
@@ -225,14 +224,6 @@ impl<'s> Compactor<'s> {
     pub fn refresh(&mut self) -> Result<()> {
         self.mem.absorb(&self.store.working()?)?;
         self.pump()
-    }
-
-    /// Appends messages to the log and the view, then pumps.
-    pub fn log(&mut self, items: &[Message]) -> Result<u64> {
-        let (first, _, snap) = self.store.append("chat", items)?;
-        self.mem.absorb(&snap)?;
-        self.pump()?;
-        Ok(first)
     }
 
     fn job(&self, c: Coord) -> Result<Job> {
