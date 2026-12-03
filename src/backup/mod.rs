@@ -73,15 +73,15 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "Back up what every harness wrote since the last run, once.")]
+    #[command(about = "back up what every harness wrote since the last run, once.")]
     Run,
-    #[command(about = "Run again and again, [backup] every apart; its service runs this.")]
+    #[command(about = "run again and again, [backup] every apart; its service runs this.")]
     Watch,
-    #[command(about = "What is backed up, where to, and how the last run went.")]
+    #[command(about = "what is backed up, where to, and how the last run went.")]
     Status,
-    #[command(about = "Have restic check the local repository, and the remote one if set.")]
+    #[command(about = "have restic check the local repository, and the remote one if set.")]
     Check {
-        #[arg(long, help = "Read and verify every byte the repositories hold.")]
+        #[arg(long, help = "read and verify every byte the repositories hold")]
         read_data: bool,
     },
 }
