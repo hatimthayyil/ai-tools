@@ -284,17 +284,6 @@ impl Store {
         &self.origin
     }
 
-    /// Replaces this store's id in its `origin` file.
-    pub fn set_origin(&mut self, origin: &str) -> Result<()> {
-        if origin.is_empty() || origin.contains(char::is_whitespace) {
-            bail!("'{origin}' is not an origin: one word.");
-        }
-        let p = self.dir.join(ORIGIN);
-        file::replace(&p, format!("{origin}\n").as_bytes())?;
-        self.origin = origin.into();
-        Ok(())
-    }
-
     /// The memory as it is now, reading its current tree.
     pub fn snapshot(&self) -> Result<Snapshot<'_>> {
         let s = self.load()?;

@@ -704,7 +704,8 @@ fn the_compactor_folds_the_view_under_its_budget() {
     let fake = Arc::new(Fake::summaries());
     let mut c = compactor(&s, &fake, opts(3000));
     for i in 0..100 {
-        c.log(&[msg(Kind::Ai, long(i))]).unwrap();
+        s.append("t", &[msg(Kind::Ai, long(i))]).unwrap();
+        c.refresh().unwrap();
         c.settle().unwrap();
         check_tiles(c.mem());
         assert!(c.mem().size() <= 3000 || !mergeable(c.mem()));
@@ -1291,7 +1292,7 @@ fn init_prints_the_block_and_is_idempotent() {
 #[test]
 fn every_store_has_one_origin_stamped_on_what_it_writes() {
     let (_home, d) = store();
-    let mut s = Store::open(&site(&d)).unwrap();
+    let s = Store::open(&site(&d)).unwrap();
     let origin = s.origin().to_string();
     assert!(
         Regex::new("^[0-9A-HJKMNP-TV-Z]{6}$")
@@ -1327,20 +1328,22 @@ fn every_store_has_one_origin_stamped_on_what_it_writes() {
     assert_eq!(snap.message(1).unwrap().origin, origin);
     assert_eq!(snap.node(Coord::leaf(0)).unwrap().unwrap().origin, origin);
 
-    s.set_origin("NEW456").unwrap();
-    assert!(s.set_origin("a b").is_err() && s.set_origin("").is_err());
-    assert_eq!(Store::open(&site(&d)).unwrap().origin(), "NEW456");
+    fs::write(site(&d).dir().join("origin"), "NEW456\n").unwrap();
+    let s = Store::open(&site(&d)).unwrap();
+    assert_eq!(s.origin(), "NEW456");
     s.append("t", &[msg(Kind::Note, "after")]).unwrap();
     assert_eq!(s.snapshot().unwrap().message(2).unwrap().origin, "NEW456");
 
-    fs::write(site(&d).dir().join("origin"), "two words\n").unwrap();
-    assert!(
-        Store::open(&site(&d))
-            .err()
-            .unwrap()
-            .to_string()
-            .ends_with("/origin is not an origin: one word.")
-    );
+    for bad in ["two words\n", "\n"] {
+        fs::write(site(&d).dir().join("origin"), bad).unwrap();
+        assert!(
+            Store::open(&site(&d))
+                .err()
+                .unwrap()
+                .to_string()
+                .ends_with("/origin is not an origin: one word.")
+        );
+    }
 }
 
 #[test]
