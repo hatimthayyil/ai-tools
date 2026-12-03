@@ -739,6 +739,7 @@ fn ready(
             bail!("{msg}\nWrite them, then try again: ai thread build -t {name}")
         }
         built = Some(build(
+            store,
             t,
             &|| store.backend(t, None),
             &keys,
@@ -1796,7 +1797,8 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
     let progress = Progress::new(&mut *out, Mode::of(!background), about);
     let built = match (again, line) {
         (true, Some((id, key))) => {
-            let Some(r) = rewrite(&t, backend, key, Instant::now() + WAIT, &progress)? else {
+            let Some(r) = rewrite(&store, &t, backend, key, Instant::now() + WAIT, &progress)?
+            else {
                 bail!("A summariser is still running on {name}. Try again when it ends.");
             };
             progress.end(Some(r.dropped as u64), r.built.spent)?;
@@ -1810,7 +1812,7 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
             r.built
         }
         (false, Some((id, key))) => {
-            let b = build(&t, backend, &[key], &progress)?;
+            let b = build(&store, &t, backend, &[key], &progress)?;
             match progress.planned() {
                 true => progress.end(None, b.spent)?,
                 false => {
@@ -1821,7 +1823,9 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
             b
         }
         (true, None) => {
-            let Some((dropped, b)) = rebuild(&t, backend, Instant::now() + WAIT, &progress)? else {
+            let Some((dropped, b)) =
+                rebuild(&store, &t, backend, Instant::now() + WAIT, &progress)?
+            else {
                 bail!("A summariser is still running on {name}. Try again when it ends.");
             };
             progress.end(Some(dropped as u64), b.spent)?;
@@ -1832,7 +1836,7 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
                 true => OnFail::Continue,
                 false => OnFail::Stop,
             };
-            let Some(b) = summarise(&t, backend, on_fail, &progress)? else {
+            let Some(b) = summarise(&store, &t, backend, on_fail, &progress)? else {
                 drop(progress);
                 writeln!(
                     out,

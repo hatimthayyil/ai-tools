@@ -23,7 +23,7 @@ use ai_tools::{
     repo,
     settings_file::Homes,
     summariser::Who,
-    thread::{Key, LineKind, NOT_ATTACHED, Store, Tree, turns},
+    thread::{Key, Line, LineKind, NOT_ATTACHED, Store, Tree, turns, write::PutLines},
     view,
 };
 use clap::Parser;
@@ -293,9 +293,18 @@ done
             1 => LineKind::Turn,
             _ => LineKind::Node,
         };
-        let t = self.store().thread(name).unwrap();
-        t.put_line(Key { level, last }, kind, &Who::default(), text)
-            .unwrap();
+        let line = Line {
+            ts: Timestamp::now(),
+            kind,
+            who: Who::default(),
+            text: text.into(),
+        };
+        PutLines {
+            thread: name.into(),
+            lines: vec![(Key { level, last }, line)],
+        }
+        .apply(&self.store())
+        .unwrap();
     }
 
     /// `ai thread args` in the repository on a terminal, `keys` typed once it reads a key: its

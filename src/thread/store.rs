@@ -23,12 +23,12 @@ use crate::{
     settings::Settings,
     settings_file::Homes,
     store,
-    summariser::{CALLS, Who},
+    summariser::CALLS,
     thread::{
         model::{Item, Kind, SourceId, Subagent, Tree},
         record::{
-            Agent, Binding, Event, Head, Key, Line, LineKind, LineOp, Pointer, Row, State, Tag,
-            Track, check_id, check_name,
+            Agent, Binding, Event, Head, Key, Line, LineOp, Pointer, Row, State, Tag, Track,
+            check_id, check_name,
         },
         source::{self, Version},
     },
@@ -830,7 +830,7 @@ impl Thread {
         Ok(self.local.join(name))
     }
 
-    fn append<T: Serialize>(&self, file: &str, rows: &[T]) -> Result<()> {
+    pub(super) fn append<T: Serialize>(&self, file: &str, rows: &[T]) -> Result<()> {
         jsonl::append(&self.dir.join(file), rows)
     }
 
@@ -947,67 +947,6 @@ impl Thread {
     /// Where the compactor keeps its calls to the model: `threads/<name>/calls`.
     pub fn calls_dir(&self) -> PathBuf {
         self.dir.join(CALLS)
-    }
-
-    /// Drops every line; how many it dropped.
-    pub fn drop_lines(&self) -> Result<usize> {
-        let _w = self.writer()?;
-        let n = self.snapshot()?.all_lines()?.len();
-        if n > 0 {
-            self.append(LINES, &[LineOp::Clear])?;
-        }
-        Ok(n)
-    }
-
-    /// Drops the lines among `keys` that are built; how many it dropped.
-    pub fn drop_keys(&self, keys: &[Key]) -> Result<usize> {
-        let _w = self.writer()?;
-        let lines = self.snapshot()?.all_lines()?;
-        let keys: Vec<Key> = keys
-            .iter()
-            .copied()
-            .filter(|k| lines.contains_key(k))
-            .collect();
-        if !keys.is_empty() {
-            self.append(LINES, &[LineOp::Drop { keys: keys.clone() }])?;
-        }
-        Ok(keys.len())
-    }
-
-    /// Writes the line `key` unless it is built; returns the line stored.
-    pub fn put_line(&self, key: Key, kind: LineKind, who: &Who, text: &str) -> Result<Line> {
-        let line = Line {
-            ts: Timestamp::now(),
-            kind,
-            who: who.clone(),
-            text: text.into(),
-        };
-        let mut stored = self.put_lines(vec![(key, line)])?;
-        Ok(stored.remove(0))
-    }
-
-    /// Writes the lines not built yet; returns the line stored under each key.
-    pub fn put_lines(&self, lines: Vec<(Key, Line)>) -> Result<Vec<Line>> {
-        let _w = self.writer()?;
-        let s = self.snapshot()?;
-        let n = s.len()?;
-        let mut built = s.all_lines()?;
-        let mut ops = Vec::new();
-        let mut stored = Vec::with_capacity(lines.len());
-        for (key, line) in lines {
-            if let Some(l) = built.get(&key) {
-                stored.push(l.clone());
-                continue;
-            }
-            if key.last >= n {
-                bail!("Line {key} is beyond the thread: it holds {n} items.");
-            }
-            built.insert(key, line.clone());
-            stored.push(line.clone());
-            ops.push(LineOp::Put { key, line });
-        }
-        self.append(LINES, &ops)?;
-        Ok(stored)
     }
 }
 
@@ -1572,7 +1511,14 @@ mod tests {
     use super::*;
     use std::{sync::mpsc, thread, time::Duration};
 
-    use crate::thread::model::turns;
+    use crate::{
+        summariser::Who,
+        thread::{
+            model::turns,
+            record::LineKind,
+            write::{DropLines, PutLines},
+        },
+    };
 
     #[test]
     fn turn_counts_match_the_tree() {
@@ -1747,14 +1693,11 @@ mod tests {
         s.rename("dev", "reviewer", quiet).unwrap();
 
         let gone = "Thread dev was renamed or removed while this ran.";
-        let line = stale.put_line(
-            Key { level: 1, last: 0 },
-            LineKind::Turn,
-            &Who::default(),
-            "x",
-        );
-        assert_eq!(err(line), gone);
-        assert_eq!(err(stale.drop_lines()), gone);
+        assert_eq!(err(put_line(&s, "dev")), gone);
+        let clear = DropLines {
+            thread: "dev".into(),
+        };
+        assert_eq!(err(clear.apply(&s)), gone);
         assert_eq!(err(stale.try_lock()), gone);
         assert_eq!(err(stale.lock()), gone);
         assert_eq!(err(stale.lock_before(Instant::now())), gone);
@@ -1814,6 +1757,21 @@ mod tests {
             s.owner("claude", "s-2").unwrap().as_deref(),
             Some("reviewer")
         );
+    }
+
+    /// Writes line 1@0 of thread `name`.
+    fn put_line(s: &Store, name: &str) -> Result<Vec<Line>> {
+        let line = Line {
+            ts: Timestamp::now(),
+            kind: LineKind::Turn,
+            who: Who::default(),
+            text: "x".into(),
+        };
+        PutLines {
+            thread: name.into(),
+            lines: vec![(Key { level: 1, last: 0 }, line)],
+        }
+        .apply(s)
     }
 
     fn no(_: &[(String, String)]) -> Result<()> {
@@ -1979,13 +1937,7 @@ mod tests {
         s.remove("dev", quiet, no).unwrap().delete().unwrap();
 
         let gone = "Thread dev was renamed or removed while this ran.";
-        let line = stale.put_line(
-            Key { level: 1, last: 0 },
-            LineKind::Turn,
-            &Who::default(),
-            "x",
-        );
-        assert_eq!(err(line), gone);
+        assert_eq!(err(put_line(&s, "dev")), gone);
         assert_eq!(err(stale.lock()), gone);
         assert_eq!(err(stale.record("claude", "s-2", State::Attached)), gone);
         assert!(!stale.exists().unwrap());

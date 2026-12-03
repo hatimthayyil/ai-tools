@@ -16,6 +16,7 @@ mod summarise;
 mod sync;
 mod table;
 mod view;
+pub mod write;
 
 pub use cli::{
     Cli, Commit, NOT_ATTACHED, Reply, Resume, Session, THREAD_HELP, VIEW_HELP, thread_view,

@@ -269,8 +269,9 @@ fn key(level: u32, last: u64) -> Key {
     Key { level, last }
 }
 
-fn summarised(t: &Thread, fake: &Arc<Fake>) -> Built {
+fn summarised(r: &Repo, t: &Thread, fake: &Arc<Fake>) -> Built {
     summarise(
+        &r.store(),
         t,
         &|| Ok(fake.backend()),
         OnFail::Continue,
@@ -296,7 +297,7 @@ fn short_turns_and_their_nodes_are_free_lines() {
     s.user("bye");
     let t = r.thread(&s);
     let fake = Fake::new();
-    let built = summarised(&t, &fake);
+    let built = summarised(&r, &t, &fake);
     assert_eq!(fake.calls(), 0);
     assert_eq!((built.lines, built.calls), (3, 0));
     let l = lines(&t);
@@ -356,7 +357,7 @@ fn every_level_is_built_and_only_once() {
         ("1.1".into(), "2.0".into(), "2.43".into(), "4.1".into())
     );
     let fake = Fake::new();
-    let built = summarised(&t, &fake);
+    let built = summarised(&r, &t, &fake);
     let local = |seq: u64| tree.place(seq as usize).item;
     let span = |kind: &str, a: u64, b: u64| format!("{kind} [{}]..[{}]", local(a), local(b));
     let want = [
@@ -464,7 +465,7 @@ fn a_line_is_asked_for_more_words_as_the_ai_s_words_and_calls_grow() {
     assert_eq!(roll.words(work), 140, "the work holds the turn's calls");
 
     let fake = Fake::new();
-    let built = summarised(&t, &fake);
+    let built = summarised(&r, &t, &fake);
     assert_eq!(
         built.calls, 4,
         "turn 1's line fits its work line and reply, and each merge its larger line, so join free"
@@ -506,14 +507,21 @@ fn a_second_summariser_finds_nothing_to_build() {
     s.user("open");
     let t = r.thread(&s);
     let fake = Fake::new();
-    assert_eq!(summarised(&t, &fake).calls, 5 + 2 + 1);
+    assert_eq!(summarised(&r, &t, &fake).calls, 5 + 2 + 1);
     let (before, at) = (texts(&t), state(&r));
     let again = Fake::new();
-    assert_eq!(summarised(&t, &again), Built::default());
+    assert_eq!(summarised(&r, &t, &again), Built::default());
     assert_eq!(again.calls(), 0);
     assert_eq!((texts(&t), state(&r)), (before, at), "no write");
     let keys: Vec<Key> = lines(&t).into_keys().collect();
-    let b = build(&t, &|| Ok(again.backend()), &keys, &Progress::quiet()).unwrap();
+    let b = build(
+        &r.store(),
+        &t,
+        &|| Ok(again.backend()),
+        &keys,
+        &Progress::quiet(),
+    )
+    .unwrap();
     assert_eq!((b, again.calls()), (Built::default(), 0));
 }
 
@@ -541,7 +549,7 @@ fn branches_share_the_lines_of_their_common_prefix() {
     assert_eq!(b, [key(1, e0), key(1, e1), key(1, b2), key(1, b3)]);
 
     let fake = Fake::new();
-    summarised(&t, &fake);
+    summarised(&r, &t, &fake);
     let got: Vec<Key> = lines(&t).into_keys().collect();
     let mut want = vec![
         key(1, e0),
@@ -577,7 +585,7 @@ fn an_open_turn_gets_its_finished_chunks() {
     assert_eq!(keys.len(), 2, "two full chunks; the third may grow");
     assert!(keys[1].last < last);
     let fake = Fake::new();
-    assert_eq!(summarised(&t, &fake).calls, 2);
+    assert_eq!(summarised(&r, &t, &fake).calls, 2);
     assert_eq!(lines(&t).into_keys().collect::<Vec<_>>(), keys);
 }
 
@@ -594,6 +602,7 @@ fn build_makes_the_lines_asked_and_what_they_need() {
     let t = r.thread(&s);
     let fake = Fake::new();
     let b = build(
+        &r.store(),
         &t,
         &|| Ok(fake.backend()),
         &[key(2, e1), key(1, e2)],
@@ -607,6 +616,7 @@ fn build_makes_the_lines_asked_and_what_they_need() {
         assert!(got.contains(&k.to_string()), "{k}");
     }
     let err = build(
+        &r.store(),
         &t,
         &|| Ok(fake.backend()),
         &[key(1, e0 + 1)],
@@ -631,6 +641,7 @@ fn build_waits_for_its_slow_calls() {
     let slow = Fake::with(Duration::from_millis(500), |_| false);
     let at = Instant::now();
     let b = build(
+        &r.store(),
         &t,
         &|| Ok(slow.backend()),
         &[key(1, e0), key(1, e1)],
@@ -661,6 +672,7 @@ fn a_held_lock_makes_a_second_summariser_exit_at_once() {
     let lock = t.try_lock().unwrap().expect("free");
     assert_eq!(
         summarise(
+            &r.store(),
             &t,
             &|| Ok(fake.backend()),
             OnFail::Continue,
@@ -673,7 +685,7 @@ fn a_held_lock_makes_a_second_summariser_exit_at_once() {
     let other = r.store().thread("t").unwrap();
     assert!(other.try_lock().unwrap().is_none());
     drop(lock);
-    assert_eq!(summarised(&t, &fake).calls, 1);
+    assert_eq!(summarised(&r, &t, &fake).calls, 1);
     let log = fs::read_to_string(t.log_path()).unwrap();
     assert!(
         log.contains("busy") && log.contains("built") && log.contains(" end"),
@@ -698,12 +710,10 @@ fn build_waits_for_a_running_summariser_and_calls_for_nothing_it_built() {
     let summarising = {
         let (path, slow, homes) = (r.path(), slow.clone(), r.homes());
         thread::spawn(move || {
-            let t = Store::find_in(&homes, &path)
-                .unwrap()
-                .unwrap()
-                .thread("t")
-                .unwrap();
+            let store = Store::find_in(&homes, &path).unwrap().unwrap();
+            let t = store.thread("t").unwrap();
             summarise(
+                &store,
                 &t,
                 &|| Ok(slow.backend()),
                 OnFail::Continue,
@@ -717,7 +727,14 @@ fn build_waits_for_a_running_summariser_and_calls_for_nothing_it_built() {
     }
     let fast = Fake::new();
     let at = Instant::now();
-    let b = build(&t, &|| Ok(fast.backend()), &keys, &Progress::quiet()).unwrap();
+    let b = build(
+        &r.store(),
+        &t,
+        &|| Ok(fast.backend()),
+        &keys,
+        &Progress::quiet(),
+    )
+    .unwrap();
     assert!(
         at.elapsed() >= Duration::from_millis(200),
         "{:?}",
@@ -754,6 +771,7 @@ fn build_waits_for_a_held_lock_however_long() {
     let fake = Fake::new();
     let at = Instant::now();
     let b = build(
+        &r.store(),
         &t,
         &|| Ok(fake.backend()),
         &[key(1, e0)],
@@ -777,7 +795,7 @@ fn a_preview_builds_in_memory_and_stores_nothing() {
     s.user("open");
     let t = r.thread(&s);
     let old = Fake::new();
-    assert_eq!(summarised(&t, &old).calls, 3);
+    assert_eq!(summarised(&r, &t, &old).calls, 3);
     let (before, at) = (texts(&t), state(&r));
 
     let fake = Fake::new();
@@ -826,7 +844,7 @@ fn rewrite_drops_the_line_and_those_above_it() {
     let e3 = s.turn(3);
     s.user("open");
     let t = r.thread(&s);
-    assert_eq!(summarised(&t, &Fake::new()).calls, 4 + 2 + 1);
+    assert_eq!(summarised(&r, &t, &Fake::new()).calls, 4 + 2 + 1);
     let before = texts(&t);
 
     let fake = Fake::with(Duration::from_millis(2), |_| false);
@@ -844,6 +862,7 @@ fn rewrite_drops_the_line_and_those_above_it() {
     assert_eq!(texts(&t), before, "nothing stored");
 
     let w = rewrite(
+        &r.store(),
         &t,
         &|| Ok(fake.backend()),
         key(1, e0),
@@ -859,10 +878,11 @@ fn rewrite_drops_the_line_and_those_above_it() {
     let got: Vec<Key> = lines(&t).into_keys().collect();
     assert!(got.contains(&key(1, e0)) && !got.contains(&key(2, e1)) && !got.contains(&key(3, e3)));
     assert_eq!(got.len(), 5);
-    assert_eq!(summarised(&t, &fake).calls, 2, "the lines above, again");
+    assert_eq!(summarised(&r, &t, &fake).calls, 2, "the lines above, again");
     assert_eq!(lines(&t).len(), 7);
 
     let err = rewrite(
+        &r.store(),
         &t,
         &|| Ok(fake.backend()),
         key(1, e0 + 1),
@@ -902,7 +922,7 @@ fn the_plan_counts_what_each_run_writes_and_calls_no_model() {
     assert_eq!(fresh, all);
     assert_eq!(state(&r), at, "a plan stores nothing");
     let fake = Fake::new();
-    let b = summarised(&t, &fake);
+    let b = summarised(&r, &t, &fake);
     let left: u64 = fresh.iter().map(|l| l.left).sum();
     assert_eq!(b.lines, left, "the run writes what its plan said");
 
@@ -935,6 +955,7 @@ fn the_plan_counts_what_each_run_writes_and_calls_no_model() {
     );
     let calls = fake.calls();
     let w = rewrite(
+        &r.store(),
         &t,
         &|| Ok(fake.backend()),
         key(1, e0),
@@ -1006,13 +1027,19 @@ fn rebuild_drops_every_line_and_writes_them_again() {
     s.user("open");
     let t = r.thread(&s);
     let fake = Fake::new();
-    let first = summarised(&t, &fake).calls;
+    let first = summarised(&r, &t, &fake).calls;
     let before = texts(&t);
     let again = Fake::new();
     let deadline = Instant::now() + Duration::from_secs(5);
-    let (dropped, b) = rebuild(&t, &|| Ok(again.backend()), deadline, &Progress::quiet())
-        .unwrap()
-        .expect("the lock is free");
+    let (dropped, b) = rebuild(
+        &r.store(),
+        &t,
+        &|| Ok(again.backend()),
+        deadline,
+        &Progress::quiet(),
+    )
+    .unwrap()
+    .expect("the lock is free");
     assert_eq!(dropped, before.len());
     assert_eq!((b.calls, again.calls() as u64), (first, first));
     assert_eq!(
@@ -1024,6 +1051,7 @@ fn rebuild_drops_every_line_and_writes_them_again() {
     let at = Instant::now();
     assert_eq!(
         rebuild(
+            &r.store(),
             &t,
             &|| Ok(again.backend()),
             at + Duration::from_millis(200),
@@ -1059,9 +1087,15 @@ fn a_run_that_stops_at_a_failure_starts_no_call_after_it() {
         }
         poison
     });
-    let b = summarise(&t, &|| Ok(fake.backend()), OnFail::Stop, &Progress::quiet())
-        .unwrap()
-        .expect("the lock is free");
+    let b = summarise(
+        &r.store(),
+        &t,
+        &|| Ok(fake.backend()),
+        OnFail::Stop,
+        &Progress::quiet(),
+    )
+    .unwrap()
+    .expect("the lock is free");
     assert_eq!(b.failed.len(), 1);
     assert_eq!(fake.calls(), JOBS, "only the calls running at the failure");
     assert_eq!(b.calls as usize, JOBS - 1, "their lines are kept");
@@ -1079,7 +1113,7 @@ fn failed_lines_stay_unbuilt_and_a_failing_model_stops_the_summariser() {
     s.user("open");
     let t = r.thread(&s);
     let fake = Fake::with(Duration::from_millis(2), |t| t.contains("poison"));
-    let b = summarised(&t, &fake);
+    let b = summarised(&r, &t, &fake);
     assert_eq!(b.failed.len(), 1);
     assert_eq!(b.failed[0].0, key(1, e1));
     assert!(b.failed[0].1.contains("fake failure"));
@@ -1097,7 +1131,7 @@ fn failed_lines_stay_unbuilt_and_a_failing_model_stops_the_summariser() {
     s.user("open");
     let t = r.thread(&s);
     let dead = Fake::with(Duration::from_millis(2), |_| true);
-    let b = summarised(&t, &dead);
+    let b = summarised(&r, &t, &dead);
     assert_eq!((b.lines, b.failed.len()), (0, dead.calls()));
     assert!(
         (STREAK..STREAK + JOBS).contains(&dead.calls()),
