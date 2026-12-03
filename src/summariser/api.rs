@@ -29,8 +29,8 @@ use crate::{
 };
 
 /// A model behind a provider's API, through `genai`. Its `model` is `<provider>/<model>`
-/// ([`Provider`]), whose key the provider's command in `[summariser.keys]` prints, else is read
-/// from that adapter's environment variable (`DEEPSEEK_API_KEY`, …). Its `effort` goes to the
+/// ([`Provider`]), whose key the provider's command in `[summariser.key-commands]` prints, else is
+/// read from that adapter's environment variable (`DEEPSEEK_API_KEY`, …). Its `effort` goes to the
 /// provider as genai maps it; unset, none goes, and the provider's own default holds. Each
 /// conversation keeps its [`Record`] in `calls`; the key goes only in the requests' headers,
 /// which no record keeps.
@@ -92,12 +92,15 @@ impl<'m> Provider<'m> {
         })
     }
 
-    /// The command among `keys` (`[summariser.keys]`) that prints this provider's key, and no
-    /// other provider's; `None` when its environment variable holds the key instead. An error
-    /// when neither gives one.
-    pub fn key_command<'k>(&self, keys: &'k BTreeMap<String, String>) -> Result<Option<&'k str>> {
+    /// The command among `commands` (`[summariser.key-commands]`) that prints this provider's
+    /// key, and no other provider's; `None` when its environment variable holds the key instead.
+    /// An error when neither gives one.
+    pub fn key_command<'k>(
+        &self,
+        commands: &'k BTreeMap<String, String>,
+    ) -> Result<Option<&'k str>> {
         let name = self.name;
-        if let Some(command) = keys.get(name) {
+        if let Some(command) = commands.get(name) {
             return Ok(Some(command));
         }
         if let Some(var) = self.kind.default_key_env_name()
@@ -105,8 +108,8 @@ impl<'m> Provider<'m> {
         {
             bail!(
                 "Set {var} to your {name} API key, or name a command that prints it as \
-                 `[summariser.keys] {name}` in your own ai.toml: the summariser calls the {name} \
-                 API."
+                 `[summariser.key-commands] {name}` in your own ai.toml: the summariser calls the \
+                 {name} API."
             );
         }
         Ok(None)
@@ -115,19 +118,19 @@ impl<'m> Provider<'m> {
 
 impl Api {
     /// `model`, `<provider>/<model>`, thinking at `effort` (`None`: the provider's default),
-    /// `jobs` calls at once in a build, its key printed by its provider's command among `keys`
+    /// `jobs` calls at once in a build, its key printed by its provider's command among `commands`
     /// (none: the provider's environment variable), keeping its calls in `calls`; fails without
     /// the provider's key.
     pub fn new(
         model: &str,
         effort: Option<ReasoningEffort>,
         jobs: usize,
-        keys: &BTreeMap<String, String>,
+        commands: &BTreeMap<String, String>,
         calls: &Path,
     ) -> Result<Api> {
         let provider = Provider::of(model)?;
         let kind = provider.kind;
-        let client = match provider.key_command(keys)? {
+        let client = match provider.key_command(commands)? {
             Some(command) => {
                 let key = key(provider.name, command)?;
                 // The key is this provider's alone: a model of any other gets none of it.
@@ -204,7 +207,7 @@ fn key(provider: &str, command: &str) -> Result<String> {
 /// without the blanks around it, as `pass` keeps a secret. Its errors name the command, never
 /// what it printed: that is the key.
 fn printed(provider: &str, command: &str, limit: Duration) -> Result<String> {
-    let setting = format!("[summariser.keys] {provider}");
+    let setting = format!("[summariser.key-commands] {provider}");
     let text = command::printed(&setting, command, limit)?;
     match text.lines().next().unwrap_or_default().trim() {
         "" => bail!("`{setting} = {command:?}` printed no key on its first line."),
@@ -699,8 +702,8 @@ mod tests {
         assert!(api.open("s").is_err());
     }
 
-    /// `[summariser.keys]` with `command` for `provider`.
-    fn keys(provider: &str, command: &str) -> BTreeMap<String, String> {
+    /// `[summariser.key-commands]` with `command` for `provider`.
+    fn key_commands(provider: &str, command: &str) -> BTreeMap<String, String> {
         BTreeMap::from([(provider.to_string(), command.to_string())])
     }
 
@@ -720,13 +723,13 @@ mod tests {
         for (command, says) in [
             (
                 "false",
-                "`[summariser.keys] heabsy = \"false\"` failed: exit status: 1.",
+                "`[summariser.key-commands] heabsy = \"false\"` failed: exit status: 1.",
             ),
             ("printf 's%s' 3cret; exit 3", "failed: exit status: 3."),
             ("printf 's%s' 3cret; kill -9 $$", "failed: signal: 9"),
             (
                 "true",
-                "`[summariser.keys] heabsy = \"true\"` printed no key on its first line.",
+                "`[summariser.key-commands] heabsy = \"true\"` printed no key on its first line.",
             ),
             ("printf '  \\n'", "printed no key on its first line."),
             (
@@ -754,7 +757,7 @@ mod tests {
             .to_string();
         assert!(began.elapsed() < Duration::from_secs(5));
         assert!(
-            err.contains("`[summariser.keys] heabsy = \"sleep 30\"` did not end within"),
+            err.contains("`[summariser.key-commands] heabsy = \"sleep 30\"` did not end within"),
             "{err}"
         );
     }
@@ -769,7 +772,7 @@ mod tests {
                 "heabsy/qwen38",
                 None,
                 1,
-                &keys("heabsy", &command),
+                &key_commands("heabsy", &command),
                 tmp.path(),
             )
             .unwrap();
@@ -783,7 +786,7 @@ mod tests {
                 "heabsy/qwen38",
                 None,
                 1,
-                &keys("heabsy", &failing),
+                &key_commands("heabsy", &failing),
                 tmp.path(),
             )
             .err()
@@ -799,7 +802,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let ran = tmp.path().join("ran");
         let command = format!("touch '{}'; printf k-deepseek", ran.display());
-        let set = keys("deepseek", &command);
+        let set = key_commands("deepseek", &command);
         if std::env::var_os("HEABSY_API_KEY").is_none() {
             let err = Api::new("heabsy/qwen38", None, 1, &set, tmp.path())
                 .err()
@@ -809,7 +812,7 @@ mod tests {
                 err.contains("Set HEABSY_API_KEY to your heabsy API key"),
                 "{err}"
             );
-            assert!(err.contains("`[summariser.keys] heabsy`"), "{err}");
+            assert!(err.contains("`[summariser.key-commands] heabsy`"), "{err}");
             assert!(!ran.exists(), "another provider's command ran");
         }
 
@@ -838,7 +841,7 @@ mod tests {
             "heabsy/qwen38",
             None,
             1,
-            &keys("heabsy", "printf 'k-from-command\\n'"),
+            &key_commands("heabsy", "printf 'k-from-command\\n'"),
             tmp.path(),
         )
         .unwrap();

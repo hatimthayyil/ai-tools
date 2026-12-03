@@ -69,9 +69,8 @@ fn runtime(backend: Arc<dyn Backend>) -> Runtime {
         terminal: false,
         bars: false,
         opts: opts(VIEW),
-        config: Box::new(|| Ok(Config::default())),
+        config: Box::new(|| Ok(quiet(Config::default()))),
         summariser: Box::new(|| Ok(Default::default())),
-        summarise_on_note: false,
         before_release: Box::new(|| {}),
         stdin: Box::new(|| Ok(String::new())),
         views: Box::new(|| Ok(views())),
@@ -139,8 +138,18 @@ fn ended(out: &str) -> (u64, u64, u64, Option<u64>) {
     (n(1).unwrap(), n(2).unwrap(), n(3).unwrap(), n(4))
 }
 
+/// `config` with no summariser started in the background: a note would start this test
+/// program.
+fn quiet(config: Config) -> Config {
+    Config {
+        summarise_in_background: Some(false),
+        ..config
+    }
+}
+
 /// [`run`] with the sizes `config` sets.
 fn run_sized(dir: &Path, config: Config, args: &[&str]) -> Out {
+    let config = quiet(config);
     let rt = Runtime {
         config: Box::new(move || Ok(config.clone())),
         ..runtime(Arc::new(Model(Arc::new(Fake::summaries()))))
@@ -1368,7 +1377,7 @@ fn the_log_is_in_time_order() {
 fn the_note_limit_is_a_knob() {
     let (_home, d) = store();
     let ten = Config {
-        entry_chars: Some(10),
+        note_chars: Some(10),
         ..Config::default()
     };
     assert_eq!(
@@ -1387,7 +1396,7 @@ fn the_note_limit_is_a_knob() {
     assert_eq!(
         run_sized(&d, ten, &["config"]).stdout,
         "view.lines   96      how many lines view prints\n\
-         entry-chars  10      the length a note aims for, in characters; 40 more are accepted (default 280)\n"
+         note-chars   10      the length a note aims for, in characters; 40 more are accepted (default 280)\n"
     );
 }
 
@@ -1395,7 +1404,7 @@ fn the_note_limit_is_a_knob() {
 fn a_note_may_run_past_the_target_but_not_past_a_node() {
     let (_home, d) = store();
     let at = |n| Config {
-        entry_chars: Some(n),
+        note_chars: Some(n),
         ..Config::default()
     };
     assert_eq!(run_sized(&d, at(280), &["note", &"x".repeat(320)]).code, 0);

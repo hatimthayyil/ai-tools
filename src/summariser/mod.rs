@@ -57,6 +57,7 @@ pub fn usable(read: Result<Config>) -> Option<Config> {
 /// file's keys go over those beneath it, key by key, and each provider's key command over the
 /// same provider's beneath it.
 #[derive(Clone, Debug, PartialEq, Eq, schematic::Config)]
+#[config(rename_all = "kebab-case")]
 #[serde(expecting = "a table")]
 pub struct Config {
     /// Default [`Kind::Claude`].
@@ -70,15 +71,15 @@ pub struct Config {
     /// Calls a build runs at once; default [`JOBS`].
     #[setting(partial(serde(deserialize_with = "positive", default)))]
     pub jobs: Option<usize>,
-    /// `[summariser.keys]`: for [`Kind::Api`], the shell command that prints each provider's
-    /// key, by the provider's name in `model`. A key goes only to the provider it is set for; a
-    /// provider with none takes its key from its environment variable. Only the user's own
-    /// `ai.toml` may set it, as [`Config::read`] checks.
+    /// `[summariser.key-commands]`: for [`Kind::Api`], the shell command that prints each
+    /// provider's key, by the provider's name in `model`. A key goes only to the provider it is
+    /// set for; a provider with none takes its key from its environment variable. Only the
+    /// user's own `ai.toml` may set it, as [`Config::read`] checks.
     #[setting(
         merge = schematic::merge::merge_btreemap,
-        partial(serde(deserialize_with = "keys", default))
+        partial(serde(deserialize_with = "key_commands", default))
     )]
-    pub keys: BTreeMap<String, String>,
+    pub key_commands: BTreeMap<String, String>,
 }
 
 /// An `ai.toml` as `[summariser]` reads it: that table, the others left to the parts that read
@@ -90,16 +91,17 @@ struct File {
     summariser: Config,
 }
 
-/// Where an `ai.toml` sets `[summariser.keys]`: the table's header, or its first key where it
-/// has none.
+/// Where an `ai.toml` sets `[summariser.key-commands]`: the table's header, or its first key
+/// where it has none.
 #[derive(Deserialize)]
-struct KeysAt {
-    summariser: Option<KeysIn>,
+struct KeyCommandsAt {
+    summariser: Option<KeyCommandsIn>,
 }
 
 #[derive(Deserialize)]
-struct KeysIn {
-    keys: Option<Spanned<IgnoredAny>>,
+struct KeyCommandsIn {
+    #[serde(rename = "key-commands")]
+    key_commands: Option<Spanned<IgnoredAny>>,
 }
 
 /// Where a summary is made.
@@ -177,24 +179,28 @@ fn model<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
 }
 
 /// Each entry is read on its own, so a bad one is refused at its own line.
-fn keys<'de, D: Deserializer<'de>>(d: D) -> Result<Option<BTreeMap<String, String>>, D::Error> {
-    let keys = BTreeMap::<KeyProvider, KeyCommand>::deserialize(d)?;
-    Ok(Some(keys.into_iter().map(|(p, c)| (p.0, c.0)).collect()))
+fn key_commands<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<BTreeMap<String, String>>, D::Error> {
+    let commands = BTreeMap::<KeyProvider, KeyCommand>::deserialize(d)?;
+    Ok(Some(
+        commands.into_iter().map(|(p, c)| (p.0, c.0)).collect(),
+    ))
 }
 
-/// A key of `[summariser.keys]`: a provider genai knows.
+/// A key of `[summariser.key-commands]`: a provider genai knows.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct KeyProvider(String);
 
 impl<'de> Deserialize<'de> for KeyProvider {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<KeyProvider, D::Error> {
         let name = String::deserialize(d)?;
-        Provider::named(&name, "[summariser.keys]").map_err(D::Error::custom)?;
+        Provider::named(&name, "[summariser.key-commands]").map_err(D::Error::custom)?;
         Ok(KeyProvider(name))
     }
 }
 
-/// A value of `[summariser.keys]`: a command, trimmed.
+/// A value of `[summariser.key-commands]`: a command, trimmed.
 struct KeyCommand(String);
 
 impl<'de> Deserialize<'de> for KeyCommand {
@@ -225,21 +231,25 @@ impl Config {
     }
 
     /// `[summariser]` as `settings` set it, each file's keys over those beneath it. Only the
-    /// user's own file may set `[summariser.keys]`: a project's settings never run commands.
+    /// user's own file may set `[summariser.key-commands]`: a project's settings never run
+    /// commands.
     pub fn read(settings: &Settings) -> Result<Config> {
         let loaded = settings.layered::<File>()?;
         for (s, own) in &loaded.files {
-            let keys = own.summariser.as_ref().and_then(|c| c.keys.as_ref());
-            if matches!(s.layer(), Layer::User) || keys.is_none_or(BTreeMap::is_empty) {
+            let commands = own
+                .summariser
+                .as_ref()
+                .and_then(|c| c.key_commands.as_ref());
+            if matches!(s.layer(), Layer::User) || commands.is_none_or(BTreeMap::is_empty) {
                 continue;
             }
-            let at: KeysAt = toml::from_str(s.text())?;
-            let span = at.summariser.and_then(|t| t.keys).map(|k| k.span());
+            let at: KeyCommandsAt = toml::from_str(s.text())?;
+            let span = at.summariser.and_then(|t| t.key_commands).map(|k| k.span());
             return Err(s.mistake(
-                span.expect("a file that sets [summariser.keys] holds it"),
+                span.expect("a file that sets [summariser.key-commands] holds it"),
                 &format!(
-                    "[summariser.keys] belongs in your own {}: a project's settings never run \
-                     commands.",
+                    "[summariser.key-commands] belongs in your own {}: a project's settings never \
+                     run commands.",
                     settings.user_file()
                 ),
             ));
@@ -257,7 +267,7 @@ impl Config {
                 .as_ref()
                 .map_or(Ok(()), |e| e.claude().map(drop)),
             Kind::Api => Provider::of(&self.model())?
-                .key_command(&self.keys)
+                .key_command(&self.key_commands)
                 .map(drop),
         }
     }
@@ -277,7 +287,7 @@ impl Config {
             }
             Kind::Api => {
                 let effort = self.effort.as_ref().map(Effort::reasoning);
-                Arc::new(Api::new(&model, effort, jobs, &self.keys, calls)?)
+                Arc::new(Api::new(&model, effort, jobs, &self.key_commands, calls)?)
             }
         })
     }

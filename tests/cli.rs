@@ -251,7 +251,6 @@ fn the_users_memory_is_files_of_the_users_repository_and_this_machines_files_sta
         let r = s
             .cmd(s.path())
             .args(["note", &format!("note {i} {}", "z".repeat(250))])
-            .env("AI_MEMORY_SUMMARISE", "1")
             .env("PATH", &path)
             .output()
             .unwrap();
@@ -353,6 +352,7 @@ fn every_write_of_the_users_memory_is_committed_beside_the_repositorys_own_commi
 #[test]
 fn memories_written_while_the_users_repository_runs_its_gc_lose_nothing() {
     let s = Sandbox::new();
+    s.user_toml("[memory]\nsummarise-in-background = false\n");
     let repo = s.home().join("ai");
     s.git(s.path(), &["init", "-q", repo.to_str().unwrap()]);
     assert!(s.ai(&["init"]).status.success());
@@ -572,6 +572,7 @@ fn exit_codes_and_streams() {
 fn parallel_processes_lose_nothing() {
     let s = Sandbox::new();
     assert!(s.ai(&["init"]).status.success());
+    s.user_toml("[memory]\nsummarise-in-background = false\n");
     let p = 16;
     let kids: Vec<_> = (0..p)
         .map(|i| {
@@ -878,7 +879,7 @@ fn a_broken_setting_stops_only_the_commands_that_read_it() {
     reads.into_iter().for_each(works);
     stops(&["build"], "modle");
 
-    s.user_toml("[memory]\nentry-chars = 513\n");
+    s.user_toml("[memory]\nnote-chars = 513\n");
     works(&["grep", "note"]);
     works(&["stats"]);
     for args in [&["view"][..], &["note", "x"], &["config"]] {
@@ -915,27 +916,27 @@ fn an_error_on_a_piped_stderr_has_no_escape_codes() {
 fn a_projects_ai_toml_overrides_the_users_key_by_key() {
     let s = Sandbox::new();
     assert!(s.ai(&["init"]).status.success());
-    s.user_toml("[memory]\nentry-chars = 100\n\n[memory.view]\nlines = 50\n");
+    s.user_toml("[memory]\nnote-chars = 100\n\n[memory.view]\nlines = 50\n");
     let work = s.path().join("work");
     let sub = work.join("sub");
     fs::create_dir_all(&sub).unwrap();
-    fs::write(work.join("ai.toml"), "[memory]\nentry-chars = 10\n").unwrap();
+    fs::write(work.join("ai.toml"), "[memory]\nnote-chars = 10\n").unwrap();
     let config = |cwd: &Path| s.cmd(cwd).arg("config").output().unwrap();
     assert_eq!(
         stdout(&config(&sub)),
         "view.lines   50      how many lines view prints (default 96)\n\
-         entry-chars  10      the length a note aims for, in characters; 40 more are accepted (default 280)\n"
+         note-chars   10      the length a note aims for, in characters; 40 more are accepted (default 280)\n"
     );
-    assert!(stdout(&config(s.path())).contains("entry-chars  100 "));
+    assert!(stdout(&config(s.path())).contains("note-chars   100 "));
 
-    fs::write(work.join("ai.toml"), "[memory]\nentry-chars = 513\n").unwrap();
+    fs::write(work.join("ai.toml"), "[memory]\nnote-chars = 513\n").unwrap();
     let r = s.cmd(&sub).args(["note", "x"]).output().unwrap();
     let err = stderr(&r);
     assert!(!r.status.success(), "{err}");
     assert_eq!(
         err,
         format!(
-            "{}:2: memory.entry-chars: is at most 512: a note has to fit one line of the view\n",
+            "{}:2: memory.note-chars: is at most 512: a note has to fit one line of the view\n",
             work.join("ai.toml").display()
         )
     );
@@ -950,7 +951,7 @@ fn ai_home_moves_the_memory_the_threads_the_notes_and_the_settings_together() {
     fs::create_dir(&work).unwrap();
     fs::write(
         moved.join(".ai/ai.toml"),
-        "[thread]\nbackground = false\n\n[memory.view]\nlines = 50\n",
+        "[thread]\nsummarise-in-background = false\n\n[memory.view]\nlines = 50\n",
     )
     .unwrap();
     let ai = |args: &[&str]| {
@@ -1363,6 +1364,7 @@ fn a_closed_pipe_is_quiet_for_every_command() {
 #[test]
 fn the_api_backend_without_its_key_fails_before_building() {
     let s = Sandbox::new();
+    s.user_toml("[memory]\nsummarise-in-background = false\n");
     assert!(s.ai(&["init"]).status.success());
     for i in 0..2 {
         s.ai(&["note", &format!("note {i} {}", "z".repeat(250))]);
@@ -1400,7 +1402,6 @@ fn a_note_is_summarised_in_the_background() {
         let r = s
             .cmd(s.path())
             .args(["note", &format!("note {i} {}", "z".repeat(250))])
-            .env("AI_MEMORY_SUMMARISE", "1")
             .env("PATH", &path)
             .output()
             .unwrap();
@@ -1456,7 +1457,6 @@ fn a_note_tells_of_a_summariser_that_cannot_start() {
     let note = |i: usize| {
         s.cmd(s.path())
             .args(["note", &format!("note {i} {}", "z".repeat(250))])
-            .env("AI_MEMORY_SUMMARISE", "1")
             .output()
             .unwrap()
     };
@@ -1494,13 +1494,14 @@ fn a_note_tells_of_a_summariser_that_cannot_start() {
 #[test]
 fn a_build_that_finds_another_at_work_runs_no_key_s_command() {
     let s = Sandbox::new();
+    s.user_toml("[memory]\nsummarise-in-background = false\n");
     assert!(s.ai(&["init"]).status.success());
     for i in 0..2 {
         s.ai(&["note", &format!("note {i} {}", "z".repeat(250))]);
     }
     let ran = s.path().join("ran");
     s.user_toml(&format!(
-        "[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.keys]\nheabsy = \"touch '{}'; exit 1\"\n",
+        "[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.key-commands]\nheabsy = \"touch '{}'; exit 1\"\n",
         ran.display()
     ));
     let lock = Store::open(&s.user()).unwrap().try_lock().unwrap();

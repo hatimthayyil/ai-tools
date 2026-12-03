@@ -50,7 +50,7 @@ impl Sandbox {
         }
         fs::write(
             root.join("home/.ai/ai.toml"),
-            "[thread]\nbackground = false\n",
+            "[thread]\nsummarise-in-background = false\n\n[memory]\nsummarise-in-background = false\n",
         )
         .unwrap();
         let s = Sandbox { _tmp: tmp, root };
@@ -2195,7 +2195,7 @@ fn resume_without_a_name_resumes_the_default_thread() {
 
     fs::write(
         s.root.join("home/.ai/ai.toml"),
-        "[thread]\nbackground = false\ndefault = \"lead\"\n",
+        "[thread]\nsummarise-in-background = false\ndefault = \"lead\"\n",
     )
     .unwrap();
     fails(
@@ -2626,7 +2626,7 @@ fn a_build_that_finds_another_at_work_runs_no_key_s_command() {
     fs::write(
         s.root.join("home/.ai/ai.toml"),
         format!(
-            "[thread]\nbackground = false\n\n[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.keys]\nheabsy = \"touch '{}'; exit 1\"\n",
+            "[thread]\nsummarise-in-background = false\n\n[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.key-commands]\nheabsy = \"touch '{}'; exit 1\"\n",
             ran.display()
         ),
     )
@@ -2896,7 +2896,7 @@ fn attaching_starts_a_background_summariser_that_builds() {
     let s = Sandbox::new();
     fs::write(
         s.repo().join("ai.local.toml"),
-        "[thread]\nbackground = true\n",
+        "[thread]\nsummarise-in-background = true\n",
     )
     .unwrap();
     s.fake_compactor("0");
@@ -3936,12 +3936,14 @@ fn ai_convert_given_one_directory_says_what_it_found_there() {
     );
 }
 
-/// Sets `[thread] gc-after-mib` in the user's `ai.toml`; `None` leaves it unset.
-fn gc_after(s: &Sandbox, mib: Option<u64>) {
-    let key = mib.map_or(String::new(), |m| format!("gc-after-mib = {m}\n"));
+/// Sets `[store] gc-threshold` in the user's `ai.toml`; `None` leaves it unset.
+fn gc_threshold(s: &Sandbox, size: Option<&str>) {
+    let key = size.map_or(String::new(), |v| {
+        format!("\n[store]\ngc-threshold = \"{v}\"\n")
+    });
     fs::write(
         s.root.join("home/.ai/ai.toml"),
-        format!("[thread]\nbackground = false\n{key}"),
+        format!("[thread]\nsummarise-in-background = false\n{key}"),
     )
     .unwrap();
 }
@@ -3956,9 +3958,9 @@ fn without_git(s: &Sandbox, args: &[&str]) -> Output {
 }
 
 #[test]
-fn a_commit_past_gc_after_mib_starts_git_gc_on_the_repository() {
+fn a_commit_past_the_gc_threshold_starts_git_gc_on_the_repository() {
     let s = Sandbox::new();
-    gc_after(&s, Some(0));
+    gc_threshold(&s, Some("0 B"));
     ok(
         s.ai(&["new", "dev"]),
         "Created thread dev. Start it: ai thread resume dev\n",
@@ -3983,7 +3985,7 @@ fn a_commit_past_gc_after_mib_starts_git_gc_on_the_repository() {
 #[test]
 fn without_git_a_commit_fails_saying_so_and_waits_for_one_with_git() {
     let s = Sandbox::new();
-    gc_after(&s, None);
+    gc_threshold(&s, None);
     let o = without_git(&s, &["thread", "new", "dev"]);
     assert_eq!(code(&o), 1, "{}", stdout(&o));
     assert_eq!(
@@ -3998,14 +4000,14 @@ fn without_git_a_commit_fails_saying_so_and_waits_for_one_with_git() {
     let status = git(&s.homes().repo, &["status", "--porcelain"]);
     assert_eq!(status, "");
 
-    gc_after(&s, Some(0));
+    gc_threshold(&s, Some("0 B"));
     let o = without_git(&s, &["commit"]);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     assert_eq!(stdout(&o), "Nothing waits to be committed to ~/ai.\n");
     assert_eq!(
         stderr(&o),
         "Cannot pack ~/ai: no git program on PATH. Install git: ai runs git gc on it once more \
-         than [thread] gc-after-mib of loose objects have been written since its last one.\n"
+         than [store] gc-threshold of loose objects have been written since its last one.\n"
     );
 }
 
@@ -4439,7 +4441,7 @@ fn resume_refuses_a_damaged_transcript_and_restores_it_only_when_asked() {
     let config = s.root.join("home/.ai/ai.toml");
     let mut settings = fs::read_to_string(&config).unwrap();
     settings.push_str(&format!(
-        "[backup]\nfolders = [\"{}\"]\n",
+        "[backup]\nextra-folders = [\"{}\"]\n",
         s.root.join("claude/projects").display()
     ));
     fs::write(&config, settings).unwrap();

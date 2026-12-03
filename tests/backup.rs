@@ -213,7 +213,7 @@ fn a_linked_harness_folder_and_a_named_folder_are_backed_up_where_they_really_si
     symlink(&real, m.claude()).unwrap();
     append(&real.join("s.jsonl"), "linked\n");
     append(&m.home().join("work/projects/w.jsonl"), "named\n");
-    m.settings("[backup]\nfolders = [\"~/work/projects\"]\n");
+    m.settings("[backup]\nextra-folders = [\"~/work/projects\"]\n");
 
     ok(&m.backup(&["run"]));
     let dump = |p: &Path| m.dump(&m.repo(), &m.key(), p);
@@ -503,10 +503,10 @@ fn a_file_that_cant_be_read_fails_the_run_which_still_backs_up_the_rest() {
 fn a_folder_that_is_missing_or_holds_the_repository_and_a_lost_key_are_refused() {
     let m = Machine::new();
     append(&m.claude().join("s.jsonl"), "x\n");
-    m.settings("[backup]\nfolders = [\"~/nowhere\"]\n");
+    m.settings("[backup]\nextra-folders = [\"~/nowhere\"]\n");
     let e = failed(&m.backup(&["run"]));
     assert!(
-        e.contains("[backup] folders names ~/nowhere, which does not exist."),
+        e.contains("[backup] extra-folders names ~/nowhere, which does not exist."),
         "{e}"
     );
     assert_eq!(
@@ -515,7 +515,7 @@ fn a_folder_that_is_missing_or_holds_the_repository_and_a_lost_key_are_refused()
         "the rest went in"
     );
 
-    m.settings("[backup]\nfolders = [\"~/.ai\"]\n");
+    m.settings("[backup]\nextra-folders = [\"~/.ai\"]\n");
     let e = failed(&m.backup(&["run"]));
     assert!(
         e.contains("~/.ai holds or sits in the repository ~/.ai/backup"),
@@ -577,7 +577,7 @@ fn watch_runs_again_and_again_and_goes_on_after_a_run_that_failed() {
     let m = Machine::new();
     let transcript = m.claude().join("s.jsonl");
     append(&transcript, "one\n");
-    m.settings("[backup]\nevery = \"1s\"\nfolders = [\"~/later\"]\n");
+    m.settings("[backup]\nevery = \"1s\"\nextra-folders = [\"~/later\"]\n");
     let mut watch = m
         .command(&["backup", "watch"])
         .stdout(Stdio::null())
@@ -592,7 +592,7 @@ fn watch_runs_again_and_again_and_goes_on_after_a_run_that_failed() {
     err.read_line(&mut line).unwrap();
     assert_eq!(
         line,
-        "[backup] folders names ~/later, which does not exist.\n"
+        "[backup] extra-folders names ~/later, which does not exist.\n"
     );
 
     append(&m.home().join("later/l.jsonl"), "later\n");
