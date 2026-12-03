@@ -4,7 +4,6 @@ use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -15,11 +14,9 @@ use serde::{
 use toml::Spanned;
 
 use crate::{
-    backup,
     file::{AtPath, pretty},
-    memory,
-    project::{self, CONVERTER, Project},
-    summariser, thread,
+    project::{self, Project},
+    thread,
 };
 
 /// The settings file: the user's in `~/.ai`, a project's at or above where `ai` runs.
@@ -213,13 +210,6 @@ pub(crate) fn positive<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>,
     }
 }
 
-/// A [thread name](thread::check_name).
-pub(crate) fn thread_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let name = String::deserialize(d)?;
-    thread::check_name(&name).map_err(D::Error::custom)?;
-    Ok(Some(name))
-}
-
 fn paths<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
     Ok(path(d)?.into_iter().collect())
 }
@@ -355,25 +345,19 @@ impl Source {
     }
 }
 
-/// `[project]` of the project's `ai.toml` at `p`, `None` without the file or the table. Only the
-/// file as a whole and that table are checked: a bad key elsewhere in it stops nothing that needs
-/// the project.
-pub(crate) fn project_table(p: &Path) -> Result<Option<project::Table>> {
-    let dir = p.parent().unwrap_or(Path::new("")).to_path_buf();
-    match Source::read(p, dir, Layer::Project)? {
-        Some(s) => s.part("project"),
+/// Table `key` of the one `ai.toml` at `file`, which sits at `layer`; `None` without the file or
+/// the table. Only the file as a whole and that table are checked: a bad key elsewhere in it
+/// stops nothing that reads this table.
+pub(crate) fn file_part<T: DeserializeOwned>(
+    file: &Path,
+    layer: Layer,
+    key: &str,
+) -> Result<Option<T>> {
+    let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+    match Source::read(file, dir, layer)? {
+        Some(s) => s.part(key),
         None => Ok(None),
     }
-}
-
-/// `[backup]` of the user's own `ai.toml` at `file`, the only file that may hold the table; its
-/// defaults without the file or the table. Only the file as a whole and that table are checked.
-pub(crate) fn backup(file: &Path) -> Result<backup::config::Table> {
-    let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
-    Ok(match Source::read(file, dir, Layer::User)? {
-        Some(s) => s.part("backup")?.unwrap_or_default(),
-        None => backup::config::Table::default(),
-    })
 }
 
 /// What `ai.toml` sets: the project's private settings over its `ai.toml` over the user's, key by
@@ -406,32 +390,11 @@ impl Settings {
         }
     }
 
-    /// `[thread]`.
-    pub fn thread_table(&self) -> Result<thread::Table> {
-        self.part("thread", thread::Table::over)
-    }
-
-    /// `[memory]`.
-    pub fn memory(&self) -> Result<memory::Config> {
-        self.part("memory", memory::Config::over)
-    }
-
-    /// `[summariser]`. Only the user's own file may set `[summariser.keys]`: a project's
-    /// settings never run commands.
-    pub fn summariser(&self) -> Result<summariser::Config> {
-        self.part_checked("summariser", summariser::Config::over, |s, c| {
-            match (s.layer, c.keys_table()) {
-                (Layer::Project | Layer::Local, Some(table)) => bail!(
-                    "{}: {table} belongs in your own {}: a project's settings never run \
-                     commands.",
-                    pretty(&s.path),
-                    self.user
-                        .as_deref()
-                        .map_or_else(|| format!("~/.ai/{FILE}"), pretty)
-                ),
-                _ => Ok(()),
-            }
-        })
+    /// The user's own `ai.toml`, as a message names it.
+    pub(crate) fn user_file(&self) -> String {
+        self.user
+            .as_deref()
+            .map_or_else(|| format!("~/.ai/{FILE}"), pretty)
     }
 
     /// `[threads.<name>]`, its paths absolute, except a relative `worktree` outside a project;
@@ -516,23 +479,29 @@ impl Settings {
         Ok(out)
     }
 
-    /// Table `key` of every file, each over those beneath it by `over`.
-    fn part<T: DeserializeOwned + Default>(&self, key: &str, over: fn(T, T) -> T) -> Result<T> {
-        self.part_checked(key, over, |_, _| Ok(()))
-    }
-
-    /// [`Settings::part`], each file's table first passing `check`.
-    fn part_checked<T: DeserializeOwned + Default>(
+    /// Table `key` of every file, each over those beneath it by `over`; `T::default()` when no
+    /// file has the table. Only the files as a whole and that table are checked.
+    pub(crate) fn part<T: DeserializeOwned + Default>(
         &self,
         key: &str,
         over: fn(T, T) -> T,
-        check: impl Fn(&Source, &T) -> Result<()>,
+    ) -> Result<T> {
+        self.part_checked(key, over, |_, _, _| Ok(()))
+    }
+
+    /// [`Settings::part`], each file's table first passing `check`, which gets the file's path
+    /// and layer.
+    pub(crate) fn part_checked<T: DeserializeOwned + Default>(
+        &self,
+        key: &str,
+        over: fn(T, T) -> T,
+        check: impl Fn(&Path, Layer, &T) -> Result<()>,
     ) -> Result<T> {
         let (sources, _) = self.sources()?;
         sources.iter().try_fold(T::default(), |base, s| {
             Ok(match s.part(key)? {
                 Some(t) => {
-                    check(s, &t)?;
+                    check(&s.path, s.layer, &t)?;
                     over(t, base)
                 }
                 None => base,
@@ -554,7 +523,7 @@ impl Settings {
                 Some(project) => {
                     let private = project.private(homes)?;
                     if private.is_none() {
-                        warn_unconverted(&project, homes)?;
+                        project.warn_unconverted(homes)?;
                     }
                     private
                 }
@@ -580,24 +549,6 @@ impl Settings {
         .collect::<Result<Vec<_>>>()?;
         Ok((sources, home))
     }
-}
-
-/// Says once per process, on stderr, that the private settings ai 0.17 kept for `project` are
-/// read by no command until the [converter](CONVERTER) moves them.
-fn warn_unconverted(project: &Project, homes: &Homes) -> Result<()> {
-    static TOLD: AtomicBool = AtomicBool::new(false);
-    if let Some(old) = project.unconverted(homes)?
-        && fs::metadata(old.join(FILE)).is_ok_and(|m| m.len() > 0)
-        && !TOLD.swap(true, Ordering::Relaxed)
-    {
-        eprintln!(
-            "This project's private settings in {} are not read until they are converted: run \
-             `{CONVERTER} {}`.",
-            pretty(&old.join(FILE)),
-            pretty(&project.home)
-        );
-    }
-    Ok(())
 }
 
 /// A thread's table as [`Settings::mentions`] reads it: each key, with where its value is.
@@ -701,10 +652,13 @@ impl Hierarchy {
     }
 }
 
-/// Where a settings file sits, which decides whether it may hold `[project]`.
+/// Where a settings file sits, which decides the tables and keys it may hold.
 #[derive(Clone, Copy)]
-enum Layer {
+pub(crate) enum Layer {
+    /// The user's own, in `~/.ai`.
     User,
+    /// A project's, the nearest at or above where `ai` runs.
     Project,
+    /// The project's [private settings](Project::private).
     Local,
 }

@@ -18,6 +18,7 @@ use crate::{
         record::{Key, Line},
         rollup::{PROMPT, Rollup},
         store::{Mark, Snapshot, Store, Thread},
+        view::Table,
     },
 };
 
@@ -30,16 +31,14 @@ impl Store {
     /// The `[summariser]` backend, with `model` over its model, keeping its calls in `thread`'s
     /// [`Thread::calls_dir`].
     pub fn backend(&self, thread: &Thread, model: Option<&str>) -> Result<Arc<dyn Backend>> {
-        self.settings()
-            .summariser()?
-            .backend(model, &thread.calls_dir())
+        summariser::Config::read(&self.settings())?.backend(model, &thread.calls_dir())
     }
 
     /// The model a run uses: `model`, else the `[summariser]` one.
     pub fn model(&self, model: Option<&str>) -> Result<String> {
         Ok(match model {
             Some(m) => m.into(),
-            None => self.settings().summariser()?.model(),
+            None => summariser::Config::read(&self.settings())?.model(),
         })
     }
 
@@ -47,8 +46,8 @@ impl Store {
     /// `thread.background` false or its `[summariser]` can make no backend
     /// ([`summariser::usable`]); whether it started.
     pub fn spawn_summariser(&self, thread: &Thread) -> Result<bool> {
-        if !self.settings().thread_table()?.background()
-            || summariser::usable(self.settings().summariser()).is_none()
+        if !Table::read(&self.settings())?.background()
+            || summariser::usable(summariser::Config::read(&self.settings())).is_none()
         {
             return Ok(false);
         }

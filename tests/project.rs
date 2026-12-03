@@ -7,6 +7,7 @@ use std::{
 use ai_tools::{
     config::{Homes, Settings},
     project::Project,
+    summariser,
 };
 use common::ISOLATE;
 use tempfile::TempDir;
@@ -226,7 +227,7 @@ fn the_users_own_file_is_never_a_project_file() {
     let below = s.user().join("chat");
     fs::create_dir_all(&below).unwrap();
     let settings = Settings::load(Some(&user), Some(&s.homes()), &below);
-    assert_eq!(settings.summariser().unwrap().model(), "opus");
+    assert_eq!(summariser::Config::read(&settings).unwrap().model(), "opus");
     assert_eq!(
         fails(&s.ai(&below, &["thread", "list"])),
         "Not in a project: no ai.toml here or above. Run `ai init` in the project's top \
@@ -237,8 +238,7 @@ fn the_users_own_file_is_never_a_project_file() {
         "~/.ai/ai.toml holds your own settings; a project's ai.toml sits in its top directory.\n"
     );
     fs::write(&user, "[project]\nname = \"me\"\n").unwrap();
-    let err = Settings::load(Some(&user), Some(&s.homes()), &s.work())
-        .summariser()
+    let err = summariser::Config::read(&Settings::load(Some(&user), Some(&s.homes()), &s.work()))
         .unwrap_err()
         .to_string();
     assert_eq!(
