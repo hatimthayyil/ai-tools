@@ -1,5 +1,4 @@
-//! One summary line from a model: the request, the retries that hold it to its length, and the
-//! witness's checks.
+//! One summary line from a model: the request, and the retries that hold it to its length.
 
 use std::fmt;
 
@@ -12,7 +11,6 @@ use crate::{
     summariser::{
         backend::{Backend, Block, Conversation},
         spend::{Spend, TRIES, ask},
-        witness::settle,
     },
     text::flat,
 };
@@ -62,10 +60,9 @@ pub(super) fn retry_text(line: &str, target: usize) -> String {
 }
 
 /// The line the model writes for `message`, which asks for `words` words, under the system
-/// prompt `system`: held to their [`limit`] by [`fit`], then, when `backend` has a witness,
-/// checked by it until it finds nothing wrong ([`settle`]).
-/// Returns who wrote it, and the line; `node` names it in the log. What every request took
-/// goes into `spent`, even when the line fails.
+/// prompt `system`, held to their [`limit`] by [`fit`]. Returns who wrote it, and the line;
+/// `node` names it in the log. What every request took goes into `spent`, even when the line
+/// fails.
 pub fn write_line(
     backend: &dyn Backend,
     system: &str,
@@ -76,35 +73,13 @@ pub fn write_line(
 ) -> Result<(Who, String)> {
     let mut conv = backend.open(system)?;
     let reply = ask(&mut *conv, message, false, spent)?;
-    let mut line = fit(&mut *conv, &reply, words, node, spent)?;
-    if let Some(witness) = backend.witness() {
-        line = settle(
-            witness,
-            &mut *conv,
-            &request(message, words),
-            line,
-            String::clone,
-            |conv, reply, spent| fit(conv, reply, words, node, spent),
-            node,
-            spent,
-        )?;
-    }
+    let line = fit(&mut *conv, &reply, words, node, spent)?;
     let who = Who {
         agent: backend.agent().into(),
         model: backend.model().into(),
         session: conv.session(),
     };
     Ok((who, line))
-}
-
-/// What `message` asks, without the [`ruler`] it starts with: the request a witness reads.
-fn request(message: &[Block], words: usize) -> String {
-    let text: Vec<&str> = message.iter().map(|b| b.text.as_str()).collect();
-    let text = text.join("\n");
-    match text.strip_prefix(&ruler(words)) {
-        Some(rest) => rest.to_string(),
-        None => text,
-    }
 }
 
 /// The line in `reply`, which `conv`'s model wrote for `words` words, retried in the same

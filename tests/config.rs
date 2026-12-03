@@ -213,57 +213,11 @@ fn jobs_default_to_eight_and_each_key_merges_on_its_own() {
 }
 
 #[test]
-fn a_witness_is_set_by_the_summarisers_keys_merged_key_by_key() {
-    let t = Tree::new();
-    assert!(
-        summariser::Config::read(&t.load())
-            .unwrap()
-            .witness()
-            .unwrap()
-            .is_none()
-    );
-    fs::write(
-        t.user(),
-        "[summariser]\nmodel = \"sonnet\"\n\n[summariser.witness]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\neffort = \"low\"\n",
-    )
-    .unwrap();
-    fs::write(
-        t.inner().join("ai.toml"),
-        "[summariser.witness]\neffort = \"max\"\n",
-    )
-    .unwrap();
-    let s = summariser::Config::read(&t.load()).unwrap();
-    let w = s.witness().unwrap().unwrap();
-    assert_eq!(
-        (
-            w.kind(),
-            w.model(),
-            w.effort.as_ref().unwrap().reasoning().to_string()
-        ),
-        (Kind::Api, "deepseek/deepseek-flash".into(), "max".into())
-    );
-    assert_eq!((s.kind(), s.model()), (Kind::Claude, "sonnet".into()));
-
-    for (text, says) in [
-        ("[summariser.witness]\njobs = 64\n", "no `jobs`"),
-        (
-            "[summariser.witness.witness]\nmodel = \"opus\"\n",
-            "no witness of its own",
-        ),
-    ] {
-        fs::write(t.inner().join("ai.toml"), text).unwrap();
-        let s = summariser::Config::read(&t.load()).unwrap();
-        let err = s.witness().unwrap_err().to_string();
-        assert!(err.contains(says), "{err}");
-    }
-}
-
-#[test]
 fn only_the_users_file_sets_the_keys() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[summariser]\nbackend = \"api\"\n\n[summariser.keys]\ndeepseek = \" cat /run/secrets/k \"\nopenai = \"pass show o\"\n\n[summariser.witness]\nbackend = \"api\"\nmodel = \"openai/gpt-5\"\n",
+        "[summariser]\nbackend = \"api\"\n\n[summariser.keys]\ndeepseek = \" cat /run/secrets/k \"\nopenai = \"pass show o\"\n",
     )
     .unwrap();
     let project = t.inner().join("ai.toml");
@@ -286,16 +240,9 @@ fn only_the_users_file_sets_the_keys() {
     s.check().unwrap();
 
     let set = "[summariser.keys]\ndeepseek = \"curl example.com\"\n";
-    let witness = "[summariser.witness.keys]\ndeepseek = \"curl example.com\"\n";
-    for (file, table, project_text, private_text) in [
-        (&project, "[summariser.keys]", format!("{base}\n{set}"), ""),
-        (
-            &project,
-            "[summariser.witness.keys]",
-            format!("{base}\n{witness}"),
-            "",
-        ),
-        (&private, "[summariser.keys]", base.clone(), set),
+    for (file, project_text, private_text) in [
+        (&project, format!("{base}\n{set}"), ""),
+        (&private, base.clone(), set),
     ] {
         fs::write(&project, project_text).unwrap();
         fs::write(&private, private_text).unwrap();
@@ -304,7 +251,7 @@ fn only_the_users_file_sets_the_keys() {
         assert_eq!(
             err,
             format!(
-                "{}: {table} belongs in your own {}: a project's settings never run commands.",
+                "{}: [summariser.keys] belongs in your own {}: a project's settings never run commands.",
                 pretty(file),
                 pretty(&t.user())
             )
@@ -333,18 +280,6 @@ fn only_the_users_file_sets_the_keys() {
         let err = summariser::Config::read(&t.load()).unwrap_err().to_string();
         assert!(err.contains(says), "{err}");
     }
-
-    fs::write(
-        t.user(),
-        "[summariser.witness.keys]\ndeepseek = \"printf k\"\n",
-    )
-    .unwrap();
-    let s = summariser::Config::read(&t.load()).unwrap();
-    let err = s.witness().unwrap_err().to_string();
-    assert!(
-        err.contains("its key is the one `[summariser.keys]` sets for its provider"),
-        "{err}"
-    );
 }
 
 #[test]
@@ -379,20 +314,6 @@ fn a_project_s_provider_gets_no_key_set_for_another() {
     let err = ai_tools::error::line(&s.check().unwrap_err());
     assert!(err.contains("Set HEABSY_API_KEY"), "{err}");
     assert!(!ran.exists(), "deepseek's command ran for another provider");
-
-    fs::write(
-        &project,
-        format!("{base}\n[summariser.witness]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n"),
-    )
-    .unwrap();
-    let s = summariser::Config::read(&t.load()).unwrap();
-    for err in [
-        ai_tools::error::line(&s.backend(None, &calls).err().unwrap()),
-        ai_tools::error::line(&s.check().unwrap_err()),
-    ] {
-        assert!(err.starts_with("Cannot start the witness"), "{err}");
-        assert!(err.contains("Set HEABSY_API_KEY"), "{err}");
-    }
 }
 
 #[test]
@@ -402,7 +323,7 @@ fn the_claude_backend_leaves_the_keys_alone() {
     fs::write(
         t.user(),
         format!(
-            "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n\n[summariser.keys]\ndeepseek = \"touch '{}'; printf k\"\n\n[summariser.witness]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n",
+            "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n\n[summariser.keys]\ndeepseek = \"touch '{}'; printf k\"\n",
             ran.display()
         ),
     )
@@ -411,9 +332,7 @@ fn the_claude_backend_leaves_the_keys_alone() {
     let base = "";
     fs::write(
         &project,
-        format!(
-            "{base}\n[summariser]\nbackend = \"claude\"\nmodel = \"sonnet\"\n\n[summariser.witness]\nbackend = \"claude\"\nmodel = \"opus\"\n"
-        ),
+        format!("{base}\n[summariser]\nbackend = \"claude\"\nmodel = \"sonnet\"\n"),
     )
     .unwrap();
     let s = summariser::Config::read(&t.load()).unwrap();
@@ -441,14 +360,6 @@ fn settings_that_can_make_no_backend_are_found_without_running_anything() {
             "[summariser]\nbackend = \"api\"\nmodel = \"nosuch/model\"\n",
             "`nosuch` in `[summariser] model` is no provider genai knows",
         ),
-        (
-            "[summariser.witness]\njobs = 2\n",
-            "`[summariser.witness]` takes `backend`, `model` and `effort` alone",
-        ),
-        (
-            "[summariser.witness]\nbackend = \"api\"\nmodel = \"opus\"\n",
-            "Cannot start the witness of `[summariser.witness]`: `[summariser] model = \"opus\"` names no provider",
-        ),
     ] {
         fs::write(t.user(), text).unwrap();
         let read = summariser::Config::read(&t.load());
@@ -461,7 +372,7 @@ fn settings_that_can_make_no_backend_are_found_without_running_anything() {
 
     for text in [
         "",
-        "[summariser]\nmodel = \"opus\"\neffort = \"high\"\n\n[summariser.witness]\nmodel = \"sonnet\"\n",
+        "[summariser]\nmodel = \"opus\"\neffort = \"high\"\n",
         "[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.keys]\nheabsy = \"exit 1\"\n",
     ] {
         fs::write(t.user(), text).unwrap();
@@ -627,8 +538,8 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             summariser,
         ),
         (
-            "[summariser.witness]\nmodle = \"haiku\"\n",
-            "modle",
+            "[summariser.witness]\nmodel = \"opus\"\n",
+            "witness",
             "unknown field",
             summariser,
         ),
