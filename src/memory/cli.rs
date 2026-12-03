@@ -287,7 +287,7 @@ pub struct Runtime {
     pub terminal: bool,
     /// Whether stderr is a terminal, where `build` draws its bars.
     pub bars: bool,
-    /// The compactor's options; `[summariser] jobs` sets its jobs when it is set.
+    /// The compactor's options.
     pub opts: Options,
     /// The sizes `ai.toml` sets, read by the commands that use them.
     pub config: Box<dyn Fn() -> Result<Config>>,
@@ -302,16 +302,6 @@ pub struct Runtime {
     pub views: Box<dyn Fn() -> Result<PathBuf>>,
     /// The agent, model and session running the command, recorded with its notes and its use.
     pub who: Box<dyn Fn() -> Who>,
-}
-
-impl Runtime {
-    /// The compactor's options, with the jobs `summariser` sets.
-    fn options(&self, summariser: &summariser::Config) -> Options {
-        Options {
-            jobs: summariser.jobs.unwrap_or(self.opts.jobs),
-            ..self.opts
-        }
-    }
 }
 
 impl Default for Runtime {
@@ -598,7 +588,7 @@ fn pending(s: &Store) -> Result<bool> {
 
 /// What `build` shows its progress about: what it does, with what, and the past calls to
 /// estimate from.
-fn about(s: &Store, summariser: &summariser::Config, opts: Options) -> Result<About> {
+fn about(s: &Store, summariser: &summariser::Config) -> Result<About> {
     let log = s.dir().join(log::SUMMARISE_LOG);
     let title = match s.working()?.state().building {
         Some(n) => format!("Rebuilding tree {n}"),
@@ -610,7 +600,7 @@ fn about(s: &Store, summariser: &summariser::Config, opts: Options) -> Result<Ab
         covers: |l| plural(1 << l, "message"),
         first_bar: 1,
         model: summariser.model(),
-        jobs: opts.jobs,
+        jobs: summariser.jobs(),
         past: Past::read(&log, |id| Coord::parse(id).map(|(_, n)| n.trailing_zeros()))?,
         log,
     })
@@ -640,7 +630,7 @@ fn mem_levels(m: &Mem) -> Vec<Level> {
 fn plan(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
     let summariser = (rt.summariser)()?;
     let levels = mem_levels(&Mem::load(&s.working()?, VIEW)?);
-    let about = about(s, &summariser, rt.options(&summariser))?;
+    let about = about(s, &summariser)?;
     let progress = Progress::new(&mut *out, Mode::Plain, about);
     if !progress.plan(&levels)? {
         drop(progress);
@@ -653,7 +643,6 @@ fn plan(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
 /// up leaves what it has not built pending. Shows its plan, then its progress, then what it did.
 fn build(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
     let summariser = (rt.summariser)()?;
-    let opts = rt.options(&summariser);
     let _log = log::init(&s.dir().join(log::SUMMARISE_LOG))?;
     let _span = info_span!(
         "summarise",
@@ -669,10 +658,10 @@ fn build(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
         true => Mode::Bars,
         false => Mode::Plain,
     };
-    let progress = Progress::new(&mut *out, mode, about(s, &summariser, opts)?);
+    let progress = Progress::new(&mut *out, mode, about(s, &summariser)?);
     let mut spent = Spend::default();
     let mut ran = Rounds::default();
-    let r = rounds(s, &progress, rt, opts, &mut spent, &mut ran);
+    let r = rounds(s, &progress, rt, &mut spent, &mut ran);
     let Err(e) = r else {
         let planned = progress.planned();
         match planned {
@@ -719,13 +708,12 @@ struct Rounds {
     busy: bool,
 }
 
-/// Compactor rounds with `opts` until nothing is due or another compactor holds the lock, shown
+/// Compactor rounds with the runtime's options until nothing is due or another compactor holds the lock, shown
 /// on `progress` and counted into `ran`. What their requests took goes into `spent`, failed or not.
 fn rounds(
     s: &Store,
     progress: &Progress,
     rt: &Runtime,
-    opts: Options,
     spent: &mut Spend,
     ran: &mut Rounds,
 ) -> Result<()> {
@@ -739,7 +727,7 @@ fn rounds(
         };
         let backend = (rt.backend)(&s.dir().join(CALLS))?;
         round(
-            Compactor::locked(s, backend, opts, lock)?,
+            Compactor::locked(s, backend, rt.opts, lock)?,
             progress,
             rt,
             spent,

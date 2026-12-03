@@ -20,7 +20,7 @@ use ai_tools::{
         VIEW, View, zoom,
     },
     repo,
-    summariser::{Backend, Block, Conversation, NODE, Usage, Who},
+    summariser::{Backend, Block, Conversation, JOBS, NODE, Usage, Who},
 };
 use anyhow::{Result, bail};
 use clap::Parser;
@@ -65,7 +65,7 @@ fn runtime(backend: Arc<dyn Backend>) -> Runtime {
         backend: Box::new(move |_| Ok(backend.clone())),
         terminal: false,
         bars: false,
-        opts: opts(VIEW, 8),
+        opts: opts(VIEW),
         config: Box::new(|| Ok(Config::default())),
         summariser: Box::new(|| Ok(Default::default())),
         summarise_on_note: false,
@@ -215,6 +215,8 @@ struct Fake {
     peak: AtomicUsize,
     log: Mutex<Vec<String>>,
     meet: Option<Meet>,
+    /// Calls a build runs through it at once.
+    jobs: usize,
 }
 
 /// Holds each call until two have run at once, or [`MEET`] has passed once: calls made in
@@ -240,6 +242,7 @@ impl Fake {
             peak: AtomicUsize::new(0),
             log: Mutex::default(),
             meet: None,
+            jobs: JOBS,
         }
     }
 
@@ -254,6 +257,11 @@ impl Fake {
             meet: Some(Meet::default()),
             ..self
         }
+    }
+
+    /// This fake, running `jobs` calls at once.
+    fn jobs(self, jobs: usize) -> Fake {
+        Fake { jobs, ..self }
     }
 }
 
@@ -283,6 +291,10 @@ fn fake_who() -> Who {
 }
 
 impl Backend for Model {
+    fn jobs(&self) -> usize {
+        self.0.jobs
+    }
+
     fn agent(&self) -> &str {
         "fake-harness"
     }
@@ -363,9 +375,8 @@ fn compactor<'s>(s: &'s Store, fake: &Arc<Fake>, opts: Options) -> Compactor<'s>
         .expect("the lock is free")
 }
 
-fn opts(budget: u64, jobs: usize) -> Options {
+fn opts(budget: u64) -> Options {
     Options {
-        jobs,
         retry: Duration::from_millis(20),
         retries: 3,
         budget,
@@ -629,8 +640,8 @@ fn the_compactor_builds_everything_and_settles() {
     let s = Store::open(&site(&d)).unwrap();
     let items: Vec<_> = (0..12).map(|i| msg(Kind::User, long(i))).collect();
     s.append("t", &items).unwrap();
-    let fake = Arc::new(Fake::summaries().meeting());
-    let mut c = compactor(&s, &fake, opts(VIEW, 3));
+    let fake = Arc::new(Fake::summaries().meeting().jobs(3));
+    let mut c = compactor(&s, &fake, opts(VIEW));
     c.settle().unwrap();
     assert!(c.mem().all_built());
     c.run(|_| Ok(())).unwrap();
@@ -679,7 +690,7 @@ fn the_compactor_folds_the_view_under_its_budget() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
     let fake = Arc::new(Fake::summaries());
-    let mut c = compactor(&s, &fake, opts(3000, 8));
+    let mut c = compactor(&s, &fake, opts(3000));
     for i in 0..100 {
         c.log(&[msg(Kind::Ai, long(i))]).unwrap();
         c.settle().unwrap();
@@ -704,7 +715,7 @@ fn notes_from_elsewhere_are_picked_up() {
     let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, long(0))]).unwrap();
     let fake = Arc::new(Fake::summaries());
-    let mut c = compactor(&s, &fake, opts(VIEW, 8));
+    let mut c = compactor(&s, &fake, opts(VIEW));
     let other = Store::open(&site(&d)).unwrap();
     other.append("t", &[msg(Kind::Note, long(1))]).unwrap();
     c.run(|_| Ok(())).unwrap();
@@ -720,7 +731,7 @@ fn overshoots_are_retried_in_the_same_conversation() {
     let fake = Arc::new(Fake::new(|_, attempt| {
         Ok(format!("  {}  ", "z".repeat(600 - 40 * attempt)))
     }));
-    let mut c = compactor(&s, &fake, opts(VIEW, 8));
+    let mut c = compactor(&s, &fake, opts(VIEW));
     c.run(|_| Ok(())).unwrap();
     assert_eq!(
         (
@@ -734,7 +745,7 @@ fn overshoots_are_retried_in_the_same_conversation() {
     s.append("t", &[msg(Kind::User, long(1))]).unwrap();
     let stubborn = Arc::new(Fake::new(|_, attempt| Ok("w".repeat(700 - attempt))));
     drop(c);
-    let mut c = compactor(&s, &stubborn, opts(VIEW, 8));
+    let mut c = compactor(&s, &stubborn, opts(VIEW));
     c.run(|_| Ok(())).unwrap();
     assert_eq!(
         stubborn.calls.load(Ordering::SeqCst),
@@ -777,7 +788,7 @@ fn failures_are_retried_and_each_reported() {
         }
         Ok("a summary".into())
     }));
-    let mut c = compactor(&s, &fake, opts(VIEW, 8));
+    let mut c = compactor(&s, &fake, opts(VIEW));
     let mut events = Vec::new();
     c.run(|c| {
         events.extend(c.take_events());
@@ -806,7 +817,7 @@ fn failures_are_retried_and_each_reported() {
     }));
     s.append("t", &[msg(Kind::User, long(1))]).unwrap();
     drop(c);
-    let mut c = compactor(&s, &empty, opts(VIEW, 8));
+    let mut c = compactor(&s, &empty, opts(VIEW));
     c.run(|_| Ok(())).unwrap();
     let events = c.take_events();
     let leaf = Coord::leaf(1);
@@ -826,7 +837,7 @@ fn a_node_failing_past_its_retries_stops_the_compactor() {
     let s = Store::open(&site(&d)).unwrap();
     s.append("t", &[msg(Kind::User, long(0))]).unwrap();
     let dead = Arc::new(Fake::new(|_, _| bail!("logged out")));
-    let mut c = compactor(&s, &dead, opts(VIEW, 8));
+    let mut c = compactor(&s, &dead, opts(VIEW));
     let e = c.run(|_| Ok(())).unwrap_err();
     let g = e.downcast_ref::<GaveUp>().expect("gave up");
     assert_eq!(
@@ -840,9 +851,33 @@ fn a_node_failing_past_its_retries_stops_the_compactor() {
     );
     drop(c);
     let fine = Arc::new(Fake::summaries());
-    let mut c = compactor(&s, &fine, opts(VIEW, 8));
+    let mut c = compactor(&s, &fine, opts(VIEW));
     c.run(|_| Ok(())).unwrap();
     assert!(c.mem().built(Coord::leaf(0)));
+}
+
+#[test]
+fn a_call_that_panics_fails_and_settle_gives_up() {
+    let (_home, d) = store();
+    Store::open(&site(&d))
+        .unwrap()
+        .append("t", &[msg(Kind::User, long(0))])
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let s = Store::open(&site(&d)).unwrap();
+        let boom = Arc::new(Fake::new(|_, _| panic!("boom")));
+        let r = compactor(&s, &boom, opts(VIEW)).settle();
+        let _ = tx.send(r.map_err(|e| e.to_string()));
+    });
+    let r = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("settle returned");
+    let e = r.unwrap_err();
+    assert!(
+        e.ends_with("after 4 failures in a row: the call panicked"),
+        "{e}"
+    );
 }
 
 #[test]

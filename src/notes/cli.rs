@@ -1,13 +1,12 @@
 use std::{
     io::{self, IsTerminal, Write},
     process::{self, ExitCode},
-    thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use tracing::{Span, dispatcher, error, info, info_span, warn};
+use tracing::{error, info, info_span, warn};
 
 use crate::{
     config::{Homes, Settings},
@@ -24,7 +23,7 @@ use crate::{
         topic::Topic,
     },
     page,
-    summariser::{self, Backend, CALLS, MakeBackend},
+    summariser::{self, CALLS, MakeBackend, Pool},
     text::{excerpt, plural},
 };
 
@@ -555,17 +554,17 @@ fn rounds(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<u64> {
             info!("busy: another summariser holds the lock; exiting");
             return Ok(built);
         };
-        let backend = (rt.backend)(&s.git_dir().join(CALLS))?;
+        let mut pool = Pool::new((rt.backend)(&s.git_dir().join(CALLS))?);
         loop {
             let jobs = due(&s.load()?)?;
             if jobs.is_empty() {
                 break;
             }
-            for batch in jobs.chunks(backend.jobs()) {
-                built += round(s, &*backend, batch)?;
+            for batch in jobs.chunks(pool.room()) {
+                built += round(s, &mut pool, batch)?;
             }
         }
-        backend.stop();
+        drop(pool);
         drop(lock);
     }
     match built {
@@ -575,33 +574,25 @@ fn rounds(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<u64> {
     Ok(built)
 }
 
-/// Makes the summaries of `jobs` at once, then writes each whose input is unchanged.
-fn round(s: &Store, backend: &dyn Backend, jobs: &[Job]) -> Result<u64> {
-    let (span, dispatch) = (Span::current(), dispatcher::get_default(Clone::clone));
-    let made: Vec<Result<Option<(String, String)>>> = thread::scope(|sc| {
-        let calls: Vec<_> = jobs
-            .iter()
-            .map(|j| {
-                let (span, dispatch) = (span.clone(), dispatch.clone());
-                sc.spawn(move || {
-                    let _d = dispatcher::set_default(&dispatch);
-                    let _s = span.enter();
-                    match (&j.copy, &j.input) {
-                        (Some(c), _) => Ok(Some(c.clone())),
-                        (None, Some(i)) => summarise(backend, i, &j.topic).map(Some),
-                        (None, None) => Ok(None),
-                    }
-                })
-            })
-            .collect();
-        calls
-            .into_iter()
-            .map(|c| c.join().expect("a summary call panicked"))
-            .collect()
-    });
+/// Makes the summaries of `jobs` at once in `pool`, then writes each whose input is unchanged,
+/// in order, until one whose call failed.
+fn round(s: &Store, pool: &mut Pool<usize, Option<(String, String)>>, jobs: &[Job]) -> Result<u64> {
+    for (n, job) in jobs.iter().enumerate() {
+        let job = job.clone();
+        pool.start(n, move |backend, _| match (job.copy, job.input) {
+            (Some(c), _) => Ok(Some(c)),
+            (None, Some(i)) => summarise(backend, &i, &job.topic).map(Some),
+            (None, None) => Ok(None),
+        });
+    }
+    let mut done = Vec::new();
+    while !pool.running().is_empty() {
+        done.extend(pool.wait(Duration::MAX));
+    }
+    done.sort_by_key(|d| d.key);
     let mut built = 0;
-    for (job, made) in jobs.iter().zip(made) {
-        let made = made?;
+    for (job, done) in jobs.iter().zip(done) {
+        let made = done.result?;
         let t = &job.topic;
         let wrote = s.mutate(&format!("summary {t}"), |root| {
             let Some(n) = root.find(t) else {

@@ -16,8 +16,8 @@ use ai_tools::{
     project::Project,
     summariser::{Backend, Block, Conversation, JOBS, NODE, SCALE, Usage},
     thread::{
-        Built, Id, Key, Line, LineKind, Mark, OnFail, Rollup, Source, Store, Thread, build, plan,
-        preview, rebuild, rewrite, rollup, summarise,
+        Built, Id, Key, Line, LineKind, Mark, OnFail, Rollup, STREAK, Source, Store, Thread, build,
+        plan, preview, rebuild, rewrite, rollup, summarise,
     },
 };
 use anyhow::{Result, bail};
@@ -1100,7 +1100,7 @@ fn failed_lines_stay_unbuilt_and_a_failing_model_stops_the_summariser() {
     let b = summarised(&t, &dead);
     assert_eq!((b.lines, b.failed.len()), (0, dead.calls()));
     assert!(
-        (JOBS..2 * JOBS).contains(&dead.calls()),
+        (STREAK..STREAK + JOBS).contains(&dead.calls()),
         "a wave of failures stops it: {} calls",
         dead.calls()
     );
