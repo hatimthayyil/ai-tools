@@ -155,7 +155,7 @@ enum Command {
     )]
     Build(Build),
     #[command(
-        about = "Where the bytes every thread in ~/ai read of harness files are: backed up, not yet, or lost.",
+        about = "where the bytes every thread in ~/ai read of harness files are: backed up, not yet, or lost.",
         after_help = "A file counts once for each thread that read it. Bytes a file still holds are read and compared in full; bytes it no longer holds are read back from the local repository, then the remote one. It fails if any are lost."
     )]
     Backup,

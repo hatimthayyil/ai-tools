@@ -69,12 +69,15 @@ const ID: &str = "id";
                   conversion, the threads there are no longer read and are yours to delete."
 )]
 pub struct Cli {
-    /// Build and check each conversion in a temporary directory, change nothing, and tell what
-    /// would happen.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "build and check each conversion in a temporary directory, change nothing, and tell what would happen"
+    )]
     dry_run: bool,
-    /// Each project's directory, or one inside it; the current directory if none.
-    #[arg(value_name = "DIR")]
+    #[arg(
+        value_name = "DIR",
+        help = "each project's directory, or one inside it; the current directory if none"
+    )]
     dirs: Vec<PathBuf>,
 }
 

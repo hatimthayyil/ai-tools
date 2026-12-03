@@ -1,6 +1,12 @@
-use std::process::ExitCode;
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
-use clap::{Parser, Subcommand};
+use anyhow::Context;
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 
 // Declared by the binary alone, so the `ai_tools` library never holds the converter.
 #[path = "../tools/convert/mod.rs"]
@@ -56,6 +62,19 @@ enum Command {
         about = "Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's threads and settings."
     )]
     Convert(convert::Cli),
+    #[command(about = "Print a completion script for a shell: ai completions bash.")]
+    Completions {
+        #[arg(help = "the shell to complete for")]
+        shell: Shell,
+    },
+    #[command(
+        hide = true,
+        about = "Write a man page for each command into a directory."
+    )]
+    Man {
+        #[arg(help = "the directory to write them into")]
+        dir: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -74,6 +93,8 @@ fn main() -> ExitCode {
         Command::Commit(cli) => cli.exec(),
         Command::Backup(cli) => cli.exec(),
         Command::Convert(cli) => cli.exec(),
+        Command::Completions { shell } => completions(shell),
+        Command::Man { dir } => man(&dir),
     };
     match result {
         Ok(code) => code,
@@ -83,4 +104,57 @@ fn main() -> ExitCode {
             ai_tools::grep::status(&e)
         }
     }
+}
+
+/// `cmd` without its hidden commands and arguments, rebuilt from the parts the completion
+/// generators read.
+fn visible(cmd: &clap::Command) -> clap::Command {
+    // clap_complete completes what `hide` hides.
+    let mut out = clap::Command::new(cmd.get_name().to_owned())
+        .args(cmd.get_arguments().filter(|a| !a.is_hide_set()).cloned())
+        .subcommands(
+            cmd.get_subcommands()
+                .filter(|c| !c.is_hide_set())
+                .map(visible),
+        );
+    if let Some(about) = cmd.get_about() {
+        out = out.about(about.clone());
+    }
+    if let Some(version) = cmd.get_version() {
+        out = out.version(version.to_owned());
+    }
+    out
+}
+
+/// Prints the completion script for `shell`. It reads no settings and no store, so a package
+/// build can run it.
+fn completions(shell: Shell) -> anyhow::Result<ExitCode> {
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut visible(&Cli::command()), "ai", &mut script);
+    io::stdout().write_all(&script)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Writes a man page for `ai` and for each of its commands into `dir`, as `ai.1`,
+/// `ai-thread.1`, `ai-thread-new.1` and so on. Like [`completions`], it reads no settings.
+fn man(dir: &Path) -> anyhow::Result<ExitCode> {
+    let mut cmd = Cli::command().disable_help_subcommand(true);
+    cmd.build();
+    let version = cmd.get_version().unwrap_or_default().to_owned();
+    pages(&cmd, &version, dir)
+        .with_context(|| format!("Cannot write the man pages into {}.", dir.display()))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Writes the man page of `cmd` and of each visible command below it, each headed by its full
+/// name and `version`.
+fn pages(cmd: &clap::Command, version: &str, dir: &Path) -> io::Result<()> {
+    for sub in cmd.get_subcommands().filter(|c| !c.is_hide_set()) {
+        pages(sub, version, dir)?;
+    }
+    let name = cmd.get_display_name().unwrap_or_else(|| cmd.get_name());
+    clap_mangen::Man::new(cmd.clone())
+        .source(format!("{name} {version}"))
+        .generate_to(dir)?;
+    Ok(())
 }
