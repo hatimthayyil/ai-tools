@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use mti::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 use toml_edit::DocumentMut;
 
 use crate::{
@@ -23,18 +23,34 @@ use crate::{
 const PREFIX: &str = "project";
 
 /// `[project]` of a project's `ai.toml`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, schematic::Config)]
+#[serde(expecting = "a table")]
 pub struct Table {
+    #[setting(partial(serde(deserialize_with = "id", default)))]
     pub id: Option<String>,
     pub name: Option<String>,
 }
 
-/// `[project]` of the project's `ai.toml` at `p`, `None` without the file or the table. Only the
+/// A project's `ai.toml` as `[project]` reads it: that table, the others left to the parts that
+/// read them.
+#[derive(schematic::Config)]
+#[config(allow_unknown_fields)]
+struct File {
+    #[setting(nested)]
+    project: Table,
+}
+
+fn id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let id = String::deserialize(d)?;
+    check_id(&id).map_err(|e| D::Error::custom(error::line(&e)))?;
+    Ok(Some(id))
+}
+
+/// `[project]` of the project's `ai.toml` at `p`, empty without the file or the table. Only the
 /// file as a whole and that table are checked: a bad key elsewhere in it stops nothing that needs
 /// the project.
-fn table(p: &Path) -> Result<Option<Table>> {
-    settings_file::file_part(p, Layer::Project, "project")
+fn table(p: &Path) -> Result<Table> {
+    Ok(settings_file::file_config::<File>(p, Layer::Project)?.project)
 }
 
 /// A project: the directory of the nearest `ai.toml` at or above where `ai` runs, never the
@@ -88,11 +104,10 @@ impl Project {
 
     /// The project of the `ai.toml` at `p`; `None` without the file or an id in it.
     pub(crate) fn at(p: &Path) -> Result<Option<Project>> {
-        let t = table(p)?.unwrap_or_default();
+        let t = table(p)?;
         let Some(id) = t.id else {
             return Ok(None);
         };
-        check_id(&id).map_err(|e| anyhow!("{}: [project] id: {}", pretty(p), error::line(&e)))?;
         let dir = p.parent().unwrap_or(p).to_path_buf();
         let name = name_of(&dir, t.name);
         Ok(Some(Project {
@@ -128,7 +143,7 @@ impl Project {
             Some(project) => project.folder(homes)?,
             None => free(
                 homes,
-                &name_of(dir, table(&p)?.and_then(|t| t.name)),
+                &name_of(dir, table(&p)?.name),
                 &format!("the project at {}", pretty(dir)),
                 &p,
             )?,

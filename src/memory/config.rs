@@ -1,3 +1,5 @@
+//! `[memory]` in `ai.toml`: the sizes of the memory's view and notes.
+
 use anyhow::Result;
 use serde::{Deserialize, Deserializer, de::Error};
 
@@ -67,20 +69,31 @@ impl Knob {
 }
 
 /// `[memory]` in `ai.toml`: the sizes it sets; every other knob follows the tool's default.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+/// Each file's sizes go over those beneath it, key by key.
+#[derive(Clone, Debug, PartialEq, Eq, schematic::Config)]
+#[config(rename_all = "kebab-case")]
+#[serde(expecting = "a table")]
 pub struct Config {
+    #[setting(nested)]
     pub view: View,
-    #[serde(deserialize_with = "entry_chars")]
+    #[setting(partial(serde(deserialize_with = "entry_chars", default)))]
     pub entry_chars: Option<u64>,
 }
 
 /// `[memory.view]`: the sizes of `ai memory view`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, schematic::Config)]
+#[serde(expecting = "a table")]
 pub struct View {
-    #[serde(deserialize_with = "view_lines")]
+    #[setting(partial(serde(deserialize_with = "view_lines", default)))]
     pub lines: Option<u64>,
+}
+
+/// An `ai.toml` as `[memory]` reads it: that table, the others left to the parts that read them.
+#[derive(schematic::Config)]
+#[config(allow_unknown_fields)]
+struct File {
+    #[setting(nested)]
+    memory: Config,
 }
 
 fn view_lines<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
@@ -105,16 +118,6 @@ impl Config {
 
     /// `[memory]` as `settings` set it, each file's sizes over those beneath it.
     pub fn read(settings: &Settings) -> Result<Config> {
-        settings.part("memory", Config::over)
-    }
-
-    /// These sizes, then `base`'s for those unset here.
-    fn over(self, base: Config) -> Config {
-        Config {
-            view: View {
-                lines: self.view.lines.or(base.view.lines),
-            },
-            entry_chars: self.entry_chars.or(base.entry_chars),
-        }
+        Ok(settings.layered::<File>()?.config.memory)
     }
 }

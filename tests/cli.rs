@@ -892,6 +892,25 @@ fn a_broken_setting_stops_only_the_commands_that_read_it() {
     }
 }
 
+/// An error on a stderr that is not a terminal is plain text: no frame, no lines of the file and
+/// no colour, whatever the terminal the environment names.
+#[test]
+fn an_error_on_a_piped_stderr_has_no_escape_codes() {
+    let s = Sandbox::new();
+    assert!(s.ai(&["init"]).status.success());
+    s.user_toml("[memory\n");
+    let r = s
+        .cmd(s.path())
+        .arg("view")
+        .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor")
+        .output()
+        .unwrap();
+    let err = stderr(&r);
+    assert!(!r.status.success(), "{err}");
+    assert_eq!(err, "~/.ai/ai.toml:1: unclosed table, expected `]`\n");
+}
+
 #[test]
 fn a_projects_ai_toml_overrides_the_users_key_by_key() {
     let s = Sandbox::new();
@@ -913,11 +932,12 @@ fn a_projects_ai_toml_overrides_the_users_key_by_key() {
     let r = s.cmd(&sub).args(["note", "x"]).output().unwrap();
     let err = stderr(&r);
     assert!(!r.status.success(), "{err}");
-    assert!(
-        err.contains(&format!("{}: ", work.join("ai.toml").display()))
-            && err.contains("entry-chars = 513")
-            && err.contains("is at most 512"),
-        "{err}"
+    assert_eq!(
+        err,
+        format!(
+            "{}:2: memory.entry-chars: is at most 512: a note has to fit one line of the view\n",
+            work.join("ai.toml").display()
+        )
     );
     assert_eq!(s.memories().len(), 0);
 }

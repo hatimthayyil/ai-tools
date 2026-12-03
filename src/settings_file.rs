@@ -4,17 +4,23 @@
 use std::{
     fmt, fs, io,
     marker::PhantomData,
+    ops::Range,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use schematic::{ConfigError, ConfigLoader};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
 };
+use toml::Spanned;
 
-use crate::file::{AtPath, pretty};
+use crate::{
+    error::Located,
+    file::{AtPath, pretty},
+};
 
 /// The settings file: the user's in `~/.ai`, a project's at or above where `ai` runs.
 pub const FILE: &str = "ai.toml";
@@ -140,7 +146,8 @@ fn same(a: &Path, b: &Path) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tables {
-    project: Option<IgnoredAny>,
+    /// Its span is the table's header, or its first key where it has none.
+    project: Option<Spanned<IgnoredAny>>,
     #[serde(rename = "thread")]
     _thread: Option<IgnoredAny>,
     #[serde(rename = "memory")]
@@ -149,7 +156,8 @@ struct Tables {
     _summariser: Option<IgnoredAny>,
     #[serde(rename = "threads")]
     _threads: Option<IgnoredAny>,
-    backup: Option<IgnoredAny>,
+    /// Its span is the table's header, or its first key where it has none.
+    backup: Option<Spanned<IgnoredAny>>,
 }
 
 /// A whole number of 1 or more.
@@ -208,42 +216,54 @@ pub(crate) struct Source {
 
 impl Source {
     /// The `ai.toml` at `path`, `None` without the file. Refuses text that is not TOML, a table
-    /// no part of the settings has, and `[project]` outside a project's own file: each leaves
-    /// every part of the file in doubt.
+    /// no part of the settings has, `[project]` outside a project's own file, and `[backup]`
+    /// outside the user's own: each leaves every part of the file in doubt.
     pub(crate) fn read(path: &Path, dir: PathBuf, layer: Layer) -> Result<Option<Source>> {
         let text = match fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).at(path),
         };
+        let tables: Tables =
+            toml::from_str(&text).map_err(|e| Located::new(path, &text, e.span(), e.message()))?;
         let s = Source {
             path: path.to_path_buf(),
             dir,
             layer,
             text,
         };
-        let tables: Tables = s.de(PhantomData)?;
-        if tables.project.is_some() {
-            match layer {
-                Layer::User => bail!(
-                    "{}: [project] belongs in a project's {FILE}, not in your own.",
-                    pretty(path)
-                ),
-                Layer::Local => bail!(
-                    "{}: [project] belongs in the project's {FILE}, not in its private one.",
-                    pretty(path)
-                ),
-                Layer::Project => {}
+        if let Some(project) = &tables.project {
+            let wrong = match layer {
+                Layer::User => Some(format!(
+                    "[project] belongs in a project's {FILE}, not in your own."
+                )),
+                Layer::Local => Some(format!(
+                    "[project] belongs in the project's {FILE}, not in its private one."
+                )),
+                Layer::Project => None,
+            };
+            if let Some(m) = wrong {
+                return Err(s.mistake(project.span(), &m));
             }
         }
-        if tables.backup.is_some() && !matches!(layer, Layer::User) {
-            bail!(
-                "{}: [backup] belongs in your own {FILE}, not in a project's: a project's \
-                 settings never choose where backups go or what commands print their passwords.",
-                pretty(path)
-            );
+        if let Some(backup) = &tables.backup
+            && !matches!(layer, Layer::User)
+        {
+            return Err(s.mistake(
+                backup.span(),
+                &format!(
+                    "[backup] belongs in your own {FILE}, not in a project's: a project's \
+                     settings never choose where backups go or what commands print their \
+                     passwords."
+                ),
+            ));
         }
         Ok(Some(s))
+    }
+
+    /// `message` about the bytes `span` of the file, told at their place in it.
+    pub(crate) fn mistake(&self, span: Range<usize>, message: &str) -> anyhow::Error {
+        Located::new(&self.path, &self.text, Some(span), message).into()
     }
 
     /// What `seed` reads from the file; a bad key or value names the file.
@@ -279,6 +299,11 @@ impl Source {
         &self.path
     }
 
+    /// Its text.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
     /// The folder its relative paths are from.
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
@@ -295,19 +320,34 @@ impl Source {
     }
 }
 
-/// Table `key` of the one `ai.toml` at `file`, which sits at `layer`; `None` without the file or
-/// the table. Only the file as a whole and that table are checked: a bad key elsewhere in it
-/// stops nothing that reads this table.
-pub(crate) fn file_part<T: DeserializeOwned>(
-    file: &Path,
-    layer: Layer,
-    key: &str,
-) -> Result<Option<T>> {
-    let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
-    match Source::read(file, dir, layer)? {
-        Some(s) => s.part(key),
-        None => Ok(None),
+/// `e` as `ai` tells it: a key or value schematic refused, at its place in the file that holds
+/// it, under the key's path through the tables.
+pub(crate) fn located(e: ConfigError) -> anyhow::Error {
+    match e {
+        ConfigError::Parser {
+            location, error, ..
+        } => {
+            let message = match error.path.as_str() {
+                "." => error.message,
+                key => format!("{key}: {}", error.message),
+            };
+            let span = error.span.map(|s| s.offset()..s.offset() + s.len());
+            Located::new(Path::new(&location), error.content.inner(), span, &message).into()
+        }
+        e => e.into(),
     }
+}
+
+/// What `F`, a reading of one table of a whole file, reads from the one `ai.toml` at `file`,
+/// which sits at `layer`; `F`'s defaults without the file. Only the file as a whole and `F`'s
+/// table are checked: a bad key elsewhere in it stops nothing that reads this table.
+pub(crate) fn file_config<F: schematic::Config>(file: &Path, layer: Layer) -> Result<F> {
+    let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+    let mut loader = ConfigLoader::<F>::new();
+    if let Some(s) = Source::read(file, dir, layer)? {
+        loader.code(s.text(), s.path()).map_err(located)?;
+    }
+    Ok(loader.load().map_err(located)?.config)
 }
 
 /// Where a settings file sits, which decides the tables and keys it may hold.

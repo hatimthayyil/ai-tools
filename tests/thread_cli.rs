@@ -2225,9 +2225,10 @@ fn resume_without_a_name_resumes_the_default_thread() {
         let err = stderr(&o);
         assert!(
             code(&o) == 1
-                && err.starts_with(&format!("{}: ", toml.display()))
-                && err.contains("default")
-                && err.contains("'a b' is not a thread name"),
+                && err.starts_with(&format!(
+                    "{}:5: thread.default: 'a b' is not a thread name",
+                    toml.display()
+                )),
             "{args:?}: {err}"
         );
     }
@@ -3075,7 +3076,7 @@ fn an_ai_toml_without_an_id_has_no_threads() {
     let out = s.ai_at(&bare, "s-1", &["attach", "dev"]);
     assert!(!out.status.success());
     assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
+        stderr(&out),
         format!(
             "{0}/ai.toml has no project id. Run `ai init` in {0}.\n",
             bare.display()
@@ -4145,8 +4146,9 @@ fn rename_goes_ahead_when_a_settings_file_cannot_be_read() {
     assert_eq!(stdout(&o), "Renamed thread dev to reviewer.\n");
     let err = stderr(&o);
     assert!(
-        err.starts_with("Cannot check the settings for dev: ~/.ai/ai.toml: ")
-            && err.contains("memroy"),
+        err.starts_with(
+            "Cannot check the settings for dev: ~/.ai/ai.toml:1: unknown field `memroy`"
+        ),
         "{err}"
     );
     assert!(s.store().thread("reviewer").unwrap().exists().unwrap());
