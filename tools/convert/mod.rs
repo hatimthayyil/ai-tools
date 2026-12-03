@@ -21,7 +21,7 @@ mod tests;
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -91,11 +91,12 @@ impl Cli {
             dry_run: self.dry_run,
         };
         let several = dirs.len() > 1;
+        let mut out = io::stdout().lock();
         let (mut failed, mut not_projects, mut empty) = (false, 0, 0);
         match memory::convert(&homes, opts) {
             Ok(outcome) => {
                 for line in memory::describe(&outcome) {
-                    println!("{line}");
+                    writeln!(out, "{line}")?;
                 }
             }
             Err(e) => {
@@ -106,7 +107,7 @@ impl Cli {
         match layout::convert(&homes, opts) {
             Ok(report) => {
                 for line in layout::describe(&report) {
-                    println!("{line}");
+                    writeln!(out, "{line}")?;
                 }
             }
             Err(e) => {
@@ -120,7 +121,7 @@ impl Cli {
                 Ok(Outcome::Nothing { .. }) if several => empty += 1,
                 Ok(outcome) => {
                     for line in describe(dir, &outcome) {
-                        println!("{line}");
+                        writeln!(out, "{line}")?;
                     }
                 }
                 Err(e) => {
@@ -130,7 +131,7 @@ impl Cli {
             }
         }
         if let Some(line) = skipped(not_projects, empty) {
-            println!("{line}");
+            writeln!(out, "{line}")?;
         }
         Ok(match failed {
             true => ExitCode::FAILURE,
@@ -436,11 +437,7 @@ fn sync(dir: &Path) -> Result<()> {
 fn write_record(p: &Path, r: &Record) -> Result<()> {
     let dir = p.parent().expect("a record sits in a directory");
     fs::create_dir_all(dir).at(dir)?;
-    let mut f = tempfile::NamedTempFile::new_in(dir).at(dir)?;
-    serde_json::to_writer_pretty(&mut f, r)?;
-    f.as_file().sync_all().at(f.path())?;
-    f.persist(p).map_err(|e| e.error).at(p)?;
-    Ok(())
+    file::replace(p, &serde_json::to_vec_pretty(r)?)
 }
 
 /// Links the project's `ai.local.toml` to the converted `folder`'s private settings and commits

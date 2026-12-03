@@ -9,7 +9,6 @@ use anyhow::{Context, Result};
 use clap::Args;
 
 use crate::{
-    error,
     memory::{self, Site, prov},
     page,
     settings::Settings,
@@ -40,10 +39,7 @@ impl Cli {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let terminal = io::stdout().is_terminal();
         let out = &mut io::stdout().lock();
-        match self.run(&Site::user()?, &cwd, out, terminal, prov::env_who) {
-            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
-            r => r,
-        }
+        self.run(&Site::user()?, &cwd, out, terminal, prov::env_who)
     }
 
     /// Runs against the memory at `memory` and the threads in its homes, in `cwd`, printing to

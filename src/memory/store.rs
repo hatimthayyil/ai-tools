@@ -290,9 +290,7 @@ impl Store {
             bail!("'{origin}' is not an origin: one word.");
         }
         let p = self.dir.join(ORIGIN);
-        let mut f = NamedTempFile::new_in(&self.dir).at(&self.dir)?;
-        writeln!(f, "{origin}").at(f.path())?;
-        f.persist(&p).map_err(|e| e.error).at(&p)?;
+        file::replace(&p, format!("{origin}\n").as_bytes())?;
         self.origin = origin.into();
         Ok(())
     }
@@ -453,14 +451,13 @@ impl Store {
         }
     }
 
-    /// Puts `bytes` at `p` in one step: written in full and synced, then renamed over it.
+    /// Puts `bytes` at `p` in one step as [`file::replace`] does, through a temporary file in
+    /// the scratch folder.
     fn replace(&self, p: &Path, bytes: &[u8]) -> Result<()> {
         let scratch = self.site.scratch();
         let mut f = NamedTempFile::new_in(&scratch).at(&scratch)?;
         f.write_all(bytes).at(f.path())?;
-        f.as_file().sync_data().at(f.path())?;
-        f.persist(p).map_err(|e| e.error).at(p)?;
-        file::sync_parent(p)
+        file::persist(f, p)
     }
 
     /// Asks for the record to be committed to `~/ai` as `msg`, in the background. The record

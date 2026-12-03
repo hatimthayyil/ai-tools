@@ -470,7 +470,6 @@ impl Cli {
         let terminal = io::stdout().is_terminal();
         let grep = matches!(self.command, Some(Command::Grep { .. }));
         match Homes::user().and_then(|h| self.run(&h, &cwd, &mut io::stdout().lock(), terminal)) {
-            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
@@ -1057,7 +1056,7 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let session = claude_code::uuid()?;
+    let session = claude_code::uuid();
     let config = claude_config().context("No home directory: set CLAUDE_CONFIG_DIR.")?;
     let path = claude_code::transcript_path(&config, &session, &dir);
     store.attach(name, claude::HARNESS, &session, Some(&path))?;
@@ -1629,16 +1628,13 @@ impl Reply {
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let homes = Homes::user();
-        match reply(
+        reply(
             &homes,
             &cwd,
             &mut io::stdout().lock(),
             &self.refs,
             self.session,
-        ) {
-            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
-            r => r,
-        }
+        )
     }
 }
 

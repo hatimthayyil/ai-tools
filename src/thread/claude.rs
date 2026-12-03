@@ -7,6 +7,7 @@ use std::{
     io::{self, BufRead},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -15,6 +16,7 @@ use serde_json::Value;
 
 use crate::{
     claude_code::{CONFIG_DIR, config_dir},
+    command,
     thread::model::{Item, Kind, Marker, SourceId, Subagent},
 };
 
@@ -22,6 +24,10 @@ use crate::{
 pub const HARNESS: &str = "claude";
 
 const INTERRUPT: &str = "[Request interrupted by user";
+
+/// How long `claude agents --json` may take to list the sessions before the command that asked
+/// fails.
+const AGENTS_LIMIT: Duration = Duration::from_secs(60);
 
 /// The most characters Claude Code keeps of a session's name, from `--name` or `/rename`.
 const NAME_MAX: usize = 200;
@@ -68,14 +74,22 @@ pub fn running(
 /// usual one when `None`.
 fn running_under(config: Option<&Path>) -> Result<BTreeMap<String, Option<String>>> {
     let mut claude = Command::new("claude");
-    claude.args(["agents", "--json"]).stdin(Stdio::null());
     match config {
         Some(dir) => claude.env(CONFIG_DIR, dir),
         None => claude.env_remove(CONFIG_DIR),
     };
-    let o = claude
-        .output()
-        .map_err(|e| anyhow!("cannot run claude agents --json: {e}"))?;
+    listed(&mut claude, AGENTS_LIMIT)
+}
+
+/// The sessions `claude`, Claude Code, lists when run as `claude agents --json`, if it ends
+/// within `limit`.
+fn listed(claude: &mut Command, limit: Duration) -> Result<BTreeMap<String, Option<String>>> {
+    claude.args(["agents", "--json"]).stderr(Stdio::piped());
+    let o = command::output(claude, limit)
+        .map_err(|e| anyhow!("cannot run claude agents --json: {e}"))?
+        .with_context(|| {
+            format!("claude agents --json did not end within {limit:?}, so it was stopped.")
+        })?;
     if !o.status.success() {
         bail!(
             "claude agents --json failed: {}",
@@ -639,6 +653,26 @@ mod tests {
         assert!(
             e.starts_with("claude agents --json printed what ai cannot read: "),
             "{e}"
+        );
+    }
+
+    #[test]
+    fn a_claude_that_hangs_is_stopped_at_the_limit() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fake = tmp.path().join("claude");
+        fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let began = std::time::Instant::now();
+        let e = listed(&mut Command::new(&fake), Duration::from_millis(300)).unwrap_err();
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(
+            e.to_string(),
+            "claude agents --json did not end within 300ms, so it was stopped."
         );
     }
 
