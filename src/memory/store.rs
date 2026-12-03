@@ -35,6 +35,7 @@ use crate::{
     tree::{Coord, LEVELS},
 };
 
+/// The memory's command, as messages to the user name it.
 pub const ME: &str = "ai memory";
 /// The ref of the user's repository holding a memory as commits, of format 3 or older, which
 /// this ai does not read: `ai convert` makes the record from it.
@@ -66,6 +67,7 @@ pub type Built = Vec<(Coord, String)>;
 /// a summary into one; then the others stay as they were.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
+    /// The tree the memory is read from.
     pub current: u64,
     /// The tree a rebuild is writing into, if one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +165,8 @@ impl fmt::Display for Site {
     }
 }
 
+/// An open memory: where it is kept, and this machine's origin, stamped on what it writes.
+/// Reads go through its snapshots; writes are the operations applied to it.
 pub struct Store {
     site: Site,
     root: PathBuf,
