@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     claude_code,
+    command::{self, Group},
     file::{self, AtPath},
     git, page,
     summariser::{
@@ -69,33 +70,9 @@ pub fn command(program: &OsStr, model: &str, effort: &str, system: &Path, tools:
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    die_with_parent(&mut c);
+    command::own_group(&mut c);
     c
 }
-
-/// The child dies even if it ignores SIGTERM when its spawning thread or process ends.
-#[cfg(target_os = "linux")]
-fn die_with_parent(c: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    let parent = std::process::id() as libc::pid_t;
-    unsafe {
-        c.pre_exec(move || {
-            if libc::setpgid(0, 0) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if libc::getppid() != parent {
-                return Err(io::Error::other("the parent is gone"));
-            }
-            Ok(())
-        });
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn die_with_parent(_: &mut Command) {}
 
 fn terminate(pid: u32) {
     unsafe {
@@ -224,6 +201,7 @@ impl Record {
 /// A running `claude`: stream-json messages in, stdout lines out through a sink.
 pub struct Proc {
     child: Option<Child>,
+    group: Option<Group>,
     stdin: Option<Sender<String>>,
     stderr: Arc<Mutex<String>>,
     live: Option<Live>,
@@ -252,12 +230,14 @@ impl Proc {
         drop(registry);
         let mut proc = Proc {
             child: Some(child),
+            group: None,
             stdin: None,
             stderr: Arc::new(Mutex::new(String::new())),
             live: live.cloned(),
             record: record.clone(),
         };
         let child = proc.child.as_mut().expect("spawned child");
+        proc.group = Some(Group::hold(child).context("Cannot run claude.")?);
         let stdout = child.stdout.take().context("No stdout.")?;
         let mut err = child.stderr.take().context("No stderr.")?;
         proc.stdin = child.stdin.take().map(|mut pipe| {
@@ -764,7 +744,7 @@ done
         let mut c = Command::new("sleep");
         c.arg("60").stdin(Stdio::piped()).stdout(Stdio::piped());
         c.stderr(Stdio::piped());
-        die_with_parent(&mut c);
+        command::own_group(&mut c);
         let (tx, rx) = channel();
         let p = Proc::spawn(c, Some(&live), None, move |l| {
             let _ = tx.send(l);
@@ -788,7 +768,7 @@ mod cleanup_tests {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        die_with_parent(&mut c);
+        command::own_group(&mut c);
         c
     }
     fn running(pid: u32) -> bool {
