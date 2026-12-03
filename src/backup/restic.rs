@@ -407,13 +407,14 @@ fn pattern(path: &Path) -> OsString {
     out
 }
 
-/// The arguments of a search for `paths` in snapshots of the machine `host`.
+/// The arguments of a search for `paths` in the snapshots of `within`; `host` names the machine
+/// whose newest snapshot [`In::Newest`] means.
 fn find_command(repo: &Repo, host: &str, paths: &[PathBuf], within: In) -> Command {
     let mut c = command(repo);
-    c.args(["find", "--json", "--host", host]);
+    c.args(["find", "--json"]);
     match within {
         In::Newest => {
-            c.args(["--snapshot", "latest"]);
+            c.args(["--host", host, "--snapshot", "latest"]);
         }
         In::These(ids) => {
             for id in ids {
@@ -602,8 +603,10 @@ mod tests {
                 "eagle",
                 &paths[..1],
                 In::These(&["aa", "bb"])
-            ))[8..],
+            ))[4..],
             [
+                "find",
+                "--json",
                 "--snapshot",
                 "aa",
                 "--snapshot",
