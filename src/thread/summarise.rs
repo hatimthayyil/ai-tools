@@ -12,7 +12,6 @@ use tracing::{info, info_span, warn};
 use crate::{
     error, log,
     progress::{Level, Progress},
-    settings::Settings,
     summariser::{self, Backend, Block, Done, Pool, Spend, TRIES, Who, limit, write_line},
     thread::{
         record::{Key, Line},
@@ -23,11 +22,6 @@ use crate::{
 };
 
 impl Store {
-    /// What `ai.toml` sets where this store was found.
-    pub fn settings(&self) -> Settings {
-        Settings::find(self.homes(), self.cwd())
-    }
-
     /// The `[summariser]` backend, with `model` over its model, keeping its calls in `thread`'s
     /// [`Thread::calls_dir`].
     pub fn backend(&self, thread: &Thread, model: Option<&str>) -> Result<Arc<dyn Backend>> {
