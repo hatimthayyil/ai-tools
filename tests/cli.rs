@@ -8,9 +8,9 @@ use std::{
 };
 
 use ai_tools::{
-    config::Homes,
     memory::{Message, Site, Store},
     repo,
+    settings_file::Homes,
     tree::Coord,
 };
 use common::ISOLATE;

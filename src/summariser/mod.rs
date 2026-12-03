@@ -17,9 +17,10 @@ use genai::chat::ReasoningEffort;
 use serde::{Deserialize, Deserializer, de::Error};
 
 use crate::{
-    config::{Layer, Settings, positive},
     error,
     file::pretty,
+    settings::Settings,
+    settings_file::{Layer, positive},
 };
 
 #[cfg(test)]

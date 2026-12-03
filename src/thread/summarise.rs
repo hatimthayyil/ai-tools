@@ -10,15 +10,15 @@ use jiff::Timestamp;
 use tracing::{info, info_span, warn};
 
 use crate::{
-    config::Settings,
     error, log,
     progress::{Level, Progress},
+    settings::Settings,
     summariser::{self, Backend, Block, Done, Pool, Spend, TRIES, Who, limit, write_line},
     thread::{
         record::{Key, Line},
         rollup::{PROMPT, Rollup},
         store::{Mark, Snapshot, Store, Thread},
-        view::Table,
+        table::Table,
     },
 };
 

@@ -20,10 +20,10 @@ use std::{
 };
 
 use ai_tools::{
-    config::Homes,
     file::{self, AtPath, pretty},
     project::PROJECTS,
     repo,
+    settings_file::Homes,
     text::plural,
     thread::{FORMAT, OLD_DIR, SUBAGENT_ITEMS, SUBAGENTS, THREADS},
 };

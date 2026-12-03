@@ -16,11 +16,11 @@ use std::{
 };
 
 use ai_tools::{
-    config::Homes,
     file::{self, pretty},
     git,
     memory::{Import, Kind, Message, Node, REF, Site, State, Store, valid_ts},
     repo,
+    settings_file::Homes,
     text::plural,
     tree::{Coord, LEVELS},
 };

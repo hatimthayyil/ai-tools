@@ -13,9 +13,9 @@ use ring::digest::{self, SHA256};
 
 use crate::{
     backup::read::{Backup, Want},
-    config::Homes,
     file::{self, AtPath, hex, human, pretty},
     jsonl,
+    settings_file::Homes,
     thread::record::Pointer,
 };
 

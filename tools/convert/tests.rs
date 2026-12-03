@@ -5,9 +5,9 @@ use std::{
 
 use super::{Options, Outcome, Report, convert, describe, kept, skipped};
 use ai_tools::{
-    config::Homes,
     error,
     project::Project,
+    settings_file::Homes,
     thread::{Store, Synced},
 };
 use serde_json::{Value, json};

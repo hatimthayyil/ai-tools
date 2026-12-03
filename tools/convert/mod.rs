@@ -27,11 +27,11 @@ use std::{
 };
 
 use ai_tools::{
-    config::{FILE, Homes},
     error,
     file::{self, AtPath, pretty, sha256},
     project::{OLD_STORE, PROJECTS, Project},
     repo,
+    settings_file::{FILE, Homes},
     thread::{ITEMS, LINES, SUBAGENTS, Store, THREADS},
 };
 use anyhow::{Context, Result, bail};

@@ -12,7 +12,6 @@ use std::{
 };
 
 use ai_tools::{
-    config::Homes,
     file::{self, pretty},
     memory::{
         Cli, Compactor, Config, Event, Field, GaveUp, HIDDEN, Kind, LONG_PROMPT, Mem, Message,
@@ -20,6 +19,7 @@ use ai_tools::{
         View, zoom,
     },
     repo,
+    settings_file::Homes,
     summariser::{Backend, Block, Conversation, JOBS, NODE, Usage, Who},
     tree::Coord,
 };
