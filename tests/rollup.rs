@@ -17,7 +17,7 @@ use ai_tools::{
     summariser::{Backend, Block, Config, Conversation, JOBS, NODE, SCALE, Usage},
     thread::{
         Built, Id, Key, Line, LineKind, Mark, OnFail, Rollup, STREAK, Source, Store, Table, Thread,
-        build, plan, preview, rebuild, rewrite, rollup, summarise,
+        build, plan, preview, rebuild, rewrite, rollup, summarise, write,
     },
 };
 use anyhow::{Result, bail};
@@ -139,7 +139,14 @@ impl Repo {
         fs::write(&p, s.lines.concat()).unwrap();
         let store = self.store();
         let t = store.create("t").unwrap();
-        store.attach("t", "claude", "s1", Some(&p)).unwrap();
+        write::Attach {
+            thread: "t".into(),
+            harness: "claude".into(),
+            session: "s1".into(),
+            transcript: Some(p),
+        }
+        .apply(&store)
+        .unwrap();
         t
     }
 }

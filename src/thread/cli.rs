@@ -38,10 +38,9 @@ use crate::{
         source::{self, Version},
         store::{Snapshot, Store, Thread, ThreadInfo},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
-        sync::Synced,
         table::{Counts, DEFAULT_THREAD, Table},
         view::Branch,
-        write::{self, When},
+        write::{self, Synced, When},
     },
 };
 
@@ -1069,7 +1068,13 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
     let session = claude_code::uuid();
     let config = claude_config().context("No home directory: set CLAUDE_CONFIG_DIR.")?;
     let path = claude_code::transcript_path(&config, &session, &dir);
-    store.attach(name, claude::HARNESS, &session, Some(&path))?;
+    write::Attach {
+        thread: name.into(),
+        harness: claude::HARNESS.into(),
+        session: session.clone(),
+        transcript: Some(path),
+    }
+    .apply(&store)?;
     exec_claude(
         &store,
         name,
@@ -1147,7 +1152,13 @@ fn resume(
         (None, Some(p)) => match claude::session_dir(p) {
             Some(dir) if store.holds(&dir) => {
                 let instructions = instructions(&store, name)?;
-                store.attach(name, claude::HARNESS, &b.session, Some(p))?;
+                write::Attach {
+                    thread: name.into(),
+                    harness: claude::HARNESS.into(),
+                    session: b.session.clone(),
+                    transcript: Some(p.clone()),
+                }
+                .apply(&store)?;
                 return exec_claude(
                     &store,
                     name,
@@ -1286,12 +1297,14 @@ fn attach(
     let Some(c) = s.current() else {
         bail!("No session: run this inside a session, or pass --session.");
     };
-    let a = Store::open_in(homes, cwd)?.attach(
-        name,
-        &c.harness,
-        &c.session,
-        c.transcript(cwd).as_deref(),
-    )?;
+    let store = Store::open_in(homes, cwd)?;
+    let a = write::Attach {
+        thread: name.into(),
+        transcript: c.transcript(cwd),
+        harness: c.harness,
+        session: c.session,
+    }
+    .apply(&store)?;
     writeln!(out, "Attached to {}.", a.thread)?;
     if !a.added.is_empty() {
         start_summariser(homes, cwd, &a.thread)?;
@@ -1303,7 +1316,12 @@ fn detach(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<
     let Some(c) = s.current() else {
         bail!("No session: run this inside a session, or pass --session.");
     };
-    let threads = Store::open_in(homes, cwd)?.detach(&c.harness, &c.session)?;
+    let store = Store::open_in(homes, cwd)?;
+    let threads = write::Detach {
+        harness: c.harness,
+        session: c.session,
+    }
+    .apply(&store)?;
     if threads.is_empty() {
         bail!("This session is not attached to a thread.");
     }
@@ -1315,7 +1333,15 @@ fn sync_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
     let Some(c) = s.current() else {
         return not_attached();
     };
-    match super::sync(homes, cwd, &c.harness, &c.session, c.transcript.as_deref())? {
+    let Some(store) = Store::find_in(homes, cwd)? else {
+        return not_attached();
+    };
+    let sync = write::Sync {
+        harness: c.harness,
+        session: c.session,
+        transcript: c.transcript,
+    };
+    match sync.apply(&store)? {
         Synced::NotAttached => not_attached(),
         Synced::Attached { thread, added } => {
             if !added.is_empty() {
@@ -1339,7 +1365,7 @@ fn end_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
     synced
 }
 
-/// Attaches session `s` to the thread session `from` is attached to, as [`Store::carry`] does;
+/// Attaches session `s` to the thread session `from` is attached to, as [`write::Carry`] does;
 /// outside a project, or while `from` is attached to no thread, it is not attached.
 fn carry_session(
     homes: &Homes,
@@ -1354,8 +1380,13 @@ fn carry_session(
     let Some(store) = Store::find_in(homes, cwd)? else {
         return not_attached();
     };
-    let transcript = c.transcript(cwd);
-    let Some(a) = store.carry(&c.harness, from, &c.session, transcript.as_deref())? else {
+    let carry = write::Carry {
+        transcript: c.transcript(cwd),
+        harness: c.harness,
+        from: from.into(),
+        to: c.session,
+    };
+    let Some(a) = carry.apply(&store)? else {
         return not_attached();
     };
     writeln!(out, "Attached to {}.", a.thread)?;
@@ -1384,7 +1415,12 @@ fn synced_session(
     let Some(store) = Store::find_in(homes, cwd)? else {
         return Ok(None);
     };
-    if store.sync(&c.harness, &c.session, c.transcript.as_deref())? == Synced::NotAttached {
+    let sync = write::Sync {
+        harness: c.harness.clone(),
+        session: c.session.clone(),
+        transcript: c.transcript.clone(),
+    };
+    if sync.apply(&store)? == Synced::NotAttached {
         return Ok(None);
     }
     Ok(store
