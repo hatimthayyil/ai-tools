@@ -1356,7 +1356,7 @@ impl Snapshot {
     /// what the thread read of it: one that no longer begins with it, unless the harness
     /// rewrites it by design, and one that is gone.
     fn point(&self, b: &Track, t: &Transcript) -> Result<(Vec<Pointer>, Vec<String>)> {
-        const CHECK: &str = "`ai backup threads` tells whether the backup holds them";
+        const CHECK: &str = "`ai thread backup` tells whether the backup holds them";
         let host = backup::host()?;
         let at = Timestamp::now();
         let mine: Vec<Version> = self

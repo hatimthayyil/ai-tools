@@ -2329,7 +2329,7 @@ fn a_session_is_named_by_its_threads_address() {
 }
 
 #[test]
-fn a_broken_hierarchy_or_another_threads_table_stops_no_thread_command() {
+fn another_threads_table_stops_no_thread_command() {
     let s = Sandbox::new();
     s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
     ok(
@@ -2343,9 +2343,8 @@ fn a_broken_hierarchy_or_another_threads_table_stops_no_thread_command() {
     fs::write(
         &toml,
         format!(
-            "{project}\n[summariser]\nmodle = \"haiku\"\n\n[threads.dev]\nreports-to = [\"lead\"]\n\n\
-             [threads.lead]\nreports-to = [\"dev\"]\n\n[threads.qa]\nreports-to = [\"nobody\"]\n\
-             worktree = \"\"\n"
+            "{project}\n[summariser]\nmodle = \"haiku\"\n\n[threads.lead]\nharness = \"pi\"\n\n\
+             [threads.qa]\nworktree = \"\"\n"
         ),
     )
     .unwrap();
@@ -4150,9 +4149,9 @@ fn rename_names_each_setting_that_still_names_the_thread_and_changes_none() {
     append(&user, "\n[threads.dev]\ninstructions = \"dev.md\"\n");
     append(
         &project,
-        "\n[threads.dev]\nworktree = \"../dev\"\n\n[threads.lead]\nreports-to = [\"dev\"]\n",
+        "\n[threads.dev]\nworktree = \"../dev\"\n\n[threads.lead]\nworktree = \"../lead\"\n",
     );
-    fs::write(&private, "[threads.qa]\nreports-to = [\"main\", \"dev\"]\n").unwrap();
+    fs::write(&private, "[threads.qa]\n\n[threads.dev]\n").unwrap();
     let texts: Vec<String> = [&user, &project, &private]
         .iter()
         .map(|p| fs::read_to_string(p).unwrap())
@@ -4169,11 +4168,9 @@ fn rename_names_each_setting_that_still_names_the_thread_and_changes_none() {
         format!(
             "~/.ai/ai.toml:{}: [threads.dev] no longer applies here: reviewer reads [threads.reviewer].\n\
              {project_at}:{}: [threads.dev] no longer applies here: reviewer reads [threads.reviewer].\n\
-             {project_at}:{}: lead's reports-to names dev, now reviewer.\n\
-             ~/ai/projects/repo/ai.toml:2: qa's reports-to names dev, now reviewer.\n",
+             ~/ai/projects/repo/ai.toml:3: [threads.dev] no longer applies here: reviewer reads [threads.reviewer].\n",
             line_of(&texts[0], "[threads.dev]"),
             line_of(&texts[1], "[threads.dev]"),
-            line_of(&texts[1], "reports-to"),
         )
     );
     for (p, text) in [&user, &project, &private].iter().zip(&texts) {
@@ -4350,7 +4347,7 @@ fn remove_names_each_setting_that_still_names_the_thread_and_changes_none() {
     let project = s.repo().join("ai.toml");
     let mut f = fs::OpenOptions::new().append(true).open(&project).unwrap();
     f.write_all(
-        b"\n[threads.dev]\nworktree = \"../dev\"\n\n[threads.lead]\nreports-to = [\"dev\"]\n",
+        b"\n[threads.dev]\nworktree = \"../dev\"\n\n[threads.lead]\nworktree = \"../lead\"\n",
     )
     .unwrap();
     let text = fs::read_to_string(&project).unwrap();
@@ -4366,10 +4363,8 @@ fn remove_names_each_setting_that_still_names_the_thread_and_changes_none() {
     assert_eq!(
         stderr(&o),
         format!(
-            "{at}:{}: [threads.dev] applies to no thread now.\n\
-             {at}:{}: lead's reports-to names dev, which was removed.\n",
+            "{at}:{}: [threads.dev] applies to no thread now.\n",
             line_of("[threads.dev]"),
-            line_of("reports-to"),
         )
     );
     assert_eq!(fs::read_to_string(&project).unwrap(), text);
@@ -4436,7 +4431,7 @@ fn list_tells_the_files_a_session_read_that_no_longer_hold_it() {
             "Thread dev: {} is gone; this thread read ",
             gone.display()
         )) && stderr(&o)
-            .ends_with(" of it. `ai backup threads` tells whether the backup holds them.\n"),
+            .ends_with(" of it. `ai thread backup` tells whether the backup holds them.\n"),
         "{}",
         stderr(&o)
     );
@@ -4448,7 +4443,7 @@ fn list_tells_the_files_a_session_read_that_no_longer_hold_it() {
     assert!(line("s-1").ends_with("this session"), "{}", line("s-1"));
     assert!(
         stdout(&s.ai(&["list"])).ends_with(
-            "Files changed or gone: `ai backup threads` tells whether the backup holds what was \
+            "Files changed or gone: `ai thread backup` tells whether the backup holds what was \
              read of them.\n"
         ),
         "{}",

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt, fs, io,
     marker::PhantomData,
     path::{Path, PathBuf},
@@ -16,7 +16,6 @@ use toml::Spanned;
 use crate::{
     file::{AtPath, pretty},
     project::{self, Project},
-    thread,
 };
 
 /// The settings file: the user's in `~/.ai`, a project's at or above where `ai` runs.
@@ -156,7 +155,7 @@ struct Tables {
 /// `[threads.<name>]`: what a thread runs with. A relative `instructions` is from the folder of the
 /// file that sets it, or for the private settings from the project's [`home`](project::home), where
 /// their [link](LOCAL) sits; a relative `worktree` is from the home, so every checkout of the
-/// project names the same directory. Its superiors are the [`Hierarchy`]'s.
+/// project names the same directory.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Thread {
     /// The Markdown files of the thread's instructions, one from each file that names one: the
@@ -166,8 +165,7 @@ pub struct Thread {
     pub worktree: Option<PathBuf>,
 }
 
-/// `[threads.<name>]` read for the thread itself: `reports-to` is only named, so a bad hierarchy
-/// stops nothing that runs the thread. Its keys are [`Rank`]'s.
+/// The keys of `[threads.<name>]`, as one file sets them.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Keys {
@@ -175,22 +173,6 @@ struct Keys {
     instructions: Vec<PathBuf>,
     #[serde(deserialize_with = "path")]
     worktree: Option<PathBuf>,
-    #[serde(rename = "reports-to")]
-    _reports_to: IgnoredAny,
-}
-
-/// `[threads.<name>]` read for the [`Hierarchy`]: the other keys are only named, so a bad one
-/// stops nothing that reads the hierarchy. Its keys are [`Keys`]'.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Rank {
-    /// `None` when the file does not set the key.
-    #[serde(rename = "reports-to", deserialize_with = "superiors")]
-    reports_to: Option<Vec<String>>,
-    #[serde(rename = "instructions")]
-    _instructions: IgnoredAny,
-    #[serde(rename = "worktree")]
-    _worktree: IgnoredAny,
 }
 
 fn path<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
@@ -212,19 +194,6 @@ pub(crate) fn positive<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>,
 
 fn paths<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
     Ok(path(d)?.into_iter().collect())
-}
-
-/// Thread names, each a [name](thread::check_name), none twice.
-fn superiors<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
-    let names = Vec::<String>::deserialize(d)?;
-    let mut seen = BTreeSet::new();
-    for n in &names {
-        thread::check_name(n).map_err(D::Error::custom)?;
-        if !seen.insert(n) {
-            return Err(D::Error::custom(format!("names {n} twice")));
-        }
-    }
-    Ok(Some(names))
 }
 
 impl Thread {
@@ -424,57 +393,25 @@ impl Settings {
         }))
     }
 
-    /// The threads' `reports-to`, each file's over those beneath it: a hierarchy with no cycle,
-    /// each superior a thread with a table.
-    pub fn hierarchy(&self) -> Result<Hierarchy> {
-        let (sources, _) = self.sources()?;
-        let mut ranks = BTreeMap::<String, Option<Vec<String>>>::new();
-        for s in &sources {
-            let threads: Option<BTreeMap<String, Rank>> = s.part("threads")?;
-            for (name, r) in threads.unwrap_or_default() {
-                let at = ranks.entry(name).or_default();
-                if r.reports_to.is_some() {
-                    *at = r.reports_to;
-                }
-            }
-        }
-        let h = Hierarchy {
-            superiors: ranks
-                .into_iter()
-                .map(|(n, r)| (n, r.unwrap_or_default()))
-                .collect(),
-        };
-        h.check()?;
-        Ok(h)
-    }
-
-    /// Each place a file names thread `name`, lowest file first, then by line: its
-    /// `[threads.<name>]` table, and every `reports-to` that names it. Only the threads' tables
-    /// are read, and of them only that much, so a bad key elsewhere stops nothing.
+    /// Each `[threads.<name>]` table a file holds for thread `name`, lowest file first. Only the
+    /// threads' tables are read, and of them only that each is a table, so a bad key stops
+    /// nothing.
     pub fn mentions(&self, name: &str) -> Result<Vec<Mention>> {
         let (sources, _) = self.sources()?;
         let mut out = Vec::new();
         for s in &sources {
-            let threads: Option<BTreeMap<Spanned<String>, SpannedKeys>> = s.part("threads")?;
-            let mut found = Vec::new();
-            for (thread, keys) in threads.unwrap_or_default() {
-                if thread.get_ref() == name {
-                    found.push((thread.span().start, None));
-                }
-                let names_it = |v: &toml::Value| {
-                    v.as_array()
-                        .is_some_and(|a| a.iter().any(|n| n.as_str() == Some(name)))
-                };
-                if let Some(r) = keys.get("reports-to").filter(|r| names_it(r.get_ref())) {
-                    found.push((r.span().start, Some(thread.into_inner())));
-                }
-            }
-            found.sort();
-            out.extend(found.into_iter().map(|(at, by)| Mention {
-                path: s.path.clone(),
-                line: s.text[..at].matches('\n').count() + 1,
-                by,
-            }));
+            let threads: Option<BTreeMap<Spanned<String>, BTreeMap<String, IgnoredAny>>> =
+                s.part("threads")?;
+            out.extend(
+                threads
+                    .unwrap_or_default()
+                    .into_keys()
+                    .filter(|t| t.get_ref() == name)
+                    .map(|t| Mention {
+                        path: s.path.clone(),
+                        line: s.text[..t.span().start].matches('\n').count() + 1,
+                    }),
+            );
         }
         Ok(out)
     }
@@ -551,105 +488,12 @@ impl Settings {
     }
 }
 
-/// A thread's table as [`Settings::mentions`] reads it: each key, with where its value is.
-type SpannedKeys = BTreeMap<String, Spanned<toml::Value>>;
-
-/// A place a settings file names a thread, as [`Settings::mentions`] finds it.
+/// A thread's table in a settings file, as [`Settings::mentions`] finds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mention {
     pub path: PathBuf,
     /// Its line, from 1.
     pub line: usize,
-    /// The thread whose `reports-to` names it; `None` for the thread's own table.
-    pub by: Option<String>,
-}
-
-/// The threads' superiors, as `reports-to` sets them: a graph with no cycle, each superior a
-/// thread with a table.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Hierarchy {
-    /// Every thread with a table, and the threads it reports to.
-    superiors: BTreeMap<String, Vec<String>>,
-}
-
-impl Hierarchy {
-    /// The threads `name` reports to; none when no file sets its `reports-to`.
-    pub fn superiors(&self, name: &str) -> &[String] {
-        self.superiors.get(name).map_or(&[], Vec::as_slice)
-    }
-
-    /// The threads below thread `name`: those that report to it, and every thread below them,
-    /// through any number of levels. These are the threads `name` may read besides its own; its
-    /// superiors and siblings are never among them.
-    pub fn below(&self, name: &str) -> BTreeSet<&str> {
-        let mut found = BTreeSet::new();
-        let mut next = vec![name];
-        while let Some(boss) = next.pop() {
-            for (n, s) in &self.superiors {
-                if s.iter().any(|s| s == boss) && found.insert(n.as_str()) {
-                    next.push(n);
-                }
-            }
-        }
-        found
-    }
-
-    /// Refuses a thread that reports to itself, to a thread no table defines, or, through others,
-    /// to a thread below it.
-    fn check(&self) -> Result<()> {
-        for (n, superiors) in &self.superiors {
-            for s in superiors {
-                if s == n {
-                    bail!("Thread {n} reports to itself. Take {n} out of its reports-to.");
-                }
-                if !self.superiors.contains_key(s) {
-                    bail!(
-                        "Thread {n} reports to {s}, which no [threads.{s}] table defines. Add the \
-                         table to an {FILE}, or take {s} out of {n}'s reports-to."
-                    );
-                }
-            }
-        }
-        let mut done = BTreeSet::new();
-        for n in self.superiors.keys() {
-            if let Some(cycle) = self.cycle_from(n, &mut Vec::new(), &mut done) {
-                bail!(
-                    "Threads report to each other in a cycle: {}. Take one name out of a \
-                     reports-to.",
-                    cycle.join(" -> ")
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// The first cycle of superiors reachable from `n`, its first thread repeated at its end, by a
-    /// depth-first walk; `path` holds the threads walked to reach `n`, `done` those no cycle
-    /// passes.
-    fn cycle_from<'a>(
-        &'a self,
-        n: &'a str,
-        path: &mut Vec<&'a str>,
-        done: &mut BTreeSet<&'a str>,
-    ) -> Option<Vec<&'a str>> {
-        if done.contains(n) {
-            return None;
-        }
-        if let Some(at) = path.iter().position(|p| *p == n) {
-            let mut cycle = path[at..].to_vec();
-            cycle.push(n);
-            return Some(cycle);
-        }
-        path.push(n);
-        for s in self.superiors(n) {
-            if let Some(cycle) = self.cycle_from(s, path, done) {
-                return Some(cycle);
-            }
-        }
-        path.pop();
-        done.insert(n);
-        None
-    }
 }
 
 /// Where a settings file sits, which decides the tables and keys it may hold.
