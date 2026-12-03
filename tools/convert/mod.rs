@@ -29,7 +29,7 @@ use std::{
 use ai_tools::{
     error,
     file::{self, AtPath, pretty, sha256},
-    project::{OLD_STORE, PROJECTS, Project},
+    project::{Claim, OLD_STORE, PROJECTS, Project},
     repo,
     settings_file::{FILE, Homes},
     thread::{ITEMS, LINES, SUBAGENTS, Store, THREADS},
@@ -446,7 +446,10 @@ fn write_record(p: &Path, r: &Record) -> Result<()> {
 /// Links the project's `ai.local.toml` to the converted `folder`'s private settings and commits
 /// the folder; once done, doing it again changes nothing.
 fn finish(project: &Project, homes: &Homes, folder: &Path) -> Result<()> {
-    project.claim(homes)?;
+    Claim {
+        project: project.clone(),
+    }
+    .apply(homes)?;
     let rel = folder
         .strip_prefix(&homes.repo)
         .expect("a project's folder is in the user's repository");

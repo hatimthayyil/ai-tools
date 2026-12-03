@@ -124,7 +124,7 @@ impl Project {
     }
 
     /// The project at `dir`, minting an id into its `ai.toml` when it has none, the rest of the
-    /// file kept as written; its [folder](Project::claim) in `homes.repo` claimed, its private
+    /// file kept as written; its [folder](Claim) in `homes.repo` claimed, its private
     /// settings made there and linked from its `ai.local.toml`, that link in its `.gitignore`.
     pub fn init_in(dir: &Path, homes: &Homes) -> Result<Project> {
         let p = dir.join(FILE);
@@ -154,12 +154,15 @@ impl Project {
             None => mint(&p)?,
         };
         ignore_untracked(dir)?;
-        project.claim(homes)?;
+        Claim {
+            project: project.clone(),
+        }
+        .apply(homes)?;
         Ok(project)
     }
 
     /// The folder of `projects/` in `homes.repo` that its id holds, whatever its name; `None`
-    /// until [`Project::claim`] makes one. Every checkout and clone of the project finds the
+    /// until [`Claim`] makes one. Every checkout and clone of the project finds the
     /// same folder.
     pub fn held(&self, homes: &Homes) -> Result<Option<PathBuf>> {
         let projects = homes.repo.join(PROJECTS);
@@ -179,7 +182,7 @@ impl Project {
     }
 
     /// Its folder in `homes.repo`: the one it [holds](Project::held), else `projects/<name>`,
-    /// which [`Project::claim`] makes. An error if another project holds the name.
+    /// which [`Claim`] makes. An error if another project holds the name.
     pub fn folder(&self, homes: &Homes) -> Result<PathBuf> {
         match self.held(homes)? {
             Some(p) => Ok(p),
@@ -193,7 +196,7 @@ impl Project {
     }
 
     /// Its private settings: the `ai.toml` in the folder it [holds](Project::held); `None`
-    /// while it holds none, since only [`Project::claim`] makes them.
+    /// while it holds none, since only [`Claim`] makes them.
     pub fn private(&self, homes: &Homes) -> Result<Option<PathBuf>> {
         Ok(self.held(homes)?.map(|f| f.join(FILE)))
     }
@@ -246,14 +249,23 @@ impl Project {
             None => Ok(()),
         }
     }
+}
 
-    /// Makes its [folder](Project::folder) and claims it with its id; makes its private settings
-    /// there if missing and links them from its `ai.local.toml`. Makes `homes.repo` a git
-    /// repository first unless it is one. Returns the folder.
-    pub fn claim(&self, homes: &Homes) -> Result<PathBuf> {
+/// Claims a project's [folder](Project::folder) of `~/ai` with its id: makes the folder, and its
+/// private settings there if missing, and links them from the project's `ai.local.toml`. Makes
+/// `~/ai` a git repository first unless it is one.
+#[derive(Clone, Debug)]
+pub struct Claim {
+    pub project: Project,
+}
+
+impl Claim {
+    /// Returns the folder.
+    pub fn apply(self, homes: &Homes) -> Result<PathBuf> {
+        let project = &self.project;
         repo::ensure(&homes.repo)?;
         let _lock = repo::lock(&homes.repo)?;
-        let named = self.folder(homes)?;
+        let named = project.folder(homes)?;
         fs::create_dir_all(&named).at(&named)?;
         let id = named.join(ID);
         match fs::OpenOptions::new()
@@ -261,7 +273,9 @@ impl Project {
             .create_new(true)
             .open(&id)
         {
-            Ok(mut f) => f.write_all(format!("{}\n", self.id).as_bytes()).at(&id)?,
+            Ok(mut f) => f
+                .write_all(format!("{}\n", project.id).as_bytes())
+                .at(&id)?,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e).at(&id),
         }
@@ -275,7 +289,7 @@ impl Project {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e).at(&private),
         }
-        link(&self.home.join(LOCAL), &private)?;
+        link(&project.home.join(LOCAL), &private)?;
         Ok(named)
     }
 }
