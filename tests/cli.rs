@@ -21,6 +21,13 @@ struct Sandbox {
     tmp: TempDir,
 }
 
+/// Before its directory goes, waits for every process its runs of `ai` started to end.
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        common::ended(self.path());
+    }
+}
+
 impl Sandbox {
     fn new() -> Sandbox {
         let tmp = TempDir::new().unwrap();
