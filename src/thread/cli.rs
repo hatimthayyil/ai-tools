@@ -26,7 +26,7 @@ use crate::{
     page,
     progress::{About, Mode, Past, Progress},
     repo,
-    settings::Settings,
+    settings::{self, Settings},
     settings_file::{FILE, Homes},
     summariser::{self, Backend, WAIT},
     text::plural,
@@ -1213,9 +1213,9 @@ fn hurt(v: &Version, session: &str) -> Result<String> {
     })
 }
 
-/// Every thread: its turns, newest activity and branches; under it, its sessions, each with how
-/// many of the files the thread read of it on this machine no longer hold what it read, told
-/// by their size alone. A thread whose source records can't be read is said on stderr, and the
+/// Every thread: its turns, newest activity, branches and description; under it, its sessions,
+/// each with how many of the files the thread read of it on this machine no longer hold what it
+/// read, told by their size alone. A thread whose source records can't be read is said on stderr, and the
 /// listing fails once the rest is printed.
 fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
@@ -1227,11 +1227,15 @@ fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<Ex
         )?;
         return Ok(ExitCode::SUCCESS);
     }
+    let settings = store.settings().threads()?;
     let host = backup::host()?;
     let current = s.current();
     let (mut any, mut broken) = (false, false);
     for t in threads {
-        writeln!(out, "{}", row(&t))?;
+        match description(&settings, &t.name) {
+            Some(d) => writeln!(out, "{}  {d}", row(&t))?,
+            None => writeln!(out, "{}", row(&t))?,
+        }
         let sources = t.sources.as_deref().unwrap_or_else(|e| {
             eprintln!("{e}");
             broken = true;
@@ -1455,7 +1459,7 @@ pub struct ThreadView {
     /// The thread the view is of.
     pub name: String,
     /// The project's threads with this one marked, as [`listing`] prints them; `None` when the
-    /// project has no other.
+    /// project has no other, and then its `[threads.<name>]` tables are not read.
     pub threads: Option<String>,
     /// The thread's view, as its [`Branch::entries`].
     pub entries: Vec<String>,
@@ -1489,9 +1493,14 @@ pub fn thread_view(
     let Some(entries) = view_in(&t, &t.snapshot()?, c.as_ref(), counts(&store)?)? else {
         return Ok(None);
     };
+    let all = store.list()?;
+    let threads = match all.iter().any(|i| i.name != t.name()) {
+        true => Some(listing(&all, t.name(), &store.settings().threads()?)),
+        false => None,
+    };
     Ok(Some(ThreadView {
         name: t.name().to_string(),
-        threads: listing(&store.list()?, t.name()),
+        threads,
         entries,
     }))
 }
@@ -1499,23 +1508,25 @@ pub fn thread_view(
 /// The opening of [`listing`]; `{name}` is the thread the view is of.
 const THREADS: &str = include_str!("prompts/threads.txt");
 
-/// The section of `ai view` that lists `threads` in their order, thread `this` marked; `None`
-/// when `this` is the only one.
-fn listing(threads: &[ThreadInfo], this: &str) -> Option<String> {
-    if threads.iter().all(|t| t.name == this) {
-        return None;
-    }
-    let rows: Vec<[String; 3]> = threads
+/// The section of `ai view` that lists `threads` in their order, thread `this` marked, each with
+/// its description in `settings`, the project's `[threads.<name>]` tables.
+fn listing(
+    threads: &[ThreadInfo],
+    this: &str,
+    settings: &BTreeMap<String, settings::Thread>,
+) -> String {
+    let rows: Vec<[String; 4]> = threads
         .iter()
         .map(|t| {
             [
                 t.name.clone(),
                 t.newest.as_ref().map_or("-".into(), |h| when(&h.ts)),
                 plural(t.turns as u64, "turn"),
+                description(settings, &t.name).unwrap_or_default().into(),
             ]
         })
         .collect();
-    let mut widths = [0; 3];
+    let mut widths = [0; 4];
     for row in &rows {
         for (w, field) in widths.iter_mut().zip(row) {
             *w = (*w).max(field.chars().count());
@@ -1534,7 +1545,15 @@ fn listing(threads: &[ThreadInfo], this: &str) -> Option<String> {
             .collect();
         text += &format!("{mark} {}\n", fields.join("  ").trim_end());
     }
-    Some(text)
+    text
+}
+
+/// Thread `name`'s description in `settings`, the project's `[threads.<name>]` tables.
+fn description<'a>(
+    settings: &'a BTreeMap<String, settings::Thread>,
+    name: &str,
+) -> Option<&'a str> {
+    settings.get(name).and_then(|t| t.description.as_deref())
 }
 
 /// The thread's view: of the session's branch when the session is attached to it, else of its
