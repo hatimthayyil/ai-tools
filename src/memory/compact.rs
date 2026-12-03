@@ -9,7 +9,9 @@ use anyhow::{Result, bail};
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 
 use crate::{
-    error, log,
+    error,
+    file::pretty,
+    log,
     memory::{
         store::{PutNode, Store},
         view::{Mem, VIEW},
@@ -283,6 +285,10 @@ impl<'s> Compactor<'s> {
                 self.built += 1;
             }
             Err(e) => {
+                let dir = self.store.dir();
+                if let Ok(false) = dir.try_exists() {
+                    return Err(e.context(format!("The memory's folder {} is gone.", pretty(dir))));
+                }
                 let error = error::line(&e);
                 let first = !self.failed.contains_key(&c);
                 let (backoff, fails) = self

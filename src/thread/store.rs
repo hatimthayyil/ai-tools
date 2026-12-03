@@ -585,7 +585,7 @@ impl Thread {
 
     /// An error once the thread's directory is gone: renamed or removed since this process
     /// found it.
-    fn here(&self) -> Result<()> {
+    pub(super) fn here(&self) -> Result<()> {
         if !self.dir.is_dir() {
             bail!(
                 "Thread {} was renamed or removed while this ran.",
