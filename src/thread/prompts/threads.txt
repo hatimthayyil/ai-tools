@@ -1,4 +1,4 @@
-These are the threads of this project: separate conversations the user
-holds with you in parallel. You are in `{name}`, the line marked `*`.
-Each line is `name  last active  turns`, with the time in UTC; the
-thread active most recently comes first.
+The following are the threads in this project. Threads are separate
+conversations the user holds with you in parallel. You are in `{name}`,
+the line marked `*`. Each line is
+`name  last-active  turns  description`.
