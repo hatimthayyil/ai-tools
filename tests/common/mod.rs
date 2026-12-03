@@ -68,16 +68,6 @@ pub fn ok(o: &Output) -> String {
     stdout(o)
 }
 
-/// What `o` showed: whether and how it exited, then its stdout and its stderr.
-pub fn shown(o: &Output) -> String {
-    format!(
-        "{}\n----- stdout -----\n{}----- stderr -----\n{}",
-        o.status,
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
-}
-
 /// The snapshot settings that make what `ai` prints the same from run to run: each test's
 /// temporary directory, times, durations, ids and sizes are replaced by a name for each.
 pub fn redactions() -> insta::Settings {
@@ -123,3 +113,15 @@ macro_rules! snapshot {
 }
 #[allow(unused_imports)]
 pub(crate) use snapshot;
+
+/// `insta_cmd::assert_cmd_snapshot!` with the [`redactions`], inline only: a file snapshot's
+/// header would record the command's environment, which holds the tester's `PATH` and
+/// temporary directories, and filters do not reach that header.
+#[allow(unused_macros)]
+macro_rules! cmd_snapshot {
+    ($cmd:expr, @$snapshot:literal $(,)?) => {
+        $crate::common::redactions().bind(|| insta_cmd::assert_cmd_snapshot!($cmd, @$snapshot))
+    };
+}
+#[allow(unused_imports)]
+pub(crate) use cmd_snapshot;
