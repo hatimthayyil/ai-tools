@@ -1,17 +1,12 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fmt,
-    sync::{
-        Arc,
-        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
-    },
-    thread,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Result, bail};
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
-use tracing::{Span, dispatcher};
 
 use crate::{
     error, log,
@@ -21,7 +16,7 @@ use crate::{
         tree::Coord,
         view::{Mem, VIEW},
     },
-    summariser::{self, Backend, Block, JOBS, Spend, WORDS, Who, ruler, write_line},
+    summariser::{self, Backend, Block, Done, Pool, Spend, WORDS, Who, ruler, write_line},
     text::flat,
 };
 
@@ -72,7 +67,6 @@ pub fn summarize(backend: &dyn Backend, job: &Job, spent: &mut Spend) -> Result<
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
-    pub jobs: usize,
     /// The first wait after a node fails; each next one doubles, up to [`RETRY_MAX`], plus jitter.
     pub retry: Duration,
     /// Retries of a node failing in a row before the compactor gives up ([`GaveUp`]).
@@ -83,7 +77,6 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
-            jobs: JOBS,
             retry: RETRY,
             retries: RETRIES,
             budget: VIEW,
@@ -144,24 +137,21 @@ pub enum Event {
     },
 }
 
-type Done = (Coord, Duration, Spend, Result<(Who, String)>);
-
 /// The pump: builds every node whose sources exist and whose context is all summaries,
-/// up to `jobs` at once, each through `backend` on its own thread. One per memory.
+/// up to [`Backend::jobs`] at once, each through `backend` in its [`Pool`]. One per memory.
 pub struct Compactor<'s> {
     store: &'s Store,
-    backend: Arc<dyn Backend>,
     opts: Options,
     mem: Mem,
-    busy: HashSet<Coord>,
     /// Each failing node's backoff, and its failures in a row.
     failed: HashMap<Coord, (ExponentialBackoff, usize)>,
     waits: Vec<(Instant, Coord)>,
     events: Vec<Event>,
     built: u64,
     spent: Spend,
-    tx: Sender<Done>,
-    rx: Receiver<Done>,
+    /// The calls running; it stops the backend if dropped while they run, before the lock is
+    /// released.
+    pool: Pool<Coord, (Who, String)>,
     _lock: crate::file::Lock,
 }
 
@@ -182,20 +172,16 @@ impl<'s> Compactor<'s> {
         lock: crate::file::Lock,
     ) -> Result<Self> {
         let mem = Mem::load(&store.working()?, opts.budget)?;
-        let (tx, rx) = channel();
         Ok(Compactor {
             store,
-            backend,
             opts,
             mem,
-            busy: HashSet::new(),
             failed: HashMap::new(),
             waits: Vec::new(),
             events: Vec::new(),
             built: 0,
             spent: Spend::default(),
-            tx,
-            rx,
+            pool: Pool::new(backend),
             _lock: lock,
         })
     }
@@ -221,14 +207,13 @@ impl<'s> Compactor<'s> {
 
     /// The nodes whose calls are running, then those waiting to be tried again.
     pub fn calls(&self) -> (Vec<Coord>, Vec<Coord>) {
-        let waiting: Vec<Coord> = self.waits.iter().map(|w| w.1).collect();
-        let running = self
-            .busy
-            .iter()
-            .filter(|c| !waiting.contains(c))
-            .copied()
-            .collect();
-        (running, waiting)
+        let waiting = self.waits.iter().map(|w| w.1).collect();
+        (self.pool.running().iter().copied().collect(), waiting)
+    }
+
+    /// Whether no call runs and no failed node waits to be tried again.
+    fn idle(&self) -> bool {
+        self.pool.running().is_empty() && self.waits.is_empty()
     }
 
     /// When the earliest failed node may be tried again.
@@ -263,29 +248,28 @@ impl<'s> Compactor<'s> {
         Ok(Job { node: c, step })
     }
 
-    /// Starts every node that is due, up to `jobs` running.
+    /// Starts every node that is due, up to [`Backend::jobs`] running. A failed node waiting to
+    /// be tried again holds its place among them.
     pub fn pump(&mut self) -> Result<()> {
-        let room = self.opts.jobs.saturating_sub(self.busy.len());
-        for c in self.mem.due(|c| self.busy.contains(&c), room) {
+        let room = self.pool.room().saturating_sub(self.waits.len());
+        let busy = |c| self.pool.running().contains(&c) || self.waits.iter().any(|w| w.1 == c);
+        for c in self.mem.due(busy, room) {
             let job = self.job(c)?;
-            self.busy.insert(c);
-            let (backend, tx) = (self.backend.clone(), self.tx.clone());
-            let (span, dispatch) = (Span::current(), dispatcher::get_default(Clone::clone));
-            thread::spawn(move || {
-                let _d = dispatcher::set_default(&dispatch);
-                let _s = span.enter();
-                let start = Instant::now();
-                let mut spent = Spend::default();
-                let r = summarize(&*backend, &job, &mut spent);
-                let _ = tx.send((job.node, start.elapsed(), spent, r));
-            });
+            self.pool
+                .start(c, move |backend, spent| summarize(backend, &job, spent));
         }
         Ok(())
     }
 
-    fn finish(&mut self, (c, took, spent, r): Done) -> Result<()> {
+    fn finish(&mut self, done: Done<Coord, (Who, String)>) -> Result<()> {
+        let Done {
+            key: c,
+            took,
+            spent,
+            result,
+        } = done;
         self.spent += spent;
-        match r {
+        match result {
             Ok((who, text)) => {
                 let chars = text.chars().count();
                 summariser::spend!(info, spent, { node = %c, chars, secs = log::secs(took) }, "built");
@@ -304,7 +288,6 @@ impl<'s> Compactor<'s> {
                 }
                 self.mem.absorb(&snap)?;
                 self.mem.fit(self.mem.t());
-                self.busy.remove(&c);
                 self.failed.remove(&c);
                 self.built += 1;
             }
@@ -351,23 +334,11 @@ impl<'s> Compactor<'s> {
         let wait = self.next_retry().map_or(timeout, |at| {
             at.saturating_duration_since(Instant::now()).min(timeout)
         });
-        match self.rx.recv_timeout(wait) {
-            Ok(done) => self.finish(done)?,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => unreachable!("the compactor holds a sender"),
-        }
-        while let Ok(done) = self.rx.try_recv() {
+        for done in self.pool.wait(wait) {
             self.finish(done)?;
         }
         let now = Instant::now();
-        let busy = &mut self.busy;
-        self.waits.retain(|&(at, c)| {
-            let waiting = at > now;
-            if !waiting {
-                busy.remove(&c);
-            }
-            waiting
-        });
+        self.waits.retain(|w| w.0 > now);
         self.pump()
     }
 
@@ -375,7 +346,7 @@ impl<'s> Compactor<'s> {
     pub fn settle(&mut self) -> Result<()> {
         self.pump()?;
         while !self.mem.all_built() {
-            if self.busy.is_empty() {
+            if self.idle() {
                 bail!("The view has an unbuilt line and nothing is due: rule 3 broken.");
             }
             self.step(Duration::from_secs(60))?;
@@ -387,20 +358,14 @@ impl<'s> Compactor<'s> {
     pub fn run(&mut self, mut each: impl FnMut(&mut Self) -> Result<()>) -> Result<()> {
         loop {
             self.refresh()?;
-            if self.busy.is_empty() {
+            if self.idle() {
                 return Ok(());
             }
-            while !self.busy.is_empty() {
+            while !self.idle() {
                 self.step(Duration::from_secs(60))?;
                 each(self)?;
             }
         }
-    }
-}
-
-impl Drop for Compactor<'_> {
-    fn drop(&mut self) {
-        self.backend.stop();
     }
 }
 
