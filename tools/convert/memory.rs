@@ -1,6 +1,6 @@
 //! Moving the user's memory out of [`REF`] of `~/ai`, commits of format 3 as ai 0.19 wrote
 //! them, into the files of its record in `~/ai/memory`, written by the store's own
-//! [`Store::import`]. The ref is only read: it and its commits stay as they are. This machine's
+//! [`Import::apply`]. The ref is only read: it and its commits stay as they are. This machine's
 //! files stay in `~/.ai/memory`. A record that holds notes is taken as converted, and the ref is
 //! left unread.
 //!
@@ -121,7 +121,8 @@ pub fn convert(homes: &Homes, opts: Options) -> Result<Outcome> {
         .prefix("ai-convert-")
         .tempdir()
         .context("Cannot make a temporary directory.")?;
-    Store::import(&Site(Homes::at(rehearsal.path())), &memory)
+    memory
+        .apply(&Site(Homes::at(rehearsal.path())))
         .and_then(|s| check(&s, &memory))
         .with_context(unconverted)?;
     let report = Report {
@@ -139,7 +140,7 @@ pub fn convert(homes: &Homes, opts: Options) -> Result<Outcome> {
     if opts.dry_run {
         return Ok(Outcome::Converted(report));
     }
-    let store = Store::import(&site, &memory)?;
+    let store = memory.apply(&site)?;
     check(&store, &memory).with_context(|| {
         format!(
             "{} does not read back as {REF} holds the memory",
@@ -806,7 +807,7 @@ mod tests {
             notes: vec![made],
             ..Import::default()
         };
-        Store::import(&h.site(), &memory).unwrap();
+        memory.apply(&h.site()).unwrap();
         fetch(&h.git_dir());
         let before = h.files();
         let done = Outcome::Done {
@@ -820,7 +821,7 @@ mod tests {
     #[test]
     fn a_record_holding_no_notes_takes_the_memory() {
         let h = Home::new();
-        Store::import(&h.site(), &Import::default()).unwrap();
+        Import::default().apply(&h.site()).unwrap();
         fetch(&h.git_dir());
         assert_eq!(h.convert().unwrap(), fixture_report(&h, false));
         let (want, _) = h.held();

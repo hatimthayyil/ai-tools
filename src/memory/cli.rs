@@ -25,7 +25,10 @@ use crate::{
         prov,
         record::{Kind, Message, Node, Place, midnight},
         stats::{Stats, stats},
-        store::{ME, Site, Snapshot, Store},
+        store::{
+            Append, CompleteTree, CopyTree, DropTree, Init, ME, MarkStale, Site, Snapshot, Store,
+            UseTree,
+        },
         usage::{self, Tally, Use},
         view::{Mem, PLACEHOLDER, VIEW},
         zoom::zoom,
@@ -467,7 +470,7 @@ fn check(text: &str, target: u64) -> Result<&str> {
 }
 
 fn init(site: &Site, out: &mut dyn Write, cfg: &Config) -> Result<ExitCode> {
-    let (s, fresh) = Store::create(site)?;
+    let (s, fresh) = Init.apply(site)?;
     let at = site;
     if fresh {
         writeln!(out, "Created {at}: your memory.")?;
@@ -569,7 +572,11 @@ fn note(
         who: who.clone(),
         ..Message::new(Kind::Note, text)
     };
-    let (i, _, _) = s.append("note", &[m])?;
+    let (i, _, _) = Append {
+        msg: "note".into(),
+        items: vec![m],
+    }
+    .apply(s)?;
     writeln!(out, "Saved as {i}.")?;
     if config.summarise_in_background()
         && pending(s)?
@@ -656,7 +663,7 @@ fn build(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
     .entered();
     let start = Instant::now();
     info!("start");
-    s.complete_building()?;
+    CompleteTree.apply(s)?;
     let mode = match rt.bars {
         true => Mode::Bars,
         false => Mode::Plain,
@@ -783,13 +790,12 @@ fn list(s: &Store, out: &mut dyn Write) -> Result<()> {
 /// else a copy of the current tree.
 fn building(s: &Store) -> Result<u64> {
     let st = s.snapshot()?.state();
-    match st.building {
-        Some(n) => {
-            s.complete_building()?;
-            Ok(n)
-        }
-        None => s.start_building(st.current),
-    }
+    let n = match st.building {
+        Some(n) => n,
+        None => CopyTree { from: st.current }.apply(s)?,
+    };
+    CompleteTree.apply(s)?;
+    Ok(n)
 }
 
 /// Reports the tree being built after a change to it: what it still needs.
@@ -834,7 +840,10 @@ fn rebuild(s: &Store, out: &mut dyn Write, arg: Option<&str>) -> Result<()> {
         bail!("No notes yet to rebuild.");
     }
     building(s)?;
-    s.mark_stale(&overlapping(a, b, t))?;
+    MarkStale {
+        nodes: overlapping(a, b, t),
+    }
+    .apply(s)?;
     report_building(s, out)
 }
 
@@ -850,7 +859,7 @@ fn reroll(s: &Store, out: &mut dyn Write, id: &str) -> Result<()> {
         bail!("Summary {id} is not built yet: run `ai memory build` first.");
     }
     let nodes: Vec<Coord> = std::iter::once(c).chain(ancestors(c, t)).collect();
-    s.mark_stale(&nodes)?;
+    MarkStale { nodes }.apply(s)?;
     report_building(s, out)
 }
 
@@ -861,7 +870,7 @@ fn use_tree(s: &Store, out: &mut dyn Write, n: u64) -> Result<()> {
         return Ok(());
     }
     s.snapshot()?.tree(n)?;
-    s.switch(n)?;
+    UseTree { tree: n }.apply(s)?;
     writeln!(out, "Tree {n} is current.")?;
     let w = s.snapshot()?.tree(n)?;
     let mem = Mem::load(&w, VIEW)?;
@@ -885,7 +894,7 @@ fn drop_tree(s: &Store, out: &mut dyn Write, n: u64) -> Result<()> {
     if !snap.has_tree(n)? {
         bail!("No tree {n}.");
     }
-    s.drop_tree(n)?;
+    DropTree { tree: n }.apply(s)?;
     match st.building == Some(n) {
         true => writeln!(out, "Cancelled the rebuild in tree {n}.")?,
         false => writeln!(out, "Dropped tree {n}.")?,
@@ -1101,8 +1110,12 @@ fn import(s: &Store, out: &mut dyn Write, file: &Path) -> Result<ExitCode> {
     if items.is_empty() {
         bail!("{} has no notes.", file.display());
     }
-    let (base, _, _) = s.append("import", &items)?;
     let k = items.len() as u64;
+    let (base, _, _) = Append {
+        msg: "import".into(),
+        items,
+    }
+    .apply(s)?;
     writeln!(
         out,
         "Imported {}, {base} to {}.",

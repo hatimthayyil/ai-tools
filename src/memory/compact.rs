@@ -11,7 +11,7 @@ use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 use crate::{
     error, log,
     memory::{
-        store::Store,
+        store::{PutNode, Store},
         view::{Mem, VIEW},
     },
     summariser::{self, Backend, Block, Done, Pool, Spend, WORDS, Who, ruler, write_line},
@@ -264,7 +264,7 @@ impl<'s> Compactor<'s> {
             Ok((who, text)) => {
                 let chars = text.chars().count();
                 summariser::spend!(info, spent, { node = %c, chars, secs = log::secs(took) }, "built");
-                let (built, snap) = self.store.put_node(c, &who, &text)?;
+                let (built, snap) = PutNode { node: c, who, text }.apply(self.store)?;
                 self.events.push(Event::Built {
                     node: c,
                     took,
