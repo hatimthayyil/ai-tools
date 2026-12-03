@@ -13,7 +13,8 @@ use ai_tools::{
     settings_file::Homes,
     summariser::Who,
     thread::{
-        Item, Key, Kind, Line, LineKind, Store, Synced, Tree, claude, read, sync, write::PutLines,
+        Item, Key, Kind, Line, LineKind, Store, Synced, Tree, claude, read, sync,
+        write::{Commit, PutLines, When},
     },
 };
 use jiff::Timestamp;
@@ -1038,7 +1039,12 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     fs::write(ai.join("notes.md"), "staged\n").unwrap();
     git(&ai, &["add", "notes.md"]);
     fs::write(ai.join("draft.md"), "untracked\n").unwrap();
-    store.commit("ai thread attach dev").unwrap();
+    Commit {
+        msg: "ai thread attach dev".into(),
+        when: When::Now,
+    }
+    .apply(&store)
+    .unwrap();
 
     assert_eq!(git(&ai, &["log", "--format=%s"]), "ai thread attach dev\n");
     let files = git(&ai, &["ls-tree", "-r", "--name-only", "HEAD"]);
@@ -1079,7 +1085,12 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     );
     assert!(r.local_dir().join("threads/other/compact.lock").is_file());
 
-    store.commit("again").unwrap();
+    Commit {
+        msg: "again".into(),
+        when: When::Now,
+    }
+    .apply(&store)
+    .unwrap();
     assert_eq!(git(&ai, &["log", "--format=%s"]), "ai thread attach dev\n");
     assert_eq!(
         store.create("dev").err().unwrap().to_string(),

@@ -6,7 +6,6 @@ use std::{
     fs, io,
     ops::Range,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 
@@ -19,10 +18,9 @@ use crate::{
     file::{self, AtPath, human, pretty},
     jsonl,
     project::{PROJECTS, Project, read_id},
-    repo::{self, Gc},
+    repo,
     settings::Settings,
     settings_file::Homes,
-    store,
     summariser::CALLS,
     thread::{
         model::{Item, Kind, SourceId, Subagent, Tree},
@@ -278,6 +276,11 @@ impl Store {
         &self.homes
     }
 
+    /// The directory it was found from.
+    pub(super) fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
     /// What `ai.toml` sets where this store was found.
     pub fn settings(&self) -> Settings {
         Settings::find(&self.homes, &self.cwd)
@@ -485,6 +488,7 @@ impl Store {
     /// Removes thread `name`: it leaves the store and `~/ai`'s history keeps it.
     /// `waiting` hears the name of the compactor it waits for; `refuse` gets the sessions
     /// attached to the thread, by harness and session id, and stops the removal with its error.
+    /// `commit` commits the project's folder before it returns, as the message it is given.
     ///
     /// The thread is [still](Store::still) meanwhile. The project's folder is committed first:
     /// that commit holds every turn the thread has. A file under the thread that git leaves out
@@ -498,6 +502,7 @@ impl Store {
         name: &str,
         waiting: impl Fn(&str),
         refuse: impl Fn(&[(String, String)]) -> Result<()>,
+        commit: impl FnOnce(&str) -> Result<()>,
     ) -> Result<Removed> {
         let t = self.existing(name)?;
         let still = self.still(&t, None, waiting)?;
@@ -510,7 +515,7 @@ impl Store {
                 pretty(f)
             );
         }
-        self.commit(&format!("ai thread remove {name}: its last state"))?;
+        commit(&format!("ai thread remove {name}: its last state"))?;
         let _commits = repo::lock(&self.homes.repo)?;
         let commit = repo::head_holding(&self.homes.repo, &path)?;
         let copy = tempfile::Builder::new()
@@ -601,47 +606,6 @@ impl Store {
             r => r.at(&t.dir)?,
         }
         Ok(Restored { detached })
-    }
-
-    /// Commits the project's folder of `~/ai` as `msg`, with whatever else the queue holds
-    /// ([`commit_asked`], with what `ai.toml` sets where this store was found), leaving the rest
-    /// of the repository as it is; nothing if nothing changed. It waits for a commit under way.
-    pub fn commit(&self, msg: &str) -> Result<()> {
-        self.ask(msg)?;
-        commit_asked(&self.homes, &self.settings())?;
-        Ok(())
-    }
-
-    /// Asks for the project's folder of `~/ai` to be committed as `msg` by a committer of its
-    /// own, started unless one is running ([`repo::commit_later`]), and returns without
-    /// waiting for it. Claude Code ends a hook that outlasts its bound, SIGKILL included, so a
-    /// commit made in a hook's process can be cut short with git's lock left behind; the
-    /// committer is outside the hook's processes once the hook exits.
-    pub fn commit_later(&self, msg: &str) -> Result<()> {
-        match self.folder_in_repo()? {
-            Some(rel) => repo::commit_later(&self.homes, &self.cwd, &rel, msg),
-            None => Ok(()),
-        }
-    }
-
-    /// Queues the project's folder to be committed as `msg`, unless the folder does not exist.
-    fn ask(&self, msg: &str) -> Result<()> {
-        if let Some(rel) = self.folder_in_repo()? {
-            repo::ask(&self.homes.repo, &rel, msg)?;
-        }
-        Ok(())
-    }
-
-    /// The project's folder, relative to `~/ai`; `None` while it does not exist.
-    fn folder_in_repo(&self) -> Result<Option<PathBuf>> {
-        let folder = self.project.folder(&self.homes)?;
-        if !folder.exists() {
-            return Ok(None);
-        }
-        let rel = folder
-            .strip_prefix(&self.homes.repo)
-            .expect("a project's folder is in the user's repository");
-        Ok(Some(rel.to_path_buf()))
     }
 
     /// Every thread, by name.
@@ -1469,43 +1433,6 @@ impl Append {
     }
 }
 
-/// Makes every commit `~/ai`'s queue holds ([`repo::commit_queued`]), waiting for a commit under
-/// way, then starts `git gc` if `settings` say it is due ([`pack`]); how many asks it committed.
-pub fn commit_asked(homes: &Homes, settings: &Settings) -> Result<usize> {
-    let n = repo::commit_queued(&homes.repo, "ai")?;
-    pack(homes, settings);
-    Ok(n)
-}
-
-/// After a commit to `~/ai`, starts `git gc` on it once the loose objects written since the last
-/// one pass `[store] gc-threshold` as `settings` read it ([`repo::gc`]). The commit stands
-/// whatever happens here, so a problem is only told: a bad `[store]` table each time, a missing
-/// `git` once per process.
-fn pack(homes: &Homes, settings: &Settings) {
-    static NO_GIT: AtomicBool = AtomicBool::new(false);
-    let limit = match store::Table::read(settings) {
-        Ok(t) => t.gc_threshold(),
-        Err(e) => {
-            eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e));
-            return;
-        }
-    };
-    match repo::gc(&homes.repo, limit) {
-        Ok(Gc::Within | Gc::Started) => {}
-        Ok(Gc::NoGit) => {
-            if !NO_GIT.swap(true, Ordering::Relaxed) {
-                eprintln!(
-                    "Cannot pack {}: no git program on PATH. Install git: ai runs git gc on it \
-                     once more than [store] gc-threshold of loose objects have been written \
-                     since its last one.",
-                    pretty(&homes.repo)
-                );
-            }
-        }
-        Err(e) => eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1516,7 +1443,7 @@ mod tests {
         thread::{
             model::turns,
             record::LineKind,
-            write::{DropLines, PutLines},
+            write::{Commit, DropLines, PutLines, When},
         },
     };
 
@@ -1759,6 +1686,17 @@ mod tests {
         );
     }
 
+    /// Commits the project's folder of `s` at once, as `message`.
+    fn now(s: &Store) -> impl FnOnce(&str) -> Result<()> + '_ {
+        |msg| {
+            Commit {
+                msg: msg.into(),
+                when: When::Now,
+            }
+            .apply(s)
+        }
+    }
+
     /// Writes line 1@0 of thread `name`.
     fn put_line(s: &Store, name: &str) -> Result<Vec<Line>> {
         let line = Line {
@@ -1840,10 +1778,15 @@ mod tests {
         let seen = std::cell::RefCell::new(Vec::new());
 
         let removed = s
-            .remove("dev", quiet, |sessions| {
-                seen.borrow_mut().extend_from_slice(sessions);
-                Ok(())
-            })
+            .remove(
+                "dev",
+                quiet,
+                |sessions| {
+                    seen.borrow_mut().extend_from_slice(sessions);
+                    Ok(())
+                },
+                now(&s),
+            )
             .unwrap();
         assert_eq!(*seen.borrow(), [("claude".to_string(), "s-1".to_string())]);
         assert_eq!(names(&s), ["other"]);
@@ -1887,14 +1830,14 @@ mod tests {
         let head = || gix::open(&repo).unwrap().head_id().ok().map(|i| i.detach());
         let was = head();
 
-        let r = s.remove("dev", quiet, |_| bail!("It runs."));
+        let r = s.remove("dev", quiet, |_| bail!("It runs."), now(&s));
         assert_eq!(err(r), "It runs.");
         assert_eq!(names(&s), ["dev"]);
         assert_eq!(head(), was);
         assert_eq!(fs::read_to_string(dev.log_path()).unwrap(), "dev's log\n");
         assert_eq!(s.owner("claude", "s-1").unwrap().as_deref(), Some("dev"));
         assert_eq!(
-            err(s.remove("nope", quiet, no)),
+            err(s.remove("nope", quiet, no, now(&s))),
             "No thread nope in this project. Create it: ai thread new nope"
         );
     }
@@ -1903,7 +1846,7 @@ mod tests {
     fn remove_of_a_thread_that_holds_no_file_names_no_commit() {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev"]);
-        let removed = s.remove("dev", quiet, no).unwrap();
+        let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
         assert_eq!(removed.commit, None);
         assert!(names(&s).is_empty());
     }
@@ -1917,7 +1860,7 @@ mod tests {
         fs::write(s.homes().repo.join(".gitignore"), "*.tmp\n").unwrap();
         let kept = dev.dir.join("notes.tmp");
         fs::write(&kept, "mine\n").unwrap();
-        let e = err(s.remove("dev", quiet, no));
+        let e = err(s.remove("dev", quiet, no, now(&s)));
         assert!(
             e.starts_with("Cannot remove thread dev: git leaves out ")
                 && e.contains("notes.tmp")
@@ -1934,7 +1877,10 @@ mod tests {
         let s = store(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
         let stale = s.thread("dev").unwrap();
-        s.remove("dev", quiet, no).unwrap().delete().unwrap();
+        s.remove("dev", quiet, no, now(&s))
+            .unwrap()
+            .delete()
+            .unwrap();
 
         let gone = "Thread dev was renamed or removed while this ran.";
         assert_eq!(err(put_line(&s, "dev")), gone);
@@ -1965,6 +1911,7 @@ mod tests {
                     told.send(a.to_vec()).unwrap();
                     Ok(())
                 },
+                now(&s),
             )
             .map(|r| r.commit)
         });
@@ -1991,10 +1938,16 @@ mod tests {
         let s = store(dir.path(), &["dev"]);
         let dev = s.thread("dev").unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "first\n").unwrap();
-        s.remove("dev", quiet, no).unwrap().delete().unwrap();
+        s.remove("dev", quiet, no, now(&s))
+            .unwrap()
+            .delete()
+            .unwrap();
         s.create("dev").unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "second\n").unwrap();
-        s.remove("dev", quiet, no).unwrap().delete().unwrap();
+        s.remove("dev", quiet, no, now(&s))
+            .unwrap()
+            .delete()
+            .unwrap();
         assert_eq!(retired(&dev), ["first\n", "second\n"]);
     }
 
@@ -2067,7 +2020,7 @@ mod tests {
         attach(&s, dir.path(), "dev", "s-1");
         let dev = s.thread("dev").unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "dev\n").unwrap();
-        let removed = with_fixed_local(&dev, || s.remove("dev", quiet, no));
+        let removed = with_fixed_local(&dev, || s.remove("dev", quiet, no, now(&s)));
         assert!(removed.unwrap().commit.is_some());
         assert!(names(&s).is_empty());
         assert_eq!(fs::read_to_string(dev.log_path()).unwrap(), "dev\n");
@@ -2081,10 +2034,15 @@ mod tests {
         attach(&s, dir.path(), "dev", "s-1");
         let dev = s.thread("dev").unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "dev\n").unwrap();
-        s.commit("everything so far").unwrap();
+        Commit {
+            msg: "everything so far".into(),
+            when: When::Now,
+        }
+        .apply(&s)
+        .unwrap();
         let git = repo::git_dir(&s.homes().repo);
         fs::set_permissions(&git, fs::Permissions::from_mode(0o555)).unwrap();
-        let e = s.remove("dev", quiet, no).map(drop).unwrap_err();
+        let e = s.remove("dev", quiet, no, now(&s)).map(drop).unwrap_err();
         fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
         let e = error::line(&e);
         assert!(e.contains("Permission denied"), "{e}");
@@ -2101,7 +2059,7 @@ mod tests {
         let dev = s.thread("dev").unwrap();
         let repo = s.homes().repo.clone();
         let before = on_disk(&repo, &dev.dir);
-        let removed = s.remove("dev", quiet, no).unwrap();
+        let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
         let commit = removed.commit.clone().unwrap();
         removed.delete().unwrap();
         assert_eq!(names(&s), ["other"]);
@@ -2125,7 +2083,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
-        let removed = s.remove("dev", quiet, no).unwrap();
+        let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
         let commit = removed.commit.clone().unwrap();
         removed.delete().unwrap();
         s.create("dev").unwrap();
@@ -2154,7 +2112,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev", "other"]);
         let transcript = attach(&s, dir.path(), "dev", "s-1");
-        let removed = s.remove("dev", quiet, no).unwrap();
+        let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
         let commit = removed.commit.clone().unwrap();
         removed.delete().unwrap();
         s.attach("other", "claude", "s-1", Some(&transcript))
@@ -2176,10 +2134,15 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
-        let removed = s.remove("dev", quiet, no).unwrap();
+        let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
         let commit = removed.commit.clone().unwrap();
         removed.delete().unwrap();
-        s.commit("the removal").unwrap();
+        Commit {
+            msg: "the removal".into(),
+            when: When::Now,
+        }
+        .apply(&s)
+        .unwrap();
         let head = gix::open(&s.homes().repo)
             .unwrap()
             .head_id()

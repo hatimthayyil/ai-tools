@@ -358,6 +358,7 @@ mod tests {
     use std::{fs, io::Write, sync::mpsc, thread, time::Duration};
 
     use super::*;
+    use crate::thread::write::{Commit, When};
 
     /// A project at `dir` with `threads`.
     fn init(dir: &Path, threads: &[&str]) {
@@ -723,6 +724,13 @@ mod tests {
                     |sessions| match sessions {
                         [] => Ok(()),
                         _ => bail!("attached"),
+                    },
+                    |msg| {
+                        Commit {
+                            msg: msg.into(),
+                            when: When::Now,
+                        }
+                        .apply(&s)
                     },
                 );
                 heard.send(removed.map(|r| r.commit).ok()).unwrap();
