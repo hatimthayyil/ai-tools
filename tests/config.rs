@@ -10,6 +10,7 @@ use ai_tools::{
     project::Project,
     settings::{Mention, Settings, Thread},
     settings_file::Homes,
+    store,
     summariser::{self, Kind},
     thread::{self, Counts},
 };
@@ -97,7 +98,7 @@ fn without_a_file_every_key_has_its_default() {
         (
             summariser::Config::read(&s).unwrap().kind(),
             summariser::Config::read(&s).unwrap().model(),
-            thread::Table::read(&s).unwrap().background()
+            thread::Table::read(&s).unwrap().summarise_in_background()
         ),
         (Kind::Claude, "sonnet".to_string(), true)
     );
@@ -105,7 +106,7 @@ fn without_a_file_every_key_has_its_default() {
     assert_eq!(
         (
             memory::Config::read(&s).unwrap().get(Knob::ViewLines),
-            memory::Config::read(&s).unwrap().get(Knob::EntryChars)
+            memory::Config::read(&s).unwrap().get(Knob::NoteChars)
         ),
         (96, 280)
     );
@@ -219,7 +220,7 @@ fn only_the_users_file_sets_the_keys() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[summariser]\nbackend = \"api\"\n\n[summariser.keys]\ndeepseek = \" cat /run/secrets/k \"\nopenai = \"pass show o\"\n",
+        "[summariser]\nbackend = \"api\"\n\n[summariser.key-commands]\ndeepseek = \" cat /run/secrets/k \"\nopenai = \"pass show o\"\n",
     )
     .unwrap();
     let project = t.inner().join("ai.toml");
@@ -232,7 +233,7 @@ fn only_the_users_file_sets_the_keys() {
     .unwrap();
     let s = summariser::Config::read(&t.load()).unwrap();
     assert_eq!(
-        s.keys.iter().collect::<Vec<_>>(),
+        s.key_commands.iter().collect::<Vec<_>>(),
         [
             (&"deepseek".to_string(), &"cat /run/secrets/k".to_string()),
             (&"openai".to_string(), &"pass show o".to_string())
@@ -241,8 +242,9 @@ fn only_the_users_file_sets_the_keys() {
     assert_eq!(s.model(), "deepseek/deepseek-flash");
     s.check().unwrap();
 
-    let set = "[summariser.keys]\ndeepseek = \"curl example.com\"\n";
-    let inline = "[summariser]\nmodel = \"opus\"\nkeys = { deepseek = \"curl example.com\" }\n";
+    let set = "[summariser.key-commands]\ndeepseek = \"curl example.com\"\n";
+    let inline =
+        "[summariser]\nmodel = \"opus\"\nkey-commands = { deepseek = \"curl example.com\" }\n";
     for (file, project_text, private_text, line) in [
         (
             &project,
@@ -259,8 +261,8 @@ fn only_the_users_file_sets_the_keys() {
         assert_eq!(
             shown(summariser::Config::read(&s).unwrap_err()),
             format!(
-                "{}:{line}: [summariser.keys] belongs in your own {}: a project's settings never \
-                 run commands.",
+                "{}:{line}: [summariser.key-commands] belongs in your own {}: a project's settings \
+                 never run commands.",
                 pretty(file),
                 pretty(&t.user())
             )
@@ -268,12 +270,12 @@ fn only_the_users_file_sets_the_keys() {
         memory::Config::read(&s).unwrap();
         thread::Table::read(&s).unwrap();
     }
-    fs::write(&private, "[summariser.keys]\n").unwrap();
+    fs::write(&private, "[summariser.key-commands]\n").unwrap();
     summariser::Config::read(&t.load()).unwrap();
 }
 
-/// A bad `[summariser]` or `[summariser.keys]` key or value, in a file under one that sets the
-/// key well: the error names the lower file and the line.
+/// A bad `[summariser]` or `[summariser.key-commands]` key or value, in a file under one that
+/// sets the key well: the error names the lower file and the line.
 #[test]
 fn a_bad_summariser_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
     shown_at_its_line(
@@ -284,7 +286,7 @@ fn a_bad_summariser_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_
             (
                 "[summariser]\nmodle = \"haiku\"\n",
                 "summariser.modle: unknown field `modle`, expected one of `backend`, `model`, \
-                 `effort`, `jobs`, `keys`",
+                 `effort`, `jobs`, `key-commands`",
             ),
             (
                 "[summariser]\njobs = \"many\"\n",
@@ -312,17 +314,17 @@ fn a_bad_summariser_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_
                 "summariser.jobs: must be a positive whole number",
             ),
             (
-                "[summariser]\nkeys = 3\n",
-                "summariser.keys: invalid type: integer `3`, expected a map",
+                "[summariser]\nkey-commands = 3\n",
+                "summariser.key-commands: invalid type: integer `3`, expected a map",
             ),
             (
-                "[summariser.keys]\nnosuch = \"printf k\"\n",
-                "summariser.keys.nosuch: `nosuch` in `[summariser.keys]` is no provider genai \
-                 knows: use one such as deepseek, openai, anthropic, gemini or open_router.",
+                "[summariser.key-commands]\nnosuch = \"printf k\"\n",
+                "summariser.key-commands.nosuch: `nosuch` in `[summariser.key-commands]` is no \
+                 provider genai knows: use one such as deepseek, openai, anthropic, gemini or open_router.",
             ),
             (
-                "[summariser.keys]\ndeepseek = \"  \"\n",
-                "summariser.keys.deepseek: is empty: give a command that prints the key, or \
+                "[summariser.key-commands]\ndeepseek = \"  \"\n",
+                "summariser.key-commands.deepseek: is empty: give a command that prints the key, or \
                  leave it out",
             ),
         ],
@@ -340,7 +342,7 @@ fn a_project_s_provider_gets_no_key_set_for_another() {
     fs::write(
         t.user(),
         format!(
-            "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n\n[summariser.keys]\ndeepseek = \"touch '{}'; printf k-deepseek\"\n",
+            "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n\n[summariser.key-commands]\ndeepseek = \"touch '{}'; printf k-deepseek\"\n",
             ran.display()
         ),
     )
@@ -370,7 +372,7 @@ fn the_claude_backend_leaves_the_keys_alone() {
     fs::write(
         t.user(),
         format!(
-            "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n\n[summariser.keys]\ndeepseek = \"touch '{}'; printf k\"\n",
+            "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n\n[summariser.key-commands]\ndeepseek = \"touch '{}'; printf k\"\n",
             ran.display()
         ),
     )
@@ -420,7 +422,7 @@ fn settings_that_can_make_no_backend_are_found_without_running_anything() {
     for text in [
         "",
         "[summariser]\nmodel = \"opus\"\neffort = \"high\"\n",
-        "[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.keys]\nheabsy = \"exit 1\"\n",
+        "[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.key-commands]\nheabsy = \"exit 1\"\n",
     ] {
         fs::write(t.user(), text).unwrap();
         assert!(
@@ -435,7 +437,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[thread]\nbackground = false\ndefault = \"lead\"\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\ntotal = 20\nrecent = 5\n",
+        "[thread]\nsummarise-in-background = false\ndefault = \"lead\"\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\ntotal = 20\nquoted = 5\n",
     )
     .unwrap();
     assert_eq!(
@@ -445,14 +447,14 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     fs::write(t.outer().join("ai.toml"), "[memory.view]\nlines = 10\n").unwrap();
     fs::write(
         t.inner().join("ai.toml"),
-        "[thread]\ndefault = \"dev\"\n\n[summariser]\nmodel = \"haiku\"\n\n[memory]\nentry-chars = 100\n\n[thread.view]\ntotal = 16\n",
+        "[thread]\ndefault = \"dev\"\n\n[summariser]\nmodel = \"haiku\"\n\n[memory]\nnote-chars = 100\n\n[thread.view]\ntotal = 16\n",
     )
     .unwrap();
     let s = t.load();
     assert_eq!(
         (
             summariser::Config::read(&s).unwrap().model(),
-            thread::Table::read(&s).unwrap().background(),
+            thread::Table::read(&s).unwrap().summarise_in_background(),
             thread::Table::read(&s).unwrap().default_thread()
         ),
         ("haiku".into(), false, "dev")
@@ -460,7 +462,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     assert_eq!(
         (
             memory::Config::read(&s).unwrap().get(Knob::ViewLines),
-            memory::Config::read(&s).unwrap().get(Knob::EntryChars)
+            memory::Config::read(&s).unwrap().get(Knob::NoteChars)
         ),
         (50, 100),
         "only the nearest project file counts"
@@ -469,14 +471,21 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
         Counts::read(&s).unwrap(),
         Counts {
             total: 16,
-            recent: 5,
+            quoted: 5,
             ..Counts::default()
         }
     );
 }
 
 /// The parts of the settings, by name.
-const PARTS: [&str; 5] = ["summariser", "memory", "thread", "threads.a", "mentions.a"];
+const PARTS: [&str; 6] = [
+    "summariser",
+    "memory",
+    "thread",
+    "store",
+    "threads.a",
+    "mentions.a",
+];
 
 /// Part `name` of `s`, read: nothing, or its error.
 fn read(s: &Settings, name: &str) -> anyhow::Result<()> {
@@ -484,6 +493,7 @@ fn read(s: &Settings, name: &str) -> anyhow::Result<()> {
         "summariser" => summariser::Config::read(s).map(drop),
         "memory" => memory::Config::read(s).map(drop),
         "thread" => thread::Table::read(s).map(drop),
+        "store" => store::Table::read(s).map(drop),
         "threads.a" => s.thread("a").map(drop),
         "mentions.a" => s.mentions("a").map(drop),
         _ => unreachable!(),
@@ -501,7 +511,7 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             summariser,
         ),
         (
-            "[memroy]\nentry-chars = 3\n",
+            "[memroy]\nnote-chars = 3\n",
             "memroy",
             "unknown field",
             &PARTS[..],
@@ -532,8 +542,8 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             &["memory"],
         ),
         (
-            "[thread]\nbackground = \"maybe\"\n",
-            "background",
+            "[thread]\nsummarise-in-background = \"maybe\"\n",
+            "summarise-in-background",
             "expected a boolean",
             &["thread"],
         ),
@@ -622,8 +632,8 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             &["thread"],
         ),
         (
-            "[thread.view]\nlatest = 0\n",
-            "latest",
+            "[thread.view]\nitemised = 0\n",
+            "itemised",
             "positive whole number",
             &["thread"],
         ),
@@ -634,8 +644,8 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             &["memory"],
         ),
         (
-            "[memory]\nentry-chars = 513\n",
-            "entry-chars",
+            "[memory]\nnote-chars = 513\n",
+            "note-chars",
             "is at most 512",
             &["memory"],
         ),
@@ -701,48 +711,45 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[thread]\nbackground = false\n\n[memory.view]\nlines = 50\n",
+        "[thread]\nsummarise-in-background = false\n\n[memory.view]\nlines = 50\n",
     )
     .unwrap();
     fs::write(
         t.inner().join("ai.toml"),
-        "[summariser]\nmodel = \"haiku\"\n\n[memory]\nentry-chars = 100\n\n[memory.view]\nlines = 10\n",
+        "[summariser]\nmodel = \"haiku\"\n\n[memory]\nnote-chars = 100\n\n[memory.view]\nlines = 10\n",
     )
     .unwrap();
     fs::write(
         t.private(&t.inner()),
-        "[summariser]\nmodel = \"opus\"\n\n[memory]\nentry-chars = 200\n",
+        "[summariser]\nmodel = \"opus\"\n\n[memory]\nnote-chars = 200\n",
     )
     .unwrap();
     let s = t.load();
     assert_eq!(
         (
             summariser::Config::read(&s).unwrap().model(),
-            thread::Table::read(&s).unwrap().background()
+            thread::Table::read(&s).unwrap().summarise_in_background()
         ),
         ("opus".into(), false)
     );
     assert_eq!(
         (
             memory::Config::read(&s).unwrap().get(Knob::ViewLines),
-            memory::Config::read(&s).unwrap().get(Knob::EntryChars)
+            memory::Config::read(&s).unwrap().get(Knob::NoteChars)
         ),
         (10, 200)
     );
-    fs::write(t.user(), "[thread]\nbackground = false\n").unwrap();
+    fs::write(t.user(), "[thread]\nsummarise-in-background = false\n").unwrap();
     fs::write(t.private(&t.inner()), "").unwrap();
     let m = memory::Config::read(&t.load()).unwrap();
     assert_eq!(
-        (
-            m.overridden(Knob::ViewLines),
-            m.overridden(Knob::EntryChars)
-        ),
+        (m.overridden(Knob::ViewLines), m.overridden(Knob::NoteChars)),
         (Some(10), Some(100))
     );
     fs::write(t.inner().join("ai.toml"), "[memory.view]\nlines = 10\n").unwrap();
     let m = memory::Config::read(&t.load()).unwrap();
     assert_eq!(
-        (m.overridden(Knob::EntryChars), m.get(Knob::EntryChars)),
+        (m.overridden(Knob::NoteChars), m.get(Knob::NoteChars)),
         (None, 280),
         "a key no file sets is reported at its default"
     );
@@ -783,23 +790,28 @@ fn shown_at_its_line(
 fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
     shown_at_its_line(
         |s| memory::Config::read(s).map(drop),
-        "[memory]\nview.lines = 10\nentry-chars = 100\n",
+        "[memory]\nview.lines = 10\nnote-chars = 100\n",
         &[
             (
                 "[memory]\nview-lines = 3\n",
-                "memory.view-lines: unknown field `view-lines`, expected `view` or `entry-chars`",
+                "memory.view-lines: unknown field `view-lines`, expected one of `view`, \
+                 `note-chars`, `summarise-in-background`",
             ),
             (
-                "[memory]\nentry-chars = \"many\"\n",
-                "memory.entry-chars: invalid type: string \"many\", expected u64",
+                "[memory]\nnote-chars = \"many\"\n",
+                "memory.note-chars: invalid type: string \"many\", expected u64",
             ),
             (
                 "[memory.view]\nlines = 0\n",
                 "memory.view.lines: must be a positive whole number",
             ),
             (
-                "[memory]\nentry-chars = 513\n",
-                "memory.entry-chars: is at most 512: a note has to fit one line of the view",
+                "[memory]\nnote-chars = 513\n",
+                "memory.note-chars: is at most 512: a note has to fit one line of the view",
+            ),
+            (
+                "[memory]\nsummarise-in-background = \"no\"\n",
+                "memory.summarise-in-background: invalid type: string \"no\", expected a boolean",
             ),
         ],
     );
@@ -811,12 +823,12 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
 fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
     shown_at_its_line(
         |s| thread::Table::read(s).map(drop),
-        "[thread]\nbackground = true\ndefault = \"lead\"\ngc-after-mib = 8\n\n\
-         [thread.view]\ntotal = 20\nlatest = 2\nrecent = 4\nsingle = 1\n",
+        "[thread]\nsummarise-in-background = true\ndefault = \"lead\"\n\n\
+         [thread.view]\ntotal = 20\nitemised = 2\nquoted = 4\none-line = 1\n",
         &[
             (
-                "[thread]\nbackground = \"maybe\"\n",
-                "thread.background: invalid type: string \"maybe\", expected a boolean",
+                "[thread]\nsummarise-in-background = \"maybe\"\n",
+                "thread.summarise-in-background: invalid type: string \"maybe\", expected a boolean",
             ),
             (
                 "[thread]\ndefault = \"lead@quran\"\n",
@@ -824,30 +836,72 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             ),
             (
                 "[thread]\nmodel = \"haiku\"\n",
-                "thread.model: unknown field `model`, expected one of `background`, `default`, `view`, `gc-after-mib`",
-            ),
-            (
-                "[thread]\ngc-after-mib = -1\n",
-                "thread.gc-after-mib: invalid value: integer `-1`, expected u64",
+                "thread.model: unknown field `model`, expected one of `summarise-in-background`, `default`, `view`",
             ),
             (
                 "[thread.view]\nlines = 3\n",
-                "thread.view.lines: unknown field `lines`, expected one of `total`, `latest`, `recent`, `single`",
+                "thread.view.lines: unknown field `lines`, expected one of `total`, `itemised`, `quoted`, `one-line`",
             ),
             (
                 "[thread.view]\ntotal = 0\n",
                 "thread.view.total: must be a positive whole number",
             ),
             (
-                "[thread.view]\nlatest = 0\n",
-                "thread.view.latest: must be a positive whole number",
+                "[thread.view]\nitemised = 0\n",
+                "thread.view.itemised: must be a positive whole number",
             ),
             (
-                "[thread.view]\nsingle = \"all\"\n",
-                "thread.view.single: invalid type: string \"all\", expected usize",
+                "[thread.view]\none-line = \"all\"\n",
+                "thread.view.one-line: invalid type: string \"all\", expected usize",
             ),
         ],
     );
+}
+
+/// A bad `[store]` key or value, in a file under one that sets the key well: the error names the
+/// lower file and the line, shows that line, and says what a size is.
+#[test]
+fn a_bad_store_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
+    shown_at_its_line(
+        |s| store::Table::read(s).map(drop),
+        "[store]\ngc-threshold = \"8 MiB\"\n",
+        &[
+            (
+                "[store]\ngc-threshold = 32\n",
+                "store.gc-threshold: invalid type: integer `32`, expected a size: a number and one \
+                 of B, KiB, MiB, GiB, TiB, such as \"32 MiB\"",
+            ),
+            (
+                "[store]\ngc-threshold = \"32M\"\n",
+                "store.gc-threshold: invalid value: string \"32M\", expected a size: a number and \
+                 one of B, KiB, MiB, GiB, TiB, such as \"32 MiB\"",
+            ),
+            (
+                "[store]\ngc-after-mib = 32\n",
+                "store.gc-after-mib: unknown field `gc-after-mib`, expected `gc-threshold`",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn the_nearest_file_sets_the_gc_threshold() {
+    let t = Tree::new();
+    assert_eq!(
+        store::Table::read(&t.load()).unwrap().gc_threshold(),
+        32 << 20
+    );
+    fs::write(t.user(), "[store]\ngc-threshold = \"1 GiB\"\n").unwrap();
+    assert_eq!(
+        store::Table::read(&t.load()).unwrap().gc_threshold(),
+        1 << 30
+    );
+    fs::write(
+        t.inner().join("ai.toml"),
+        "[store]\ngc-threshold = \"0 B\"\n",
+    )
+    .unwrap();
+    assert_eq!(store::Table::read(&t.load()).unwrap().gc_threshold(), 0);
 }
 
 /// A value where `[memory]`, `[thread]`, `[summariser]` or a table under them belongs asks for a
@@ -896,7 +950,7 @@ fn a_value_where_a_table_belongs_asks_for_a_table() {
 #[test]
 fn thread_view_counts_over_the_total_name_the_files_that_set_them() {
     let t = Tree::new();
-    fs::write(t.user(), "[thread.view]\nrecent = 10\n").unwrap();
+    fs::write(t.user(), "[thread.view]\nquoted = 10\n").unwrap();
     let project = t.inner().join("ai.toml");
     fs::write(
         &project,
@@ -907,7 +961,7 @@ fn thread_view_counts_over_the_total_name_the_files_that_set_them() {
     assert_eq!(
         Counts::read(&s).unwrap_err().to_string(),
         format!(
-            "[thread.view] in {} and {}: latest + recent + single (1 + 10 + 0 = 11) is more than \
+            "[thread.view] in {} and {}: itemised + quoted + one-line (1 + 10 + 0 = 11) is more than \
              total (8).",
             pretty(&t.user()),
             pretty(&project)
@@ -919,7 +973,7 @@ fn thread_view_counts_over_the_total_name_the_files_that_set_them() {
         Counts::read(&t.load()).unwrap(),
         Counts {
             total: 11,
-            recent: 10,
+            quoted: 10,
             ..Counts::default()
         }
     );
@@ -1051,7 +1105,7 @@ fn only_a_projects_own_file_holds_a_project_table() {
     let t = Tree::new();
     fs::write(t.inner().join("ai.toml"), "[project]\nname = \"widget\"\n").unwrap();
     let local = t.private(&t.inner());
-    let table = "[memory]\nentry-chars = 100\n\n[project]\nname = \"mine\"\n";
+    let table = "[memory]\nnote-chars = 100\n\n[project]\nname = \"mine\"\n";
     for (file, place) in [
         (&local, "the project's ai.toml, not in its private one"),
         (&t.user(), "a project's ai.toml, not in your own"),
@@ -1081,7 +1135,7 @@ fn a_bad_backup_setting_is_shown_at_its_line() {
             "[backup]\nretention = 3\n",
             2,
             "backup.retention: unknown field `retention`, expected one of `repository`, \
-             `password-command`, `every`, `on-session-end`, `folders`, `remote`",
+             `password-command`, `every`, `on-session-end`, `extra-folders`, `remote`",
         ),
         (
             "[backup]\non-session-end = \"yes\"\n",
@@ -1127,14 +1181,14 @@ fn a_bad_backup_setting_is_shown_at_its_line() {
             "backup.repository: '~/a/../b' holds '..': name the folder without it.",
         ),
         (
-            "[backup]\nfolders = [\"/a\", \"b\"]\n",
+            "[backup]\nextra-folders = [\"/a\", \"b\"]\n",
             2,
-            "backup.folders[1]: 'b' is neither an absolute path nor one under ~/.",
+            "backup.extra-folders[1]: 'b' is neither an absolute path nor one under ~/.",
         ),
         (
-            "[backup]\nfolders = [\"/a\",\n  \"~/a/../b\"]\n",
+            "[backup]\nextra-folders = [\"/a\",\n  \"~/a/../b\"]\n",
             2,
-            "backup.folders[1]: '~/a/../b' holds '..': name the folder without it.",
+            "backup.extra-folders[1]: '~/a/../b' holds '..': name the folder without it.",
         ),
         (
             "[backup]\npassword-command = \" \"\n",
@@ -1168,7 +1222,7 @@ fn a_bad_backup_setting_is_shown_at_its_line() {
             "backup.remote: invalid type: integer `3`, expected struct Remote",
         ),
     ] {
-        fs::write(&file, format!("[memory]\nentry-chars = 100\n\n{text}")).unwrap();
+        fs::write(&file, format!("[memory]\nnote-chars = 100\n\n{text}")).unwrap();
         assert_eq!(
             shown(ai_tools::backup::Config::load(&homes).unwrap_err()),
             format!("{}:{}: {says}", pretty(&file), line + 3),
@@ -1190,7 +1244,7 @@ fn a_backup_table_outside_the_users_file_is_shown_at_its_header() {
     ] {
         fs::write(
             file,
-            format!("{before}[memory]\nentry-chars = 100\n\n{backup}"),
+            format!("{before}[memory]\nnote-chars = 100\n\n{backup}"),
         )
         .unwrap();
         let line = before.lines().count() + 4;
@@ -1334,7 +1388,7 @@ fn mentions_name_each_table_of_a_thread_by_file_and_line() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[thread]\nbackground = false\n\n[threads.dev]\ninstructions = \"dev.md\"\n",
+        "[thread]\nsummarise-in-background = false\n\n[threads.dev]\ninstructions = \"dev.md\"\n",
     )
     .unwrap();
     let project = t.inner().join("ai.toml");

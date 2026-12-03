@@ -1,5 +1,5 @@
 //! The `ai thread` commands, and the commands of threads outside it: `ai resume`, `ai reply`, and
-//! `ai commit`, which packs `~/ai` as `[thread] gc-after-mib` says.
+//! `ai commit`, which packs `~/ai` as `[store] gc-threshold` says.
 
 use std::{
     cmp::Reverse,
@@ -756,7 +756,8 @@ fn failures(snap: &Snapshot, failed: &[(Key, String)]) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Starts the thread's background summariser, unless `ai.toml` sets `thread.background` false.
+/// Starts the thread's background summariser, unless `ai.toml` sets
+/// `[thread] summarise-in-background` false.
 fn start_summariser(homes: &Homes, cwd: &Path, thread: &str) -> Result<()> {
     let store = Store::open_in(homes, cwd)?;
     store.spawn_summariser(&store.thread(thread)?)?;

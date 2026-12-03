@@ -7,7 +7,7 @@
 //! password-command = "cat /run/secrets/ai-backup"
 //! every = "5m"
 //! on-session-end = true
-//! folders = ["~/.claude-work/projects"]
+//! extra-folders = ["~/.claude-work/projects"]
 //!
 //! [backup.remote]
 //! repository = "s3:https://s3.example.com/bucket/ai"
@@ -42,7 +42,7 @@ pub struct Table {
     #[setting(partial(serde(deserialize_with = "every", default)))]
     every: Option<Duration>,
     on_session_end: Option<bool>,
-    folders: Vec<HomePath>,
+    extra_folders: Vec<HomePath>,
     remote: Option<Remote>,
 }
 
@@ -82,7 +82,7 @@ pub struct Config {
     /// Whether a session's end starts a run.
     pub on_session_end: bool,
     /// Folders backed up besides the harnesses' own.
-    pub folders: Vec<PathBuf>,
+    pub extra_folders: Vec<PathBuf>,
     pub remote: Option<Remote>,
 }
 
@@ -105,7 +105,11 @@ impl Table {
             password_command: self.password_command,
             every: self.every.unwrap_or(EVERY),
             on_session_end: self.on_session_end.unwrap_or(true),
-            folders: self.folders.iter().map(|f| f.under(&homes.home)).collect(),
+            extra_folders: self
+                .extra_folders
+                .iter()
+                .map(|f| f.under(&homes.home))
+                .collect(),
             remote: self.remote,
         }
     }
@@ -199,7 +203,7 @@ mod tests {
                 password_command: None,
                 every: Duration::from_secs(300),
                 on_session_end: true,
-                folders: vec![],
+                extra_folders: vec![],
                 remote: None,
             }
         );
@@ -215,7 +219,7 @@ mod tests {
             password-command = "cat /k"
             every = "1h 30m"
             on-session-end = false
-            folders = ["~/.claude-work/projects", "/srv/./x/"]
+            extra-folders = ["~/.claude-work/projects", "/srv/./x/"]
             [backup.remote]
             repository = "s3:https://h/b"
             password-command = "pass show r"
@@ -228,7 +232,7 @@ mod tests {
         assert_eq!(c.every, Duration::from_secs(5400));
         assert!(!c.on_session_end);
         assert_eq!(
-            c.folders,
+            c.extra_folders,
             [
                 PathBuf::from("/home/u/.claude-work/projects"),
                 "/srv/x".into()

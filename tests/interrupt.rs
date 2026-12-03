@@ -137,7 +137,11 @@ impl Listing {
         for d in ["home/.ai", "claude", "bin", "out", "repo"] {
             fs::create_dir_all(l.path(d)).unwrap();
         }
-        fs::write(l.path("home/.ai/ai.toml"), "[thread]\nbackground = false\n").unwrap();
+        fs::write(
+            l.path("home/.ai/ai.toml"),
+            "[thread]\nsummarise-in-background = false\n",
+        )
+        .unwrap();
         Project::init_in(&l.repo(), &Homes::at(&l.path("home"))).unwrap();
         let sh = std::env::split_paths(&std::env::var_os("PATH").unwrap())
             .map(|d| d.join("sh"))

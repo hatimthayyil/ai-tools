@@ -248,12 +248,12 @@ mod tests {
     }
 
     fn mistake() -> anyhow::Error {
-        let text = "[memory]\nentry-chars = 0\n";
+        let text = "[memory]\nnote-chars = 0\n";
         anyhow::Error::new(Located::new(
             Path::new("/x/ai.toml"),
             text,
             Some(23..24),
-            "memory.entry-chars: must be a positive whole number",
+            "memory.note-chars: must be a positive whole number",
         ))
         .context("Cannot read the settings")
     }
@@ -270,11 +270,11 @@ mod tests {
     fn a_mistake_in_a_file_is_drawn_with_its_lines_under_every_cause() {
         assert_eq!(
             drawn(mistake()),
-            "  × Cannot read the settings: /x/ai.toml:2: memory.entry-chars: must be a\n\
+            "  × Cannot read the settings: /x/ai.toml:2: memory.note-chars: must be a\n\
              \x20 │ positive whole number\n\
              \x20  ╭─[2:15]\n\
              \x201 │ [memory]\n\
-             \x202 │ entry-chars = 0\n\
+             \x202 │ note-chars = 0\n\
              \x20  ·               ─\n\
              \x20  ╰────\n"
         );
@@ -288,7 +288,7 @@ mod tests {
         );
         assert_eq!(
             render(mistake(), None),
-            "Cannot read the settings: /x/ai.toml:2: memory.entry-chars: must be a positive \
+            "Cannot read the settings: /x/ai.toml:2: memory.note-chars: must be a positive \
              whole number\n"
         );
     }
