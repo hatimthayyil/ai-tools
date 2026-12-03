@@ -2,7 +2,7 @@
 source: tests/help.rs
 expression: help
 ---
-Your whole memory, then a thread's view: one read to wake on.
+Your whole memory, the project's threads, then a thread's view: one read to wake on.
 
 Usage: ai view [THREAD]
 

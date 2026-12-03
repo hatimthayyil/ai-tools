@@ -16,9 +16,9 @@ use crate::{
     thread,
 };
 
-/// `ai view`: the memory's whole view, read as `ai memory view`, then a thread's view
-/// (`thread::thread_view`), then the memory's [`memory::AWAKE`]; whole on a terminal, else in
-/// parts read on with `ai page`, cut between memory lines and thread entries.
+/// `ai view`: the memory's whole view, read as `ai memory view`, then the project's threads
+/// and a thread's view (`thread::thread_view`), then the memory's [`memory::AWAKE`]; whole on a
+/// terminal, else in parts read on with `ai page`, cut between memory lines and thread entries.
 #[derive(Args, Debug)]
 pub struct Cli {
     #[arg(help = thread::THREAD_HELP)]
@@ -69,8 +69,14 @@ impl Cli {
         let text = String::from_utf8(text).context("The memory's view is not UTF-8.")?;
         let mut entries: Vec<String> = text.split_inclusive('\n').map(String::from).collect();
         let mut command = "ai view".to_string();
-        if let Some((view, name)) = thread {
+        if let Some(thread::ThreadView {
+            name,
+            threads,
+            entries: view,
+        }) = thread
+        {
             let awake = entries.pop_if(|e| *e == memory::AWAKE);
+            entries.extend(threads.map(|t| format!("\n{t}")));
             entries.extend(view.into_iter().enumerate().map(|(k, e)| match k {
                 0 => format!("\n{e}"),
                 _ => e,
