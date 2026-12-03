@@ -2,7 +2,7 @@
 name = "ai-tools"
 version = "0.20.0"
 edition = "2024"
-description = "All-in-one AI tool: permanent memory for AI agents"
+description = "Memory, threads and transcript backup for AI coding agents"
 repository = "https://github.com/hatimthayyil/ai-tools"
 license = "CC0-1.0"
 include = ["/src", "/tests", "/tools/convert", "/LICENSE", "/README.md", "/Cargo.toml", "/Cargo.lock"]
