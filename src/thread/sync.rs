@@ -1,18 +1,23 @@
 //! Bringing sessions into threads: reading a session's transcript through its harness's adapter,
 //! attaching and detaching sessions, and ingesting what is new.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
 
 use crate::{
     claude_code,
+    file::AtPath,
+    jsonl,
     settings_file::Homes,
     thread::{
         claude,
         record::{Binding, State, Track, check_id},
         source,
-        store::{Added, Store, Thread, Transcript},
+        store::{Added, ITEMS, SOURCES, SUBAGENTS, Snapshot, Store, Thread, Transcript},
     },
 };
 
@@ -40,6 +45,23 @@ fn tell(added: &Added) {
     for l in &added.unheld {
         eprintln!("{l}");
     }
+}
+
+/// Appends to `thread` the rows [`Snapshot::ingest`] finds in `t` for session `b`, from `snap`:
+/// the records of its files, each subagent's items, the main tree's items, then the subagents.
+/// The caller holds `thread`'s writer lock and read `snap` under it.
+fn ingest(thread: &Thread, snap: &Snapshot, b: &mut Track, t: &Transcript) -> Result<Added> {
+    let i = snap.ingest(b, t)?;
+    thread.append(SOURCES, &i.sources)?;
+    for (path, rows) in &i.agent_items {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).at(dir)?;
+        }
+        jsonl::append(path, rows)?;
+    }
+    thread.append(ITEMS, &i.items)?;
+    thread.append(SUBAGENTS, &i.agents)?;
+    Ok(i.added)
 }
 
 /// The configuration directory of the `harness` that keeps the session transcript `transcript`,
@@ -183,7 +205,7 @@ impl Store {
             ..old.clone()
         };
         let _w = thread.writer()?;
-        let added = thread.snapshot()?.ingest(&thread, &mut b, &t)?;
+        let added = ingest(&thread, &thread.snapshot()?, &mut b, &t)?;
         tell(&added);
         if b != old {
             thread.put_track(&b)?;
@@ -264,7 +286,7 @@ impl Store {
                 tip: None,
             },
         };
-        let added = snap.ingest(&target, &mut b, &t)?;
+        let added = ingest(&target, &snap, &mut b, &t)?;
         tell(&added);
         if bound.as_ref() != Some(&b) {
             target.put_track(&b)?;

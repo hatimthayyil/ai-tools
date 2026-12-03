@@ -122,6 +122,20 @@ pub struct Transcript {
     pub main: PathBuf,
 }
 
+/// The rows a sync or attach appends to a thread, as [`Snapshot::ingest`] computes them, and
+/// what they add.
+pub(super) struct Ingest {
+    /// The records of the session's files, for `sources.jsonl`.
+    pub sources: Vec<Pointer>,
+    /// Each subagent's file of items, with the items it lacks.
+    pub agent_items: Vec<(PathBuf, Vec<Row>)>,
+    /// The main tree's new items, for `items.jsonl`.
+    pub items: Vec<Row>,
+    /// The subagents' new or changed records, for `subagents.jsonl`.
+    pub agents: Vec<Agent>,
+    pub added: Added,
+}
+
 /// A thread at a glance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadInfo {
@@ -1310,14 +1324,14 @@ impl Snapshot {
         Ok((out, unheld))
     }
 
-    /// Adds the items of `t` this thread lacks, for session `b`, and records its files: a root
-    /// hangs on `b.graft`, `b.tip` moves to its newest entry. Entries are known by harness and
-    /// entry id. The caller holds `thread`'s writer lock and read this snapshot under it.
-    pub(super) fn ingest(&self, thread: &Thread, b: &mut Track, t: &Transcript) -> Result<Added> {
+    /// The rows that add the items of `t` this thread lacks, for session `b`, and record its
+    /// files: a root hangs on `b.graft`, `b.tip` moves to its newest entry. Entries are known by
+    /// harness and entry id. The caller holds the thread's writer lock and read this snapshot
+    /// under it.
+    pub(super) fn ingest(&self, b: &mut Track, t: &Transcript) -> Result<Ingest> {
         check_id(&b.harness, "harness")?;
         check_id(&b.session, "session")?;
-        let (pointers, unheld) = self.point(b, t)?;
-        thread.append(SOURCES, &pointers)?;
+        let (sources, unheld) = self.point(b, t)?;
         let mut main = Append::new(self.heads()?);
         let first = main.len();
         for item in &t.items {
@@ -1331,7 +1345,8 @@ impl Snapshot {
         }
         let mut agents = self.agents()?;
         let mut records = Vec::new();
-        let mut agent_items = 0;
+        let mut agent_items = Vec::new();
+        let mut n = 0;
         for sub in &t.agents {
             let call = sub
                 .call
@@ -1351,13 +1366,10 @@ impl Snapshot {
                     items.push(item, parent);
                 }
             }
-            agent_items += items.rows.len() as u64;
-            if !items.rows.is_empty()
-                && let Some(dir) = path.parent()
-            {
-                fs::create_dir_all(dir).at(dir)?;
+            n += items.rows.len() as u64;
+            if !items.rows.is_empty() {
+                agent_items.push((path, items.rows));
             }
-            jsonl::append(&path, &items.rows)?;
             let i = agents
                 .iter()
                 .position(|a| a.harness == b.harness && a.agent == sub.agent);
@@ -1376,13 +1388,16 @@ impl Snapshot {
                 records.push(agent);
             }
         }
-        let added = first..main.len();
-        thread.append(ITEMS, &main.rows)?;
-        thread.append(SUBAGENTS, &records)?;
-        Ok(Added {
-            items: added,
+        Ok(Ingest {
+            added: Added {
+                items: first..main.len(),
+                agent_items: n,
+                unheld,
+            },
+            sources,
             agent_items,
-            unheld,
+            items: main.rows,
+            agents: records,
         })
     }
 }
