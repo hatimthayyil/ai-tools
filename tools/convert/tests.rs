@@ -10,7 +10,7 @@ use ai_tools::{
     settings_file::Homes,
     thread::{
         Store,
-        write::{self, Attach, Detach, Synced},
+        write::{self, Attach, Create, Detach, Synced},
     },
 };
 use serde_json::{Value, json};
@@ -100,8 +100,16 @@ impl Old {
         let built = Homes::at(&o.dir.path().join("build-home"));
         Project::init_in(&build, &built).unwrap();
         let store = Store::find_in(&built, &build).unwrap().unwrap();
-        store.create("dev").unwrap();
-        store.create("other").unwrap();
+        Create {
+            thread: "dev".into(),
+        }
+        .apply(&store)
+        .unwrap();
+        Create {
+            thread: "other".into(),
+        }
+        .apply(&store)
+        .unwrap();
         let attach = |thread: &str, session: &str, transcript: PathBuf| Attach {
             thread: thread.into(),
             harness: "claude".into(),

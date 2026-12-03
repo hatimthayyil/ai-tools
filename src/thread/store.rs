@@ -9,16 +9,14 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
-use serde::Serialize;
 
 use crate::{
     backup, error,
     file::{self, AtPath, human, pretty},
     jsonl,
-    project::{Claim, PROJECTS, Project, read_id},
-    repo,
+    project::{PROJECTS, Project, read_id},
     settings::Settings,
     settings_file::Homes,
     summariser::CALLS,
@@ -305,16 +303,6 @@ impl Store {
         &self.root
     }
 
-    /// Claims the project's folder and makes the store's format file there, before its first
-    /// write.
-    fn ensure(&self) -> Result<()> {
-        Claim {
-            project: self.project.clone(),
-        }
-        .apply(&self.homes)?;
-        file::ensure_format(&self.root, FORMAT)
-    }
-
     pub(super) fn session_lock(&self, harness: &str, session: &str) -> Result<file::Lock> {
         check_id(harness, "harness")?;
         check_id(session, "session")?;
@@ -360,7 +348,7 @@ impl Store {
         Ok(owners)
     }
 
-    /// Thread `name`; it exists once [`Store::create`] makes it.
+    /// Thread `name`; it exists once it is created.
     pub fn thread(&self, name: &str) -> Result<Thread> {
         check_name(name)?;
         Ok(Thread {
@@ -404,33 +392,18 @@ impl Store {
         Ok(format!("{project}.{name}"))
     }
 
-    /// Creates thread `name`, empty; an error if it exists. A summariser's log left on this
-    /// machine under the name, a former thread's, first moves aside, so the new thread starts a
-    /// log of its own.
-    pub fn create(&self, name: &str) -> Result<Thread> {
-        let t = self.thread(name)?;
-        self.ensure()?;
-        let threads = self.root.join(THREADS);
-        fs::create_dir_all(&threads).at(&threads)?;
-        if !t.exists()? {
-            t.retire_log()?;
-        }
-        match fs::create_dir(&t.dir) {
-            Ok(()) => Ok(t),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                bail!("Thread {name} already exists in this project.")
-            }
-            Err(e) => Err(e).at(&t.dir),
-        }
-    }
-
     /// Stills thread `t`, and `beside` with it: takes their compactor locks, then the locks of
     /// the sessions attached to `t`, then their writer locks, each kind in name order. While
     /// they are held, no summariser, sync or attach of `t` is mid-write, and one that found `t`
     /// before fails at its next lock if `t` has moved. `waiting` hears the name of each
     /// compactor it waits for. An attach records its attachment under the writer's lock, so a
     /// session attached while this waited for that lock is seen, and its lock taken too.
-    fn still(&self, t: &Thread, beside: Option<&Thread>, waiting: impl Fn(&str)) -> Result<Still> {
+    pub(super) fn still(
+        &self,
+        t: &Thread,
+        beside: Option<&Thread>,
+        waiting: impl Fn(&str),
+    ) -> Result<Still> {
         let mut threads: Vec<&Thread> = std::iter::once(t).chain(beside).collect();
         threads.sort_by(|a, b| a.name.cmp(&b.name));
         let mut held = Vec::new();
@@ -464,165 +437,12 @@ impl Store {
         }
     }
 
-    /// Renames thread `old` to `new`, a name no thread has: it moves to `threads/<new>`,
-    /// and its sessions stay attached, since a thread holds its sessions' attachments.
-    /// `waiting` hears the name of each compactor it waits for.
-    ///
-    /// Both threads are [still](Store::still) meanwhile. The move is one rename that never
-    /// replaces, under `~/ai`'s commit lock, so a crash leaves the thread whole under one name.
-    /// This machine's compactor log then follows it; the thread is renamed whether or not the
-    /// log could move, which a warning tells. `old`'s lock files stay where they are: a process
-    /// may still wait on one, and a new file in its place would let a second process hold it.
-    pub fn rename(&self, old: &str, new: &str, waiting: impl Fn(&str)) -> Result<Thread> {
-        let from = self.existing(old)?;
-        let to = self.thread(new)?;
-        if old == new {
-            bail!("Thread {old} is already called {new}.");
-        }
-        if to.exists()? {
-            bail!("Thread {new} already exists in this project.");
-        }
-        let _still = self.still(&from, Some(&to), waiting)?;
-        {
-            let _commits = repo::lock(&self.homes.repo)?;
-            match file::rename_new(&from.dir, &to.dir) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    bail!("Thread {new} already exists in this project.")
-                }
-                r => r.at(&from.dir)?,
-            }
-        }
-        if let Err(e) = from.move_log(&to) {
-            eprintln!(
-                "Thread {old} is now {new}, but its summariser's log stayed at {}: {}",
-                pretty(&from.log_path()),
-                error::line(&e)
-            );
-        }
-        Ok(to)
-    }
-
-    /// Removes thread `name`: it leaves the store and `~/ai`'s history keeps it.
-    /// `waiting` hears the name of the compactor it waits for; `refuse` gets the sessions
-    /// attached to the thread, by harness and session id, and stops the removal with its error.
-    /// `commit` commits the project's folder before it returns, as the message it is given.
-    ///
-    /// The thread is [still](Store::still) meanwhile. The project's folder is committed first:
-    /// that commit holds every turn the thread has. A file under the thread that git leaves out
-    /// stops it before. The thread then moves into `~/ai`'s git directory in one rename, under
-    /// the commit lock, so no lookup and no commit sees it half gone; [`Removed::delete`]
-    /// deletes it there. This machine's compactor log moves aside last, so a thread made later
-    /// under the name starts a log of its own; the thread is removed whether or not the log
-    /// could move, which a warning tells. The lock files stay, as a rename leaves them.
-    pub fn remove(
-        &self,
-        name: &str,
-        waiting: impl Fn(&str),
-        refuse: impl Fn(&[(String, String)]) -> Result<()>,
-        commit: impl FnOnce(&str) -> Result<()>,
-    ) -> Result<Removed> {
-        let t = self.existing(name)?;
-        let still = self.still(&t, None, waiting)?;
-        refuse(&still.attached)?;
-        let path = self.path_in_repo(&t);
-        if let Some(f) = repo::left_out(&self.homes.repo, &path)?.first() {
-            bail!(
-                "Cannot remove thread {name}: git leaves out {}, so ~/ai's history could not \
-                 keep it. Move it out of the thread, then try again.",
-                pretty(f)
-            );
-        }
-        commit(&format!("ai thread remove {name}: its last state"))?;
-        let _commits = repo::lock(&self.homes.repo)?;
-        let commit = repo::head_holding(&self.homes.repo, &path)?;
-        let copy = tempfile::Builder::new()
-            .prefix("ai-remove-")
-            .tempdir_in(repo::git_dir(&self.homes.repo))
-            .context("Cannot make a directory to remove the thread in.")?;
-        file::rename_new(&t.dir, &copy.path().join(name)).at(&t.dir)?;
-        if let Err(e) = t.retire_log() {
-            eprintln!(
-                "Thread {name} is removed, but its summariser's log stayed at {}: {}",
-                pretty(&t.log_path()),
-                error::line(&e)
-            );
-        }
-        Ok(Removed {
-            commit: commit.map(|c| c.to_string()),
-            path,
-            copy,
-        })
-    }
-
     /// Thread `t`'s path in `~/ai`.
-    fn path_in_repo(&self, t: &Thread) -> PathBuf {
+    pub(super) fn path_in_repo(&self, t: &Thread) -> PathBuf {
         t.dir
             .strip_prefix(&self.homes.repo)
             .expect("a thread is in the user's repository")
             .to_path_buf()
-    }
-
-    /// Restores thread `name` as commit `commit` of `~/ai` holds it, the id [`Store::remove`]
-    /// gave; an error if a thread has the name, so one made since is never replaced. A session
-    /// the thread held attached that another thread holds attached now is detached from the
-    /// restored one, and named in [`Restored::detached`].
-    ///
-    /// The thread is written in `~/ai`'s git directory, then moved into place in one rename
-    /// that never replaces, under the commit lock, with the locks of its attached sessions held.
-    pub fn restore(&self, name: &str, commit: &str) -> Result<Restored> {
-        let t = self.thread(name)?;
-        let taken = || {
-            anyhow!(
-                "Thread {name} exists in this project, and restoring would replace it. Rename it \
-                 first: ai thread rename {name} <new name>"
-            )
-        };
-        if t.exists()? {
-            return Err(taken());
-        }
-        self.ensure()?;
-        let threads = self.root.join(THREADS);
-        fs::create_dir_all(&threads).at(&threads)?;
-        let copy = tempfile::Builder::new()
-            .prefix("ai-restore-")
-            .tempdir_in(repo::git_dir(&self.homes.repo))
-            .context("Cannot make a directory to restore the thread in.")?;
-        let staged = Thread {
-            name: name.into(),
-            dir: copy.path().join(name),
-            local: t.local.clone(),
-        };
-        if !repo::checkout(
-            &self.homes.repo,
-            commit,
-            &self.path_in_repo(&t),
-            &staged.dir,
-        )? {
-            bail!(
-                "Commit {commit} of {} holds no thread {name} of this project.",
-                pretty(&self.homes.repo)
-            );
-        }
-        let attached = staged.attached()?;
-        let _sessions = attached
-            .iter()
-            .map(|(h, s)| self.session_lock(h, s))
-            .collect::<Result<Vec<_>>>()?;
-        let mut detached = Vec::new();
-        for (harness, session) in attached {
-            let owners = self.owners(&harness, &session)?;
-            if let Some(owner) = owners.into_iter().next() {
-                staged.put_event(&harness, &session, State::Detached)?;
-                detached.push((harness, session, owner));
-            }
-        }
-        t.retire_log()?;
-        let _commits = repo::lock(&self.homes.repo)?;
-        match file::rename_new(&staged.dir, &t.dir) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(taken()),
-            r => r.at(&t.dir)?,
-        }
-        Ok(Restored { detached })
     }
 
     /// Every thread, by name.
@@ -696,42 +516,10 @@ fn events(name: &str, bytes: &[u8]) -> Result<Vec<Event>> {
 }
 
 /// What [`Store::still`] holds: the locks that keep a thread still, until dropped.
-struct Still {
+pub(super) struct Still {
     /// The sessions attached to the thread, by harness and session id.
-    attached: Vec<(String, String)>,
+    pub(super) attached: Vec<(String, String)>,
     _locks: Vec<file::Lock>,
-}
-
-/// What [`Store::restore`] did beyond putting the thread back.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Restored {
-    /// Each session the restored thread no longer holds attached, by harness and session id,
-    /// with the thread that holds it attached now.
-    pub detached: Vec<(String, String, String)>,
-}
-
-/// A thread [`Store::remove`] took out of the store, waiting in `~/ai`'s git directory to be
-/// [deleted](Removed::delete); dropped, it is deleted quietly.
-pub struct Removed {
-    /// The commit of `~/ai` that holds the thread's last state; `None` when git never recorded
-    /// it, as it held no file.
-    pub commit: Option<String>,
-    /// The thread's path in `~/ai`.
-    pub path: PathBuf,
-    copy: tempfile::TempDir,
-}
-
-impl Removed {
-    /// Deletes the thread's files from `~/ai`'s git directory.
-    pub fn delete(self) -> Result<()> {
-        let at = self.copy.path().to_path_buf();
-        self.copy.close().map_err(|e| {
-            anyhow!(
-                "Cannot delete the removed thread's files in {}: {e}. Delete them yourself.",
-                pretty(&at)
-            )
-        })
-    }
 }
 
 /// One thread: a directory `threads/<name>` of the store; its locks and its compactor's log
@@ -749,6 +537,21 @@ impl Thread {
 
     pub fn exists(&self) -> Result<bool> {
         Ok(self.dir.is_dir())
+    }
+
+    /// Its directory, `threads/<name>` of the store.
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// This thread with its files at `dir` in place of its own, as a restore stages them; its
+    /// locks and log stay this machine's.
+    pub(super) fn staged(&self, dir: PathBuf) -> Thread {
+        Thread {
+            name: self.name.clone(),
+            dir,
+            local: self.local.clone(),
+        }
     }
 
     /// The thread as it is now; empty if it does not exist. A record names only items appended
@@ -811,10 +614,6 @@ impl Thread {
         Ok(self.local.join(name))
     }
 
-    pub(super) fn append<T: Serialize>(&self, file: &str, rows: &[T]) -> Result<()> {
-        jsonl::append(&self.dir.join(file), rows)
-    }
-
     /// The changes of the attachments of sessions to this thread, in order, read without the
     /// rest of the thread; an error if the thread went while this read them.
     fn events(&self) -> Result<Vec<Event>> {
@@ -827,7 +626,7 @@ impl Thread {
 
     /// The sessions attached here, by harness and session id, in order: those whose last
     /// change of attachment to this thread attached them, as [`Store::owners`] finds them.
-    fn attached(&self) -> Result<Vec<(String, String)>> {
+    pub(super) fn attached(&self) -> Result<Vec<(String, String)>> {
         let mut last = BTreeMap::new();
         for e in self.events()? {
             last.insert((e.harness, e.session), e.state);
@@ -837,53 +636,6 @@ impl Thread {
             .filter(|(_, s)| *s == State::Attached)
             .map(|(k, _)| k)
             .collect())
-    }
-
-    /// Moves this machine's compactor log to `to`'s. A log already there is a former thread's
-    /// of that name, and first moves aside as [`Thread::retire_log`] moves it. The caller holds
-    /// both threads' compactor locks.
-    fn move_log(&self, to: &Thread) -> Result<()> {
-        to.retire_log()?;
-        let from = self.log_path();
-        match file::rename_new(&from, &to.log_path()) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            r => r.at(&from),
-        }
-    }
-
-    /// Moves this machine's compactor log aside, to `compact.removed-<time>.log` beside it,
-    /// numbered `-2`, … after the time when that name is taken; the caller holds the compactor's
-    /// lock.
-    fn retire_log(&self) -> Result<()> {
-        let from = self.log_path();
-        let stamp = Timestamp::now().strftime("%Y%m%dT%H%M%S").to_string();
-        for n in 1.. {
-            let suffix = match n {
-                1 => String::new(),
-                n => format!("-{n}"),
-            };
-            let to = self
-                .local
-                .join(format!("compact.removed-{stamp}{suffix}.log"));
-            match file::rename_new(&from, &to) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                r => return r.at(&from),
-            }
-        }
-        unreachable!("a free name comes before the numbers run out")
-    }
-
-    /// Appends a change of a session's attachment to this thread; the caller holds the
-    /// session's lock and the writer's.
-    pub(super) fn put_event(&self, harness: &str, session: &str, state: State) -> Result<()> {
-        let event = Event {
-            harness: harness.into(),
-            session: session.into(),
-            at: Timestamp::now(),
-            state,
-        };
-        self.append(ATTACHMENTS, &[event])
     }
 
     /// The compactor's lock on this thread; `None` while another process holds it. An error if
@@ -1445,13 +1197,44 @@ mod tests {
     use std::{sync::mpsc, thread, time::Duration};
 
     use crate::{
+        repo,
         summariser::Who,
         thread::{
             model::turns,
             record::LineKind,
-            write::{Attach, Commit, DropLines, PutLines, When},
+            write::{Attach, Commit, Create, DropLines, PutLines, Remove, Rename, Restore, When},
         },
     };
+
+    /// A creation of thread `name`.
+    fn create(name: &str) -> Create {
+        Create {
+            thread: name.into(),
+        }
+    }
+
+    /// A rename of thread `old` to `new`.
+    fn rename(old: &str, new: &str) -> Rename {
+        Rename {
+            old: old.into(),
+            new: new.into(),
+        }
+    }
+
+    /// A removal of thread `name`.
+    fn remove(name: &str) -> Remove {
+        Remove {
+            thread: name.into(),
+        }
+    }
+
+    /// A restoring of thread `name` from commit `commit`.
+    fn restore(name: &str, commit: &str) -> Restore {
+        Restore {
+            thread: name.into(),
+            commit: commit.into(),
+        }
+    }
 
     #[test]
     fn turn_counts_match_the_tree() {
@@ -1509,7 +1292,7 @@ mod tests {
         Project::init_in(dir, &homes).unwrap();
         let s = Store::find_in(&homes, dir).unwrap().unwrap();
         for t in threads {
-            s.create(t).unwrap();
+            create(t).apply(&s).unwrap();
         }
         s
     }
@@ -1555,7 +1338,7 @@ mod tests {
             at: Timestamp::now(),
             state: State::Attached,
         };
-        t.append(ATTACHMENTS, &[e]).unwrap();
+        jsonl::append(&t.dir.join(ATTACHMENTS), &[e]).unwrap();
     }
 
     #[test]
@@ -1567,7 +1350,7 @@ mod tests {
         fs::write(dev.log_path(), "dev's log\n").unwrap();
         let items = dev.snapshot().unwrap().items().unwrap();
 
-        let t = s.rename("dev", "reviewer", quiet).unwrap();
+        let t = rename("dev", "reviewer").apply(&s, quiet).unwrap();
         assert_eq!(t.name(), "reviewer");
         assert_eq!(names(&s), ["other", "reviewer"]);
         assert!(!dev.exists().unwrap());
@@ -1584,19 +1367,19 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev", "two"]);
         assert_eq!(
-            err(s.rename("nope", "x", quiet)),
+            err(rename("nope", "x").apply(&s, quiet)),
             "No thread nope in this project. Create it: ai thread new nope"
         );
         assert_eq!(
-            err(s.rename("dev", "dev", quiet)),
+            err(rename("dev", "dev").apply(&s, quiet)),
             "Thread dev is already called dev."
         );
         assert_eq!(
-            err(s.rename("dev", "two", quiet)),
+            err(rename("dev", "two").apply(&s, quiet)),
             "Thread two already exists in this project."
         );
         assert_eq!(
-            err(s.rename("dev", "a b", quiet)),
+            err(rename("dev", "a b").apply(&s, quiet)),
             "'a b' is not a thread name: letters, digits, '-' and '_'."
         );
         assert_eq!(names(&s), ["dev", "two"]);
@@ -1612,10 +1395,10 @@ mod tests {
             let s = Store::find_in(&Homes::at(&path.join("home")), &path)
                 .unwrap()
                 .unwrap();
-            s.rename("dev", "late", quiet).map(|t| t.name)
+            rename("dev", "late").apply(&s, quiet).map(|t| t.name)
         });
         thread::sleep(Duration::from_millis(200));
-        s.create("late").unwrap();
+        create("late").apply(&s).unwrap();
         drop(w);
         assert_eq!(
             err(renaming.join().unwrap()),
@@ -1630,7 +1413,7 @@ mod tests {
         let s = store(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
         let stale = s.thread("dev").unwrap();
-        s.rename("dev", "reviewer", quiet).unwrap();
+        rename("dev", "reviewer").apply(&s, quiet).unwrap();
 
         let gone = "Thread dev was renamed or removed while this ran.";
         assert_eq!(err(put_line(&s, "dev")), gone);
@@ -1660,7 +1443,8 @@ mod tests {
             let s = Store::find_in(&Homes::at(&path.join("home")), &path)
                 .unwrap()
                 .unwrap();
-            s.rename("dev", "reviewer", |t| heard.send(t.to_string()).unwrap())
+            rename("dev", "reviewer")
+                .apply(&s, |t| heard.send(t.to_string()).unwrap())
                 .map(|t| t.name)
         });
         assert_eq!(waited.recv_timeout(Duration::from_secs(5)).unwrap(), "dev");
@@ -1683,7 +1467,7 @@ mod tests {
             let s = Store::find_in(&Homes::at(&path.join("home")), &path)
                 .unwrap()
                 .unwrap();
-            s.rename("dev", "reviewer", quiet).map(|t| t.name)
+            rename("dev", "reviewer").apply(&s, quiet).map(|t| t.name)
         });
         thread::sleep(Duration::from_millis(200));
         let session = s.session_lock("claude", "s-2").unwrap();
@@ -1697,17 +1481,6 @@ mod tests {
             s.owner("claude", "s-2").unwrap().as_deref(),
             Some("reviewer")
         );
-    }
-
-    /// Commits the project's folder of `s` at once, as `message`.
-    fn now(s: &Store) -> impl FnOnce(&str) -> Result<()> + '_ {
-        |msg| {
-            Commit {
-                msg: msg.into(),
-                when: When::Now,
-            }
-            .apply(s)
-        }
     }
 
     /// Writes line 1@0 of thread `name`.
@@ -1790,16 +1563,11 @@ mod tests {
         assert!(!before.is_empty());
         let seen = std::cell::RefCell::new(Vec::new());
 
-        let removed = s
-            .remove(
-                "dev",
-                quiet,
-                |sessions| {
-                    seen.borrow_mut().extend_from_slice(sessions);
-                    Ok(())
-                },
-                now(&s),
-            )
+        let removed = remove("dev")
+            .apply(&s, quiet, |sessions| {
+                seen.borrow_mut().extend_from_slice(sessions);
+                Ok(())
+            })
             .unwrap();
         assert_eq!(*seen.borrow(), [("claude".to_string(), "s-1".to_string())]);
         assert_eq!(names(&s), ["other"]);
@@ -1828,7 +1596,7 @@ mod tests {
         assert_eq!(copies(), 1);
         removed.delete().unwrap();
         assert_eq!(copies(), 0);
-        s.create("dev").unwrap();
+        create("dev").apply(&s).unwrap();
         assert!(dev.snapshot().unwrap().is_empty().unwrap());
     }
 
@@ -1843,14 +1611,14 @@ mod tests {
         let head = || gix::open(&repo).unwrap().head_id().ok().map(|i| i.detach());
         let was = head();
 
-        let r = s.remove("dev", quiet, |_| bail!("It runs."), now(&s));
+        let r = remove("dev").apply(&s, quiet, |_| bail!("It runs."));
         assert_eq!(err(r), "It runs.");
         assert_eq!(names(&s), ["dev"]);
         assert_eq!(head(), was);
         assert_eq!(fs::read_to_string(dev.log_path()).unwrap(), "dev's log\n");
         assert_eq!(s.owner("claude", "s-1").unwrap().as_deref(), Some("dev"));
         assert_eq!(
-            err(s.remove("nope", quiet, no, now(&s))),
+            err(remove("nope").apply(&s, quiet, no)),
             "No thread nope in this project. Create it: ai thread new nope"
         );
     }
@@ -1859,7 +1627,7 @@ mod tests {
     fn remove_of_a_thread_that_holds_no_file_names_no_commit() {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev"]);
-        let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
+        let removed = remove("dev").apply(&s, quiet, no).unwrap();
         assert_eq!(removed.commit, None);
         assert!(names(&s).is_empty());
     }
@@ -1873,7 +1641,7 @@ mod tests {
         fs::write(s.homes().repo.join(".gitignore"), "*.tmp\n").unwrap();
         let kept = dev.dir.join("notes.tmp");
         fs::write(&kept, "mine\n").unwrap();
-        let e = err(s.remove("dev", quiet, no, now(&s)));
+        let e = err(remove("dev").apply(&s, quiet, no));
         assert!(
             e.starts_with("Cannot remove thread dev: git leaves out ")
                 && e.contains("notes.tmp")
@@ -1890,7 +1658,8 @@ mod tests {
         let s = store(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
         let stale = s.thread("dev").unwrap();
-        s.remove("dev", quiet, no, now(&s))
+        remove("dev")
+            .apply(&s, quiet, no)
             .unwrap()
             .delete()
             .unwrap();
@@ -1917,16 +1686,16 @@ mod tests {
             let s = Store::find_in(&Homes::at(&path.join("home")), &path)
                 .unwrap()
                 .unwrap();
-            s.remove(
-                "dev",
-                |t| heard.send(t.to_string()).unwrap(),
-                |a| {
-                    told.send(a.to_vec()).unwrap();
-                    Ok(())
-                },
-                now(&s),
-            )
-            .map(|r| r.commit)
+            remove("dev")
+                .apply(
+                    &s,
+                    |t| heard.send(t.to_string()).unwrap(),
+                    |a| {
+                        told.send(a.to_vec()).unwrap();
+                        Ok(())
+                    },
+                )
+                .map(|r| r.commit)
         });
         assert_eq!(waited.recv_timeout(Duration::from_secs(5)).unwrap(), "dev");
         drop(compacting);
@@ -1951,13 +1720,15 @@ mod tests {
         let s = store(dir.path(), &["dev"]);
         let dev = s.thread("dev").unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "first\n").unwrap();
-        s.remove("dev", quiet, no, now(&s))
+        remove("dev")
+            .apply(&s, quiet, no)
             .unwrap()
             .delete()
             .unwrap();
-        s.create("dev").unwrap();
+        create("dev").apply(&s).unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "second\n").unwrap();
-        s.remove("dev", quiet, no, now(&s))
+        remove("dev")
+            .apply(&s, quiet, no)
             .unwrap()
             .delete()
             .unwrap();
@@ -1975,7 +1746,7 @@ mod tests {
             "an earlier reviewer\n",
         )
         .unwrap();
-        s.rename("dev", "reviewer", quiet).unwrap();
+        rename("dev", "reviewer").apply(&s, quiet).unwrap();
         assert_eq!(fs::read_to_string(reviewer.log_path()).unwrap(), "dev\n");
         assert_eq!(retired(&reviewer), ["an earlier reviewer\n"]);
         assert!(!dev.log_path().exists());
@@ -1985,19 +1756,19 @@ mod tests {
     fn a_new_thread_starts_its_own_log_whatever_its_name_left_behind() {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev"]);
-        s.rename("dev", "reviewer", quiet).unwrap();
+        rename("dev", "reviewer").apply(&s, quiet).unwrap();
         let dev = s.thread("dev").unwrap();
         fs::write(
             dev.local_file(COMPACT_LOG).unwrap(),
             "a summariser of the renamed dev\n",
         )
         .unwrap();
-        s.create("dev").unwrap();
+        create("dev").apply(&s).unwrap();
         assert!(!dev.log_path().exists());
         assert_eq!(retired(&dev), ["a summariser of the renamed dev\n"]);
 
         fs::write(dev.log_path(), "dev's own\n").unwrap();
-        assert!(err(s.create("dev")).contains("already exists"));
+        assert!(err(create("dev").apply(&s)).contains("already exists"));
         assert_eq!(fs::read_to_string(dev.log_path()).unwrap(), "dev's own\n");
     }
 
@@ -2020,7 +1791,7 @@ mod tests {
         let s = store(dir.path(), &["dev"]);
         let dev = s.thread("dev").unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "dev\n").unwrap();
-        let renamed = with_fixed_local(&dev, || s.rename("dev", "reviewer", quiet));
+        let renamed = with_fixed_local(&dev, || rename("dev", "reviewer").apply(&s, quiet));
         assert_eq!(renamed.unwrap().name(), "reviewer");
         assert_eq!(names(&s), ["reviewer"]);
         assert_eq!(fs::read_to_string(dev.log_path()).unwrap(), "dev\n");
@@ -2033,7 +1804,7 @@ mod tests {
         attach(&s, dir.path(), "dev", "s-1");
         let dev = s.thread("dev").unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "dev\n").unwrap();
-        let removed = with_fixed_local(&dev, || s.remove("dev", quiet, no, now(&s)));
+        let removed = with_fixed_local(&dev, || remove("dev").apply(&s, quiet, no));
         assert!(removed.unwrap().commit.is_some());
         assert!(names(&s).is_empty());
         assert_eq!(fs::read_to_string(dev.log_path()).unwrap(), "dev\n");
@@ -2055,7 +1826,7 @@ mod tests {
         .unwrap();
         let git = repo::git_dir(&s.homes().repo);
         fs::set_permissions(&git, fs::Permissions::from_mode(0o555)).unwrap();
-        let e = s.remove("dev", quiet, no, now(&s)).map(drop).unwrap_err();
+        let e = remove("dev").apply(&s, quiet, no).map(drop).unwrap_err();
         fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
         let e = error::line(&e);
         assert!(e.contains("Permission denied"), "{e}");
@@ -2072,12 +1843,12 @@ mod tests {
         let dev = s.thread("dev").unwrap();
         let repo = s.homes().repo.clone();
         let before = on_disk(&repo, &dev.dir);
-        let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
+        let removed = remove("dev").apply(&s, quiet, no).unwrap();
         let commit = removed.commit.clone().unwrap();
         removed.delete().unwrap();
         assert_eq!(names(&s), ["other"]);
 
-        let restored = s.restore("dev", &commit).unwrap();
+        let restored = restore("dev", &commit).apply(&s).unwrap();
         assert_eq!(restored.detached, []);
         assert_eq!(on_disk(&repo, &dev.dir), before);
         let (owner, b) = s.attached("claude", "s-1").unwrap().unwrap();
@@ -2096,16 +1867,16 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
-        let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
+        let removed = remove("dev").apply(&s, quiet, no).unwrap();
         let commit = removed.commit.clone().unwrap();
         removed.delete().unwrap();
-        s.create("dev").unwrap();
+        create("dev").apply(&s).unwrap();
         attach(&s, dir.path(), "dev", "s-2");
         let dev = s.thread("dev").unwrap();
         let repo = s.homes().repo.clone();
         let made = on_disk(&repo, &dev.dir);
 
-        let e = err(s.restore("dev", &commit));
+        let e = err(restore("dev", &commit).apply(&s));
         assert_eq!(
             e,
             "Thread dev exists in this project, and restoring would replace it. Rename it first: \
@@ -2113,8 +1884,8 @@ mod tests {
         );
         assert_eq!(on_disk(&repo, &dev.dir), made);
 
-        s.rename("dev", "newer", quiet).unwrap();
-        s.restore("dev", &commit).unwrap();
+        rename("dev", "newer").apply(&s, quiet).unwrap();
+        restore("dev", &commit).apply(&s).unwrap();
         assert_eq!(names(&s), ["dev", "newer"]);
         assert_eq!(s.owner("claude", "s-1").unwrap().as_deref(), Some("dev"));
         assert_eq!(s.owner("claude", "s-2").unwrap().as_deref(), Some("newer"));
@@ -2125,7 +1896,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev", "other"]);
         let transcript = attach(&s, dir.path(), "dev", "s-1");
-        let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
+        let removed = remove("dev").apply(&s, quiet, no).unwrap();
         let commit = removed.commit.clone().unwrap();
         removed.delete().unwrap();
         Attach {
@@ -2137,7 +1908,7 @@ mod tests {
         .apply(&s)
         .unwrap();
 
-        let restored = s.restore("dev", &commit).unwrap();
+        let restored = restore("dev", &commit).apply(&s).unwrap();
         assert_eq!(
             restored.detached,
             [("claude".into(), "s-1".into(), "other".into())]
@@ -2153,7 +1924,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let s = store(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
-        let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
+        let removed = remove("dev").apply(&s, quiet, no).unwrap();
         let commit = removed.commit.clone().unwrap();
         removed.delete().unwrap();
         Commit {
@@ -2169,12 +1940,14 @@ mod tests {
             .to_string();
         assert_ne!(head, commit);
 
-        assert!(err(s.restore("dev", &head)).ends_with("holds no thread dev of this project."));
-        assert!(err(s.restore("dev", "abc")).contains("is not a commit's id"));
+        assert!(
+            err(restore("dev", &head).apply(&s)).ends_with("holds no thread dev of this project.")
+        );
+        assert!(err(restore("dev", "abc").apply(&s)).contains("is not a commit's id"));
         let absent = "0".repeat(40);
-        assert!(err(s.restore("dev", &absent)).contains("holds no commit"));
+        assert!(err(restore("dev", &absent).apply(&s)).contains("holds no commit"));
         assert!(names(&s).is_empty());
-        s.restore("dev", &commit).unwrap();
+        restore("dev", &commit).apply(&s).unwrap();
         assert_eq!(names(&s), ["dev"]);
     }
 }
