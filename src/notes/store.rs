@@ -241,7 +241,7 @@ impl Store {
     }
 
     /// The summariser lock, unless another summariser holds it.
-    pub fn summarise_lock(&self) -> Result<Option<file::Lock>> {
+    pub(super) fn summarise_lock(&self) -> Result<Option<file::Lock>> {
         file::try_lock(&self.git_dir().join(SUMMARISE_LOCK))
     }
 

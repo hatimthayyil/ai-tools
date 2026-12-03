@@ -648,13 +648,13 @@ impl Thread {
 
     /// The compactor's lock on this thread, waiting for it however long another process holds
     /// it. An error if the thread is gone.
-    pub fn lock(&self) -> Result<file::Lock> {
+    pub(super) fn lock(&self) -> Result<file::Lock> {
         self.held(file::lock(&self.local_file(COMPACT_LOCK)?)?)
     }
 
     /// The compactor's lock on this thread, waiting for it until `deadline`; `None` if another
     /// process still holds it then. An error if the thread is gone.
-    pub fn lock_before(&self, deadline: Instant) -> Result<Option<file::Lock>> {
+    pub(super) fn lock_before(&self, deadline: Instant) -> Result<Option<file::Lock>> {
         file::lock_before(&self.local_file(COMPACT_LOCK)?, deadline)?
             .map(|l| self.held(l))
             .transpose()
@@ -666,7 +666,7 @@ impl Thread {
     }
 
     /// Where the compactor keeps its calls to the model: `threads/<name>/calls`.
-    pub fn calls_dir(&self) -> PathBuf {
+    pub(super) fn calls_dir(&self) -> PathBuf {
         self.dir.join(CALLS)
     }
 }
