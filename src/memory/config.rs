@@ -1,6 +1,7 @@
+use anyhow::Result;
 use serde::{Deserialize, Deserializer, de::Error};
 
-use crate::summariser::NODE;
+use crate::{config::Settings, summariser::NODE};
 
 /// The longest note: one node, so it is its own line of the view.
 pub const NOTE_MAX: u64 = NODE as u64;
@@ -102,8 +103,13 @@ impl Config {
         }
     }
 
+    /// `[memory]` as `settings` set it, each file's sizes over those beneath it.
+    pub fn read(settings: &Settings) -> Result<Config> {
+        settings.part("memory", Config::over)
+    }
+
     /// These sizes, then `base`'s for those unset here.
-    pub fn over(self, base: Config) -> Config {
+    fn over(self, base: Config) -> Config {
         Config {
             view: View {
                 lines: self.view.lines.or(base.view.lines),

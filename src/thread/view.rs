@@ -2,10 +2,10 @@ use std::{collections::HashMap, ops::Range};
 
 use anyhow::{Result, bail};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::{
-    config::{positive, thread_name},
+    config::{Settings, positive},
     grep::{Around, Shown},
     memory::Coord,
     text::{excerpt, flat},
@@ -15,7 +15,7 @@ use crate::{
         record::{Binding, Key},
         render::{Cut, WHOLE, item_line, item_text, searched},
         rollup::{self, chunk_last},
-        store::Snapshot,
+        store::{Snapshot, check_name},
     },
 };
 
@@ -59,9 +59,21 @@ pub const DEFAULT_THREAD: &str = "main";
 /// [`Table::gc_after_mib`] unset.
 const GC_AFTER_MIB: u64 = 32;
 
+/// A [thread name](check_name).
+fn thread_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let name = String::deserialize(d)?;
+    check_name(&name).map_err(D::Error::custom)?;
+    Ok(Some(name))
+}
+
 impl Table {
+    /// `[thread]` as `settings` set it, each file's keys over those beneath it.
+    pub fn read(settings: &Settings) -> Result<Table> {
+        settings.part("thread", Table::over)
+    }
+
     /// These settings, then `base`'s for those unset here.
-    pub fn over(self, base: Table) -> Table {
+    fn over(self, base: Table) -> Table {
         Table {
             background: self.background.or(base.background),
             default: self.default.or(base.default),

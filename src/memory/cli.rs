@@ -354,11 +354,13 @@ impl Cli {
             let settings = Settings::find(&site.0, &cwd);
             let (memory, summariser, backend) = (settings.clone(), settings.clone(), settings);
             let rt = Runtime {
-                backend: Box::new(move |calls| backend.summariser()?.backend(None, calls)),
+                backend: Box::new(move |calls| {
+                    summariser::Config::read(&backend)?.backend(None, calls)
+                }),
                 terminal: io::stdout().is_terminal(),
                 bars: progress::terminal(),
-                config: Box::new(move || memory.memory()),
-                summariser: Box::new(move || summariser.summariser()),
+                config: Box::new(move || Config::read(&memory)),
+                summariser: Box::new(move || summariser::Config::read(&summariser)),
                 ..Runtime::default()
             };
             self.run_with(&site, &mut io::stdout().lock(), &rt)

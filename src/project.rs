@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     str::FromStr,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -13,7 +14,7 @@ use tempfile::NamedTempFile;
 use toml_edit::DocumentMut;
 
 use crate::{
-    config::{self, FILE, Homes, LOCAL},
+    config::{self, FILE, Homes, LOCAL, Layer},
     error,
     file::{AtPath, pretty},
     repo,
@@ -28,6 +29,13 @@ const PREFIX: &str = "project";
 pub struct Table {
     pub id: Option<String>,
     pub name: Option<String>,
+}
+
+/// `[project]` of the project's `ai.toml` at `p`, `None` without the file or the table. Only the
+/// file as a whole and that table are checked: a bad key elsewhere in it stops nothing that needs
+/// the project.
+fn table(p: &Path) -> Result<Option<Table>> {
+    config::file_part(p, Layer::Project, "project")
 }
 
 /// A project: the directory of the nearest `ai.toml` at or above where `ai` runs, never the
@@ -81,7 +89,7 @@ impl Project {
 
     /// The project of the `ai.toml` at `p`; `None` without the file or an id in it.
     pub(crate) fn at(p: &Path) -> Result<Option<Project>> {
-        let t = config::project_table(p)?.unwrap_or_default();
+        let t = table(p)?.unwrap_or_default();
         let Some(id) = t.id else {
             return Ok(None);
         };
@@ -121,7 +129,7 @@ impl Project {
             Some(project) => project.folder(homes)?,
             None => free(
                 homes,
-                &name_of(dir, config::project_table(&p)?.and_then(|t| t.name)),
+                &name_of(dir, table(&p)?.and_then(|t| t.name)),
                 &format!("the project at {}", pretty(dir)),
                 &p,
             )?,
@@ -191,6 +199,24 @@ impl Project {
                 Err(e) => return Err(e).at(&settings),
             };
         Ok((holds && self.held(homes)?.is_none()).then_some(old))
+    }
+
+    /// Says once per process, on stderr, that the private settings ai 0.17 kept for this project
+    /// are read by no command until the [converter](CONVERTER) moves them.
+    pub(crate) fn warn_unconverted(&self, homes: &Homes) -> Result<()> {
+        static TOLD: AtomicBool = AtomicBool::new(false);
+        if let Some(old) = self.unconverted(homes)?
+            && fs::metadata(old.join(FILE)).is_ok_and(|m| m.len() > 0)
+            && !TOLD.swap(true, Ordering::Relaxed)
+        {
+            eprintln!(
+                "This project's private settings in {} are not read until they are converted: \
+                 run `{CONVERTER} {}`.",
+                pretty(&old.join(FILE)),
+                pretty(&self.home)
+            );
+        }
+        Ok(())
     }
 
     /// An error naming the [converter](CONVERTER) while [`Project::unconverted`] finds a store.
