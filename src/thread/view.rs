@@ -7,7 +7,6 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 use crate::{
     config::{Settings, positive},
     grep::{Around, Shown},
-    memory::Coord,
     text::{excerpt, flat},
     thread::{
         id::Id,
@@ -17,6 +16,7 @@ use crate::{
         rollup::{self, chunk_last},
         store::{Snapshot, check_name},
     },
+    tree::Coord,
 };
 
 /// The most of a message's words the fold prints for a turn not summarised yet.

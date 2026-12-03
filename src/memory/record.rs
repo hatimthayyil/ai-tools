@@ -1,10 +1,17 @@
+//! The records the memory keeps: a message and the node a summary is, with the time stamps they
+//! carry, and which sources need no summary.
+
 use jiff::{civil::DateTime, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
-use crate::{summariser::Who, text::flat};
+use crate::{
+    summariser::{NODE, Who},
+    text::flat,
+};
 
 const TS: &str = "%Y%m%dT%H%M%SZ";
 
+/// What a message is: the user's words, the AI's, a tool call, or a note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, clap::ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -15,6 +22,7 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Its name, as a message's label gives it.
     pub fn name(self) -> &'static str {
         match self {
             Kind::User => "user",
@@ -30,6 +38,7 @@ impl Kind {
     }
 }
 
+/// Where a message was written: the repository, the project, and the `HEAD` and branch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Place {
     pub repo: String,
@@ -38,6 +47,7 @@ pub struct Place {
     pub branch: String,
 }
 
+/// A leaf of the memory: what was said or noted, when, where and by whom.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub ts: String,
@@ -48,6 +58,7 @@ pub struct Message {
     pub text: String,
 }
 
+/// A summary in the tree: its text, when and by whom it was written, and whether it is stale.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Node {
     pub ts: String,
@@ -66,6 +77,7 @@ pub fn field(v: &str) -> String {
         .collect()
 }
 
+/// Whether `ts` is a time stamp in the form the memory writes.
 pub fn valid_ts(ts: &str) -> bool {
     DateTime::strptime(TS, ts).is_ok()
 }
@@ -111,6 +123,7 @@ impl Message {
     }
 }
 
+/// The time now, as a time stamp.
 pub fn now() -> String {
     ts(jiff::Timestamp::now().to_zoned(TimeZone::UTC).datetime())
 }
@@ -119,8 +132,23 @@ fn ts(dt: DateTime) -> String {
     dt.strftime(TS).to_string()
 }
 
+/// The midnight that starts `date`, in UTC, as a time stamp.
 pub fn midnight(date: jiff::civil::Date) -> String {
     ts(date.to_datetime(jiff::civil::Time::midnight()))
+}
+
+/// A source that fits in [`NODE`] characters is its own node: `kind: text`, or two lines joined.
+pub fn free(text: String) -> Option<String> {
+    (text.chars().count() <= NODE).then_some(text)
+}
+
+/// `a` and `b` as one line; an empty side (hidden tool calls) adds nothing.
+pub fn joined(a: &str, b: &str) -> String {
+    match (a.is_empty(), b.is_empty()) {
+        (true, _) => b.into(),
+        (_, true) => a.into(),
+        _ => format!("{a} {b}"),
+    }
 }
 
 #[cfg(test)]
@@ -145,5 +173,13 @@ mod tests {
         assert_eq!(m.time_in(&tz), "2026-10-02 23:22");
         assert_eq!(m.time_in(&TimeZone::UTC), "2026-10-03 14:22");
         assert_eq!(field("feature/a b\tc"), "feature/a_b_c");
+    }
+
+    #[test]
+    fn free_nodes_fit() {
+        assert_eq!(free("x".repeat(NODE)).map(|s| s.len()), Some(NODE));
+        assert_eq!(free("x".repeat(NODE + 1)), None);
+        assert!(free("é".repeat(NODE)).is_some());
+        assert_eq!(joined("a", "b"), "a b");
     }
 }

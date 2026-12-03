@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
 use crate::{
+    claude_code,
     file::AtPath,
     git, page,
     summariser::{
@@ -33,23 +34,6 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 const KILL_GRACE: Duration = Duration::from_millis(200);
 /// The directory of a store that keeps its summariser's calls, one record each.
 pub const CALLS: &str = "calls";
-
-/// A random (version 4) UUID, as Claude Code's session ids.
-pub fn uuid() -> Result<String> {
-    let mut b = [0u8; 16];
-    getrandom::fill(&mut b)?;
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    ))
-}
 
 /// The `claude` on `PATH`.
 pub fn find() -> Result<OsString> {
@@ -461,7 +445,7 @@ impl Backend for ClaudeCode {
     }
 
     fn open(&self, system: &str) -> Result<Box<dyn Conversation>> {
-        let id = uuid()?;
+        let id = claude_code::uuid()?;
         let cmd = self.command(&self.prompts.file(system)?, &id);
         let record = Record::create(&self.calls, &id, &cmd, system)?;
         let (tx, lines) = channel();
@@ -588,20 +572,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-
-    #[test]
-    fn uuids_are_version_4() {
-        let u = uuid().unwrap();
-        assert_eq!(u.len(), 36);
-        let parts: Vec<&str> = u.split('-').collect();
-        assert_eq!(
-            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
-            [8, 4, 4, 4, 12]
-        );
-        assert!(parts[2].starts_with('4'));
-        assert!("89ab".contains(&parts[3][..1]));
-        assert_ne!(uuid().unwrap(), u);
-    }
 
     #[test]
     fn a_record_makes_its_folder_but_never_the_store_holding_it() {

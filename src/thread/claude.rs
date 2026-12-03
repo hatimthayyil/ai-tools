@@ -1,5 +1,5 @@
-//! The Claude Code adapter: finds Claude Code's configuration, sessions and transcripts, and
-//! reads a transcript and its subagents' transcripts into items.
+//! The Claude Code adapter: finds the sessions Claude Code runs and names them, and reads a
+//! transcript and its subagents' transcripts into items.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -13,14 +13,15 @@ use anyhow::{Context, Result, anyhow, bail};
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::thread::model::{Item, Kind, Marker, SourceId, Subagent};
+use crate::{
+    claude_code::{CONFIG_DIR, config_dir},
+    thread::model::{Item, Kind, Marker, SourceId, Subagent},
+};
 
+/// The name a binding gives Claude Code as its harness.
 pub const HARNESS: &str = "claude";
 
 const INTERRUPT: &str = "[Request interrupted by user";
-
-/// The variable that names Claude Code's configuration directory.
-const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
 
 /// The most characters Claude Code keeps of a session's name, from `--name` or `/rename`.
 const NAME_MAX: usize = 200;
@@ -36,31 +37,6 @@ pub fn session_name(address: &str) -> Result<&str> {
         );
     }
     Ok(address)
-}
-
-/// The session running this process, from `CLAUDE_CODE_SESSION_ID`.
-pub fn session_id() -> Option<String> {
-    std::env::var("CLAUDE_CODE_SESSION_ID")
-        .ok()
-        .filter(|s| !s.is_empty())
-}
-
-/// Claude Code's configuration directory: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
-pub fn config_dir(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let var = |k: &str| var(k).filter(|v| !v.is_empty());
-    var(CONFIG_DIR)
-        .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(var("HOME")?).join(".claude")))
-}
-
-/// The configuration directory that keeps the session transcript `transcript`, which Claude
-/// Code writes at `<directory>/projects/<project>/<session>.jsonl`; `None` for a path of
-/// another shape.
-pub fn config_of(transcript: &Path) -> Option<PathBuf> {
-    let projects = transcript.parent()?.parent()?;
-    (projects.file_name()? == "projects")
-        .then(|| projects.parent().map(Path::to_path_buf))
-        .flatten()
 }
 
 /// The sessions Claude Code runs on this machine, by session id, each with its name if it has
@@ -120,37 +96,6 @@ fn parse_running(bytes: &[u8]) -> Result<BTreeMap<String, Option<String>>> {
             Some((id.to_string(), s["name"].as_str().map(String::from)))
         })
         .collect())
-}
-
-/// The name of the project directory that holds the sessions started in `cwd`.
-pub fn project_dir(cwd: &Path) -> String {
-    cwd.to_string_lossy()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
-}
-
-/// The transcript of `session` under `config`: in the project directory of `cwd`, the
-/// directory the session started in, else in whichever project directory holds it.
-pub fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<PathBuf> {
-    if session.is_empty()
-        || !session
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
-        return None;
-    }
-    let file = format!("{session}.jsonl");
-    let projects = config.join("projects");
-    let direct = projects.join(project_dir(cwd)).join(&file);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    fs::read_dir(&projects)
-        .ok()?
-        .flatten()
-        .map(|e| e.path().join(&file))
-        .find(|p| p.is_file())
 }
 
 /// The directory the session of the transcript at `path` ran in: the `cwd` of its first entry
@@ -1245,46 +1190,5 @@ mod tests {
                 vec![vec!["q1"], vec!["r2"], vec!["a5"]],
             ]
         );
-    }
-
-    #[test]
-    fn transcripts_are_found_by_session_and_start_dir() {
-        assert_eq!(
-            project_dir(Path::new("/home/user/.cache/my_app")),
-            "-home-user--cache-my-app"
-        );
-        let config = tempfile::TempDir::new().unwrap();
-        let here = config.path().join("projects/-work-app");
-        let other = config.path().join("projects/-elsewhere");
-        fs::create_dir_all(&here).unwrap();
-        fs::create_dir_all(&other).unwrap();
-        for f in [
-            here.join("s-1.jsonl"),
-            other.join("s-1.jsonl"),
-            other.join("s-2.jsonl"),
-        ] {
-            fs::write(f, "").unwrap();
-        }
-        let find = |s: &str| transcript(config.path(), s, Path::new("/work/app"));
-        assert_eq!(find("s-1"), Some(here.join("s-1.jsonl")));
-        assert_eq!(
-            find("s-2"),
-            Some(other.join("s-2.jsonl")),
-            "moved or hashed"
-        );
-        assert_eq!(find("s-3"), None);
-        assert_eq!(find("../-elsewhere/s-2"), None);
-        let env = |pairs: &'static [(&str, &str)]| {
-            move |k: &str| pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string())
-        };
-        assert_eq!(
-            config_dir(env(&[("HOME", "/h")])),
-            Some(PathBuf::from("/h/.claude"))
-        );
-        assert_eq!(
-            config_dir(env(&[("HOME", "/h"), ("CLAUDE_CONFIG_DIR", "/c")])),
-            Some(PathBuf::from("/c"))
-        );
-        assert_eq!(config_dir(env(&[])), None);
     }
 }

@@ -17,7 +17,7 @@ use dialoguer::Select;
 use jiff::Timestamp;
 
 use crate::{
-    backup,
+    backup, claude_code,
     config::{FILE, Homes, Settings},
     error,
     file::{self, AtPath},
@@ -25,7 +25,7 @@ use crate::{
     page,
     progress::{About, Mode, Past, Progress},
     repo,
-    summariser::{self, Backend, WAIT, uuid},
+    summariser::{self, Backend, WAIT},
     text::plural,
     thread::{
         claude,
@@ -347,7 +347,7 @@ impl Default for Session {
 impl Session {
     fn current(self) -> Option<Current> {
         let session = self.session.or_else(|| match self.harness.as_str() {
-            claude::HARNESS => claude::session_id(),
+            claude::HARNESS => claude_code::session_id(|k| env::var(k).ok()),
             _ => None,
         })?;
         Some(Current {
@@ -364,7 +364,7 @@ impl Current {
         self.transcript
             .clone()
             .or_else(|| match self.harness.as_str() {
-                claude::HARNESS => claude::transcript(&claude_config()?, &self.session, cwd),
+                claude::HARNESS => claude_code::transcript(&claude_config()?, &self.session, cwd),
                 _ => None,
             })
     }
@@ -375,7 +375,7 @@ impl Current {
 }
 
 fn claude_config() -> Option<PathBuf> {
-    claude::config_dir(|k| env::var(k).ok())
+    claude_code::config_dir(|k| env::var(k).ok())
 }
 
 /// Tells on stderr why the last commit of `~/ai` failed, while no commit has succeeded since:
@@ -1023,12 +1023,9 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let session = uuid()?;
+    let session = claude_code::uuid()?;
     let config = claude_config().context("No home directory: set CLAUDE_CONFIG_DIR.")?;
-    let path = config
-        .join("projects")
-        .join(claude::project_dir(&dir))
-        .join(format!("{session}.jsonl"));
+    let path = claude_code::transcript_path(&config, &session, &dir);
     store.attach(name, claude::HARNESS, &session, Some(&path))?;
     exec_claude(
         &store,
