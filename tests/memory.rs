@@ -8,19 +8,19 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ai_tools::{
     file,
     memory::{
         Append, Cli, Compactor, Config, CopyTree, Event, Field, GaveUp, HIDDEN, Kind, LONG_PROMPT,
-        Mem, Message, Meta, Options, PLACEHOLDER, Place, PutNode, REMIND_EVERY, REMINDER, Runtime,
-        Site, Store, VIEW, View, zoom,
+        Mem, Message, Meta, Options, PLACEHOLDER, Place, PutNode, REMIND_EVERY, REMINDER, RETRY,
+        Runtime, Site, Store, VIEW, View, zoom,
     },
     repo,
     settings_file::Homes,
-    summariser::{Backend, Block, Conversation, JOBS, NODE, Usage, Who},
+    summariser::{Backend, Block, CALLS, Conversation, JOBS, NODE, Usage, Who},
     tree::Coord,
 };
 use anyhow::{Result, bail};
@@ -947,6 +947,39 @@ fn a_node_failing_past_its_retries_stops_the_compactor() {
     let mut c = compactor(&s, &fine, opts(VIEW));
     c.run(|_| Ok(())).unwrap();
     assert!(c.mem().built(Coord::leaf(0)));
+}
+
+#[test]
+fn a_build_whose_store_folder_moves_away_ends_at_once() {
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0))],
+    }
+    .apply(&s)
+    .unwrap();
+    let dir = s.dir().to_path_buf();
+    let moved = Arc::new(Fake::new(move |_, _| {
+        fs::rename(&dir, dir.with_extension("moved"))?;
+        Err(fs::create_dir(dir.join(CALLS)).unwrap_err().into())
+    }));
+    let rt = Runtime {
+        opts: Options::default(),
+        ..runtime(Arc::new(Model(moved.clone())))
+    };
+    let start = Instant::now();
+    let r = run_rt(&d, &rt, &["build"]);
+    assert!(start.elapsed() < RETRY, "{:?}", start.elapsed());
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(
+        Regex::new(r"^The memory's folder \S+ is gone\. No such file or directory")
+            .unwrap()
+            .is_match(&r.stderr),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(moved.calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
