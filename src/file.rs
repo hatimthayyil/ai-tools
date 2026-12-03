@@ -210,14 +210,20 @@ pub fn check_format(dir: &Path, format: u32, store: &str) -> Result<()> {
 pub fn ensure_format(dir: &Path, format: u32) -> Result<()> {
     fs::create_dir_all(dir).at(dir)?;
     let p = dir.join(FORMAT);
-    match OpenOptions::new().write(true).create_new(true).open(&p) {
-        Ok(mut f) => {
-            f.write_all(format!("{format}\n").as_bytes()).at(&p)?;
-            f.sync_data().at(&p)?;
-            sync_parent(&p)
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(e).at(&p),
+    if let Some(mut f) = create_new(&p)? {
+        f.write_all(format!("{format}\n").as_bytes()).at(&p)?;
+        f.sync_data().at(&p)?;
+        sync_parent(&p)?;
+    }
+    Ok(())
+}
+
+/// The new empty file `p`, open for writing; `None` if `p` exists.
+pub(crate) fn create_new(p: &Path) -> Result<Option<File>> {
+    match OpenOptions::new().write(true).create_new(true).open(p) {
+        Ok(f) => Ok(Some(f)),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(e) => Err(e).at(p),
     }
 }
 
