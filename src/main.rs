@@ -35,7 +35,7 @@ enum Command {
     #[command(about = "Continue a thread's newest session, else start one: ai thread resume.")]
     Resume(ai_tools::thread::Resume),
     #[command(
-        about = "Your whole memory, then a thread's view: one read to wake on.",
+        about = "Your whole memory, the project's threads, then a thread's view: one read to wake on.",
         after_help = ai_tools::thread::VIEW_HELP
     )]
     View(ai_tools::view::Cli),
