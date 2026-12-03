@@ -278,9 +278,9 @@ impl Store {
         &self.homes
     }
 
-    /// The directory it was found from.
-    pub(super) fn cwd(&self) -> &Path {
-        &self.cwd
+    /// What `ai.toml` sets where this store was found.
+    pub fn settings(&self) -> Settings {
+        Settings::find(&self.homes, &self.cwd)
     }
 
     /// The store's directory: the project's folder of `~/ai`.
