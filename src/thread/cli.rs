@@ -674,7 +674,7 @@ fn row(t: &ThreadInfo) -> String {
 
 /// How many entries the view shows at each level where `store` was found: `[thread.view]`.
 fn counts(store: &Store) -> Result<Counts> {
-    Table::read(&store.settings())?.view.counts()
+    Counts::read(&store.settings())
 }
 
 /// The branch a command reads in `s`: session `c`'s (to its newest item, else its graft), else

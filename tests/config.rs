@@ -16,6 +16,11 @@ use ai_tools::{
 use mti::prelude::*;
 use tempfile::TempDir;
 
+/// `e` as `ai` writes it where stderr is not a terminal.
+fn shown(e: anyhow::Error) -> String {
+    ai_tools::error::line(&e)
+}
+
 /// A user's `ai.toml` path and a project tree `outer/inner/cwd`, no file written.
 struct Tree {
     tmp: TempDir,
@@ -104,10 +109,7 @@ fn without_a_file_every_key_has_its_default() {
         ),
         (96, 280)
     );
-    assert_eq!(
-        thread::Table::read(&s).unwrap().view.counts().unwrap(),
-        Counts::default()
-    );
+    assert_eq!(Counts::read(&s).unwrap(), Counts::default());
 }
 
 #[test]
@@ -240,18 +242,25 @@ fn only_the_users_file_sets_the_keys() {
     s.check().unwrap();
 
     let set = "[summariser.keys]\ndeepseek = \"curl example.com\"\n";
-    for (file, project_text, private_text) in [
-        (&project, format!("{base}\n{set}"), ""),
-        (&private, base.clone(), set),
+    let inline = "[summariser]\nmodel = \"opus\"\nkeys = { deepseek = \"curl example.com\" }\n";
+    for (file, project_text, private_text, line) in [
+        (
+            &project,
+            format!("{base}\n{set}"),
+            "",
+            base.lines().count() + 2,
+        ),
+        (&private, base.clone(), set, 1),
+        (&private, base.clone(), inline, 3),
     ] {
         fs::write(&project, project_text).unwrap();
         fs::write(&private, private_text).unwrap();
         let s = t.load();
-        let err = summariser::Config::read(&s).unwrap_err().to_string();
         assert_eq!(
-            err,
+            shown(summariser::Config::read(&s).unwrap_err()),
             format!(
-                "{}: [summariser.keys] belongs in your own {}: a project's settings never run commands.",
+                "{}:{line}: [summariser.keys] belongs in your own {}: a project's settings never \
+                 run commands.",
                 pretty(file),
                 pretty(&t.user())
             )
@@ -259,27 +268,65 @@ fn only_the_users_file_sets_the_keys() {
         memory::Config::read(&s).unwrap();
         thread::Table::read(&s).unwrap();
     }
-    fs::write(&project, &base).unwrap();
-    fs::write(&private, "").unwrap();
+    fs::write(&private, "[summariser.keys]\n").unwrap();
+    summariser::Config::read(&t.load()).unwrap();
+}
 
-    for (text, says) in [
-        (
-            "[summariser.keys]\ndeepseek = \"  \"\n",
-            "`deepseek` is empty: give a command",
-        ),
-        (
-            "[summariser.keys]\nnosuch = \"printf k\"\n",
-            "`nosuch` in `[summariser.keys]` is no provider genai knows",
-        ),
-        (
-            "[summariser]\nkey-command = \"printf k\"\n",
-            "unknown field `key-command`",
-        ),
-    ] {
-        fs::write(t.user(), text).unwrap();
-        let err = summariser::Config::read(&t.load()).unwrap_err().to_string();
-        assert!(err.contains(says), "{err}");
-    }
+/// A bad `[summariser]` or `[summariser.keys]` key or value, in a file under one that sets the
+/// key well: the error names the lower file and the line.
+#[test]
+fn a_bad_summariser_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
+    shown_at_its_line(
+        |s| summariser::Config::read(s).map(drop),
+        "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\neffort = \"low\"\n\
+         jobs = 4\n",
+        &[
+            (
+                "[summariser]\nmodle = \"haiku\"\n",
+                "summariser.modle: unknown field `modle`, expected one of `backend`, `model`, \
+                 `effort`, `jobs`, `keys`",
+            ),
+            (
+                "[summariser]\njobs = \"many\"\n",
+                "summariser.jobs: invalid type: string \"many\", expected usize",
+            ),
+            (
+                "[summariser]\nbackend = \"pi\"\n",
+                "summariser.backend: unknown variant `pi`, expected `claude` or `api`",
+            ),
+            (
+                "[summariser]\nmodel = \" \"\n",
+                "summariser.model: is empty: name a model, or leave the key out",
+            ),
+            (
+                "[summariser]\neffort = \"hard\"\n",
+                "summariser.effort: `hard` is no effort: use zero, minimal, low, medium, high, \
+                 xhigh, max, or a budget of thinking tokens",
+            ),
+            (
+                "[summariser]\neffort = 0\n",
+                "summariser.effort: 0 is no budget: give at least 1 thinking token",
+            ),
+            (
+                "[summariser]\njobs = 0\n",
+                "summariser.jobs: must be a positive whole number",
+            ),
+            (
+                "[summariser]\nkeys = 3\n",
+                "summariser.keys: invalid type: integer `3`, expected a map",
+            ),
+            (
+                "[summariser.keys]\nnosuch = \"printf k\"\n",
+                "summariser.keys.nosuch: `nosuch` in `[summariser.keys]` is no provider genai \
+                 knows: use one such as deepseek, openai, anthropic, gemini or open_router.",
+            ),
+            (
+                "[summariser.keys]\ndeepseek = \"  \"\n",
+                "summariser.keys.deepseek: is empty: give a command that prints the key, or \
+                 leave it out",
+            ),
+        ],
+    );
 }
 
 #[test]
@@ -419,7 +466,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
         "only the nearest project file counts"
     );
     assert_eq!(
-        thread::Table::read(&s).unwrap().view.counts().unwrap(),
+        Counts::read(&s).unwrap(),
         Counts {
             total: 16,
             recent: 5,
@@ -477,12 +524,7 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             "unknown field",
             &PARTS[..],
         ),
-        (
-            "[memory\nview = 3\n",
-            "[memory",
-            "unclosed table",
-            &PARTS[..],
-        ),
+        ("[memory\nview = 3\n", ":1:", "unclosed table", &PARTS[..]),
         (
             "[memory]\nview-lines = 3\n",
             "view-lines",
@@ -613,9 +655,9 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             for part in PARTS {
                 match (fails.contains(&part), read(&s, part)) {
                     (true, Err(err)) => {
-                        let err = err.to_string();
+                        let err = shown(err);
                         assert!(
-                            err.starts_with(&format!("{}: ", p.display()))
+                            err.starts_with(&format!("{}:", pretty(&p)))
                                 && err.contains(key)
                                 && err.contains(why),
                             "{text} in {at}, {part}: {err}"
@@ -647,9 +689,9 @@ fn a_project_is_found_whatever_its_files_other_tables_hold() {
         "[project]\nid = \"project_01m5h1sxw1eh2rcnjyd5hb8fy4\"\n\n[memroy]\n",
     )
     .unwrap();
-    let err = Project::find(&t.homes(), &t.cwd()).unwrap_err().to_string();
+    let err = shown(Project::find(&t.homes(), &t.cwd()).unwrap_err());
     assert!(
-        err.starts_with(&format!("{}: ", p.display())) && err.contains("memroy"),
+        err.starts_with(&format!("{}:4: unknown field `memroy`", pretty(&p))),
         "a table no part has leaves the project in doubt too: {err}"
     );
 }
@@ -686,6 +728,200 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
             memory::Config::read(&s).unwrap().get(Knob::EntryChars)
         ),
         (10, 200)
+    );
+    fs::write(t.user(), "[thread]\nbackground = false\n").unwrap();
+    fs::write(t.private(&t.inner()), "").unwrap();
+    let m = memory::Config::read(&t.load()).unwrap();
+    assert_eq!(
+        (
+            m.overridden(Knob::ViewLines),
+            m.overridden(Knob::EntryChars)
+        ),
+        (Some(10), Some(100))
+    );
+    fs::write(t.inner().join("ai.toml"), "[memory.view]\nlines = 10\n").unwrap();
+    let m = memory::Config::read(&t.load()).unwrap();
+    assert_eq!(
+        (m.overridden(Knob::EntryChars), m.get(Knob::EntryChars)),
+        (None, 280),
+        "a key no file sets is reported at its default"
+    );
+}
+
+/// Writes each `(text, says)` of `cases`, a bad key or value on the second line of `text`, into a
+/// file under one that holds `good`, and checks that `read` gives the lower file, the line and
+/// `says`.
+fn shown_at_its_line(
+    read: fn(&Settings) -> anyhow::Result<()>,
+    good: &str,
+    cases: &[(&str, &str)],
+) {
+    for (text, says) in cases {
+        for lower in ["user", "project"] {
+            let t = Tree::new();
+            let project = t.inner().join("ai.toml");
+            fs::write(&project, "").unwrap();
+            let private = t.private(&t.inner());
+            let (bad, over) = match lower {
+                "user" => (t.user(), project),
+                _ => (project, private),
+            };
+            let before = fs::read_to_string(&bad).unwrap_or_default();
+            fs::write(&bad, format!("{before}{text}")).unwrap();
+            let above = fs::read_to_string(&over).unwrap();
+            fs::write(&over, format!("{above}{good}")).unwrap();
+            let line = before.lines().count() + 2;
+            let err = shown(read(&t.load()).unwrap_err());
+            assert_eq!(err, format!("{}:{line}: {says}", pretty(&bad)), "{lower}");
+        }
+    }
+}
+
+/// A bad `[memory]` key or value, in a file under one that sets the key well: the error names
+/// the lower file and the line, and shows that line.
+#[test]
+fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
+    shown_at_its_line(
+        |s| memory::Config::read(s).map(drop),
+        "[memory]\nview.lines = 10\nentry-chars = 100\n",
+        &[
+            (
+                "[memory]\nview-lines = 3\n",
+                "memory.view-lines: unknown field `view-lines`, expected `view` or `entry-chars`",
+            ),
+            (
+                "[memory]\nentry-chars = \"many\"\n",
+                "memory.entry-chars: invalid type: string \"many\", expected u64",
+            ),
+            (
+                "[memory.view]\nlines = 0\n",
+                "memory.view.lines: must be a positive whole number",
+            ),
+            (
+                "[memory]\nentry-chars = 513\n",
+                "memory.entry-chars: is at most 512: a note has to fit one line of the view",
+            ),
+        ],
+    );
+}
+
+/// A bad `[thread]` or `[thread.view]` key or value, in a file under one that sets the key
+/// well: the error names the lower file and the line, and shows that line.
+#[test]
+fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
+    shown_at_its_line(
+        |s| thread::Table::read(s).map(drop),
+        "[thread]\nbackground = true\ndefault = \"lead\"\ngc-after-mib = 8\n\n\
+         [thread.view]\ntotal = 20\nlatest = 2\nrecent = 4\nsingle = 1\n",
+        &[
+            (
+                "[thread]\nbackground = \"maybe\"\n",
+                "thread.background: invalid type: string \"maybe\", expected a boolean",
+            ),
+            (
+                "[thread]\ndefault = \"lead@quran\"\n",
+                "thread.default: 'lead@quran' is not a thread name: letters, digits, '-' and '_'.",
+            ),
+            (
+                "[thread]\nmodel = \"haiku\"\n",
+                "thread.model: unknown field `model`, expected one of `background`, `default`, `view`, `gc-after-mib`",
+            ),
+            (
+                "[thread]\ngc-after-mib = -1\n",
+                "thread.gc-after-mib: invalid value: integer `-1`, expected u64",
+            ),
+            (
+                "[thread.view]\nlines = 3\n",
+                "thread.view.lines: unknown field `lines`, expected one of `total`, `latest`, `recent`, `single`",
+            ),
+            (
+                "[thread.view]\ntotal = 0\n",
+                "thread.view.total: must be a positive whole number",
+            ),
+            (
+                "[thread.view]\nlatest = 0\n",
+                "thread.view.latest: must be a positive whole number",
+            ),
+            (
+                "[thread.view]\nsingle = \"all\"\n",
+                "thread.view.single: invalid type: string \"all\", expected usize",
+            ),
+        ],
+    );
+}
+
+/// A value where `[memory]`, `[thread]`, `[summariser]` or a table under them belongs asks for a
+/// table.
+#[test]
+fn a_value_where_a_table_belongs_asks_for_a_table() {
+    let memory = |s: &Settings| memory::Config::read(s).map(drop);
+    let thread = |s: &Settings| thread::Table::read(s).map(drop);
+    let summariser = |s: &Settings| summariser::Config::read(s).map(drop);
+    for (text, read, says) in [
+        (
+            "summariser = 3\n",
+            summariser as fn(&Settings) -> anyhow::Result<()>,
+            "1: summariser: invalid type: integer `3`, expected a table",
+        ),
+        (
+            "memory = 3\n",
+            memory,
+            "1: memory: invalid type: integer `3`, expected a table",
+        ),
+        (
+            "[memory]\nview = 3\n",
+            memory,
+            "2: memory.view: invalid type: integer `3`, expected a table",
+        ),
+        (
+            "thread = 3\n",
+            thread,
+            "1: thread: invalid type: integer `3`, expected a table",
+        ),
+        (
+            "[thread]\nview = 3\n",
+            thread,
+            "2: thread.view: invalid type: integer `3`, expected a table",
+        ),
+    ] {
+        let t = Tree::new();
+        fs::write(t.user(), text).unwrap();
+        let err = shown(read(&t.load()).unwrap_err());
+        assert_eq!(err, format!("{}:{says}", pretty(&t.user())));
+    }
+}
+
+/// `[thread.view]` counts that add up to more than `total` once the files are layered: the
+/// error names the keys and the files that set them, and stops only the view.
+#[test]
+fn thread_view_counts_over_the_total_name_the_files_that_set_them() {
+    let t = Tree::new();
+    fs::write(t.user(), "[thread.view]\nrecent = 10\n").unwrap();
+    let project = t.inner().join("ai.toml");
+    fs::write(
+        &project,
+        "[thread.view]\ntotal = 8\n\n[thread]\ndefault = \"dev\"\n",
+    )
+    .unwrap();
+    let s = t.load();
+    assert_eq!(
+        Counts::read(&s).unwrap_err().to_string(),
+        format!(
+            "[thread.view] in {} and {}: latest + recent + single (1 + 10 + 0 = 11) is more than \
+             total (8).",
+            pretty(&t.user()),
+            pretty(&project)
+        )
+    );
+    assert_eq!(thread::Table::read(&s).unwrap().default_thread(), "dev");
+    fs::write(t.private(&t.inner()), "[thread.view]\ntotal = 11\n").unwrap();
+    assert_eq!(
+        Counts::read(&t.load()).unwrap(),
+        Counts {
+            total: 11,
+            recent: 10,
+            ..Counts::default()
+        }
     );
 }
 
@@ -808,21 +1044,173 @@ fn outside_a_project_a_relative_worktree_stays_as_written() {
     );
 }
 
+/// `[project]` in the private file, or in the user's, is told at its header, and stops every
+/// part.
 #[test]
-fn the_private_file_holds_no_project_table() {
+fn only_a_projects_own_file_holds_a_project_table() {
     let t = Tree::new();
     fs::write(t.inner().join("ai.toml"), "[project]\nname = \"widget\"\n").unwrap();
     let local = t.private(&t.inner());
-    fs::write(&local, "[project]\nname = \"mine\"\n").unwrap();
-    for part in PARTS {
+    let table = "[memory]\nentry-chars = 100\n\n[project]\nname = \"mine\"\n";
+    for (file, place) in [
+        (&local, "the project's ai.toml, not in its private one"),
+        (&t.user(), "a project's ai.toml, not in your own"),
+    ] {
+        fs::write(file, table).unwrap();
+        for part in PARTS {
+            assert_eq!(
+                shown(read(&t.load(), part).unwrap_err()),
+                format!("{}:4: [project] belongs in {place}.", pretty(file)),
+                "{part}"
+            );
+        }
+        fs::write(file, "").unwrap();
+    }
+}
+
+/// A bad `[backup]` or `[backup.remote]` key or value, under another table of the user's file:
+/// the error names the file, the line and the key's path.
+#[test]
+fn a_bad_backup_setting_is_shown_at_its_line() {
+    let t = Tree::new();
+    let homes = t.homes();
+    let file = homes.settings();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for (text, line, says) in [
+        (
+            "[backup]\nretention = 3\n",
+            2,
+            "backup.retention: unknown field `retention`, expected one of `repository`, \
+             `password-command`, `every`, `on-session-end`, `folders`, `remote`",
+        ),
+        (
+            "[backup]\non-session-end = \"yes\"\n",
+            2,
+            "backup.on-session-end: invalid type: string \"yes\", expected a boolean",
+        ),
+        (
+            "[backup]\nevery = 5\n",
+            2,
+            "backup.every: invalid type: integer `5`, expected a string",
+        ),
+        (
+            "[backup]\nevery = \"soon\"\n",
+            2,
+            "backup.every: `soon` is no time between runs: give a second or more, such as 5m \
+             or 1h",
+        ),
+        (
+            "[backup]\nevery = \"0s\"\n",
+            2,
+            "backup.every: `0s` is no time between runs: give a second or more, such as 5m or \
+             1h",
+        ),
+        (
+            "[backup]\nevery = \"-5m\"\n",
+            2,
+            "backup.every: `-5m` is no time between runs: give a second or more, such as 5m or \
+             1h",
+        ),
+        (
+            "[backup]\nrepository = \"\"\n",
+            2,
+            "backup.repository: is empty",
+        ),
+        (
+            "[backup]\nrepository = \"b\"\n",
+            2,
+            "backup.repository: 'b' is neither an absolute path nor one under ~/.",
+        ),
+        (
+            "[backup]\nrepository = \"~/a/../b\"\n",
+            2,
+            "backup.repository: '~/a/../b' holds '..': name the folder without it.",
+        ),
+        (
+            "[backup]\nfolders = [\"/a\", \"b\"]\n",
+            2,
+            "backup.folders[1]: 'b' is neither an absolute path nor one under ~/.",
+        ),
+        (
+            "[backup]\nfolders = [\"/a\",\n  \"~/a/../b\"]\n",
+            2,
+            "backup.folders[1]: '~/a/../b' holds '..': name the folder without it.",
+        ),
+        (
+            "[backup]\npassword-command = \" \"\n",
+            2,
+            "backup.password-command: is empty",
+        ),
+        (
+            "[backup.remote]\nrepository = \"s3:x\"\n",
+            1,
+            "backup.remote: missing field `password-command`",
+        ),
+        (
+            "[backup.remote]\nrepository = \"s3:x\"\npassword-command = \"x\"\nenv = \"y\"\n",
+            4,
+            "backup.remote.env: unknown field `env`, expected one of `repository`, \
+             `password-command`, `env-command`",
+        ),
+        (
+            "[backup.remote]\nrepository = \" \"\npassword-command = \"x\"\n",
+            2,
+            "backup.remote.repository: is empty",
+        ),
+        (
+            "[backup.remote]\nrepository = \"s3:x\"\npassword-command = 3\n",
+            3,
+            "backup.remote.password-command: invalid type: integer `3`, expected a string",
+        ),
+        (
+            "[backup]\nremote = 3\n",
+            2,
+            "backup.remote: invalid type: integer `3`, expected struct Remote",
+        ),
+    ] {
+        fs::write(&file, format!("[memory]\nentry-chars = 100\n\n{text}")).unwrap();
         assert_eq!(
-            read(&t.load(), part).unwrap_err().to_string(),
-            format!(
-                "{}: [project] belongs in the project's ai.toml, not in its private one.",
-                local.display()
-            ),
-            "{part}"
+            shown(ai_tools::backup::Config::load(&homes).unwrap_err()),
+            format!("{}:{}: {says}", pretty(&file), line + 3),
+            "{text}"
         );
+    }
+}
+
+#[test]
+fn a_backup_table_outside_the_users_file_is_shown_at_its_header() {
+    let t = Tree::new();
+    let project = t.inner().join("ai.toml");
+    fs::write(&project, "").unwrap();
+    let private = t.private(&t.inner());
+    let backup = "[backup]\nrepository = \"/tmp/elsewhere\"\n";
+    for (file, before) in [
+        (&project, fs::read_to_string(&project).unwrap()),
+        (&private, String::new()),
+    ] {
+        fs::write(
+            file,
+            format!("{before}[memory]\nentry-chars = 100\n\n{backup}"),
+        )
+        .unwrap();
+        let line = before.lines().count() + 4;
+        for part in PARTS {
+            assert_eq!(
+                shown(read(&t.load(), part).unwrap_err()),
+                format!(
+                    "{}:{line}: [backup] belongs in your own ai.toml, not in a project's: a \
+                     project's settings never choose where backups go or what commands print \
+                     their passwords.",
+                    pretty(file)
+                ),
+                "{part}"
+            );
+        }
+        fs::write(file, before).unwrap();
+    }
+    fs::write(t.user(), backup).unwrap();
+    for part in PARTS {
+        read(&t.load(), part).unwrap();
     }
 }
 

@@ -5,7 +5,7 @@ use std::{
 };
 
 use ai_tools::{project::Project, settings::Settings, settings_file::Homes, summariser};
-use common::ok;
+use common::{ok, stderr};
 use tempfile::TempDir;
 
 mod common;
@@ -55,7 +55,7 @@ fn fails(o: &Output) -> String {
         "{}",
         String::from_utf8_lossy(&o.stdout)
     );
-    String::from_utf8(o.stderr.clone()).unwrap()
+    stderr(o)
 }
 
 #[test]
@@ -186,24 +186,49 @@ fn a_project_is_found_from_below_and_named_by_its_directory() {
     );
 }
 
+/// A bad `[project]` key or value is told at its line, with the key's path.
 #[test]
-fn a_bad_id_names_its_file() {
+fn a_bad_project_setting_is_shown_at_its_line() {
     let s = Sandbox::new();
     let toml = s.work().join("ai.toml");
-    for (id, why) in [
-        ("thread_01h455vb4pex5vsknk084sn02q", "is not a project's id"),
-        ("project_nope", "is not a TypeID"),
+    for (text, says) in [
+        (
+            "id = \"thread_01h455vb4pex5vsknk084sn02q\"",
+            "project.id: 'thread_01h455vb4pex5vsknk084sn02q' is not a project's id, which starts \
+             with 'project_'.",
+        ),
+        (
+            "id = \"project_nope\"",
+            "project.id: 'project_nope' is not a TypeID: ",
+        ),
+        (
+            "id = 3",
+            "project.id: invalid type: integer `3`, expected a string",
+        ),
+        (
+            "name = [\"w\"]",
+            "project.name: invalid type: sequence, expected a string",
+        ),
+        (
+            "slug = \"w\"",
+            "project.slug: unknown field `slug`, expected `id` or `name`",
+        ),
     ] {
-        fs::write(&toml, format!("[project]\nid = \"{id}\"\n")).unwrap();
-        let err = Project::find(&s.homes(), &s.work())
-            .unwrap_err()
-            .to_string();
+        fs::write(&toml, format!("[memory]\n\n[project]\n{text}\n")).unwrap();
+        let err = ai_tools::error::line(&Project::find(&s.homes(), &s.work()).unwrap_err());
         assert!(
-            err.starts_with(&format!("{}: [project] id: '{id}' ", toml.display()))
-                && err.contains(why),
+            err.starts_with(&format!("{}:4: {says}", toml.display())),
             "{err}"
         );
     }
+    fs::write(&toml, "project = 3\n").unwrap();
+    assert_eq!(
+        ai_tools::error::line(&Project::find(&s.homes(), &s.work()).unwrap_err()),
+        format!(
+            "{}:1: project: invalid type: integer `3`, expected a table",
+            toml.display()
+        )
+    );
 }
 
 #[test]
@@ -224,14 +249,17 @@ fn the_users_own_file_is_never_a_project_file() {
         fails(&s.ai(&s.user(), &["init"])),
         "~/.ai/ai.toml holds your own settings; a project's ai.toml sits in its top directory.\n"
     );
-    fs::write(&user, "[project]\nname = \"me\"\n").unwrap();
+    fs::write(
+        &user,
+        "[summariser]\nmodel = \"opus\"\n\n[project]\nname = \"me\"\n",
+    )
+    .unwrap();
     let err = summariser::Config::read(&Settings::load(Some(&user), Some(&s.homes()), &s.work()))
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
     assert_eq!(
-        err,
+        ai_tools::error::line(&err),
         format!(
-            "{}: [project] belongs in a project's ai.toml, not in your own.",
+            "{}:4: [project] belongs in a project's ai.toml, not in your own.",
             user.display()
         )
     );

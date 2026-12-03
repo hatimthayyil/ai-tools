@@ -15,7 +15,7 @@ use std::{
 };
 
 use ai_tools::{backup::host, file::sha256};
-use common::{isolated, ok};
+use common::{isolated, ok, stderr, stdout};
 use rusqlite::Connection;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -118,11 +118,7 @@ impl Machine {
     /// What `ai thread backup` prints, and whether it went well.
     fn thread_backup(&self) -> (String, String, bool) {
         let o = self.command(&["thread", "backup"]).output().unwrap();
-        (
-            String::from_utf8(o.stdout).unwrap(),
-            String::from_utf8(o.stderr).unwrap(),
-            o.status.success(),
-        )
+        (stdout(&o), stderr(&o), o.status.success())
     }
 
     /// What the last run left in `~/.ai/backup.json`.
@@ -141,7 +137,7 @@ fn failed(o: &Output) -> String {
         "{}",
         String::from_utf8_lossy(&o.stdout)
     );
-    String::from_utf8(o.stderr.clone()).unwrap()
+    stderr(o)
 }
 
 fn append(p: &Path, text: &str) {
@@ -428,11 +424,11 @@ fn broken_settings_fail_ai_backup_alone_and_a_projects_file_may_not_hold_the_tab
     let m = Machine::new();
     m.settings("[backup]\nevery = \"soon\"\n");
     for command in ["run", "status", "check", "watch"] {
-        let e = failed(&m.backup(&[command]));
-        assert!(e.contains("~/.ai/ai.toml"), "{command}: {e}");
-        assert!(
-            e.contains("`soon` is no time between runs"),
-            "{command}: {e}"
+        assert_eq!(
+            failed(&m.backup(&[command])),
+            "~/.ai/ai.toml:2: backup.every: `soon` is no time between runs: give a second or \
+             more, such as 5m or 1h\n",
+            "{command}"
         );
     }
     assert!(!m.repo().exists());
@@ -440,10 +436,10 @@ fn broken_settings_fail_ai_backup_alone_and_a_projects_file_may_not_hold_the_tab
     ok(&m.command(&["memory", "config"]).output().unwrap());
 
     m.settings("[backup]\nrepository = \"backups\"\n");
-    let e = failed(&m.backup(&["run"]));
-    assert!(
-        e.contains("~/.ai/ai.toml: [backup] repository: 'backups' is neither an absolute path"),
-        "{e}"
+    assert_eq!(
+        failed(&m.backup(&["run"])),
+        "~/.ai/ai.toml:2: backup.repository: 'backups' is neither an absolute path nor one \
+         under ~/.\n"
     );
 
     m.settings("");
@@ -461,7 +457,9 @@ fn broken_settings_fail_ai_backup_alone_and_a_projects_file_may_not_hold_the_tab
         .unwrap();
     let e = failed(&o);
     assert!(
-        e.contains("ai.toml: [backup] belongs in your own ai.toml, not in a project's"),
+        e.starts_with(
+            "~/project/ai.toml:1: [backup] belongs in your own ai.toml, not in a project's"
+        ),
         "{e}"
     );
     let o = m
