@@ -394,6 +394,7 @@ impl Store {
     /// Writes `ch`, each part on disk before the next: notes, then the trees' lines, then a new
     /// tree, then the state, then a tree's drop, once the state no longer names it.
     fn write(&self, ch: Changes) -> Result<()> {
+        let scratch = self.site.scratch();
         jsonl::append(&self.root.join(NOTES), &ch.notes)?;
         if !ch.lines.is_empty() || ch.copy.is_some() {
             self.make_trees()?;
@@ -402,10 +403,10 @@ impl Store {
             jsonl::append(&self.tree_path(*n), lines)?;
         }
         if let Some((n, lines)) = &ch.copy {
-            self.replace(&self.tree_path(*n), &jsonl::encode(lines)?)?;
+            file::replace_via(&scratch, &self.tree_path(*n), &jsonl::encode(lines)?)?;
         }
         if let Some(st) = ch.state {
-            self.replace(&self.root.join(STATE), &state_bytes(&st)?)?;
+            file::replace_via(&scratch, &self.root.join(STATE), &state_bytes(&st)?)?;
         }
         if let Some(n) = ch.drop {
             jsonl::append(&self.tree_path(n), &[TreeLine::Drop])?;
@@ -421,15 +422,6 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
             Err(e) => Err(e).at(&p),
         }
-    }
-
-    /// Puts `bytes` at `p` in one step as [`file::replace`] does, through a temporary file in
-    /// the scratch folder.
-    fn replace(&self, p: &Path, bytes: &[u8]) -> Result<()> {
-        let scratch = self.site.scratch();
-        let mut f = NamedTempFile::new_in(&scratch).at(&scratch)?;
-        f.write_all(bytes).at(f.path())?;
-        file::persist(f, p)
     }
 
     /// Asks for the record to be committed to `~/ai` as `msg`, in the background. The record
@@ -690,7 +682,8 @@ impl Import {
         if site.holds_notes()? {
             bail!("{} already holds notes.", pretty(&s.root));
         }
-        s.replace(&s.root.join(NOTES), &files.notes)?;
+        let scratch = site.scratch();
+        file::replace_via(&scratch, &s.root.join(NOTES), &files.notes)?;
         s.make_trees()?;
         for n in s.tree_files()? {
             if !files.trees.contains_key(&n) {
@@ -698,9 +691,9 @@ impl Import {
             }
         }
         for (n, bytes) in &files.trees {
-            s.replace(&s.tree_path(*n), bytes)?;
+            file::replace_via(&scratch, &s.tree_path(*n), bytes)?;
         }
-        s.replace(&s.root.join(STATE), &files.state)?;
+        file::replace_via(&scratch, &s.root.join(STATE), &files.state)?;
         file::ensure_format(&s.root, FORMAT)?;
         drop(held);
         Store::open(site)

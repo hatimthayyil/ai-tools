@@ -4,12 +4,10 @@
 use std::{
     collections::HashSet,
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
-use tempfile::NamedTempFile;
 
 use crate::{
     file::{self, AtPath, pretty},
@@ -266,10 +264,7 @@ impl Store {
         if let Some(d) = p.parent() {
             fs::create_dir_all(d).at(d)?;
         }
-        let git = self.git_dir();
-        let mut f = NamedTempFile::new_in(&git).at(&git)?;
-        f.write_all(text.as_bytes()).at(f.path())?;
-        file::persist(f, &p)
+        file::replace_via(&self.git_dir(), &p, text.as_bytes())
     }
 
     /// Writes `l` under the name its title gives it, removing its old file if that differs.

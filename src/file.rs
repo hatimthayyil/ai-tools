@@ -156,8 +156,13 @@ fn parent(p: &Path) -> &Path {
 /// and the disk after a crash, hold the old file or the new one whole, and writers at once
 /// leave one of their files there.
 pub fn replace(p: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = parent(p);
-    let mut f = NamedTempFile::new_in(dir).at(dir)?;
+    replace_via(parent(p), p, bytes)
+}
+
+/// Puts `bytes` at `p` in one step as [`replace`] does, through a temporary file in `tmp`, a
+/// directory on `p`'s file system.
+pub(crate) fn replace_via(tmp: &Path, p: &Path, bytes: &[u8]) -> Result<()> {
+    let mut f = NamedTempFile::new_in(tmp).at(tmp)?;
     f.write_all(bytes).at(f.path())?;
     persist(f, p)
 }
