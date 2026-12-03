@@ -665,7 +665,7 @@ fn records(r: &Repo, thread: &str) -> Vec<serde_json::Value> {
 
 #[test]
 fn a_harness_file_gone_or_cut_keeps_its_records_and_a_sync_tells_of_it() {
-    const CHECK: &str = "`ai backup threads` tells whether the backup holds them.";
+    const CHECK: &str = "`ai thread backup` tells whether the backup holds them.";
     let r = Repo::new();
     let store = r.store();
     let path = r.transcript("s-1", &lines("plain.jsonl"));

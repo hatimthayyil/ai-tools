@@ -903,10 +903,7 @@ fn a_broken_setting_stops_only_the_commands_that_read_it() {
         &["config"],
     ];
 
-    s.user_toml(
-        "[threads.a]\nreports-to = [\"b\"]\n\n[threads.b]\nreports-to = [\"a\"]\n\n\
-         [threads.c]\nreports-to = [\"nobody\"]\nworktree = \"\"\n",
-    );
+    s.user_toml("[threads.a]\nharness = \"pi\"\n\n[threads.c]\nworktree = \"\"\n");
     reads.into_iter().for_each(works);
 
     s.user_toml("[summariser]\nmodle = \"haiku\"\n");

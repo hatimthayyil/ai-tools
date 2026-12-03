@@ -1,6 +1,7 @@
 //! Threads: perpetual conversations that sessions of any harness attach to, kept per project in
 //! `~/ai`, with a tree of summaries over their turns.
 
+mod backup;
 pub mod claude;
 mod cli;
 pub mod id;
