@@ -1,6 +1,6 @@
 [package]
 name = "ai-tools"
-version = "0.20.0"
+version = "0.21.0"
 edition = "2024"
 description = "Memory, threads and transcript backup for AI coding agents"
 repository = "https://github.com/hatimthayyil/ai-tools"
