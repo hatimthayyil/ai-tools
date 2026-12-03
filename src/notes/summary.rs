@@ -1,45 +1,24 @@
-use anyhow::{Context, Result, bail};
+//! Making topics' summaries: which topics are due, what each summary is made from, and asking
+//! the model for one in the format asked.
+
+use anyhow::{Result, bail};
 
 use crate::{
     git::hash,
-    notes::{leaf::Front, store::Node, topic::Topic},
+    notes::{
+        store::{Node, Summary},
+        topic::Topic,
+    },
     summariser::{Backend, Block, Conversation, NODE, Spend, TRIES, settle},
     text::flat,
 };
 
+/// The system prompt for writing a topic's summary.
 pub const PROMPT: &str = include_str!("prompts/summary.txt");
 /// The longest scope line, in characters.
 pub const SCOPE_MAX: usize = 160;
 /// The longest gist, in characters.
 pub const GIST_MAX: usize = NODE;
-
-/// A topic's `_summary.md`: what is below it (`scope`), its key claims (`gist`), and the hash of
-/// the input it was made from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Summary {
-    pub hash: String,
-    pub scope: String,
-    pub gist: String,
-}
-
-impl Summary {
-    pub fn parse(text: &str) -> Result<Summary> {
-        let (front, body) = Front::parse(text)?;
-        let hash = front.get("hash").context("no hash")?.to_string();
-        let (scope, gist) = body.split_once('\n').unwrap_or((body, ""));
-        Ok(Summary {
-            hash,
-            scope: scope.trim().into(),
-            gist: gist.trim().into(),
-        })
-    }
-
-    pub fn render(&self) -> String {
-        let mut f = Front::default();
-        f.set("hash", self.hash.clone());
-        format!("{}{}\n\n{}\n", f.render(), self.scope, self.gist)
-    }
-}
 
 /// What a topic's summary is made from: its subtopics' summaries and its valid notes.
 /// `None` when it has neither.
@@ -196,22 +175,6 @@ fn fit(conv: &mut dyn Conversation, reply: &str) -> Result<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn summaries_round_trip() {
-        let s = Summary {
-            hash: "ab12".into(),
-            scope: "Syntax: how words combine.".into(),
-            gist: "Merge is binary.\nMove is internal merge.".into(),
-        };
-        let text = s.render();
-        assert_eq!(
-            text,
-            "---\nhash: ab12\n---\nSyntax: how words combine.\n\nMerge is binary.\nMove is internal merge.\n"
-        );
-        assert_eq!(Summary::parse(&text).unwrap(), s);
-        assert!(Summary::parse("scope\n\ngist").is_err());
-    }
 
     #[test]
     fn replies_split_into_scope_and_gist() {

@@ -1,3 +1,6 @@
+//! Threads: perpetual conversations that sessions of any harness attach to, kept per project in
+//! `~/ai`, with a tree of summaries over their turns.
+
 pub mod claude;
 mod cli;
 pub mod id;
@@ -17,15 +20,15 @@ pub use id::Id;
 pub use model::{Item, Kind, Marker, Place, SourceId, Tree, Turn, turns};
 pub use record::{Agent, Binding, Head, Key, Line, LineKind};
 pub use rollup::{Branch, Part, Rollup, Source};
-pub use source::{Version, everywhere, restore};
+pub use source::{Version, restore};
 pub use store::{
     ATTACHMENTS, Added, FORMAT, ITEMS, LINES, Mark, OLD_DIR, SESSIONS, SOURCES, SUBAGENT_ITEMS,
-    SUBAGENTS, Snapshot, Store, THREADS, Thread, ThreadInfo, Transcript, check_name, local,
-    refuse_old,
+    SUBAGENTS, Snapshot, Store, THREADS, Thread, ThreadInfo, Transcript, check_name, everywhere,
+    local, refuse_old,
 };
 pub use summarise::{
     Built, OnFail, Preview, PreviewLine, Rewrote, STREAK, build, plan, preview, rebuild, rewrite,
     summarise,
 };
-pub use sync::{Attached, Synced, read, sync};
+pub use sync::{Attached, Synced, config_of, read, sync};
 pub use view::{Counts, Table, View};
