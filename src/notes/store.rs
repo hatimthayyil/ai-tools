@@ -249,7 +249,7 @@ impl Store {
         if self.exists() {
             return Ok(());
         }
-        if fs::read_dir(&self.dir).is_ok_and(|mut d| d.next().is_some()) && !self.exists() {
+        if fs::read_dir(&self.dir).is_ok_and(|mut d| d.next().is_some()) {
             bail!(
                 "{} holds files but no notes. Move the files elsewhere: ai keeps the notes there.",
                 pretty(&self.dir)
