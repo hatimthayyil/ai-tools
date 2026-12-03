@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
-    env, fs,
-    io::{self, Write},
+    env, fs, io,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -207,10 +206,7 @@ fn record(dir: &Path, failure: Option<&anyhow::Error>) -> Result<()> {
             _ => Ok(()),
         };
     };
-    let mut f = tempfile::NamedTempFile::new_in(git_dir(dir)).at(&git_dir(dir))?;
-    writeln!(f, "{}", error::line(e)).at(f.path())?;
-    f.persist(&path).map_err(|e| e.error).at(&path)?;
-    Ok(())
+    file::replace(&path, format!("{}\n", error::line(e)).as_bytes())
 }
 
 /// Why the last commit of the queue of the repository at `dir` failed, unless one has

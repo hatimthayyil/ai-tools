@@ -10,12 +10,11 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use mti::prelude::*;
 use serde::Deserialize;
-use tempfile::NamedTempFile;
 use toml_edit::DocumentMut;
 
 use crate::{
     error,
-    file::{AtPath, pretty},
+    file::{self, AtPath, pretty},
     repo,
     settings_file::{self, FILE, Homes, LOCAL, Layer},
 };
@@ -137,7 +136,7 @@ impl Project {
         settings_file::check_link(&at, &folder.join(FILE))?;
         let project = match found {
             Some(project) => project,
-            None => mint(dir, &p)?,
+            None => mint(&p)?,
         };
         ignore_untracked(dir)?;
         project.claim(homes)?;
@@ -369,13 +368,13 @@ pub fn home(dir: &Path) -> Result<PathBuf> {
     })
 }
 
-/// Mints an id into the `ai.toml` at `p`, in `dir`.
-fn mint(dir: &Path, p: &Path) -> Result<Project> {
+/// Mints an id into the `ai.toml` at `p`.
+fn mint(p: &Path) -> Result<Project> {
     let text = read_or_empty(p)?;
     let mut doc: DocumentMut = text.parse().map_err(|e| anyhow!("{}: {e}", pretty(p)))?;
     let table = doc.entry("project").or_insert(toml_edit::table());
     table["id"] = toml_edit::value(PREFIX.create_type_id::<V7>().to_string());
-    write(dir, p, &doc.to_string())?;
+    file::replace(p, doc.to_string().as_bytes())?;
     Project::at(p)?.context("ai init wrote no project id.")
 }
 
@@ -405,7 +404,7 @@ fn ignore_untracked(dir: &Path) -> Result<()> {
         text.push_str(n);
         text.push('\n');
     }
-    write(dir, &p, &text)
+    file::replace(&p, text.as_bytes())
 }
 
 /// The file at `p`, or nothing when there is none.
@@ -415,14 +414,6 @@ fn read_or_empty(p: &Path) -> Result<String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(e).at(p),
     }
-}
-
-/// Writes `text` to `p`, in `dir`, by rename.
-fn write(dir: &Path, p: &Path, text: &str) -> Result<()> {
-    let mut f = NamedTempFile::new_in(dir).at(dir)?;
-    f.write_all(text.as_bytes()).at(f.path())?;
-    f.persist(p).map_err(|e| e.error).at(p)?;
-    Ok(())
 }
 
 /// `id` if it is a project's: a TypeID of type `project`.
@@ -442,7 +433,7 @@ impl Init {
     /// Makes the current directory a project, printing its id.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
-        println!("{}", Project::init(&cwd)?.id);
+        writeln!(io::stdout(), "{}", Project::init(&cwd)?.id)?;
         Ok(ExitCode::SUCCESS)
     }
 }

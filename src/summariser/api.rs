@@ -240,7 +240,7 @@ impl Backend for Api {
         if *s.stop.borrow() {
             bail!("{} owner has stopped", s.provider);
         }
-        let id = claude_code::uuid()?;
+        let id = claude_code::uuid();
         let record = Record::start(
             &s.calls,
             &id,

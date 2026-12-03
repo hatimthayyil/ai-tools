@@ -18,7 +18,7 @@ use rusqlite::{
     backup::{Backup, StepResult},
 };
 
-use crate::file::{AtPath, pretty};
+use crate::file::{self, AtPath, pretty};
 
 /// How long a copy waits for a database another program has locked.
 const BUSY: Duration = Duration::from_secs(10);
@@ -68,7 +68,7 @@ pub fn stage(staging: &Path, db: &Path) -> Result<()> {
         Err(e) => return Err(e).at(&to),
     };
     if !same {
-        tmp.persist(&to).map_err(|e| e.error).at(&to)?;
+        file::persist(tmp, &to)?;
     }
     Ok(())
 }

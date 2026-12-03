@@ -8,7 +8,11 @@ mod convert;
 mod signal;
 
 #[derive(Parser)]
-#[command(name = "ai", version, about = "Memory, threads and transcript backup for AI coding agents.")]
+#[command(
+    name = "ai",
+    version,
+    about = "Memory, threads and transcript backup for AI coding agents."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -71,8 +75,12 @@ fn main() -> ExitCode {
         Command::Backup(cli) => cli.exec(),
         Command::Convert(cli) => cli.exec(),
     };
-    result.unwrap_or_else(|e| {
-        eprintln!("{}", ai_tools::error::line(&e));
-        ai_tools::grep::status(&e)
-    })
+    match result {
+        Ok(code) => code,
+        Err(e) if ai_tools::error::broken_pipe(&e) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", ai_tools::error::line(&e));
+            ai_tools::grep::status(&e)
+        }
+    }
 }

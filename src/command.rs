@@ -1,11 +1,12 @@
-//! The commands a setting names to print a secret, a password or an API key: each run by
-//! `sh -c` with no input, and ended if it takes too long, so a command that waits for someone to
+//! Commands run with a time limit: those a setting names to print a secret, a password or an
+//! API key, and Claude Code's listing of its sessions. Each runs with no input and is ended,
+//! with everything it started, if it takes too long, so a command that waits for someone to
 //! answer it can't hold up everything after it.
 
 use std::{
-    io::Read,
+    io::{self, Read},
     os::unix::process::CommandExt,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -21,50 +22,70 @@ pub const LIMIT: Duration = Duration::from_secs(60);
 /// Its errors name the setting and the command, never what it printed: that is a secret.
 pub fn printed(key: &str, command: &str, limit: Duration) -> Result<String> {
     let says = || format!("`{key} = {command:?}`");
-    let mut child = Command::new("sh")
-        .args(["-c", command])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .process_group(0)
-        .spawn()
-        .with_context(|| format!("Cannot run {}.", says()))?;
-    let mut stdout = child.stdout.take().expect("stdout is piped");
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let read = stdout.read_to_end(&mut bytes).map(|_| bytes);
-        let _ = tx.send(read);
-    });
-    let deadline = Instant::now() + limit;
-    let slow = || {
-        anyhow!(
+    let mut sh = Command::new("sh");
+    sh.args(["-c", command]).stderr(Stdio::inherit());
+    let Some(o) = output(&mut sh, limit).with_context(|| format!("Cannot run {}.", says()))? else {
+        bail!(
             "{} did not end within {} seconds, so it was stopped. It must print without \
              waiting for anyone to answer it.",
             says(),
             limit.as_secs()
-        )
+        );
     };
+    if !o.status.success() {
+        bail!("{} failed: {}.", says(), o.status);
+    }
+    String::from_utf8(o.stdout)
+        .map_err(|_| anyhow!("{} printed something that is not text.", says()))
+}
+
+/// Runs `command` with no input, in a process group of its own, for what it prints to stdout,
+/// and to stderr if `command` pipes it; `None` if it has not ended within `limit`, when it and
+/// everything it started are killed.
+pub fn output(command: &mut Command, limit: Duration) -> io::Result<Option<Output>> {
+    let deadline = Instant::now() + limit;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .process_group(0)
+        .spawn()?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let left = || deadline.saturating_duration_since(Instant::now());
     // The output ends once the command and everything it started have let go of it.
-    let Ok(read) = rx.recv_timeout(limit) else {
+    let (Ok(out), Ok(err)) = (stdout.recv_timeout(left()), stderr.recv_timeout(left())) else {
         end(&mut child);
-        return Err(slow());
+        return Ok(None);
     };
     let status = loop {
-        if let Some(s) = child.try_wait().context("Cannot wait for a command.")? {
+        if let Some(s) = child.try_wait()? {
             break s;
         }
         if Instant::now() >= deadline {
             end(&mut child);
-            return Err(slow());
+            return Ok(None);
         }
         thread::sleep(Duration::from_millis(10));
     };
-    if !status.success() {
-        bail!("{} failed: {status}.", says());
-    }
-    let bytes = read.with_context(|| format!("Cannot read what {} printed.", says()))?;
-    String::from_utf8(bytes).map_err(|_| anyhow!("{} printed something that is not text.", says()))
+    Ok(Some(Output {
+        status,
+        stdout: out?,
+        stderr: err?,
+    }))
+}
+
+/// Everything `pipe` gives until it ends, read on a thread of its own; nothing without a pipe.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = match pipe {
+            Some(mut p) => p.read_to_end(&mut bytes).map(|_| bytes),
+            None => Ok(bytes),
+        };
+        let _ = tx.send(read);
+    });
+    rx
 }
 
 /// Kills `child` and everything it started in its process group, and reaps it.

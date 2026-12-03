@@ -4,10 +4,12 @@
 use std::{
     collections::HashSet,
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
+use tempfile::NamedTempFile;
 
 use crate::{
     file::{self, AtPath, pretty},
@@ -216,15 +218,17 @@ impl Store {
     }
 
     /// Writes `text` to the file at `rel`, relative to the notes' folder, making its folder if
-    /// needed. It writes a temporary file and renames it over the file.
+    /// needed, in one step as [`file::replace`] does. The temporary file is made in the git
+    /// directory, so one a crash leaves is never committed.
     pub fn write(&self, rel: &Path, text: &str) -> Result<()> {
         let p = self.path(rel);
         if let Some(d) = p.parent() {
             fs::create_dir_all(d).at(d)?;
         }
-        let tmp = p.with_extension("tmp");
-        fs::write(&tmp, text).at(&tmp)?;
-        fs::rename(&tmp, &p).at(&p)
+        let git = self.git_dir();
+        let mut f = NamedTempFile::new_in(&git).at(&git)?;
+        f.write_all(text.as_bytes()).at(f.path())?;
+        file::persist(f, &p)
     }
 
     /// Writes `l` under the name its title gives it, removing its old file if that differs.

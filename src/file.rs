@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use tempfile::NamedTempFile;
 
 /// How often [`lock_before`] tries a held lock again.
 const POLL: Duration = Duration::from_millis(50);
@@ -140,11 +141,33 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Syncs the directory holding `p` to disk, so the name `p` there survives a crash.
 pub fn sync_parent(p: &Path) -> Result<()> {
-    let dir = p
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let dir = parent(p);
     File::open(dir).and_then(|d| d.sync_all()).at(dir)
+}
+
+/// The directory holding `p`.
+fn parent(p: &Path) -> &Path {
+    p.parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// Puts `bytes` at `p` in one step, through a temporary file of its own beside `p`: a reader,
+/// and the disk after a crash, hold the old file or the new one whole, and writers at once
+/// leave one of their files there.
+pub fn replace(p: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = parent(p);
+    let mut f = NamedTempFile::new_in(dir).at(dir)?;
+    f.write_all(bytes).at(f.path())?;
+    persist(f, p)
+}
+
+/// Puts the written temporary file `f` at `p` as [`replace`] does: synced, renamed over `p`,
+/// and the rename synced. `f` must be on `p`'s file system.
+pub fn persist(f: NamedTempFile, p: &Path) -> Result<()> {
+    f.as_file().sync_data().at(f.path())?;
+    f.persist(p).map_err(|e| e.error).at(p)?;
+    sync_parent(p)
 }
 
 /// The format the `store` store in `dir` names; `None` without a format file.
@@ -219,6 +242,39 @@ mod tests {
 
         let e = rename_new(&a, &c).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn replace_puts_the_bytes_and_leaves_no_temporary_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let p = tmp.path().join("f");
+        replace(&p, b"one").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"one");
+        replace(&p, b"two").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"two");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn replaces_at_once_both_succeed_and_leave_one_whole() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let p = tmp.path().join("f");
+        let (a, b) = (vec![b'a'; 1 << 20], vec![b'b'; 1 << 20]);
+        for _ in 0..20 {
+            let start = std::sync::Barrier::new(2);
+            thread::scope(|s| {
+                let one = s.spawn(|| {
+                    start.wait();
+                    replace(&p, &a)
+                });
+                start.wait();
+                replace(&p, &b).unwrap();
+                one.join().unwrap().unwrap();
+            });
+            let held = fs::read(&p).unwrap();
+            assert!(held == a || held == b);
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        }
     }
 
     #[test]
