@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, ops::Range};
 
 use crate::{
-    memory::{WORDS, flat, limit, ruler},
+    summariser::{WORDS, limit, ruler},
+    text::flat,
     thread::{
         id::Id,
         model::{Item, Kind, Place, Tree, Turn, turns},

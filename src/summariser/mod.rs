@@ -1,14 +1,31 @@
+//! Everything that calls a model to write a summary: the backends, the request for one line
+//! and its retries, the witness, what the calls spent, and `[summariser]` in `ai.toml`.
+
+mod api;
+mod backend;
+mod claude;
+mod line;
+mod spend;
+mod witness;
+
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use genai::chat::ReasoningEffort;
 use serde::{Deserialize, Deserializer, de::Error};
 
-use crate::{
-    config::positive,
-    error,
-    memory::{Api, Backend, ClaudeCode, JOBS, MakeBackend, Provider, Witnessed, claude},
-};
+use crate::{config::positive, error};
+
+#[cfg(test)]
+pub(crate) use api::tests as fake_api;
+use api::{Api, Provider};
+pub use backend::{Backend, Block, Conversation, JOBS, MakeBackend, Usage};
+use claude::ClaudeCode;
+pub use claude::{CALLS, uuid};
+pub use line::{NODE, SCALE, WORDS, Who, limit, ruler, write_line};
+pub(crate) use spend::spend;
+pub use spend::{Spend, TRIES};
+pub use witness::{Witnessed, settle};
 
 /// How long `build --rebuild` waits for a running summariser.
 pub const WAIT: Duration = Duration::from_secs(60);
@@ -66,7 +83,7 @@ pub struct Config {
 pub enum Kind {
     /// Claude Code in print mode, `claude -p`.
     Claude,
-    /// A provider's API through `genai`; see [`Api`].
+    /// A provider's API through `genai`; see `Api`.
     Api,
 }
 
@@ -79,6 +96,7 @@ pub struct Effort(String);
 const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 impl Effort {
+    /// This effort as genai takes it.
     pub fn reasoning(&self) -> ReasoningEffort {
         self.0.parse().expect("an effort is checked as it is read")
     }
@@ -148,14 +166,17 @@ fn keys<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::
 }
 
 impl Config {
+    /// The backend, Claude Code unless set.
     pub fn kind(&self) -> Kind {
         self.backend.unwrap_or(Kind::Claude)
     }
 
+    /// The model, `sonnet` unless set.
     pub fn model(&self) -> String {
         self.model.clone().unwrap_or_else(|| "sonnet".into())
     }
 
+    /// Calls at once, [`JOBS`] unless set.
     pub fn jobs(&self) -> usize {
         self.jobs.unwrap_or(JOBS)
     }
@@ -247,7 +268,7 @@ impl Config {
         Ok(match self.kind() {
             Kind::Claude => {
                 let effort = self.effort.as_ref().map(Effort::claude).transpose()?;
-                let c = ClaudeCode::compactor_at(claude::find()?, &model, calls)?.with_jobs(jobs);
+                let c = ClaudeCode::new(claude::find()?, &model, calls)?.with_jobs(jobs);
                 Arc::new(match effort {
                     Some(e) => c.with_effort(e),
                     None => c,

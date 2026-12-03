@@ -1,8 +1,11 @@
+//! What every backend is: a model that opens conversations, and what its calls take.
+
 use std::{ops::AddAssign, path::Path, sync::Arc};
 
 use anyhow::Result;
 
-use crate::memory::JOBS;
+/// Calls a build runs at once by default: `[summariser] jobs` unset.
+pub const JOBS: usize = 8;
 
 /// Makes the backend of a command, keeping its calls in the directory it is given.
 pub type MakeBackend = dyn Fn(&Path) -> Result<Arc<dyn Backend>>;

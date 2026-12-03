@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::memory::{record::Who, usage};
+use crate::{memory::usage, summariser::Who};
 
 pub const REMINDER: &str = include_str!("prompts/reminder.txt").trim_ascii_end();
 pub const LONG_PROMPT: usize = 150;

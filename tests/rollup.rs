@@ -13,8 +13,8 @@ use std::{
 use ai_tools::progress::{Level, Progress};
 use ai_tools::{
     config::Homes,
-    memory::{Backend, Block, Conversation, JOBS, NODE, SCALE, Usage},
     project::Project,
+    summariser::{Backend, Block, Conversation, JOBS, NODE, SCALE, Usage},
     thread::{
         Built, Id, Key, Line, LineKind, Mark, OnFail, Rollup, Source, Store, Thread, build, plan,
         preview, rebuild, rewrite, rollup, summarise,

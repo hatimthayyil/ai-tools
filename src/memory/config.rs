@@ -1,6 +1,6 @@
 use serde::{Deserialize, Deserializer, de::Error};
 
-use crate::memory::tree::NODE;
+use crate::summariser::NODE;
 
 /// The longest note: one node, so it is its own line of the view.
 pub const NOTE_MAX: u64 = NODE as u64;

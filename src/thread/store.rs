@@ -16,9 +16,9 @@ use crate::{
     error,
     file::{self, AtPath, human, pretty},
     jsonl,
-    memory::{CALLS, Who},
     project::{PROJECTS, Project},
     repo,
+    summariser::{CALLS, Who},
     thread::{
         claude::Subagent,
         model::{Item, Kind, SourceId, Tree},

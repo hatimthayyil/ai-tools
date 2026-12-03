@@ -15,18 +15,16 @@ use crate::{
     error,
     file::{AtPath, pretty},
     grep::{self as pattern, Trouble},
+    log,
     memory::{
-        backend::MakeBackend,
-        claude::CALLS,
-        compact::{Compactor, Event, GaveUp, Options, Spend},
+        compact::{Compactor, Event, GaveUp, Options},
         config::{Config, Knob, note_limit},
         cover::cover,
         grep::{Grep, grep},
         hook::{REMINDED, hook},
-        log,
         meta::{Line, Meta, dash, dated},
         prov,
-        record::{Kind, Message, Node, Place, Who, midnight},
+        record::{Kind, Message, Node, Place, midnight},
         stats::{Stats, stats},
         store::{ME, Site, Snapshot, Store},
         tree::{Coord, LEVELS, ancestors, overlapping},
@@ -37,7 +35,8 @@ use crate::{
     page,
     progress::{self, About, Level, Mode, Past, Progress},
     project::Project,
-    summariser,
+    summariser::{self, CALLS, MakeBackend, Spend, Who},
+    text::plural,
 };
 
 /// The view's opening: what the memory is and how to read it; `{memo}` is [`ME`].
@@ -375,7 +374,7 @@ impl Cli {
             self.run_with(&site, &mut io::stdout().lock(), &rt)
         };
         match Site::user().and_then(run) {
-            Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
+            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
@@ -448,24 +447,6 @@ impl Command {
             Command::Stats(st) => stats(&s.snapshot()?, s.dir(), out, &st),
         }
     }
-}
-
-pub fn broken_pipe(e: &anyhow::Error) -> bool {
-    e.chain()
-        .filter_map(|c| c.downcast_ref::<io::Error>())
-        .any(|e| e.kind() == io::ErrorKind::BrokenPipe)
-}
-
-pub fn plural(n: u64, word: &str) -> String {
-    if n == 1 {
-        return format!("1 {word}");
-    }
-    let word = match word.strip_suffix('y') {
-        Some(stem) => format!("{stem}ie"),
-        None if word.ends_with(['s', 'h', 'x']) => format!("{word}e"),
-        None => word.to_string(),
-    };
-    format!("{n} {word}s")
 }
 
 /// A printed line id, `id+n` or a bare `id` for one message, that names a line within `t` messages.
@@ -713,14 +694,14 @@ fn build(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
             )?;
         }
         let (built, secs) = (ran.built, log::secs(start.elapsed()));
-        log::spend!(info, spent, { built, secs }, "end");
+        summariser::spend!(info, spent, { built, secs }, "end");
         return Ok(ExitCode::SUCCESS);
     };
     let Some(g) = e.downcast_ref::<GaveUp>() else {
-        log::spend!(error, spent, { error = error::line(&e) }, "failed");
+        summariser::spend!(error, spent, { error = error::line(&e) }, "failed");
         return Err(e);
     };
-    log::spend!(error, spent, { node = %g.node, tries = g.tries, error = g.error }, "gave up");
+    summariser::spend!(error, spent, { node = %g.node, tries = g.tries, error = g.error }, "gave up");
     progress.gave_up(&g.node, g.tries, &g.error)?;
     progress.end(None, spent)?;
     writeln!(
@@ -1143,14 +1124,6 @@ fn import(s: &Store, out: &mut dyn Write, file: &Path) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn plurals() {
-        assert_eq!(plural(1, "message"), "1 message");
-        assert_eq!(plural(2, "memory"), "2 memories");
-        assert_eq!(plural(5, "match"), "5 matches");
-        assert_eq!(plural(0, "part"), "0 parts");
-    }
 
     #[test]
     fn line_ids() {

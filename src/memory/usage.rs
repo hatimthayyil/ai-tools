@@ -6,9 +6,12 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::memory::{
-    meta,
-    record::{Place, Who, now},
+use crate::{
+    memory::{
+        meta,
+        record::{Place, now},
+    },
+    summariser::Who,
 };
 
 pub const USAGE_LOG: &str = "usage.jsonl";

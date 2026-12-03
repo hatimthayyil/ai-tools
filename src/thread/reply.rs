@@ -11,7 +11,7 @@ use std::{collections::HashSet, str::FromStr};
 use anyhow::{Result, anyhow, bail};
 
 use crate::{
-    memory::plural,
+    text::plural,
     thread::{
         id::Id,
         model::{Item, Kind, Marker, Turn, turns},

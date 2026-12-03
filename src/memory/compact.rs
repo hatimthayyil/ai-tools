@@ -1,7 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt,
-    ops::AddAssign,
     sync::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
@@ -12,25 +11,21 @@ use std::{
 
 use anyhow::{Result, bail};
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
-use tracing::{Span, dispatcher, warn};
+use tracing::{Span, dispatcher};
 
 use crate::{
-    error,
+    error, log,
     memory::{
-        backend::{Backend, Block, Conversation, Usage},
-        log,
-        record::{Message, Who, flat},
+        record::Message,
         store::Store,
-        tree::{Coord, WORDS, limit},
+        tree::Coord,
         view::{Mem, VIEW},
-        witness::settle,
     },
+    summariser::{self, Backend, Block, JOBS, Spend, WORDS, Who, ruler, write_line},
+    text::flat,
 };
 
 pub const COMPACT: &str = include_str!("prompts/compact.txt");
-pub const SCALE: &str = include_str!("prompts/scale.txt");
-pub const JOBS: usize = 8;
-pub const TRIES: usize = 5;
 pub const RETRY: Duration = Duration::from_secs(10);
 pub const RETRY_MAX: Duration = Duration::from_secs(300);
 pub const RETRIES: usize = 8;
@@ -48,16 +43,6 @@ pub enum Step {
 pub struct Job {
     pub node: Coord,
     pub step: Step,
-}
-
-/// What every task starts with: the size of a line of `words` words, [`SCALE`]'s words repeated
-/// to that many.
-pub fn ruler(words: usize) -> String {
-    let filler: Vec<&str> = SCALE.split_whitespace().cycle().take(words).collect();
-    format!(
-        "For scale only, this meaningless filler is exactly {words} words:\n{}\n\n",
-        filler.join(" ")
-    )
 }
 
 fn step_text(step: &Step) -> String {
@@ -79,152 +64,10 @@ pub fn message(job: &Job) -> Vec<Block> {
     vec![Block::new(step_text(&job.step))]
 }
 
-/// Asks for `target` words, or fewer for a line whose words are long enough to overrun its
-/// [`limit`] in fewer: as many as fill the room `target` words take on average.
-pub fn retry_text(line: &str, target: usize) -> String {
-    let words = line.split_whitespace().count();
-    let want = (words * target * 73 / 10 / line.chars().count()).clamp(1, target);
-    format!(
-        "That line is {words} words, too long. Rewrite it whole, as one complete line of at most {want} words: shorten the minor items, never cut it off."
-    )
-}
-
-/// What the requests for lines took: all of them, and the retries among them.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Spend {
-    pub requests: u64,
-    pub retries: u64,
-    pub all: Usage,
-    pub retried: Usage,
-}
-
-impl Spend {
-    fn add(&mut self, u: Usage, retry: bool) {
-        self.requests += 1;
-        self.all += u;
-        if retry {
-            self.retries += 1;
-            self.retried += u;
-        }
-    }
-}
-
-impl AddAssign for Spend {
-    fn add_assign(&mut self, s: Spend) {
-        self.requests += s.requests;
-        self.retries += s.retries;
-        self.all += s.all;
-        self.retried += s.retried;
-    }
-}
-
 /// Builds one node with [`write_line`], adding what its requests took to `spent`. Returns who
 /// wrote it, and the line.
 pub fn summarize(backend: &dyn Backend, job: &Job, spent: &mut Spend) -> Result<(Who, String)> {
     write_line(backend, COMPACT, &message(job), WORDS, &job.node, spent)
-}
-
-/// `conv`'s reply to `message`; what the request took goes into `spent`, failed or not.
-pub(super) fn ask(
-    conv: &mut dyn Conversation,
-    message: &[Block],
-    retry: bool,
-    spent: &mut Spend,
-) -> Result<String> {
-    let reply = conv.say(message);
-    spent.add(conv.used(), retry);
-    reply
-}
-
-/// The line the model writes for `message`, which asks for `words` words, under the system
-/// prompt `system`: held to their [`limit`] by [`fit`], then, when `backend` has a witness,
-/// checked by it until it finds nothing wrong ([`settle`]).
-/// Returns who wrote it, and the line; `node` names it in the log. What every request took
-/// goes into `spent`, even when the line fails.
-pub fn write_line(
-    backend: &dyn Backend,
-    system: &str,
-    message: &[Block],
-    words: usize,
-    node: &dyn fmt::Display,
-    spent: &mut Spend,
-) -> Result<(Who, String)> {
-    let mut conv = backend.open(system)?;
-    let reply = ask(&mut *conv, message, false, spent)?;
-    let mut line = fit(&mut *conv, &reply, words, node, spent)?;
-    if let Some(witness) = backend.witness() {
-        line = settle(
-            witness,
-            &mut *conv,
-            &request(message, words),
-            line,
-            String::clone,
-            |conv, reply, spent| fit(conv, reply, words, node, spent),
-            node,
-            spent,
-        )?;
-    }
-    let who = Who {
-        agent: backend.agent().into(),
-        model: backend.model().into(),
-        session: conv.session(),
-    };
-    Ok((who, line))
-}
-
-/// What `message` asks, without the [`ruler`] it starts with: the request a witness reads.
-fn request(message: &[Block], words: usize) -> String {
-    let text: Vec<&str> = message.iter().map(|b| b.text.as_str()).collect();
-    let text = text.join("\n");
-    match text.strip_prefix(&ruler(words)) {
-        Some(rest) => rest.to_string(),
-        None => text,
-    }
-}
-
-/// The line in `reply`, which `conv`'s model wrote for `words` words, retried in the same
-/// conversation while over their [`limit`] in characters, up to [`TRIES`]; the shortest try wins.
-fn fit(
-    conv: &mut dyn Conversation,
-    reply: &str,
-    words: usize,
-    node: &dyn fmt::Display,
-    spent: &mut Spend,
-) -> Result<String> {
-    let max = limit(words);
-    let mut reply = reply.to_string();
-    let mut tries: Vec<String> = Vec::new();
-    loop {
-        let line = flat(reply.trim());
-        let n = line.chars().count();
-        if n > max {
-            let u = conv.used();
-            warn!(
-                node = %node,
-                chars = n,
-                attempt = tries.len() + 1,
-                input = u.input,
-                cache_write = u.cache_write,
-                cache_read = u.cache_read,
-                output = u.output,
-                cost = log::usd(u.cost),
-                "over limit"
-            );
-        }
-        if line.is_empty() {
-            bail!("empty reply");
-        }
-        if n <= max || tries.len() + 1 >= TRIES {
-            tries.push(line);
-            break;
-        }
-        reply = ask(conv, &[Block::new(retry_text(&line, words))], true, spent)?;
-        tries.push(line);
-    }
-    Ok(tries
-        .into_iter()
-        .min_by_key(|l| l.chars().count())
-        .expect("one try at least"))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -445,7 +288,7 @@ impl<'s> Compactor<'s> {
         match r {
             Ok((who, text)) => {
                 let chars = text.chars().count();
-                log::spend!(info, spent, { node = %c, chars, secs = log::secs(took) }, "built");
+                summariser::spend!(info, spent, { node = %c, chars, secs = log::secs(took) }, "built");
                 let (built, snap) = self.store.put_node(c, &who, &text)?;
                 self.events.push(Event::Built {
                     node: c,
@@ -485,9 +328,9 @@ impl<'s> Compactor<'s> {
                 };
                 let (secs, wait_secs) = (log::secs(took), log::secs(wait));
                 if first {
-                    log::spend!(warn, spent, { node = %c, error, secs, wait = wait_secs }, "failed");
+                    summariser::spend!(warn, spent, { node = %c, error, secs, wait = wait_secs }, "failed");
                 } else {
-                    log::spend!(debug, spent, { node = %c, error, secs, wait = wait_secs }, "failed again");
+                    summariser::spend!(debug, spent, { node = %c, error, secs, wait = wait_secs }, "failed again");
                 }
                 self.events.push(Event::Failed {
                     node: c,
@@ -564,11 +407,10 @@ impl Drop for Compactor<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::summariser::SCALE;
 
     #[test]
     fn prompts_are_the_spec_s() {
-        assert_eq!(SCALE.split_whitespace().count(), WORDS);
-        assert!(SCALE.starts_with("Lorem ipsum") && SCALE.is_ascii() && !SCALE.contains('\n'));
         assert!(COMPACT.starts_with("Salam. Your task is to write one line of a shared memory."));
         assert!(!COMPACT.contains("OptChat") && !COMPACT.contains("bytes"));
         assert!(COMPACT.trim_end().ends_with("labels or markdown."));
@@ -595,30 +437,5 @@ mod tests {
             c.ends_with("Compress this message into one line, in at most 50 words:\ntool: x\ny")
         );
         assert!(!c.contains("bytes"));
-    }
-
-    #[test]
-    fn retries_ask_for_the_target_in_words() {
-        let r = retry_text(&"word ".repeat(104), WORDS);
-        assert!(r.starts_with(
-            "That line is 104 words, too long. Rewrite it whole, as one complete line of at most 50 words:"
-        ));
-        assert!(r.ends_with("never cut it off.") && !r.contains("bytes"));
-        let dense = retry_text("0123456789ab ".repeat(45).trim_end(), WORDS);
-        assert!(dense.contains("at most 28 words"), "{dense}");
-        let long = retry_text(&"word ".repeat(300), 150);
-        assert!(long.contains("at most 150 words"), "{long}");
-    }
-
-    #[test]
-    fn the_ruler_is_as_long_as_the_target() {
-        assert_eq!(
-            ruler(WORDS),
-            format!("For scale only, this meaningless filler is exactly 50 words:\n{SCALE}\n\n")
-        );
-        let r = ruler(120);
-        let filler = r.lines().nth(1).unwrap();
-        assert!(r.starts_with("For scale only, this meaningless filler is exactly 120 words:\n"));
-        assert!(filler.starts_with(SCALE) && filler.split_whitespace().count() == 120);
     }
 }

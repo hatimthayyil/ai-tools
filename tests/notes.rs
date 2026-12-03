@@ -6,8 +6,9 @@ use std::{
 };
 
 use ai_tools::config::Homes;
-use ai_tools::memory::{Backend, Block, Conversation, PLACEHOLDER};
+use ai_tools::memory::PLACEHOLDER;
 use ai_tools::notes::{Cli, LEAF_MAX, PROMPT, Runtime, SCOPE_MAX, SUMMARY};
+use ai_tools::summariser::{Backend, Block, Conversation};
 use anyhow::Result;
 use clap::Parser;
 use regex::Regex;

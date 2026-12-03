@@ -18,7 +18,8 @@ use indicatif::{MultiProgress, ProgressBar, ProgressState, ProgressStyle};
 
 use crate::{
     file::{AtPath, pretty},
-    memory::{Spend, flat, plural},
+    summariser::Spend,
+    text::{flat, plural},
 };
 
 /// How many of a log's newest `built` events [`Past`] averages.
@@ -721,9 +722,9 @@ mod tests {
         let log = dir.path().join("summarise.log");
         std::fs::write(
             &log,
-            "x INFO summarise{pid=1}: ai_tools::memory::compact: built node=920+4 chars=413 secs=3.5 requests=1 cost=0.0057 retry_cost=0.0\n\
-             x INFO summarise{pid=1}: ai_tools::memory::cli: end built=1 secs=3.4 cost=0.0057\n\
-             x INFO build{pid=2}: ai_tools::thread::summarise: built line=1@2834 chars=417 secs=5.5 cost=0.0047\n",
+            "2026-11-30T10:00:00.000000Z  INFO summarise{pid=1 model=sonnet dir=\"~/ai/memory\"}: ai_tools::memory::compact: built node=920+4 chars=413 secs=3.5 requests=1 retries=0 tokens=1500 thinking=0 cost=0.0057 retry_tokens=0 retry_cost=0.0\n\
+             2026-11-30T10:00:03.500000Z  INFO summarise{pid=1 model=sonnet dir=\"~/ai/memory\"}: ai_tools::memory::cli: end built=1 secs=3.5 requests=1 retries=0 tokens=1500 thinking=0 cost=0.0057 retry_tokens=0 retry_cost=0.0\n\
+             2026-11-30T10:05:00.000000Z  INFO build{pid=2 thread=main}: ai_tools::thread::summarise: built line=1@2834 chars=417 secs=5.5 requests=1 retries=0 tokens=1400 thinking=0 cost=0.0047 retry_tokens=0 retry_cost=0.0\n",
         )
         .unwrap();
         let past = Past::read(&log, |id| match id.split_once('@') {

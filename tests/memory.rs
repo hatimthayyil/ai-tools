@@ -15,11 +15,12 @@ use ai_tools::{
     config::Homes,
     file::{self, pretty},
     memory::{
-        Backend, Block, Cli, Compactor, Config, Conversation, Coord, Event, Field, GaveUp, HIDDEN,
-        Kind, LONG_PROMPT, Mem, Message, Meta, NODE, Options, PLACEHOLDER, Place, REMIND_EVERY,
-        REMINDER, Runtime, Site, Store, Usage, VIEW, View, Who, zoom,
+        Cli, Compactor, Config, Coord, Event, Field, GaveUp, HIDDEN, Kind, LONG_PROMPT, Mem,
+        Message, Meta, Options, PLACEHOLDER, Place, REMIND_EVERY, REMINDER, Runtime, Site, Store,
+        VIEW, View, zoom,
     },
     repo,
+    summariser::{Backend, Block, Conversation, NODE, Usage, Who},
 };
 use anyhow::{Result, bail};
 use clap::Parser;
@@ -1467,7 +1468,7 @@ fn a_summariser_logs_timestamped_events_to_summarise_log() {
     assert_eq!(ended(&r.stdout), (3, 3, 0, None), "{}", r.stderr);
     let line = |level: &str, event: &str| {
         Regex::new(&format!(
-            r"(?m)^\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{{6}}Z  {level} summarise\{{pid={} model=\S+ dir=\S+\}}: ai_tools::memory::\w+: {event}$",
+            r"(?m)^\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{{6}}Z  {level} summarise\{{pid={} model=\S+ dir=\S+\}}: ai_tools::(memory|summariser)::\w+: {event}$",
             std::process::id()
         ))
         .unwrap()
