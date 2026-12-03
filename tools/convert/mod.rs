@@ -11,6 +11,9 @@
 //! durable, then moves it into place in one step; a conversion cut short before that step leaves
 //! nothing, and is made again from the start. A record in `~/.ai/converted/` lets a later run
 //! finish one cut short after the step.
+//!
+//! It writes the stores of `~/ai` itself, outside their operations, except the memory's import
+//! and the project's claim: the operations write only the formats it converts to.
 
 mod layout;
 mod memory;
