@@ -42,6 +42,13 @@ struct Sandbox {
     root: PathBuf,
 }
 
+/// Before its directory goes, waits for every process its runs of `ai` started to end.
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        common::ended(&self.root);
+    }
+}
+
 impl Sandbox {
     fn new() -> Sandbox {
         let s = Sandbox::bare();
