@@ -8,7 +8,10 @@ use ai_tools::{
     error,
     project::Project,
     settings_file::Homes,
-    thread::{Store, Synced},
+    thread::{
+        Store,
+        write::{self, Attach, Detach, Synced},
+    },
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -99,12 +102,21 @@ impl Old {
         let store = Store::find_in(&built, &build).unwrap().unwrap();
         store.create("dev").unwrap();
         store.create("other").unwrap();
-        store.attach("dev", "claude", "s-1", Some(&o.s1())).unwrap();
-        store.attach("dev", "claude", "s-2", Some(&o.s2())).unwrap();
-        store.detach("claude", "s-2").unwrap();
-        store
-            .attach("other", "claude", "s-2", Some(&o.s2()))
-            .unwrap();
+        let attach = |thread: &str, session: &str, transcript: PathBuf| Attach {
+            thread: thread.into(),
+            harness: "claude".into(),
+            session: session.into(),
+            transcript: Some(transcript),
+        };
+        attach("dev", "s-1", o.s1()).apply(&store).unwrap();
+        attach("dev", "s-2", o.s2()).apply(&store).unwrap();
+        Detach {
+            harness: "claude".into(),
+            session: "s-2".into(),
+        }
+        .apply(&store)
+        .unwrap();
+        attach("other", "s-2", o.s2()).apply(&store).unwrap();
 
         fs::create_dir_all(o.repo()).unwrap();
         fs::write(
@@ -374,7 +386,13 @@ fn a_conversion_keeps_every_thread_and_points_at_the_harness_files() {
 
     for s in ["s-1", "s-2"] {
         assert!(matches!(
-            store.sync("claude", s, None).unwrap(),
+            write::Sync {
+                harness: "claude".into(),
+                session: s.into(),
+                transcript: None,
+            }
+            .apply(&store)
+            .unwrap(),
             Synced::Attached { added, .. } if added.is_empty()
         ));
     }
@@ -610,7 +628,13 @@ fn a_session_the_old_store_attached_twice_ends_attached_to_the_later_thread() {
     );
     assert_eq!(attached("other"), [("s-2".into(), true)]);
     assert!(matches!(
-        store.sync("claude", "s-2", None).unwrap(),
+        write::Sync {
+                harness: "claude".into(),
+                session: "s-2".into(),
+                transcript: None,
+            }
+            .apply(&store)
+            .unwrap(),
         Synced::Attached { thread, .. } if thread == "other"
     ));
 }

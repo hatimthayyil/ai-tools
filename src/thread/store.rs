@@ -322,7 +322,7 @@ impl Store {
 
     /// The thread `session` is attached to: the one whose last change of the session's
     /// attachment attached it. An error if several did, which no command of ai records but a
-    /// merge of `~/ai` can leave; [`Store::detach`] clears it.
+    /// merge of `~/ai` can leave; detaching the session clears it.
     pub(super) fn owner(&self, harness: &str, session: &str) -> Result<Option<String>> {
         let mut owners = self.owners(harness, session)?;
         match owners.len() {
@@ -869,18 +869,6 @@ impl Thread {
             }
         }
         unreachable!("a free name comes before the numbers run out")
-    }
-
-    /// Records a session's branch; the caller holds the writer's lock.
-    pub(super) fn put_track(&self, t: &Track) -> Result<()> {
-        self.append(SESSIONS, std::slice::from_ref(t))
-    }
-
-    /// Records a change of a session's attachment to this thread; the caller holds the
-    /// session's lock.
-    pub(super) fn record(&self, harness: &str, session: &str, state: State) -> Result<()> {
-        let _w = self.writer()?;
-        self.put_event(harness, session, state)
     }
 
     /// Appends a change of a session's attachment to this thread; the caller holds the
@@ -1458,7 +1446,7 @@ mod tests {
         thread::{
             model::turns,
             record::LineKind,
-            write::{Commit, DropLines, PutLines, When},
+            write::{Attach, Commit, DropLines, PutLines, When},
         },
     };
 
@@ -1529,7 +1517,14 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/plain.jsonl");
         let p = dir.join(format!("{session}.jsonl"));
         fs::copy(fixture, &p).unwrap();
-        s.attach(name, "claude", session, Some(&p)).unwrap();
+        Attach {
+            thread: name.into(),
+            harness: "claude".into(),
+            session: session.into(),
+            transcript: Some(p.clone()),
+        }
+        .apply(s)
+        .unwrap();
         p
     }
 
@@ -1643,7 +1638,7 @@ mod tests {
         assert_eq!(err(stale.try_lock()), gone);
         assert_eq!(err(stale.lock()), gone);
         assert_eq!(err(stale.lock_before(Instant::now())), gone);
-        assert_eq!(err(stale.record("claude", "s-2", State::Attached)), gone);
+        assert_eq!(err(stale.writer()), gone);
         assert!(stale.snapshot().unwrap().is_empty().unwrap());
         assert!(!stale.exists().unwrap());
         assert_eq!(names(&s), ["reviewer"]);
@@ -1900,7 +1895,7 @@ mod tests {
         let gone = "Thread dev was renamed or removed while this ran.";
         assert_eq!(err(put_line(&s, "dev")), gone);
         assert_eq!(err(stale.lock()), gone);
-        assert_eq!(err(stale.record("claude", "s-2", State::Attached)), gone);
+        assert_eq!(err(stale.writer()), gone);
         assert!(!stale.exists().unwrap());
         assert!(names(&s).is_empty());
     }
@@ -2130,8 +2125,14 @@ mod tests {
         let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
         let commit = removed.commit.clone().unwrap();
         removed.delete().unwrap();
-        s.attach("other", "claude", "s-1", Some(&transcript))
-            .unwrap();
+        Attach {
+            thread: "other".into(),
+            harness: "claude".into(),
+            session: "s-1".into(),
+            transcript: Some(transcript.clone()),
+        }
+        .apply(&s)
+        .unwrap();
 
         let restored = s.restore("dev", &commit).unwrap();
         assert_eq!(
