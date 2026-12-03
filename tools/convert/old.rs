@@ -17,7 +17,7 @@ use ai_tools::{
     jsonl,
     thread::{
         ATTACHMENTS, FORMAT, ITEMS, LINES, SESSIONS, SOURCES, SUBAGENT_ITEMS, SUBAGENTS, THREADS,
-        check_name,
+        check_name, config_of,
         record::{Event, Pointer, State, Track},
         source,
     },
@@ -280,7 +280,7 @@ fn thread(src: &Path, dst: &Path, restore: bool, built: &mut Built) -> Result<u6
             config: t
                 .transcript
                 .as_deref()
-                .and_then(|p| source::config(&t.harness, p)),
+                .and_then(|p| config_of(&t.harness, p)),
             transcript: t.transcript.map(|p| source::real(&p)),
             harness: t.harness,
             session: t.session,

@@ -1,3 +1,6 @@
+//! Bringing sessions into threads: reading a session's transcript through its harness's adapter,
+//! attaching and detaching sessions, and ingesting what is new.
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -35,6 +38,15 @@ pub struct Attached {
 fn tell(added: &Added) {
     for l in &added.unheld {
         eprintln!("{l}");
+    }
+}
+
+/// The configuration directory of the `harness` that keeps the session transcript `transcript`,
+/// the path as the harness gives it; `None` when the path doesn't tell.
+pub fn config_of(harness: &str, transcript: &Path) -> Option<PathBuf> {
+    match harness {
+        claude::HARNESS => claude::config_of(transcript),
+        _ => None,
     }
 }
 
@@ -165,7 +177,7 @@ impl Store {
         let mut b = Track {
             transcript: path,
             config: transcript
-                .and_then(|p| source::config(harness, p))
+                .and_then(|p| config_of(harness, p))
                 .or_else(|| old.config.clone()),
             ..old.clone()
         };
@@ -230,7 +242,7 @@ impl Store {
             .map(source::real)
             .or_else(|| bound.as_ref().and_then(|b| b.transcript.clone()));
         let t = read(harness, session, path.as_deref())?;
-        let config = transcript.and_then(|p| source::config(harness, p));
+        let config = transcript.and_then(|p| config_of(harness, p));
         let _w = target.writer()?;
         let snap = target.snapshot()?;
         let mut b = match bound.clone() {

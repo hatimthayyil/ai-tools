@@ -1,3 +1,6 @@
+//! The notes on disk: the tree of topics with their notes and summaries, in the git repository
+//! `~/.ai/notes`.
+
 use std::{
     collections::HashSet,
     fs,
@@ -10,20 +13,51 @@ use crate::{
     config::Homes,
     file::{self, AtPath, pretty},
     notes::{
-        leaf::{Leaf, parse_name},
-        summary::Summary,
+        leaf::{Front, Leaf, parse_name},
         topic::{Topic, is_slug},
     },
     repo,
 };
 
+/// The author of the notes' commits.
 pub const ME: &str = "ai notes";
+/// The file name of a topic's [`Summary`].
 pub const SUMMARY: &str = "_summary.md";
 /// The notes' folder in `~/.ai`.
 const DIR: &str = "notes";
 const GIT: &str = ".git";
 const LOCK: &str = "ai-notes.lock";
 const SUMMARISE_LOCK: &str = "ai-notes-summarise.lock";
+
+/// A topic's `_summary.md`: what is below it (`scope`), its key claims (`gist`), and the hash of
+/// the input it was made from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub hash: String,
+    pub scope: String,
+    pub gist: String,
+}
+
+impl Summary {
+    /// The summary in `text`, the contents of a `_summary.md`.
+    pub fn parse(text: &str) -> Result<Summary> {
+        let (front, body) = Front::parse(text)?;
+        let hash = front.get("hash").context("no hash")?.to_string();
+        let (scope, gist) = body.split_once('\n').unwrap_or((body, ""));
+        Ok(Summary {
+            hash,
+            scope: scope.trim().into(),
+            gist: gist.trim().into(),
+        })
+    }
+
+    /// The contents of the summary's `_summary.md`.
+    pub fn render(&self) -> String {
+        let mut f = Front::default();
+        f.set("hash", self.hash.clone());
+        format!("{}{}\n\n{}\n", f.render(), self.scope, self.gist)
+    }
+}
 
 /// A topic as read from disk: its summary, its notes and its subtopics, in name order.
 #[derive(Debug, Default)]
@@ -35,6 +69,7 @@ pub struct Node {
 }
 
 impl Node {
+    /// The node of topic `t` in this subtree.
     pub fn find(&self, t: &Topic) -> Option<&Node> {
         if self.topic == *t {
             return Some(self);
@@ -51,12 +86,14 @@ impl Node {
         }
     }
 
+    /// The note with id `id` in this subtree.
     pub fn leaf(&self, id: &str) -> Option<&Leaf> {
         let mut found = None;
         self.walk(&mut |n| found = found.or_else(|| n.leaves.iter().find(|l| l.id == id)));
         found
     }
 
+    /// The ids of every note in this subtree.
     pub fn ids(&self) -> HashSet<String> {
         let mut ids = HashSet::new();
         self.walk(&mut |n| ids.extend(n.leaves.iter().map(|l| l.id.clone())));
@@ -91,18 +128,22 @@ impl Store {
         &self.homes
     }
 
+    /// The notes' folder.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
+    /// The notes' git directory.
     pub fn git_dir(&self) -> PathBuf {
         self.dir.join(GIT)
     }
 
+    /// The notes' git repository exists.
     pub fn exists(&self) -> bool {
         self.git_dir().is_dir()
     }
 
+    /// The path of `rel`, relative to the notes' folder.
     pub fn path(&self, rel: &Path) -> PathBuf {
         self.dir.join(rel)
     }
@@ -174,6 +215,8 @@ impl Store {
         repo::create(&self.dir)
     }
 
+    /// Writes `text` to the file at `rel`, relative to the notes' folder, making its folder if
+    /// needed. It writes a temporary file and renames it over the file.
     pub fn write(&self, rel: &Path, text: &str) -> Result<()> {
         let p = self.path(rel);
         if let Some(d) = p.parent() {
@@ -194,11 +237,14 @@ impl Store {
         Ok(())
     }
 
+    /// Removes the file at `rel`, relative to the notes' folder.
     pub fn remove(&self, rel: &Path) -> Result<()> {
         let p = self.path(rel);
         fs::remove_file(&p).at(&p)
     }
 
+    /// Moves the file at `from` to `to`, both relative to the notes' folder, making the folder of
+    /// `to` if needed.
     pub fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         let (a, b) = (self.path(from), self.path(to));
         if let Some(d) = b.parent() {
@@ -223,5 +269,26 @@ impl Store {
             t = t.parent().expect("not the root");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summaries_round_trip() {
+        let s = Summary {
+            hash: "ab12".into(),
+            scope: "Syntax: how words combine.".into(),
+            gist: "Merge is binary.\nMove is internal merge.".into(),
+        };
+        let text = s.render();
+        assert_eq!(
+            text,
+            "---\nhash: ab12\n---\nSyntax: how words combine.\n\nMerge is binary.\nMove is internal merge.\n"
+        );
+        assert_eq!(Summary::parse(&text).unwrap(), s);
+        assert!(Summary::parse("scope\n\ngist").is_err());
     }
 }

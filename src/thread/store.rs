@@ -1,3 +1,6 @@
+//! The thread store: each project's threads in its folder of `~/ai`, the names of their files,
+//! and this machine's locks and logs for them in `~/.ai`.
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
@@ -16,12 +19,11 @@ use crate::{
     error,
     file::{self, AtPath, human, pretty},
     jsonl,
-    project::{PROJECTS, Project},
+    project::{PROJECTS, Project, read_id},
     repo,
     summariser::{CALLS, Who},
     thread::{
-        claude::Subagent,
-        model::{Item, Kind, SourceId, Tree},
+        model::{Item, Kind, SourceId, Subagent, Tree},
         record::{
             Agent, Binding, Event, Head, Key, Line, LineKind, LineOp, Pointer, Row, State, Tag,
             Track, check_id,
@@ -192,6 +194,45 @@ pub fn refuse_old(homes: &Homes, folder: &Path, id: Option<&str>) -> Result<()> 
         }
     }
     Ok(())
+}
+
+/// The versions of every thread in `homes`' repository, by the thread's address: every thread of
+/// every project's folder under `~/ai/projects/`. A thread whose records can't be read has the
+/// error in their place. A project's threads still where [`refuse_old`] looks are refused.
+pub fn everywhere(homes: &Homes) -> Result<Vec<(String, Result<Vec<Version>>)>> {
+    let mut out = Vec::new();
+    for (project, dir) in folders(&homes.repo.join(PROJECTS))? {
+        refuse_old(homes, &dir, read_id(&dir)?.as_deref())?;
+        for (name, thread) in folders(&dir.join(THREADS))? {
+            if check_name(&name).is_err() {
+                continue;
+            }
+            let address = format!("{project}.{name}");
+            let file = thread.join(SOURCES);
+            let versions = jsonl::read(&file).and_then(|bytes| source::decode(&address, &bytes));
+            out.push((address, versions));
+        }
+    }
+    Ok(out)
+}
+
+/// The folders in `dir`, by name; none if it doesn't exist.
+fn folders(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(d) => d,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).at(dir),
+    };
+    let mut out = BTreeMap::new();
+    for e in entries {
+        let e = e.at(dir)?;
+        if e.file_type().at(&e.path())?.is_dir()
+            && let Some(n) = e.file_name().to_str()
+        {
+            out.insert(n.to_owned(), e.path());
+        }
+    }
+    Ok(out.into_iter().collect())
 }
 
 /// The threads of one project, shared by its checkouts: a directory of [threads](Thread) in the
