@@ -4661,6 +4661,63 @@ fn restore_leaves_a_session_attached_elsewhere_where_it_is() {
 }
 
 #[test]
+fn restore_brings_back_every_file_in_the_folders_a_thread_holds() {
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Every file under `dir`, by its path relative to `dir`, with its bytes and permissions.
+    fn files(dir: &Path) -> BTreeMap<String, (Vec<u8>, u32)> {
+        let mut out = BTreeMap::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                let meta = fs::symlink_metadata(&p).unwrap();
+                if meta.is_dir() {
+                    todo.push(p);
+                } else {
+                    let rel = p.strip_prefix(dir).unwrap().to_str().unwrap().to_owned();
+                    out.insert(
+                        rel,
+                        (fs::read(&p).unwrap(), meta.permissions().mode() & 0o777),
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    let dir = s.homes().repo.join("projects/repo/threads/dev");
+    for (rel, text) in [
+        ("calls/c-1.json", "{\"call\":1}\n"),
+        ("subagents/a-1/items.jsonl", "{\"item\":1}\n"),
+        ("subagents/a-1/calls/deep/c-2.json", "{\"call\":2}\n"),
+    ] {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, text).unwrap();
+    }
+    let run = dir.join("subagents/a-1/run");
+    fs::write(&run, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
+    let before = files(&dir);
+    assert!(before.contains_key("subagents/a-1/calls/deep/c-2.json"));
+
+    let removed = s.ai(&["remove", "dev"]);
+    assert_eq!(code(&removed), 0, "{}", stderr(&removed));
+    assert!(!dir.exists());
+    ok(restore(&s, &removed), "Restored thread dev.\n");
+    assert_eq!(files(&dir), before);
+    ok(s.ai_in("s-1", &["sync-session"]), "");
+}
+
+#[test]
 fn detach_clears_a_session_that_two_threads_hold_attached() {
     let s = Sandbox::new();
     for name in ["dev", "two"] {
