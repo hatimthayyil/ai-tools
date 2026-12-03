@@ -2068,9 +2068,10 @@ mod tests {
         s.commit("everything so far").unwrap();
         let git = repo::git_dir(&s.homes().repo);
         fs::set_permissions(&git, fs::Permissions::from_mode(0o555)).unwrap();
-        let e = s.remove("dev", quiet, no).map(drop);
+        let e = s.remove("dev", quiet, no).map(drop).unwrap_err();
         fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(err(e).contains("Cannot make a directory to remove the thread in"));
+        let e = error::line(&e);
+        assert!(e.contains("Permission denied"), "{e}");
         assert_eq!(names(&s), ["dev"]);
         assert_eq!(fs::read_to_string(dev.log_path()).unwrap(), "dev\n");
         assert!(retired(&dev).is_empty());

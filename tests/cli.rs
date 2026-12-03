@@ -464,6 +464,59 @@ fn a_users_repository_without_the_guard_gets_it_back_from_ais_next_commit() {
     );
 }
 
+/// The user's own git config signs every commit with a program that fails, runs hooks that fail
+/// and ignores the memory's notes. None of it reaches ai's commit, which takes only its identity
+/// from there.
+#[test]
+fn of_the_users_own_git_config_ais_commit_takes_only_the_identity() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = Sandbox::new();
+    let hooks = s.path().join("hooks");
+    fs::create_dir(&hooks).unwrap();
+    let ran = s.path().join("a-hook-ran");
+    for hook in [
+        "pre-commit",
+        "prepare-commit-msg",
+        "commit-msg",
+        "post-commit",
+        "post-index-change",
+        "reference-transaction",
+    ] {
+        let script = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display());
+        fs::write(hooks.join(hook), script).unwrap();
+        fs::set_permissions(hooks.join(hook), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::create_dir_all(s.home().join(".config/git")).unwrap();
+    fs::write(s.home().join(".config/git/ignore"), "notes.jsonl\n").unwrap();
+    let config = format!(
+        "[user]\n\tname = Their Name\n\temail = they@example.org\n[commit]\n\tgpgSign = true\n\
+         [gpg]\n\tprogram = false\n[core]\n\thooksPath = {}\n",
+        hooks.display()
+    );
+    fs::write(s.home().join(".gitconfig"), config).unwrap();
+
+    assert!(s.ai(&["init"]).status.success());
+    assert_eq!(text(&s.ai(&["note", "the first"]).stdout), "Saved as 0.\n");
+    s.committed();
+    let who = "Their Name <they@example.org>";
+    assert_eq!(
+        s.user_git(&["log", "--format=%s|%an <%ae>|%cn <%ce>|%G?"]),
+        format!("memory: note|{who}|{who}|N\nmemory: init|{who}|{who}|N")
+    );
+    assert_eq!(
+        s.user_git(&["show", "HEAD:memory/notes.jsonl"])
+            .lines()
+            .count(),
+        1
+    );
+    assert!(!ran.exists(), "a hook of the user's ran");
+
+    let by_hand = ["commit", "--allow-empty", "--no-verify", "-m", "by hand"];
+    let hand = s.user_git_cmd(&by_hand).output().unwrap();
+    assert!(!hand.status.success(), "the user's config stops no commit");
+}
+
 /// A `git commit` reads the index before it takes the index's lock, and writes back what it read.
 /// One that ai's commit meets there is refused before it moves HEAD, so HEAD keeps ai's commit;
 /// ai's next commit stages its folders again over the index that commit left.

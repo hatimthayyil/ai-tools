@@ -1,9 +1,9 @@
-//! An `ai` that a signal ends mid-commit leaves none of git's lock files behind.
+//! A signal `ai` was started ignoring stays ignored while it commits.
 
 use std::{
     fs,
     io::Write,
-    os::unix::process::{CommandExt, ExitStatusExt},
+    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
     thread,
@@ -12,8 +12,8 @@ use std::{
 
 use tempfile::TempDir;
 
-/// A notes store whose next commit stops while it holds `HEAD.lock`: the lock of the branch HEAD
-/// names is held, and the repository's config has ref locks waited on for a minute.
+/// A notes store whose next commit stops while its git holds `HEAD.lock`: the lock of the branch
+/// HEAD names is held, and the repository's config has ref locks waited on for a minute.
 struct Stalled {
     tmp: TempDir,
 }
@@ -69,12 +69,12 @@ impl Stalled {
         c
     }
 
-    /// Starts `c` and returns once it holds `HEAD.lock`, waiting for the branch's.
+    /// Starts `c` and returns once its git holds `HEAD.lock`, waiting for the branch's.
     fn stall(&self, mut c: Command) -> Running {
         let r = Running(Some(c.spawn().unwrap()));
         let deadline = Instant::now() + Duration::from_secs(30);
         while !self.head_lock().exists() {
-            assert!(Instant::now() < deadline, "ai never took HEAD.lock");
+            assert!(Instant::now() < deadline, "git never took HEAD.lock");
             thread::sleep(Duration::from_millis(5));
         }
         r
@@ -113,72 +113,6 @@ fn text(o: &Output) -> String {
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     )
-}
-
-#[test]
-fn a_signal_that_ends_a_commit_takes_its_locks_with_it() {
-    for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
-        let s = Stalled::new();
-        let ai = s.stall(s.add("second"));
-        ai.signal(sig);
-        let out = ai.wait();
-        assert_eq!(out.status.signal(), Some(sig), "{}", text(&out));
-        assert!(!s.head_lock().exists(), "signal {sig} left HEAD.lock");
-        assert!(!s.git_dir().join("index.lock").exists());
-        assert!(
-            s.branch_lock().exists(),
-            "ai removed a lock it did not take"
-        );
-    }
-}
-
-#[test]
-fn the_locks_an_ai_killed_mid_commit_left_go_with_the_next_commit_and_git_s_stay() {
-    let s = Stalled::new();
-    let ai = s.stall(s.add("second"));
-    let record = s.git_dir().join("ai-commit-locks");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !fs::read_to_string(&record)
-        .unwrap_or_default()
-        .contains("HEAD.lock")
-    {
-        assert!(Instant::now() < deadline, "ai never recorded HEAD.lock");
-        thread::sleep(Duration::from_millis(5));
-    }
-    ai.signal(libc::SIGKILL);
-    let out = ai.wait();
-    assert_eq!(out.status.signal(), Some(libc::SIGKILL), "{}", text(&out));
-    let index = s.git_dir().join("index.lock");
-    assert!(
-        s.head_lock().exists() && index.exists(),
-        "a kill leaves ai's locks"
-    );
-
-    let mut config = fs::OpenOptions::new()
-        .append(true)
-        .open(s.git_dir().join("config"))
-        .unwrap();
-    writeln!(config, "[core]\n\tfilesRefLockTimeout = 0").unwrap();
-    let out = s.add("third").output().unwrap();
-    assert!(
-        !out.status.success(),
-        "git holds the branch: {}",
-        text(&out)
-    );
-    let said = text(&out);
-    for lock in [&index, &s.head_lock()] {
-        assert!(!lock.exists(), "{} stayed: {said}", lock.display());
-        let shown = lock.strip_prefix(s.tmp.path().join("home")).unwrap();
-        assert!(
-            said.contains(&format!("~/{}: an ai cut short left it.", shown.display())),
-            "{said}"
-        );
-    }
-    assert!(s.branch_lock().exists(), "ai removed git's lock");
-
-    fs::remove_file(s.branch_lock()).unwrap();
-    let out = s.add("third").output().unwrap();
-    assert!(out.status.success(), "{}", text(&out));
 }
 
 #[test]
