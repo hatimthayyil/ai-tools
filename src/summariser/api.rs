@@ -21,10 +21,10 @@ use serde_json::{Value, json};
 use tokio::{runtime::Runtime, sync::watch};
 
 use crate::{
-    command,
+    claude_code, command,
     summariser::{
         backend::{Backend, Block, Conversation, Usage},
-        claude::{CALL_TIMEOUT, Record, tail, user_message, uuid},
+        claude::{CALL_TIMEOUT, Record, tail, user_message},
     },
 };
 
@@ -240,7 +240,7 @@ impl Backend for Api {
         if *s.stop.borrow() {
             bail!("{} owner has stopped", s.provider);
         }
-        let id = uuid()?;
+        let id = claude_code::uuid()?;
         let record = Record::start(
             &s.calls,
             &id,

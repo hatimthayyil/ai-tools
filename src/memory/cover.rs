@@ -1,4 +1,4 @@
-use crate::memory::tree::Coord;
+use crate::tree::Coord;
 
 /// Tiles `[0, t)` with aligned blocks, keeping a block whole iff it fits in the log and its
 /// size is at most `alpha` times its age: bigger alpha, coarser tiling.

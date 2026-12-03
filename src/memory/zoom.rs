@@ -1,10 +1,12 @@
 use anyhow::Result;
 
-use crate::memory::{
-    meta::{Meta, dated},
-    store::Snapshot,
+use crate::{
+    memory::{
+        meta::{Meta, dated},
+        store::Snapshot,
+        view::HIDDEN,
+    },
     tree::Coord,
-    view::HIDDEN,
 };
 
 /// Line `id+n` opened two levels down: the four lines of `n/4` under it, its messages' lines
