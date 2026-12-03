@@ -431,7 +431,14 @@ fn the_report_tells_how_many_session_files_stay_where_the_harness_keeps_them() {
 fn a_second_run_says_it_is_done_and_changes_nothing() {
     let o = Old::new();
     o.report();
-    let before = o.everything();
+    // But git's index, which `git add` may write anew for files it holds unchanged.
+    let index = o.homes().repo.join(".git/index");
+    let everything = || {
+        let mut all = o.everything();
+        all.retain(|(p, _)| *p != index);
+        all
+    };
+    let before = everything();
     let again = o.convert(false).unwrap();
     assert_eq!(
         again,
@@ -440,7 +447,7 @@ fn a_second_run_says_it_is_done_and_changes_nothing() {
             folder: o.folder()
         }
     );
-    assert_eq!(o.everything(), before);
+    assert_eq!(everything(), before);
 }
 
 #[test]

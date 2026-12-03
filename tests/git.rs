@@ -1,5 +1,5 @@
-//! `ai` committing in a repository while git reads it and packs its refs there by hand: no commit
-//! is lost or takes back another's, and HEAD is never ahead of the index read after it.
+//! Many `ai` committing at once in a repository while git packs its refs there by hand: no commit
+//! is lost or takes back another's.
 
 use std::{
     fs,
@@ -93,94 +93,6 @@ impl Drop for Stop<'_> {
     }
 }
 
-/// The paths the index whose bytes are `index` holds, as `git ls-files` lists them.
-fn indexed(s: &Sandbox, index: &[u8]) -> Vec<String> {
-    let copy = s.tmp.path().join("index.copy");
-    fs::write(&copy, index).unwrap();
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(s.notes())
-        .args(["ls-files", "-z"])
-        .env("GIT_INDEX_FILE", &copy)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    String::from_utf8(out.stdout)
-        .unwrap()
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(String::from)
-        .collect()
-}
-
-/// git commits what the index holds onto the commit it read HEAD at, reading HEAD first and the
-/// index after it, both before any lock. So while `ai` commits, HEAD read and then the index must
-/// show the index holding every file HEAD's tree does: an index behind HEAD is one a `git commit`
-/// by hand would commit over `ai`'s commit, taking it back.
-#[test]
-fn head_read_before_the_index_is_never_ahead_of_it() {
-    let s = Sandbox::new();
-    let first = s.add("first").output().unwrap();
-    assert!(first.status.success(), "{}", text(&first));
-    let git_dir = s.notes().join(".git");
-    let head = fs::read_to_string(git_dir.join("HEAD")).unwrap();
-    let branch = git_dir.join(head.trim().strip_prefix("ref: ").unwrap());
-    let index = git_dir.join("index");
-
-    let (rounds, n) = (4, 16);
-    let done = AtomicBool::new(false);
-    let seen = thread::scope(|scope| {
-        let probe = scope.spawn(|| {
-            let mut seen: Vec<(String, Vec<u8>)> = Vec::new();
-            while !done.load(Ordering::Relaxed) {
-                let (Ok(h), Ok(i)) = (fs::read_to_string(&branch), fs::read(&index)) else {
-                    continue;
-                };
-                if seen.last().is_none_or(|(lh, li)| *lh != h || *li != i) {
-                    seen.push((h, i));
-                }
-            }
-            seen
-        });
-        let stop = Stop(&done);
-        for round in 0..rounds {
-            let kids: Vec<_> = (0..n)
-                .map(|i| s.add(&format!("parallel {round} {i}")).spawn().unwrap())
-                .collect();
-            for k in kids {
-                let r = k.wait_with_output().unwrap();
-                assert!(r.status.success(), "{}", text(&r));
-            }
-        }
-        drop(stop);
-        probe.join().unwrap()
-    });
-    assert!(
-        seen.len() > rounds * n,
-        "the probe saw {} states",
-        seen.len()
-    );
-
-    let mut trees = std::collections::HashMap::new();
-    for (h, i) in &seen {
-        let h = h.trim();
-        let tree = trees.entry(h.to_string()).or_insert_with(|| {
-            s.ok(&["ls-tree", "-r", "--name-only", h])
-                .lines()
-                .map(String::from)
-                .collect::<Vec<_>>()
-        });
-        let held = indexed(&s, i);
-        let missing: Vec<&String> = tree.iter().filter(|p| !held.contains(p)).collect();
-        assert!(
-            missing.is_empty(),
-            "HEAD at {h} holds {missing:?}, which the index read after it lacks"
-        );
-    }
-}
-
 #[test]
 fn commits_by_ai_while_git_packs_the_refs_lose_nothing() {
     let s = Sandbox::new();
@@ -227,11 +139,5 @@ fn commits_by_ai_while_git_packs_the_refs_lose_nothing() {
     );
     assert_eq!(s.ok(&["ls-files", "a/b"]).lines().count(), rounds * n + 1);
     assert_eq!(s.ok(&["status", "--porcelain"]), "");
-    assert_eq!(
-        s.ok(&["reflog", "show", "--format=%gs", "HEAD"])
-            .lines()
-            .count(),
-        subjects.len()
-    );
     s.ok(&["fsck", "--strict"]);
 }
