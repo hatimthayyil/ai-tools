@@ -6,10 +6,7 @@ use std::{
 
 use gix::bstr::ByteSlice;
 
-use crate::{
-    memory::record::{Place, Who},
-    thread::claude,
-};
+use crate::{memory::record::Place, summariser::Who, thread::claude};
 
 const CODEX: [&str; 3] = [
     "CODEX_THREAD_ID",

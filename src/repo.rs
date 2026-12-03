@@ -21,7 +21,7 @@ use crate::{
     config::{Homes, Settings},
     error,
     file::{self, AtPath, pretty},
-    git, memory,
+    git, log,
 };
 
 const GIT: &str = ".git";
@@ -278,7 +278,7 @@ fn spawn_committer(homes: &Homes, cwd: &Path) -> Result<()> {
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(memory::log::open(&log)?);
+        .stderr(log::open(&log)?);
     // SAFETY: setsid is async-signal-safe, and the closure touches no other state.
     unsafe {
         c.pre_exec(|| {

@@ -2,8 +2,9 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     git::hash,
-    memory::{Backend, Block, Conversation, NODE, Spend, TRIES, flat, settle},
     notes::{leaf::Front, store::Node, topic::Topic},
+    summariser::{Backend, Block, Conversation, NODE, Spend, TRIES, settle},
+    text::flat,
 };
 
 pub const PROMPT: &str = include_str!("prompts/summary.txt");
@@ -241,7 +242,7 @@ mod tests {
         use serde_json::json;
         use tempfile::TempDir;
 
-        use crate::memory::{
+        use crate::summariser::{
             Witnessed,
             fake_api::{completion, serve, text},
         };

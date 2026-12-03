@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::{
-    memory::{flat, plural},
+    text::{flat, plural},
     thread::{
         id::Id,
         model::{Item, Kind, Marker},

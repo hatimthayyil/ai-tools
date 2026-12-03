@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    memory::Who,
+    summariser::Who,
     thread::model::{Kind, SourceId},
 };
 

@@ -18,9 +18,10 @@ use std::{
 use ai_tools::{
     config::Homes,
     file::human,
-    memory::{Site, Who},
+    memory::Site,
     project::Project,
     repo,
+    summariser::Who,
     thread::{Key, LineKind, NOT_ATTACHED, Store, Tree, claude, turns},
     view,
 };

@@ -10,8 +10,8 @@ use ai_tools::{
     backup::host,
     config::Homes,
     file::{human, pretty, sha256},
-    memory::Who,
     project::Project,
+    summariser::Who,
     thread::{Item, Key, Kind, LineKind, Store, Synced, Tree, claude, read, sync},
 };
 use tempfile::TempDir;

@@ -10,8 +10,11 @@ use clap::Args;
 
 use crate::{
     config::Settings,
-    memory::{self, Site, Who, prov},
-    page, thread,
+    error,
+    memory::{self, Site, prov},
+    page,
+    summariser::Who,
+    thread,
 };
 
 /// `ai view`: the memory's whole view, read as `ai memory view`, then a thread's view
@@ -38,7 +41,7 @@ impl Cli {
         let terminal = io::stdout().is_terminal();
         let out = &mut io::stdout().lock();
         match self.run(&Site::user()?, &cwd, out, terminal, prov::env_who) {
-            Err(e) if memory::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
+            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             r => r,
         }
     }

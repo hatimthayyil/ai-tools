@@ -1,3 +1,5 @@
+//! The backend that runs Claude Code in print mode, `claude -p`, and the record of each call.
+
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
@@ -19,18 +21,17 @@ use tempfile::NamedTempFile;
 
 use crate::{
     file::AtPath,
-    git,
-    memory::{
+    git, page,
+    summariser::{
         JOBS,
         backend::{Backend, Block, Conversation, Usage},
     },
-    page,
 };
 
 /// How long a model call may take before it fails.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 const KILL_GRACE: Duration = Duration::from_millis(200);
-/// The directory of a store that keeps its compactor's calls, one [`Record`] each.
+/// The directory of a store that keeps its summariser's calls, one record each.
 pub const CALLS: &str = "calls";
 
 /// A random (version 4) UUID, as Claude Code's session ids.
@@ -316,6 +317,8 @@ impl Proc {
         Ok(proc)
     }
 
+    /// The child's process id, 0 once it is gone.
+    #[cfg(test)]
     pub fn pid(&self) -> u32 {
         self.child.as_ref().map_or(0, Child::id)
     }
@@ -330,13 +333,6 @@ impl Proc {
         stdin
             .send(line)
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
-    }
-
-    /// Sends SIGTERM to the child group; dropping it bounds the wait and reaps it.
-    pub fn kill(&self) {
-        if let Some(c) = &self.child {
-            terminate(c.id());
-        }
     }
 
     /// Why the child ended without a result: its exit code and the tail of its stderr.
@@ -415,9 +411,9 @@ pub struct ClaudeCode {
 }
 
 impl ClaudeCode {
-    /// The compactor: `model` at medium effort, [`JOBS`] calls at once, through `program`,
+    /// `model` at medium effort, [`JOBS`] calls at once, through `program`,
     /// keeping its calls in `calls`.
-    pub fn compactor_at(program: OsString, model: &str, calls: &Path) -> Result<ClaudeCode> {
+    pub fn new(program: OsString, model: &str, calls: &Path) -> Result<ClaudeCode> {
         Ok(ClaudeCode {
             program,
             model: model.into(),
@@ -442,6 +438,8 @@ impl ClaudeCode {
         ClaudeCode { jobs, ..self }
     }
 
+    /// This backend's `claude -p` for session `session`, without tools, in safe mode, its
+    /// system prompt read from `system_file`.
     pub fn command(&self, system_file: &Path, session: &str) -> Command {
         let mut c = command(&self.program, &self.model, &self.effort, system_file, "");
         c.args(["--safe-mode", "--session-id", session]);
@@ -540,6 +538,7 @@ pub fn reply(ev: &Value) -> Result<String> {
     Ok(text)
 }
 
+/// At most the last `n` bytes of `s`, trimmed, starting on a character boundary.
 pub fn tail(s: &str, n: usize) -> &str {
     let s = s.trim();
     &s[s.ceil_char_boundary(s.len().saturating_sub(n))..]
@@ -630,11 +629,11 @@ mod tests {
         assert!(sh.wait().unwrap().success());
     }
 
-    /// The compactor through `program`, its calls and its prompts kept under `dir`.
-    fn compactor(program: OsString, dir: &Path) -> ClaudeCode {
+    /// Claude Code through `program`, its calls and its prompts kept under `dir`.
+    fn claude_code(program: OsString, dir: &Path) -> ClaudeCode {
         ClaudeCode {
             prompts: Prompts(dir.join("prompts")),
-            ..ClaudeCode::compactor_at(program, "sonnet", &dir.join(CALLS)).unwrap()
+            ..ClaudeCode::new(program, "sonnet", &dir.join(CALLS)).unwrap()
         }
     }
 
@@ -656,7 +655,7 @@ done
 "#,
         );
         let calls = tmp.path().join(CALLS);
-        let c = compactor(program.into(), tmp.path());
+        let c = claude_code(program.into(), tmp.path());
         let mut conv = c.open("Write a line.").unwrap();
         assert_eq!(conv.say(&[Block::new("a")]).unwrap(), "r1");
         let first = conv.used();
@@ -727,9 +726,9 @@ done
     }
 
     #[test]
-    fn the_compactor_runs_isolated_without_tools() {
+    fn claude_code_runs_isolated_without_tools() {
         let tmp = TempDir::new().unwrap();
-        let c = compactor("claude".into(), tmp.path());
+        let c = claude_code("claude".into(), tmp.path());
         let file = c.prompts.file("You write the memory.").unwrap();
         let cmd = c.command(&file, "s1");
         assert_eq!(cmd.get_program(), "claude");
@@ -887,7 +886,7 @@ mod cleanup_tests {
         // A separate copy of this test executable owns the PDEATHSIG-protected child.
         let temp = TempDir::new().unwrap();
         let pidfile = temp.path().join("pid");
-        owner.arg("-c").arg("exec \"$1\" --ignored --exact memory::claude::cleanup_tests::parent_death_helper --nocapture").arg("owner").arg(std::env::current_exe().unwrap()).env("AI_CHILD_PIDFILE", &pidfile).stdout(Stdio::null()).stderr(Stdio::null());
+        owner.arg("-c").arg("exec \"$1\" --ignored --exact summariser::claude::cleanup_tests::parent_death_helper --nocapture").arg("owner").arg(std::env::current_exe().unwrap()).env("AI_CHILD_PIDFILE", &pidfile).stdout(Stdio::null()).stderr(Stdio::null());
         let mut owner = owner.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while !pidfile.exists() {

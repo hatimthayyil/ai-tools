@@ -22,11 +22,11 @@ use crate::{
     error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
-    memory::{Backend, broken_pipe, claude::uuid, plural},
     page,
     progress::{About, Mode, Past, Progress},
     repo,
-    summariser::WAIT,
+    summariser::{Backend, WAIT, uuid},
+    text::plural,
     thread::{
         claude,
         id::Id,
@@ -440,7 +440,7 @@ impl Cli {
         let terminal = io::stdout().is_terminal();
         let grep = matches!(self.command, Some(Command::Grep { .. }));
         match Homes::user().and_then(|h| self.run(&h, &cwd, &mut io::stdout().lock(), terminal)) {
-            Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
+            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
@@ -1606,7 +1606,7 @@ impl Reply {
             &self.refs,
             self.session,
         ) {
-            Err(e) if broken_pipe(&e) => Ok(ExitCode::SUCCESS),
+            Err(e) if error::broken_pipe(&e) => Ok(ExitCode::SUCCESS),
             r => r,
         }
     }

@@ -1,6 +1,8 @@
 use jiff::{civil::DateTime, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
+use crate::{summariser::Who, text::flat};
+
 const TS: &str = "%Y%m%dT%H%M%SZ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, clap::ValueEnum, Serialize, Deserialize)]
@@ -36,13 +38,6 @@ pub struct Place {
     pub branch: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Who {
-    pub agent: String,
-    pub model: String,
-    pub session: String,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub ts: String,
@@ -69,11 +64,6 @@ pub fn field(v: &str) -> String {
     v.chars()
         .map(|c| if c.is_whitespace() { '_' } else { c })
         .collect()
-}
-
-/// Newlines as single spaces: how every line shows a text.
-pub fn flat(s: &str) -> String {
-    s.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
 pub fn valid_ts(ts: &str) -> bool {
