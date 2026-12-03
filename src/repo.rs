@@ -1,7 +1,8 @@
 use std::{
     collections::HashSet,
-    env, fs, io,
-    os::unix::process::CommandExt,
+    env, fs,
+    io::{self, Write},
+    os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -714,6 +715,9 @@ pub fn checkout(dir: &Path, commit: &str, rel: &Path, to: &Path) -> Result<bool>
         .breadthfirst
         .files()?
     {
+        if e.mode.is_tree() {
+            continue;
+        }
         let name = path_str(e.filepath.as_ref());
         if !e.mode.is_blob() {
             bail!("{path}/{name} in commit {commit} is not a plain file.");
@@ -722,7 +726,15 @@ pub fn checkout(dir: &Path, commit: &str, rel: &Path, to: &Path) -> Result<bool>
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent).at(parent)?;
         }
-        fs::write(&p, &repo.find_blob(e.oid)?.data).at(&p)?;
+        let mode = if e.mode.is_executable() { 0o777 } else { 0o666 };
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&p)
+            .at(&p)?
+            .write_all(&repo.find_blob(e.oid)?.data)
+            .at(&p)?;
     }
     Ok(true)
 }
@@ -1241,6 +1253,56 @@ mod tests {
         fs::remove_dir_all(dir.join("t")).unwrap();
         commit_paths(&dir, &[t], "ai", "two").unwrap();
         assert_eq!(head_holding(&dir, t).unwrap(), None);
+    }
+
+    #[test]
+    fn checkout_writes_the_files_of_every_folder_and_refuses_what_is_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        create(&dir).unwrap();
+        fs::create_dir_all(dir.join("t/sub/deep")).unwrap();
+        fs::write(dir.join("t/a"), "1\n").unwrap();
+        fs::write(dir.join("t/sub/deep/b"), "2\n").unwrap();
+        commit_paths(&dir, &[Path::new("t")], "ai", "one").unwrap();
+        let one = git(&dir, &["rev-parse", "HEAD"]);
+        let one = one.trim_end();
+
+        let to = tmp.path().join("out");
+        assert!(checkout(&dir, one, Path::new("t"), &to).unwrap());
+        assert_eq!(fs::read_to_string(to.join("a")).unwrap(), "1\n");
+        assert_eq!(fs::read_to_string(to.join("sub/deep/b")).unwrap(), "2\n");
+        assert!(!checkout(&dir, one, Path::new("u"), &tmp.path().join("none")).unwrap());
+
+        let blob = git(&dir, &["hash-object", "-w", "--stdin"]);
+        for (mode, id, kind) in [
+            ("120000", blob.trim_end(), "symlink"),
+            ("160000", one, "submodule"),
+        ] {
+            git(&dir, &["read-tree", one]);
+            let entry = format!("{mode},{id},t/sub/{kind}");
+            git(&dir, &["update-index", "--add", "--cacheinfo", &entry]);
+            let tree = git(&dir, &["write-tree"]);
+            let commit = git(
+                &dir,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit-tree",
+                    tree.trim_end(),
+                    "-m",
+                    kind,
+                ],
+            );
+            let commit = commit.trim_end();
+            let to = tmp.path().join(kind);
+            let e = checkout(&dir, commit, Path::new("t"), &to).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!("t/sub/{kind} in commit {commit} is not a plain file.")
+            );
+        }
     }
 
     #[test]
