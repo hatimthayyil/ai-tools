@@ -1,0 +1,14 @@
+---
+source: tests/help.rs
+expression: help
+---
+link a note to another: a weak cross-topic reference.
+
+Usage: ai notes link <FROM> <TO>
+
+Arguments:
+  <FROM>  
+  <TO>    
+
+Options:
+  -h, --help  Print help

@@ -3,7 +3,11 @@
 
 use std::process::{Command, Output};
 
-/// `ai` run with an empty environment, in a directory of its own.
+use common::{code, ok, stderr};
+
+mod common;
+
+/// `ai` run with an empty environment, unlike [`common::ai`], in a directory of its own.
 fn ai(args: &[&str]) -> Output {
     let cwd = tempfile::TempDir::new().unwrap();
     Command::new(env!("CARGO_BIN_EXE_ai"))
@@ -17,10 +21,7 @@ fn ai(args: &[&str]) -> Output {
 #[test]
 fn completions_print_a_script_for_each_shell_with_no_environment() {
     for shell in ["bash", "zsh", "fish"] {
-        let out = ai(&["completions", shell]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{shell}: {stderr}");
-        let script = String::from_utf8(out.stdout).unwrap();
+        let script = ok(&ai(&["completions", shell]));
         assert!(script.contains("thread"), "{shell}: {script}");
         assert!(script.contains("completions"), "{shell}: {script}");
         let transcript = if shell == "fish" {
@@ -42,21 +43,16 @@ fn completions_print_a_script_for_each_shell_with_no_environment() {
 #[test]
 fn completions_refuse_an_unknown_shell() {
     let out = ai(&["completions", "csh"]);
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(code(&out), 2);
     assert!(out.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr(&out);
     assert!(stderr.contains("invalid value 'csh'"), "{stderr}");
 }
 
 #[test]
 fn man_writes_a_page_for_each_visible_command_with_no_environment() {
     let dir = tempfile::TempDir::new().unwrap();
-    let out = ai(&["man", dir.path().to_str().unwrap()]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    ok(&ai(&["man", dir.path().to_str().unwrap()]));
     for page in [
         "ai.1",
         "ai-thread.1",
@@ -93,9 +89,7 @@ fn man_writes_a_page_for_each_visible_command_with_no_environment() {
 
 #[test]
 fn man_is_hidden_from_help() {
-    let out = ai(&["--help"]);
-    assert!(out.status.success());
-    let help = String::from_utf8(out.stdout).unwrap();
+    let help = ok(&ai(&["--help"]));
     assert!(help.contains("completions"), "{help}");
     assert!(!help.contains("  man "), "{help}");
 }

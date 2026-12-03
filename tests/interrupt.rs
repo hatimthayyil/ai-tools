@@ -12,7 +12,10 @@ use std::{
 };
 
 use ai_tools::{claude_code, project::Project, settings_file::Homes};
+use common::text;
 use tempfile::TempDir;
+
+mod common;
 
 /// A notes store whose next commit stops while its git holds `HEAD.lock`: the lock of the branch
 /// HEAD names is held, and the repository's config has ref locks waited on for a minute.
@@ -54,17 +57,8 @@ impl Stalled {
 
     /// `ai notes add` of a note `title`.
     fn add(&self, title: &str) -> Command {
-        let home = self.tmp.path().join("home");
-        let mut c = Command::new(env!("CARGO_BIN_EXE_ai"));
-        c.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .env("HOME", &home)
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("XDG_CACHE_HOME", home.join(".cache"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("AI_NOTES_SUMMARISE", "0")
-            .current_dir(self.tmp.path())
-            .args(["notes", "add", "a.b", "A claim."])
+        let mut c = common::ai(self.tmp.path());
+        c.args(["notes", "add", "a.b", "A claim."])
             .args(["--confidence", "reported", "--title", title])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -107,14 +101,6 @@ impl Drop for Running {
             let _ = c.wait();
         }
     }
-}
-
-fn text(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
 }
 
 #[test]
@@ -204,21 +190,11 @@ impl Listing {
 
     /// `ai thread args`, run in the project.
     fn ai(&self, args: &[&str]) -> Command {
-        let home = self.path("home");
-        let path = std::env::var_os("PATH").unwrap();
-        let mut paths = vec![self.path("bin")];
-        paths.extend(std::env::split_paths(&path));
-        let mut c = Command::new(env!("CARGO_BIN_EXE_ai"));
-        c.env_clear()
-            .env("PATH", std::env::join_paths(paths).unwrap())
-            .env("HOME", &home)
+        let path = std::env::var("PATH").unwrap();
+        let mut c = common::ai(self.tmp.path());
+        c.current_dir(self.repo())
             .env("CLAUDE_CONFIG_DIR", self.path("claude"))
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("XDG_CACHE_HOME", home.join(".cache"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CEILING_DIRECTORIES", self.tmp.path())
-            .env("AI_MEMORY_SUMMARISE", "0")
-            .current_dir(self.repo())
+            .env("PATH", format!("{}:{path}", self.path("bin").display()))
             .arg("thread")
             .args(args)
             .stdout(Stdio::piped())

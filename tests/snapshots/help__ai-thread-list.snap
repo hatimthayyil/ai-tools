@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+list this project's threads and their sessions.
+
+Usage: ai thread list
+
+Options:
+  -h, --help  Print help

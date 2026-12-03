@@ -1,0 +1,15 @@
+---
+source: tests/help.rs
+expression: help
+---
+read your memory: print the view (the default).
+
+Usage: ai memory view [OPTIONS]
+
+Options:
+      --tree <N>            read tree N, not the current one
+      --time                add the time of day (UTC) to the dates
+      --fields <FIELD,...>  add these fields; mixed values show as the commonest and (+k) others
+                            [possible values: origin, repo, project, head, branch, agent, model,
+                            session, kind]
+  -h, --help                Print help

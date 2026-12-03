@@ -1,0 +1,17 @@
+---
+source: tests/help.rs
+expression: help
+---
+rename a thread; its sessions stay attached.
+
+Usage: ai thread rename <OLD> <NEW>
+
+Arguments:
+  <OLD>  the thread
+  <NEW>  its new name: letters, digits, '-' and '_'
+
+Options:
+  -h, --help  Print help
+
+A session of it that runs keeps the name it has in Claude Code: it prints the /rename to run in
+each. ai.toml files stay as they are: it prints the file and line of each [threads.<OLD>] table.

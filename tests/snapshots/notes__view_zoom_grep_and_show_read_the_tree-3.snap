@@ -1,0 +1,8 @@
+---
+source: tests/notes.rs
+expression: "n.ok(&[\"zoom\", \"linguistics.syntax\"])"
+---
+linguistics.syntax (1): scope of syntax
+gist of syntax: 1 items
+
+[STAMP] [verified] Merge is binary

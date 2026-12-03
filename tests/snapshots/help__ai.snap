@@ -1,0 +1,28 @@
+---
+source: tests/help.rs
+expression: help
+---
+Memory, threads and transcript backup for AI coding agents.
+
+Usage: ai <COMMAND>
+
+Commands:
+  memory       Permanent memory for AI agents.
+  notes        A global knowledge store for AI agents.
+  thread       Named threads that span harness sessions, kept in this project.
+  resume       Continue a thread's newest session, else start one: ai thread resume.
+  view         Your whole memory, then a thread's view: one read to wake on.
+  page         Print a part of a long output, as the part before it names it: ai page 17:2.
+  reply        Quote an answer to one of your messages, each line after '> ', to reply inline.
+  init         Make this directory a project: mint its id into its ai.toml, once.
+  commit       Commit what waits to be committed to ~/ai, after any commit under way.
+  backup       Back up every harness's transcripts with restic: a local repository, and a remote one
+               if set.
+  convert      Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's
+               threads and settings.
+  completions  Print a completion script for a shell: ai completions bash.
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
