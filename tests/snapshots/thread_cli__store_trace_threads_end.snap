@@ -1,0 +1,196 @@
+---
+source: tests/thread_cli.rs
+expression: trace.now()
+---
+=== .ai/ai.toml
+[thread]
+summarise-in-background = false
+
+[memory]
+summarise-in-background = false
+
+[summariser]
+jobs = 1
+=== .ai/memory/
+=== .ai/memory/origin
+TRACE0
+=== .ai/projects/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/claude/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/claude/s-1.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/claude/s-2.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/claude/s-3.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/dev/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/dev/compact.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/dev/write.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/main/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/main/compact.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/main/compact.removed-[STAMP 1].log
+[TIME]  INFO summarise{pid=[PID] thread="dev"}: ai_tools::thread::summarise: start model="sonnet"
+[TIME]  INFO summarise{pid=[PID] thread="dev"}: ai_tools::thread::summarise: built line=1@1 chars=6 secs=[SECS] requests=1 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+[TIME]  INFO summarise{pid=[PID] thread="dev"}: ai_tools::thread::summarise: built line=1@5 chars=6 secs=[SECS] requests=1 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+[TIME]  INFO summarise{pid=[PID] thread="dev"}: ai_tools::thread::summarise: end lines=7 calls=2 failed=0 secs=[SECS] requests=2 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+[TIME]  INFO rewrite{pid=[PID] thread="dev" line=1@1}: ai_tools::thread::summarise: start model="sonnet"
+[TIME]  INFO rewrite{pid=[PID] thread="dev" line=1@1}: ai_tools::thread::summarise: dropped dropped=2
+[TIME]  INFO rewrite{pid=[PID] thread="dev" line=1@1}: ai_tools::thread::summarise: built line=1@1 chars=6 secs=[SECS] requests=1 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+[TIME]  INFO rewrite{pid=[PID] thread="dev" line=1@1}: ai_tools::thread::summarise: end lines=1 calls=1 requests=1 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+[TIME]  INFO rebuild{pid=[PID] thread="dev"}: ai_tools::thread::summarise: start model="sonnet"
+[TIME]  INFO rebuild{pid=[PID] thread="dev"}: ai_tools::thread::summarise: dropped dropped=8
+[TIME]  INFO rebuild{pid=[PID] thread="dev"}: ai_tools::thread::summarise: built line=1@1 chars=6 secs=[SECS] requests=1 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+[TIME]  INFO rebuild{pid=[PID] thread="dev"}: ai_tools::thread::summarise: built line=1@5 chars=6 secs=[SECS] requests=1 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+[TIME]  INFO rebuild{pid=[PID] thread="dev"}: ai_tools::thread::summarise: built line=1@9 chars=6 secs=[SECS] requests=1 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+[TIME]  INFO rebuild{pid=[PID] thread="dev"}: ai_tools::thread::summarise: end lines=13 calls=3 failed=0 secs=[SECS] requests=3 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/main/write.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/side/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/side/compact.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/side/write.lock
+=== ai/.git/
+=== ai/.git/ai-commit.lock
+=== ai/.git/ai-committer.lock
+=== ai/.git/ai-queue/
+=== ai/.git/config
+[core]
+	filemode = true
+	bare = false
+	logallrefupdates = true
+	ignorecase = false
+	precomposeunicode = false
+	repositoryformatversion = 0
+	fsync = all
+[hook "ai-guard"]
+	event = pre-commit
+	event = pre-merge-commit
+	command = "echo '~/ai is committed by ai, not by hand.' >&2; exit 1"
+=== ai/projects/
+=== ai/projects/repo/
+=== ai/projects/repo/ai.toml
+=== ai/projects/repo/format
+7
+=== ai/projects/repo/id
+project_01m5h1sxw1eh2rcnjyd5hb8fy4
+=== ai/projects/repo/threads/
+=== ai/projects/repo/threads/side/
+=== ai/projects/repo/threads/side/attachments.jsonl
+{"harness":"claude","session":"s-3","at":"[TIME]","state":"attached"}
+{"harness":"claude","session":"s-3","at":"[TIME]","state":"detached"}
+=== ai/projects/repo/threads/side/items.jsonl
+{"seq":0,"parent":null,"harness":"claude","session":"s-3","entry":"u0","ts":"2026-10-14T10:00:00Z","kind":"user","content":"side question 0"}
+{"seq":1,"parent":0,"harness":"claude","session":"s-3","entry":"a0","ts":"2026-10-14T10:00:00Z","kind":"text","content":"reply 0"}
+{"seq":2,"parent":1,"harness":"claude","session":"s-3","entry":"u1","ts":"2026-10-14T10:00:01Z","kind":"user","content":"side question 1"}
+{"seq":3,"parent":2,"harness":"claude","session":"s-3","entry":"a1","ts":"2026-10-14T10:00:01Z","kind":"text","content":"reply 1"}
+=== ai/projects/repo/threads/side/sessions.jsonl
+{"harness":"claude","session":"s-3","transcript":"[ROOT]/claude/projects/[ROOT]-repo/s-3.jsonl","config":"[ROOT]/claude","graft":null,"tip":3}
+=== ai/projects/repo/threads/side/sources.jsonl
+{"harness":"claude","session":"s-3","host":"[HOST]","path":"[ROOT]/claude/projects/[ROOT]-repo/s-3.jsonl","from":0,"len":714,"sha256":"9352bf602d19c5fd3ddba90b8508f7356bc43461c9d536fcc589550d3cb1e2a1","at":"[TIME]"}
+=== git log of ai
+ai thread remove main
+
+D	projects/repo/threads/main/attachments.jsonl
+D	projects/repo/threads/main/calls/[UUID].jsonl
+D	projects/repo/threads/main/calls/[UUID].jsonl
+D	projects/repo/threads/main/calls/[UUID].jsonl
+D	projects/repo/threads/main/calls/[UUID].jsonl
+D	projects/repo/threads/main/calls/[UUID].jsonl
+D	projects/repo/threads/main/calls/[UUID].jsonl
+D	projects/repo/threads/main/items.jsonl
+D	projects/repo/threads/main/lines.jsonl
+D	projects/repo/threads/main/sessions.jsonl
+D	projects/repo/threads/main/sources.jsonl
+ai thread restore side
+
+A	projects/repo/threads/side/attachments.jsonl
+A	projects/repo/threads/side/items.jsonl
+A	projects/repo/threads/side/sessions.jsonl
+A	projects/repo/threads/side/sources.jsonl
+ai thread attach main
+
+M	projects/repo/threads/main/attachments.jsonl
+M	projects/repo/threads/main/sessions.jsonl
+M	projects/repo/threads/main/sources.jsonl
+ai thread remove side
+
+D	projects/repo/threads/side/attachments.jsonl
+D	projects/repo/threads/side/items.jsonl
+D	projects/repo/threads/side/sessions.jsonl
+D	projects/repo/threads/side/sources.jsonl
+ai thread attach side
+
+A	projects/repo/threads/side/attachments.jsonl
+A	projects/repo/threads/side/items.jsonl
+A	projects/repo/threads/side/sessions.jsonl
+A	projects/repo/threads/side/sources.jsonl
+ai thread rename dev main
+
+D	projects/repo/threads/dev/attachments.jsonl
+D	projects/repo/threads/dev/calls/[UUID].jsonl
+D	projects/repo/threads/dev/calls/[UUID].jsonl
+D	projects/repo/threads/dev/calls/[UUID].jsonl
+D	projects/repo/threads/dev/calls/[UUID].jsonl
+D	projects/repo/threads/dev/calls/[UUID].jsonl
+D	projects/repo/threads/dev/calls/[UUID].jsonl
+D	projects/repo/threads/dev/items.jsonl
+D	projects/repo/threads/dev/lines.jsonl
+D	projects/repo/threads/dev/sessions.jsonl
+D	projects/repo/threads/dev/sources.jsonl
+A	projects/repo/threads/main/attachments.jsonl
+A	projects/repo/threads/main/calls/[UUID].jsonl
+A	projects/repo/threads/main/calls/[UUID].jsonl
+A	projects/repo/threads/main/calls/[UUID].jsonl
+A	projects/repo/threads/main/calls/[UUID].jsonl
+A	projects/repo/threads/main/calls/[UUID].jsonl
+A	projects/repo/threads/main/calls/[UUID].jsonl
+A	projects/repo/threads/main/items.jsonl
+A	projects/repo/threads/main/lines.jsonl
+A	projects/repo/threads/main/sessions.jsonl
+A	projects/repo/threads/main/sources.jsonl
+ai thread end-session
+
+M	projects/repo/threads/dev/items.jsonl
+M	projects/repo/threads/dev/sessions.jsonl
+M	projects/repo/threads/dev/sources.jsonl
+ai thread detach
+
+M	projects/repo/threads/dev/attachments.jsonl
+ai thread carry-session
+
+M	projects/repo/threads/dev/attachments.jsonl
+M	projects/repo/threads/dev/items.jsonl
+M	projects/repo/threads/dev/sessions.jsonl
+M	projects/repo/threads/dev/sources.jsonl
+ai thread build dev
+
+A	projects/repo/threads/dev/calls/[UUID].jsonl
+A	projects/repo/threads/dev/calls/[UUID].jsonl
+A	projects/repo/threads/dev/calls/[UUID].jsonl
+M	projects/repo/threads/dev/lines.jsonl
+ai thread build dev
+
+A	projects/repo/threads/dev/calls/[UUID].jsonl
+M	projects/repo/threads/dev/lines.jsonl
+ai thread compact-session
+
+M	projects/repo/threads/dev/items.jsonl
+M	projects/repo/threads/dev/lines.jsonl
+M	projects/repo/threads/dev/sessions.jsonl
+M	projects/repo/threads/dev/sources.jsonl
+ai thread build dev
+
+A	projects/repo/threads/dev/calls/[UUID].jsonl
+A	projects/repo/threads/dev/calls/[UUID].jsonl
+M	projects/repo/threads/dev/items.jsonl
+A	projects/repo/threads/dev/lines.jsonl
+M	projects/repo/threads/dev/sessions.jsonl
+M	projects/repo/threads/dev/sources.jsonl
+ai thread attach dev
+
+A	projects/repo/threads/dev/attachments.jsonl
+A	projects/repo/threads/dev/items.jsonl
+A	projects/repo/threads/dev/sessions.jsonl
+A	projects/repo/threads/dev/sources.jsonl
+ai thread new dev
+
+A	projects/repo/ai.toml
+A	projects/repo/format
+A	projects/repo/id

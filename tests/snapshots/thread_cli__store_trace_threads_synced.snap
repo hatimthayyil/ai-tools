@@ -1,0 +1,79 @@
+---
+source: tests/thread_cli.rs
+expression: trace.now()
+---
+=== .ai/ai.toml
+[thread]
+summarise-in-background = false
+
+[memory]
+summarise-in-background = false
+
+[summariser]
+jobs = 1
+=== .ai/memory/
+=== .ai/memory/origin
+TRACE0
+=== .ai/projects/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/claude/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/claude/s-1.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/dev/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/dev/write.lock
+=== ai/.git/
+=== ai/.git/ai-commit.lock
+=== ai/.git/ai-committer.lock
+=== ai/.git/ai-queue/
+=== ai/.git/config
+[core]
+	filemode = true
+	bare = false
+	logallrefupdates = true
+	ignorecase = false
+	precomposeunicode = false
+	repositoryformatversion = 0
+	fsync = all
+[hook "ai-guard"]
+	event = pre-commit
+	event = pre-merge-commit
+	command = "echo '~/ai is committed by ai, not by hand.' >&2; exit 1"
+=== ai/projects/
+=== ai/projects/repo/
+=== ai/projects/repo/ai.toml
+=== ai/projects/repo/format
+7
+=== ai/projects/repo/id
+project_01m5h1sxw1eh2rcnjyd5hb8fy4
+=== ai/projects/repo/threads/
+=== ai/projects/repo/threads/dev/
+=== ai/projects/repo/threads/dev/attachments.jsonl
+{"harness":"claude","session":"s-1","at":"[TIME]","state":"attached"}
+=== ai/projects/repo/threads/dev/items.jsonl
+{"seq":0,"parent":null,"harness":"claude","session":"s-1","entry":"u0","ts":"2026-10-14T10:00:00Z","kind":"user","content":"ok question 0 qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"}
+{"seq":1,"parent":0,"harness":"claude","session":"s-1","entry":"a0","ts":"2026-10-14T10:00:00Z","kind":"text","content":"reply 0"}
+{"seq":2,"parent":1,"harness":"claude","session":"s-1","entry":"u1","ts":"2026-10-14T10:00:01Z","kind":"user","content":"question 1"}
+{"seq":3,"parent":2,"harness":"claude","session":"s-1","entry":"a1","ts":"2026-10-14T10:00:01Z","kind":"text","content":"reply 1"}
+{"seq":4,"parent":3,"harness":"claude","session":"s-1","entry":"u2","ts":"2026-10-14T10:00:02Z","kind":"user","content":"ok question 2 qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"}
+{"seq":5,"parent":4,"harness":"claude","session":"s-1","entry":"a2","ts":"2026-10-14T10:00:02Z","kind":"text","content":"reply 2"}
+{"seq":6,"parent":5,"harness":"claude","session":"s-1","entry":"u3","ts":"2026-10-14T10:00:03Z","kind":"user","content":"question 3"}
+{"seq":7,"parent":6,"harness":"claude","session":"s-1","entry":"a3","ts":"2026-10-14T10:00:03Z","kind":"text","content":"reply 3"}
+=== ai/projects/repo/threads/dev/sessions.jsonl
+{"harness":"claude","session":"s-1","transcript":"[ROOT]/claude/projects/[ROOT]-repo/s-1.jsonl","config":"[ROOT]/claude","graft":null,"tip":3}
+{"harness":"claude","session":"s-1","transcript":"[ROOT]/claude/projects/[ROOT]-repo/s-1.jsonl","config":"[ROOT]/claude","graft":null,"tip":7}
+=== ai/projects/repo/threads/dev/sources.jsonl
+{"harness":"claude","session":"s-1","host":"[HOST]","path":"[ROOT]/claude/projects/[ROOT]-repo/s-1.jsonl","from":0,"len":1308,"sha256":"0a4edb3cb81e138c442032b938e5aca545929cf2778bb9f12eca2aefcff7cf6a","at":"[TIME]"}
+{"harness":"claude","session":"s-1","host":"[HOST]","path":"[ROOT]/claude/projects/[ROOT]-repo/s-1.jsonl","from":1308,"len":2616,"sha256":"b643d199569d5e1f6123e0e85a26366f3077e8d36a3bd25d5e3de0673f1af23d","at":"[TIME]"}
+=== git log of ai
+ai thread attach dev
+
+A	projects/repo/threads/dev/attachments.jsonl
+A	projects/repo/threads/dev/items.jsonl
+A	projects/repo/threads/dev/sessions.jsonl
+A	projects/repo/threads/dev/sources.jsonl
+ai thread new dev
+
+A	projects/repo/ai.toml
+A	projects/repo/format
+A	projects/repo/id
