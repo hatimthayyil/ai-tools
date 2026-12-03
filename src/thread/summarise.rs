@@ -25,7 +25,7 @@ use crate::{
 impl Store {
     /// The `[summariser]` backend, with `model` over its model, keeping its calls in `thread`'s
     /// [`Thread::calls_dir`].
-    pub fn backend(&self, thread: &Thread, model: Option<&str>) -> Result<Arc<dyn Backend>> {
+    pub(super) fn backend(&self, thread: &Thread, model: Option<&str>) -> Result<Arc<dyn Backend>> {
         summariser::Config::read(&self.settings())?.backend(model, &thread.calls_dir())
     }
 

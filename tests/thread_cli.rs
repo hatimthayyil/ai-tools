@@ -4375,7 +4375,7 @@ fn rename_waits_for_a_running_summariser() {
         "Created thread dev. Start it: ai thread resume dev\n",
     );
     let dev = s.store().thread("dev").unwrap();
-    let summarising = dev.lock().unwrap();
+    let summarising = dev.try_lock().unwrap().expect("free");
     let mut child = s
         .cmd(&s.repo())
         .args(["rename", "dev", "reviewer"])

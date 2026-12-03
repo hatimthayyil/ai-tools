@@ -69,7 +69,7 @@ pub fn try_lock(p: &Path) -> Result<Option<Lock>> {
 
 /// The lock on the file `p`, waiting for it until `deadline`; `None` if another process still
 /// holds it then.
-pub fn lock_before(p: &Path, deadline: Instant) -> Result<Option<Lock>> {
+pub(crate) fn lock_before(p: &Path, deadline: Instant) -> Result<Option<Lock>> {
     let f = File::create(p).at(p)?;
     loop {
         match f.try_lock() {
@@ -140,7 +140,7 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Syncs the directory holding `p` to disk, so the name `p` there survives a crash.
-pub fn sync_parent(p: &Path) -> Result<()> {
+pub(crate) fn sync_parent(p: &Path) -> Result<()> {
     let dir = parent(p);
     File::open(dir).and_then(|d| d.sync_all()).at(dir)
 }
@@ -164,7 +164,7 @@ pub fn replace(p: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Puts the written temporary file `f` at `p` as [`replace`] does: synced, renamed over `p`,
 /// and the rename synced. `f` must be on `p`'s file system.
-pub fn persist(f: NamedTempFile, p: &Path) -> Result<()> {
+pub(crate) fn persist(f: NamedTempFile, p: &Path) -> Result<()> {
     f.as_file().sync_data().at(f.path())?;
     f.persist(p).map_err(|e| e.error).at(p)?;
     sync_parent(p)
