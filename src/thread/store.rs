@@ -1202,39 +1202,10 @@ mod tests {
         thread::{
             model::turns,
             record::LineKind,
-            write::{Attach, Commit, Create, DropLines, PutLines, Remove, Rename, Restore, When},
+            testing::{create, init, open, remove, rename, restore},
+            write::{Attach, Commit, DropLines, PutLines, When},
         },
     };
-
-    /// A creation of thread `name`.
-    fn create(name: &str) -> Create {
-        Create {
-            thread: name.into(),
-        }
-    }
-
-    /// A rename of thread `old` to `new`.
-    fn rename(old: &str, new: &str) -> Rename {
-        Rename {
-            old: old.into(),
-            new: new.into(),
-        }
-    }
-
-    /// A removal of thread `name`.
-    fn remove(name: &str) -> Remove {
-        Remove {
-            thread: name.into(),
-        }
-    }
-
-    /// A restoring of thread `name` from commit `commit`.
-    fn restore(name: &str, commit: &str) -> Restore {
-        Restore {
-            thread: name.into(),
-            commit: commit.into(),
-        }
-    }
 
     #[test]
     fn turn_counts_match_the_tree() {
@@ -1286,17 +1257,6 @@ mod tests {
         }
     }
 
-    /// The threads of a project at `dir`, with `threads`, its homes in `dir`.
-    fn store(dir: &Path, threads: &[&str]) -> Store {
-        let homes = Homes::at(&dir.join("home"));
-        Project::init_in(dir, &homes).unwrap();
-        let s = Store::find_in(&homes, dir).unwrap().unwrap();
-        for t in threads {
-            create(t).apply(&s).unwrap();
-        }
-        s
-    }
-
     /// Attaches session `session` to `name` with the plain fixture as its transcript.
     fn attach(s: &Store, dir: &Path, name: &str, session: &str) -> PathBuf {
         let fixture =
@@ -1344,7 +1304,7 @@ mod tests {
     #[test]
     fn rename_moves_the_thread_with_its_sessions_and_log() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev", "other"]);
+        let s = init(dir.path(), &["dev", "other"]);
         attach(&s, dir.path(), "dev", "s-1");
         let dev = s.thread("dev").unwrap();
         fs::write(dev.log_path(), "dev's log\n").unwrap();
@@ -1365,7 +1325,7 @@ mod tests {
     #[test]
     fn rename_refuses_a_missing_thread_a_taken_name_and_a_bad_one() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev", "two"]);
+        let s = init(dir.path(), &["dev", "two"]);
         assert_eq!(
             err(rename("nope", "x").apply(&s, quiet)),
             "No thread nope in this project. Create it: ai thread new nope"
@@ -1388,13 +1348,11 @@ mod tests {
     #[test]
     fn rename_never_replaces_a_thread_made_after_its_check() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         let w = s.thread("dev").unwrap().writer().unwrap();
         let path = dir.path().to_path_buf();
         let renaming = thread::spawn(move || {
-            let s = Store::find_in(&Homes::at(&path.join("home")), &path)
-                .unwrap()
-                .unwrap();
+            let s = open(&path);
             rename("dev", "late").apply(&s, quiet).map(|t| t.name)
         });
         thread::sleep(Duration::from_millis(200));
@@ -1410,7 +1368,7 @@ mod tests {
     #[test]
     fn a_thread_found_before_its_rename_is_never_written_or_remade() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
         let stale = s.thread("dev").unwrap();
         rename("dev", "reviewer").apply(&s, quiet).unwrap();
@@ -1433,16 +1391,14 @@ mod tests {
     #[test]
     fn rename_waits_for_the_compactor_and_the_writer() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         let dev = s.thread("dev").unwrap();
         let compacting = dev.lock().unwrap();
         let writing = dev.writer().unwrap();
         let (heard, waited) = mpsc::channel();
         let path = dir.path().to_path_buf();
         let renaming = thread::spawn(move || {
-            let s = Store::find_in(&Homes::at(&path.join("home")), &path)
-                .unwrap()
-                .unwrap();
+            let s = open(&path);
             rename("dev", "reviewer")
                 .apply(&s, |t| heard.send(t.to_string()).unwrap())
                 .map(|t| t.name)
@@ -1459,14 +1415,12 @@ mod tests {
     #[test]
     fn rename_waits_for_a_session_attached_while_it_waited() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         let dev = s.thread("dev").unwrap();
         let writing = dev.writer().unwrap();
         let path = dir.path().to_path_buf();
         let renaming = thread::spawn(move || {
-            let s = Store::find_in(&Homes::at(&path.join("home")), &path)
-                .unwrap()
-                .unwrap();
+            let s = open(&path);
             rename("dev", "reviewer").apply(&s, quiet).map(|t| t.name)
         });
         thread::sleep(Duration::from_millis(200));
@@ -1554,7 +1508,7 @@ mod tests {
     #[test]
     fn remove_takes_the_thread_out_and_a_commit_keeps_its_last_state() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev", "other"]);
+        let s = init(dir.path(), &["dev", "other"]);
         attach(&s, dir.path(), "dev", "s-1");
         let dev = s.thread("dev").unwrap();
         fs::write(dev.log_path(), "dev's log\n").unwrap();
@@ -1603,7 +1557,7 @@ mod tests {
     #[test]
     fn remove_stops_at_a_refusal_and_changes_nothing() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
         let dev = s.thread("dev").unwrap();
         fs::write(dev.log_path(), "dev's log\n").unwrap();
@@ -1626,7 +1580,7 @@ mod tests {
     #[test]
     fn remove_of_a_thread_that_holds_no_file_names_no_commit() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         let removed = remove("dev").apply(&s, quiet, no).unwrap();
         assert_eq!(removed.commit, None);
         assert!(names(&s).is_empty());
@@ -1635,7 +1589,7 @@ mod tests {
     #[test]
     fn remove_refuses_a_thread_holding_a_file_git_leaves_out() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
         let dev = s.thread("dev").unwrap();
         fs::write(s.homes().repo.join(".gitignore"), "*.tmp\n").unwrap();
@@ -1655,7 +1609,7 @@ mod tests {
     #[test]
     fn a_thread_found_before_its_removal_is_never_written_or_remade() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
         let stale = s.thread("dev").unwrap();
         remove("dev")
@@ -1675,7 +1629,7 @@ mod tests {
     #[test]
     fn remove_waits_for_the_compactor_and_hears_a_session_attached_meanwhile() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         let dev = s.thread("dev").unwrap();
         let compacting = dev.lock().unwrap();
         let writing = dev.writer().unwrap();
@@ -1683,9 +1637,7 @@ mod tests {
         let (told, sessions) = mpsc::channel();
         let path = dir.path().to_path_buf();
         let removing = thread::spawn(move || {
-            let s = Store::find_in(&Homes::at(&path.join("home")), &path)
-                .unwrap()
-                .unwrap();
+            let s = open(&path);
             remove("dev")
                 .apply(
                     &s,
@@ -1717,7 +1669,7 @@ mod tests {
     #[test]
     fn each_removal_keeps_its_own_log() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         let dev = s.thread("dev").unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "first\n").unwrap();
         remove("dev")
@@ -1738,7 +1690,7 @@ mod tests {
     #[test]
     fn rename_moves_aside_a_log_left_under_the_new_name() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         let (dev, reviewer) = (s.thread("dev").unwrap(), s.thread("reviewer").unwrap());
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "dev\n").unwrap();
         fs::write(
@@ -1755,7 +1707,7 @@ mod tests {
     #[test]
     fn a_new_thread_starts_its_own_log_whatever_its_name_left_behind() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         rename("dev", "reviewer").apply(&s, quiet).unwrap();
         let dev = s.thread("dev").unwrap();
         fs::write(
@@ -1788,7 +1740,7 @@ mod tests {
     #[test]
     fn a_rename_stands_when_its_log_cannot_move() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         let dev = s.thread("dev").unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "dev\n").unwrap();
         let renamed = with_fixed_local(&dev, || rename("dev", "reviewer").apply(&s, quiet));
@@ -1800,7 +1752,7 @@ mod tests {
     #[test]
     fn a_removal_stands_when_its_log_cannot_move() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
         let dev = s.thread("dev").unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "dev\n").unwrap();
@@ -1814,7 +1766,7 @@ mod tests {
     fn a_removal_that_fails_keeps_the_log_in_place() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
         let dev = s.thread("dev").unwrap();
         fs::write(dev.local_file(COMPACT_LOG).unwrap(), "dev\n").unwrap();
@@ -1838,7 +1790,7 @@ mod tests {
     #[test]
     fn restore_brings_a_removed_thread_back_as_its_commit_holds_it() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev", "other"]);
+        let s = init(dir.path(), &["dev", "other"]);
         attach(&s, dir.path(), "dev", "s-1");
         let dev = s.thread("dev").unwrap();
         let repo = s.homes().repo.clone();
@@ -1865,7 +1817,7 @@ mod tests {
     #[test]
     fn restore_never_replaces_a_thread_made_under_the_name_since() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
         let removed = remove("dev").apply(&s, quiet, no).unwrap();
         let commit = removed.commit.clone().unwrap();
@@ -1894,7 +1846,7 @@ mod tests {
     #[test]
     fn restore_leaves_a_session_with_the_thread_that_holds_it_now() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev", "other"]);
+        let s = init(dir.path(), &["dev", "other"]);
         let transcript = attach(&s, dir.path(), "dev", "s-1");
         let removed = remove("dev").apply(&s, quiet, no).unwrap();
         let commit = removed.commit.clone().unwrap();
@@ -1922,7 +1874,7 @@ mod tests {
     #[test]
     fn restore_refuses_a_commit_that_holds_no_such_thread() {
         let dir = tempfile::TempDir::new().unwrap();
-        let s = store(dir.path(), &["dev"]);
+        let s = init(dir.path(), &["dev"]);
         attach(&s, dir.path(), "dev", "s-1");
         let removed = remove("dev").apply(&s, quiet, no).unwrap();
         let commit = removed.commit.clone().unwrap();
