@@ -1,5 +1,5 @@
-//! Making topics' summaries: which topics are due, what each summary is made from, and asking
-//! the model for one in the format asked.
+//! Making topics' summaries: which topics are due, and asking the model for one in the format
+//! asked.
 
 use anyhow::{Result, bail};
 
@@ -10,7 +10,6 @@ use crate::{
         topic::Topic,
     },
     summariser::{Backend, Block, Conversation, NODE, TRIES},
-    text::flat,
 };
 
 /// The system prompt for writing a topic's summary.
@@ -19,30 +18,6 @@ pub const PROMPT: &str = include_str!("prompts/summary.txt");
 pub const SCOPE_MAX: usize = 160;
 /// The longest gist, in characters.
 pub const GIST_MAX: usize = NODE;
-
-/// What a topic's summary is made from: its subtopics' summaries and its valid notes.
-/// `None` when it has neither.
-pub fn input(n: &Node) -> Option<String> {
-    let mut lines = Vec::new();
-    for k in &n.kids {
-        if let Some(s) = &k.summary {
-            lines.push(format!(
-                "- subtopic {}: {} | {}",
-                k.topic.name(),
-                s.scope,
-                flat(&s.gist)
-            ));
-        }
-    }
-    for l in n.leaves.iter().filter(|l| l.is_valid()) {
-        let c = l.confidence().unwrap_or("unrated");
-        lines.push(format!("- note [{c}] {}: {}", l.title, flat(&l.body)));
-    }
-    if lines.is_empty() {
-        return None;
-    }
-    Some(format!("Topic: {}\n{}", n.topic.name(), lines.join("\n")))
-}
 
 /// The summary of `n`'s one subtopic, when that is all `n` holds: `n` takes it as its own.
 pub fn only_child(n: &Node) -> Option<&Summary> {
@@ -66,7 +41,7 @@ pub struct Job {
 
 /// Whether `n`'s summary does not match its input.
 pub fn is_dirty(n: &Node) -> Result<bool> {
-    let want = input(n).map(|i| hash(&i)).transpose()?;
+    let want = n.input().map(|i| hash(&i)).transpose()?;
     Ok(want.as_deref() != n.summary.as_ref().map(|s| s.hash.as_str()))
 }
 
@@ -84,7 +59,7 @@ pub fn due(root: &Node) -> Result<Vec<Job>> {
         if dirty && !below {
             out.push(Job {
                 topic: n.topic.clone(),
-                input: input(n),
+                input: n.input(),
                 copy: only_child(n).map(|s| (s.scope.clone(), s.gist.clone())),
             });
         }
