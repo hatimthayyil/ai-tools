@@ -101,7 +101,7 @@ impl Repo {
         git(&repo, &["add", "ai.toml"]);
         git(&repo, &["commit", "-q", "-m", "root"]);
         let r = Repo { dir };
-        r.store().create("dev").unwrap();
+        create("dev").apply(&r.store()).unwrap();
         r
     }
 
@@ -185,6 +185,13 @@ fn links(items: &[Item]) -> Vec<String> {
             format!("{}<-{p}", i.id.entry)
         })
         .collect()
+}
+
+/// A creation of thread `name`.
+fn create(name: &str) -> write::Create {
+    write::Create {
+        thread: name.into(),
+    }
 }
 
 /// An attach of session `session` of `harness` to thread `name`, from `transcript`.
@@ -489,8 +496,8 @@ fn detach_and_reattach_catch_up() {
 fn a_session_can_attach_to_another_thread_after_explicit_detach() {
     let r = Repo::new();
     let store = r.store();
-    store.create("one").unwrap();
-    store.create("two").unwrap();
+    create("one").apply(&store).unwrap();
+    create("two").apply(&store).unwrap();
     let p = r.transcript("s-1", &lines("plain.jsonl"));
     attach("one", "claude", "s-1", Some(&p))
         .apply(&store)
@@ -559,8 +566,8 @@ fn a_session_can_attach_to_another_thread_after_explicit_detach() {
 fn attaching_elsewhere_is_rejected_before_reading_new_sources() {
     let r = Repo::new();
     let store = r.store();
-    store.create("one").unwrap();
-    store.create("two").unwrap();
+    create("one").apply(&store).unwrap();
+    create("two").apply(&store).unwrap();
     let path = r.transcript("s-1", &lines("plain.jsonl"));
     attach("one", "claude", "s-1", Some(&path))
         .apply(&store)
@@ -587,8 +594,8 @@ fn attaching_elsewhere_is_rejected_before_reading_new_sources() {
 fn attaching_elsewhere_is_rejected_without_changing_either_thread() {
     let r = Repo::new();
     let store = r.store();
-    store.create("one").unwrap();
-    store.create("two").unwrap();
+    create("one").apply(&store).unwrap();
+    create("two").apply(&store).unwrap();
     let path = r.transcript("s-1", &lines("plain.jsonl"));
     attach("one", "claude", "s-1", Some(&path))
         .apply(&store)
@@ -1108,7 +1115,10 @@ fn lines_are_built_once() {
 fn the_compactor_lock_is_per_thread() {
     let r = Repo::new();
     let store = r.store();
-    let (a, b) = (store.create("a").unwrap(), store.create("b").unwrap());
+    let (a, b) = (
+        create("a").apply(&store).unwrap(),
+        create("b").apply(&store).unwrap(),
+    );
     let held = a.try_lock().unwrap();
     assert!(held.is_some());
     assert!(r.store().thread("a").unwrap().try_lock().unwrap().is_none());
@@ -1126,7 +1136,7 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     attach("dev", "claude", "s-1", Some(&p))
         .apply(&store)
         .unwrap();
-    let t = store.create("other").unwrap();
+    let t = create("other").apply(&store).unwrap();
     assert!(t.try_lock().unwrap().is_some());
     let ai = r.homes().repo;
     fs::write(ai.join("notes.md"), "staged\n").unwrap();
@@ -1186,7 +1196,7 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     .unwrap();
     assert_eq!(git(&ai, &["log", "--format=%s"]), "ai thread attach dev\n");
     assert_eq!(
-        store.create("dev").err().unwrap().to_string(),
+        create("dev").apply(&store).err().unwrap().to_string(),
         "Thread dev already exists in this project."
     );
 }
@@ -1199,7 +1209,7 @@ fn a_session_attached_to_two_threads_is_an_error_until_it_is_detached() {
     attach("dev", "claude", "s-1", Some(&p))
         .apply(&store)
         .unwrap();
-    store.create("other").unwrap();
+    create("other").apply(&store).unwrap();
     let events = r.store_dir().join("threads/dev/attachments.jsonl");
     fs::copy(
         &events,
@@ -1365,7 +1375,7 @@ fn a_corrupt_thread_leaves_other_sessions_working() {
     attach("dev", "claude", "s-a", Some(&pa))
         .apply(&store)
         .unwrap();
-    store.create("other").unwrap();
+    create("other").apply(&store).unwrap();
     attach("other", "claude", "s-b", Some(&pb))
         .apply(&store)
         .unwrap();

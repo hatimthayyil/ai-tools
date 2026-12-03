@@ -138,7 +138,7 @@ impl Repo {
         let p = self.dir.path().join("s1.jsonl");
         fs::write(&p, s.lines.concat()).unwrap();
         let store = self.store();
-        let t = store.create("t").unwrap();
+        let t = write::Create { thread: "t".into() }.apply(&store).unwrap();
         write::Attach {
             thread: "t".into(),
             harness: "claude".into(),
