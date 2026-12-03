@@ -1,5 +1,176 @@
 # Changelog
 
+## v0.21.0 - 2026-12-03
+
+### Upgrading
+
+From 0.20, once on each machine that commits `~/ai`.
+
+1. **Have git 2.36 or newer on PATH.** `ai` now runs `git` for every commit of `~/ai`, with `core.fsync = all` in `~/ai`'s git config, which an older git ignores without a word. The Nix package brings a git of its own, which `ai` runs when PATH holds none; a git of yours on PATH comes first, so it must be 2.36 or newer too.
+
+2. **Delete a `HEAD.lock` or `index.lock` that a killed 0.20.0 left in `~/ai/.git`.** `ai` no longer removes them, and every commit fails until they are gone, naming the lock in git's own words. With no `ai` or `git` running in `~/ai`:
+
+   ```
+   rm -f ~/ai/.git/HEAD.lock ~/ai/.git/index.lock
+   ```
+
+From 0.20, for every `ai.toml` and for anyone, script or agent instructions that run `ai backup threads`.
+
+1. **Take `reports-to` out of every `[threads.<name>]` table:** your own `~/.ai/ai.toml`, each project's `ai.toml`, and each project's private settings, `~/ai/projects/<project>/ai.toml`. `ai` no longer reads it, and a command that reads that thread's table refuses it as an unknown key. This lists each line that still sets it, with your projects' own files in place of `~/code/*/ai.toml`:
+
+   ```
+   grep -nsE 'reports-to' ~/.ai/ai.toml ~/ai/projects/*/ai.toml ~/code/*/ai.toml
+   ```
+
+2. **Run `ai thread backup` where you ran `ai backup threads`.** It prints the same report, with the same exit codes. This release has no `ai backup threads`: change every script, alias and agent instruction that calls it.
+
+From 0.20, for every `ai.toml`.
+
+1. **Delete the `[summariser.witness]` table, with any `[summariser.witness.keys]`:** your own `~/.ai/ai.toml`, each project's `ai.toml`, and each project's private settings, `~/ai/projects/<project>/ai.toml`. `ai` no longer checks summaries with a second model, and a command that reads `[summariser]` refuses the table as an unknown key, so no summaries are built until it is gone. This lists each line that still opens it, with your projects' own files in place of `~/code/*/ai.toml`:
+
+   ```
+   grep -nsE '^[[:space:]]*\[[[:space:]]*summariser[[:space:]]*\.[[:space:]]*witness' ~/.ai/ai.toml ~/ai/projects/*/ai.toml ~/code/*/ai.toml
+   ```
+
+From 0.20, for every `ai.toml`, and for anyone, script or service that sets `AI_MEMORY_SUMMARISE` or `AI_MEMORY_LOG`.
+
+Each step names a key that `ai` no longer reads: a command that reads its table refuses it as an unknown key until it is renamed. Change your own `~/.ai/ai.toml`, each project's `ai.toml`, and each project's private settings, `~/ai/projects/<project>/ai.toml`. Each grep lists the lines that still set the old key, with your projects' own files in place of `~/code/*/ai.toml`.
+
+1. **`[thread] gc-after-mib = 32` becomes `[store] gc-threshold = "32 MiB"`.** The new table holds the one key, a size with its unit in the value: a number and one of B, KiB, MiB, GiB or TiB, such as "32 MiB" or "1 GiB". A bare number and the decimal units ("32 MB", "32M") are refused. `gc-after-mib = 0` becomes `gc-threshold = "0 B"`.
+
+   ```
+   grep -nsE 'gc-after-mib' ~/.ai/ai.toml ~/ai/projects/*/ai.toml ~/code/*/ai.toml
+   ```
+
+2. **In `[thread.view]`, `total` becomes `entries`, `latest` becomes `itemised`, `recent` becomes `quoted` and `single` becomes `one-line`.** `entries` counts the view's entries, where a quoted or itemised turn is one entry however many lines it prints.
+
+   ```
+   grep -nsE '^[[:space:]]*([a-z.[:space:]]*\.)?[[:space:]]*(total|latest|recent|single)[[:space:]]*=' ~/.ai/ai.toml ~/ai/projects/*/ai.toml ~/code/*/ai.toml
+   ```
+
+3. **`[memory] entry-chars` becomes `[memory] note-chars`.**
+
+   ```
+   grep -nsE 'entry-chars' ~/.ai/ai.toml ~/ai/projects/*/ai.toml ~/code/*/ai.toml
+   ```
+
+4. **`[summariser.keys]` becomes `[summariser.key-commands]`.** Only your own `~/.ai/ai.toml` may hold it.
+
+   ```
+   grep -nsE '^[[:space:]]*(\[[[:space:]]*summariser[[:space:]]*\.[[:space:]]*keys[[:space:]]*\]|(summariser[[:space:]]*\.[[:space:]]*)?keys[[:space:]]*=)' ~/.ai/ai.toml ~/ai/projects/*/ai.toml ~/code/*/ai.toml
+   ```
+
+5. **`[backup] folders` becomes `[backup] extra-folders`.** Only your own `~/.ai/ai.toml` holds `[backup]`.
+
+   ```
+   grep -nsE '^[[:space:]]*(backup[[:space:]]*\.[[:space:]]*)?folders[[:space:]]*=' ~/.ai/ai.toml
+   ```
+
+6. **`[thread] background` becomes `[thread] summarise-in-background`, and `AI_MEMORY_SUMMARISE=0` becomes `[memory] summarise-in-background = false`.** Both keys default to true. `ai` no longer reads `AI_MEMORY_SUMMARISE`: where a script, service or shell sets it to 0, set the key in `ai.toml` instead.
+
+   ```
+   grep -nsE '^[[:space:]]*(thread[[:space:]]*\.[[:space:]]*)?background[[:space:]]*=' ~/.ai/ai.toml ~/ai/projects/*/ai.toml ~/code/*/ai.toml
+   ```
+
+7. **`AI_MEMORY_LOG` becomes `AI_LOG`.** It filters the logs of the memory's, the threads' and the notes' summarisers, as an `EnvFilter`, default `info`. `ai` no longer reads `AI_MEMORY_LOG`: rename it wherever a script, service or shell sets it.
+
+From 0.20, for every Home Manager configuration that imports `ai-tools.homeModules.default`.
+
+1. **`services.ai-tools.package` becomes `programs.ai-tools.package`.** The module no longer has `services.ai-tools.package`, and Home Manager refuses a configuration that sets it.
+
+2. **To have the module install `ai`, set `programs.ai-tools.enable = true`, and remove any other install of it**, such as a `nix profile` entry (`nix profile list` shows it, `nix profile remove ai-tools` removes it). One build then serves the command line and `services.ai-tools.backup`, with its shell completions and man pages.
+
+### Breaking changes
+
+- **repo:** commit ~/ai through git, synced to disk
+
+> every commit now needs `git` on PATH, where only
+`git gc` did; without it a commit fails and says so. A git older than
+2.36 ignores `core.fsync`.
+
+- **config:** delete the reports-to hierarchy
+
+> an ai.toml whose `[threads.<name>]` sets reports-to is
+refused as any unknown key is, by the commands that read that thread's
+table.
+
+- **thread:** ai backup threads becomes ai thread backup
+
+> ai backup threads is gone; run ai thread backup.
+
+- **summariser:** remove the witness
+
+> `[summariser.witness]` is no longer read, and an ai.toml
+that sets it is refused with the unknown-field error.
+
+- **store:** set the gc threshold of ~/ai in [store] gc-threshold, a size with its unit
+
+> [thread] gc-after-mib = 32 is now [store] gc-threshold = "32 MiB"; the old key
+is refused as unknown.
+
+- **thread:** name [thread.view]'s counts itemised, quoted and one-line
+
+> [thread.view] latest is now itemised, recent is now quoted and single is now
+one-line; the old keys are refused as unknown.
+
+- **memory:** name the note length [memory] note-chars
+
+> [memory] entry-chars is now note-chars; the old key is refused as unknown.
+
+- **summariser:** name the table of API key commands [summariser.key-commands]
+
+> [summariser.keys] is now [summariser.key-commands]; the old table is refused as
+an unknown key of [summariser].
+
+- **backup:** name the folders backed up besides the harnesses' [backup] extra-folders
+
+> [backup] folders is now extra-folders; the old key is refused as unknown.
+
+- **settings:** switch background summarising with summarise-in-background, for threads and memory
+
+> [thread] background is now summarise-in-background, and the old key is refused
+as unknown. AI_MEMORY_SUMMARISE=0 is now [memory] summarise-in-background = false in ai.toml; the
+variable is no longer read.
+
+- **log:** filter the summarisers' logs with AI_LOG
+
+> AI_MEMORY_LOG is now AI_LOG; the old variable is no longer read.
+
+- **thread:** name the number of entries in the view [thread.view] entries
+
+> `[thread.view] total` is now `[thread.view] entries`. A
+file that sets `total` is refused as setting an unknown key.
+
+- **threads:** read `[threads.<name>]` through schematic
+
+> a mistake in one thread's `[threads.<name>]` table now
+stops ai thread resume and every command that reads thread settings for
+any thread, not only for that one.
+
+- **nix:** the Home Manager module installs ai with programs.ai-tools.enable
+
+> services.ai-tools.package is removed; set
+programs.ai-tools.package instead.
+
+### Bug fixes
+
+- **memory:** run the compactor's calls in a summariser pool, so a panic fails the call
+- **notes:** run the summary calls in a summariser pool, so a panic fails the build
+- treat a broken pipe on stdout as success for every command
+- **thread:** stop claude agents --json after a minute
+- **command:** end the programs ai runs in their own process group when ai ends
+- **notes:** spell the placeholder as threads do
+- **error:** print a plain line when stderr is not a terminal
+- **repo:** keep the user's git settings out of git gc on ~/ai
+- **backup:** search explicit snapshots without --host
+
+### Features
+
+- **cli:** ai completions prints a shell completion script
+- **cli:** ai man writes the man pages
+- **error:** print every error through miette, a settings file's mistake at its line
+- **settings:** show a project's [backup] at its header
+
 ## v0.20.0 - 2026-11-30
 
 ### Upgrading
