@@ -565,6 +565,29 @@ fn invalid_notes_stay_out_of_summaries() {
 }
 
 #[test]
+fn a_topic_left_with_nothing_valid_loses_its_summary() {
+    let n = Notes::new();
+    let id = n.add("a.b", "The only claim.");
+    assert_eq!(n.ok(&["build"]), "Built 2 summaries.\n");
+    let f = n.leaf_file(&id);
+    let text = fs::read_to_string(&f).unwrap();
+    fs::write(
+        &f,
+        text.replace("---\nconfidence", "---\ninvalid_at: 2026-10-13\nconfidence"),
+    )
+    .unwrap();
+    assert_eq!(n.ok(&["build"]), "Nothing to build.\n");
+    assert!(!n.dir.join(format!("a/b/{SUMMARY}")).exists());
+    assert!(!n.dir.join(format!("a/{SUMMARY}")).exists());
+    assert_eq!(
+        n.log().iter().filter(|m| m.starts_with("summary ")).count(),
+        4
+    );
+    assert_eq!(n.ok(&["build"]), "Nothing to build.\n");
+    n.clean();
+}
+
+#[test]
 fn view_zoom_grep_and_show_read_the_tree() {
     let n = Notes::new();
     let merge = n.add_titled(
