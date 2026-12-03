@@ -9,7 +9,7 @@ use std::{
     os::unix::process::CommandExt,
     process::{Child, Command, Output, Stdio},
     sync::{
-        atomic::{AtomicI32, Ordering},
+        atomic::{AtomicI32, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -73,13 +73,54 @@ pub fn own_group(command: &mut Command) {
     }
 }
 
+/// The spawns [`spawn_held`] has begun and not yet left.
+static SPAWNING: AtomicUsize = AtomicUsize::new(0);
+
+/// The terminating signal `ai` is ending of, 0 until one arrives ([`ending`]).
+static ENDING: AtomicI32 = AtomicI32::new(0);
+
+/// Marks `ai` as ending of `sig`, for a handler of terminating signals, and returns whether it
+/// may end `ai` now. While a spawn is between its fork and its [`Group`], it may not: the last
+/// such spawn to leave raises `sig` again once its group is held, and a spawn that begins after
+/// this starts no program. Async-signal-safe.
+pub fn ending(sig: libc::c_int) -> bool {
+    ENDING.store(sig, Ordering::SeqCst);
+    SPAWNING.load(Ordering::SeqCst) == 0
+}
+
+/// Spawns `command`, which [`own_group`] set up, and holds the group it leads, so that a
+/// terminating signal that arrives at any point of this has [`kill_groups`] kill that group.
+pub fn spawn_held(command: &mut Command) -> io::Result<(Child, Group)> {
+    SPAWNING.fetch_add(1, Ordering::SeqCst);
+    let spawned = (ENDING.load(Ordering::SeqCst) == 0).then(|| -> io::Result<_> {
+        let mut child = command.spawn()?;
+        let group = Group::hold(&child).inspect_err(|_| end(&mut child))?;
+        Ok((child, group))
+    });
+    let last = SPAWNING.fetch_sub(1, Ordering::SeqCst) == 1;
+    let sig = ENDING.load(Ordering::SeqCst);
+    if last && sig != 0 {
+        // SAFETY: raise takes a signal number; this one is a terminating signal a handler took.
+        unsafe {
+            libc::raise(sig);
+        }
+    }
+    match spawned {
+        Some(spawned) => spawned,
+        // `ai` dies of the signal once the last spawn in flight holds its group.
+        None => loop {
+            thread::park();
+        },
+    }
+}
+
 /// The process group of a running child that [`own_group`] set up: until this is dropped,
 /// [`kill_groups`] kills it with everything in it.
 pub struct Group(&'static AtomicI32);
 
 impl Group {
     /// Holds the process group `child` leads.
-    pub fn hold(child: &Child) -> io::Result<Group> {
+    fn hold(child: &Child) -> io::Result<Group> {
         let pgid = child.id() as i32;
         GROUPS
             .iter()
@@ -124,11 +165,7 @@ pub fn kill_groups() {
 pub fn output(command: &mut Command, limit: Duration) -> io::Result<Option<Output>> {
     let deadline = Instant::now() + limit;
     own_group(command);
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let _group = Group::hold(&child).inspect_err(|_| end(&mut child))?;
+    let (mut child, _group) = spawn_held(command.stdin(Stdio::null()).stdout(Stdio::piped()))?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let left = || deadline.saturating_duration_since(Instant::now());
