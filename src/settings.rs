@@ -7,11 +7,15 @@ use std::{
 };
 
 use anyhow::Result;
-use schematic::ConfigLoader;
+use schematic::{
+    ConfigLoader,
+    merge::{append_vec, merge_partials},
+};
 use serde::{Deserialize, Deserializer, de::Error as _, de::IgnoredAny};
 use toml::Spanned;
 
 use crate::{
+    error::Located,
     file::pretty,
     project::{self, Project},
     settings_file::{FILE, Homes, Layer, Source, check_link, located, nearest},
@@ -21,23 +25,24 @@ use crate::{
 /// file that sets it, or for the private settings from the project's [`home`](project::home), where
 /// their [link](crate::settings_file::LOCAL) sits; a relative `worktree` is from the home, so every
 /// checkout of the project names the same directory.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, schematic::Config)]
+#[serde(expecting = "a table")]
 pub struct Thread {
     /// The Markdown files of the thread's instructions, one from each file that names one: the
     /// user's, then the project's, then the local one.
+    #[setting(merge = append_vec, partial(serde(deserialize_with = "one_path", default)))]
     pub instructions: Vec<PathBuf>,
     /// The directory the thread's sessions run in.
+    #[setting(partial(serde(deserialize_with = "path", default)))]
     pub worktree: Option<PathBuf>,
 }
 
-/// The keys of `[threads.<name>]`, as one file sets them.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Keys {
-    #[serde(deserialize_with = "paths")]
-    instructions: Vec<PathBuf>,
-    #[serde(deserialize_with = "path")]
-    worktree: Option<PathBuf>,
+/// An `ai.toml` as `[threads]` reads it: that table, the others left to the parts that read them.
+#[derive(schematic::Config)]
+#[config(allow_unknown_fields)]
+struct File {
+    #[setting(nested, merge = merge_partials)]
+    threads: BTreeMap<String, Thread>,
 }
 
 fn path<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
@@ -49,24 +54,8 @@ fn path<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
     }
 }
 
-fn paths<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
-    Ok(path(d)?.into_iter().collect())
-}
-
-impl Thread {
-    fn over(self, base: Thread) -> Thread {
-        Thread {
-            instructions: [base.instructions, self.instructions].concat(),
-            worktree: self.worktree.or(base.worktree),
-        }
-    }
-
-    fn under(self, root: &Path) -> Thread {
-        Thread {
-            worktree: self.worktree.map(|p| root.join(p)),
-            ..self
-        }
-    }
+fn one_path<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<PathBuf>>, D::Error> {
+    Ok(path(d)?.map(|p| vec![p]))
 }
 
 /// What `ai.toml` sets: the project's private settings over its `ai.toml` over the user's, key by
@@ -107,22 +96,25 @@ impl Settings {
     }
 
     /// `[threads.<name>]`, its paths absolute, except a relative `worktree` outside a project;
-    /// `None` when no file has the table. Of the threads' tables, only this thread's are checked.
+    /// `None` when no file has the table. Every thread's table is checked, so a mistake in any
+    /// stops this.
     pub fn thread(&self, name: &str) -> Result<Option<Thread>> {
         let (sources, home) = self.sources()?;
-        let mut found: Option<Thread> = None;
-        for s in &sources {
-            if let Some(k) = s.entry::<Keys>("threads", name)? {
-                let t = Thread {
-                    instructions: k.instructions.iter().map(|p| s.dir().join(p)).collect(),
-                    worktree: k.worktree,
-                };
-                found = Some(t.over(found.unwrap_or_default()));
+        let mut threads = layer::<File>(sources, |s, own| {
+            for t in own.threads.iter_mut().flat_map(BTreeMap::values_mut) {
+                for p in t.instructions.iter_mut().flatten() {
+                    *p = s.dir().join(&*p);
+                }
             }
-        }
-        Ok(found.map(|t| match &home {
-            Some(h) => t.under(h),
-            None => t,
+        })?
+        .config
+        .threads;
+        Ok(threads.remove(name).map(|t| Thread {
+            worktree: match (t.worktree, &home) {
+                (Some(w), Some(h)) => Some(h.join(w)),
+                (w, _) => w,
+            },
+            ..t
         }))
     }
 
@@ -130,14 +122,20 @@ impl Settings {
     /// threads' tables are read, and of them only that each is a table, so a bad key stops
     /// nothing.
     pub fn mentions(&self, name: &str) -> Result<Vec<Mention>> {
+        /// The `[threads.<name>]` tables of a file, by their names where the file writes them.
+        #[derive(Deserialize)]
+        struct Headers {
+            #[serde(default)]
+            threads: BTreeMap<Spanned<String>, BTreeMap<String, IgnoredAny>>,
+        }
         let (sources, _) = self.sources()?;
         let mut out = Vec::new();
         for s in &sources {
-            let threads: Option<BTreeMap<Spanned<String>, BTreeMap<String, IgnoredAny>>> =
-                s.part("threads")?;
+            let headers: Headers = toml::from_str(s.text())
+                .map_err(|e| Located::new(s.path(), s.text(), e.span(), e.message()))?;
             out.extend(
-                threads
-                    .unwrap_or_default()
+                headers
+                    .threads
                     .into_keys()
                     .filter(|t| t.get_ref() == name)
                     .map(|t| Mention {
@@ -155,21 +153,7 @@ impl Settings {
     /// where a file above sets the key again. Only the files as a whole and `F`'s table are
     /// checked.
     pub(crate) fn layered<F: schematic::Config>(&self) -> Result<Layered<F>> {
-        let (sources, _) = self.sources()?;
-        let mut loader = ConfigLoader::<F>::new();
-        for s in &sources {
-            loader.code(s.text(), s.path()).map_err(located)?;
-        }
-        let loaded = loader.load().map_err(located)?;
-        let own = loaded
-            .layers
-            .into_iter()
-            .filter(|l| matches!(l.source, schematic::Source::Code { .. }))
-            .map(|l| l.partial);
-        Ok(Layered {
-            config: loaded.config,
-            files: sources.into_iter().zip(own).collect(),
-        })
+        layer(self.sources()?.0, |_, _| {})
     }
 
     /// The files that exist, lowest first: the user's, the nearest project's, its private one;
@@ -220,6 +204,31 @@ pub(crate) struct Layered<F: schematic::Config> {
     pub config: F,
     /// Each file and its own reading, lowest first.
     pub files: Vec<(Source, F::Partial)>,
+}
+
+/// [`Settings::layered`] over `sources`, each file's own reading changed by `resolve` before the
+/// files are layered: schematic's merge never sees which file a value came from, so what depends
+/// on the file, such as a path from its folder, is settled here.
+fn layer<F: schematic::Config>(
+    sources: Vec<Source>,
+    resolve: impl Fn(&Source, &mut F::Partial),
+) -> Result<Layered<F>> {
+    let mut loader = ConfigLoader::<F>::new();
+    let mut files = Vec::new();
+    for s in sources {
+        let mut own = ConfigLoader::<F>::new()
+            .code(s.text(), s.path())
+            .map_err(located)?
+            .load_partial(&Default::default())
+            .map_err(located)?;
+        resolve(&s, &mut own);
+        loader.partial(pretty(s.path()), own.clone());
+        files.push((s, own));
+    }
+    Ok(Layered {
+        config: loader.load().map_err(located)?.config,
+        files,
+    })
 }
 
 /// A thread's table in a settings file, as [`Settings::mentions`] finds it.

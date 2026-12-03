@@ -437,7 +437,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[thread]\nsummarise-in-background = false\ndefault = \"lead\"\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\ntotal = 20\nquoted = 5\n",
+        "[thread]\nsummarise-in-background = false\ndefault = \"lead\"\n\n[summariser]\nmodel = \"opus\"\n\n[memory.view]\nlines = 50\n\n[thread.view]\nentries = 20\nquoted = 5\n",
     )
     .unwrap();
     assert_eq!(
@@ -447,7 +447,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     fs::write(t.outer().join("ai.toml"), "[memory.view]\nlines = 10\n").unwrap();
     fs::write(
         t.inner().join("ai.toml"),
-        "[thread]\ndefault = \"dev\"\n\n[summariser]\nmodel = \"haiku\"\n\n[memory]\nnote-chars = 100\n\n[thread.view]\ntotal = 16\n",
+        "[thread]\ndefault = \"dev\"\n\n[summariser]\nmodel = \"haiku\"\n\n[memory]\nnote-chars = 100\n\n[thread.view]\nentries = 16\n",
     )
     .unwrap();
     let s = t.load();
@@ -470,7 +470,7 @@ fn the_nearest_project_file_overrides_the_users_key_by_key() {
     assert_eq!(
         Counts::read(&s).unwrap(),
         Counts {
-            total: 16,
+            entries: 16,
             quoted: 5,
             ..Counts::default()
         }
@@ -617,7 +617,7 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             "[threads.b]\nworktree = \"\"\n",
             "worktree",
             "is empty",
-            &[],
+            &["threads.a"],
         ),
         (
             "[thread.view]\nlines = 3\n",
@@ -626,8 +626,8 @@ fn a_bad_key_or_value_names_its_file_and_key_and_stops_its_part_alone() {
             &["thread"],
         ),
         (
-            "[thread.view]\ntotal = 0\n",
-            "total",
+            "[thread.view]\nentries = 0\n",
+            "entries",
             "positive whole number",
             &["thread"],
         ),
@@ -824,7 +824,7 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
     shown_at_its_line(
         |s| thread::Table::read(s).map(drop),
         "[thread]\nsummarise-in-background = true\ndefault = \"lead\"\n\n\
-         [thread.view]\ntotal = 20\nitemised = 2\nquoted = 4\none-line = 1\n",
+         [thread.view]\nentries = 20\nitemised = 2\nquoted = 4\none-line = 1\n",
         &[
             (
                 "[thread]\nsummarise-in-background = \"maybe\"\n",
@@ -840,11 +840,11 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             ),
             (
                 "[thread.view]\nlines = 3\n",
-                "thread.view.lines: unknown field `lines`, expected one of `total`, `itemised`, `quoted`, `one-line`",
+                "thread.view.lines: unknown field `lines`, expected one of `entries`, `itemised`, `quoted`, `one-line`",
             ),
             (
-                "[thread.view]\ntotal = 0\n",
-                "thread.view.total: must be a positive whole number",
+                "[thread.view]\nentries = 0\n",
+                "thread.view.entries: must be a positive whole number",
             ),
             (
                 "[thread.view]\nitemised = 0\n",
@@ -853,6 +853,47 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             (
                 "[thread.view]\none-line = \"all\"\n",
                 "thread.view.one-line: invalid type: string \"all\", expected usize",
+            ),
+        ],
+    );
+}
+
+/// A bad `[threads.<name>]` key or value, in a file under one that sets the key well: the error
+/// names the lower file and the line, and shows that line. A mistake in another thread's table
+/// stops the reading too: the threads' tables are read whole.
+#[test]
+fn a_bad_threads_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
+    shown_at_its_line(
+        |s| s.thread("a").map(drop),
+        "[threads.a]\ninstructions = \"a.md\"\nworktree = \"w\"\n",
+        &[
+            (
+                "[threads.a]\nharness = \"pi\"\n",
+                "threads.a.harness: unknown field `harness`, expected `instructions` or `worktree`",
+            ),
+            (
+                "[threads.a]\nworktree = 3\n",
+                "threads.a.worktree: invalid type: integer `3`, expected a string",
+            ),
+            (
+                "[threads.a]\ninstructions = [\"a.md\"]\n",
+                "threads.a.instructions: invalid type: sequence, expected a string",
+            ),
+            (
+                "[threads.a]\ninstructions = \" \"\n",
+                "threads.a.instructions: is empty: name a path, or leave the key out",
+            ),
+            (
+                "[threads.a]\nworktree = \"\"\n",
+                "threads.a.worktree: is empty: name a path, or leave the key out",
+            ),
+            (
+                "[threads.b]\nworktree = \"\"\n",
+                "threads.b.worktree: is empty: name a path, or leave the key out",
+            ),
+            (
+                "[threads]\na = 3\n",
+                "threads.a: invalid type: integer `3`, expected a table",
             ),
         ],
     );
@@ -945,16 +986,16 @@ fn a_value_where_a_table_belongs_asks_for_a_table() {
     }
 }
 
-/// `[thread.view]` counts that add up to more than `total` once the files are layered: the
+/// `[thread.view]` counts that add up to more than `entries` once the files are layered: the
 /// error names the keys and the files that set them, and stops only the view.
 #[test]
-fn thread_view_counts_over_the_total_name_the_files_that_set_them() {
+fn thread_view_counts_over_the_entries_name_the_files_that_set_them() {
     let t = Tree::new();
     fs::write(t.user(), "[thread.view]\nquoted = 10\n").unwrap();
     let project = t.inner().join("ai.toml");
     fs::write(
         &project,
-        "[thread.view]\ntotal = 8\n\n[thread]\ndefault = \"dev\"\n",
+        "[thread.view]\nentries = 8\n\n[thread]\ndefault = \"dev\"\n",
     )
     .unwrap();
     let s = t.load();
@@ -962,17 +1003,17 @@ fn thread_view_counts_over_the_total_name_the_files_that_set_them() {
         Counts::read(&s).unwrap_err().to_string(),
         format!(
             "[thread.view] in {} and {}: itemised + quoted + one-line (1 + 10 + 0 = 11) is more than \
-             total (8).",
+             entries (8).",
             pretty(&t.user()),
             pretty(&project)
         )
     );
     assert_eq!(thread::Table::read(&s).unwrap().default_thread(), "dev");
-    fs::write(t.private(&t.inner()), "[thread.view]\ntotal = 11\n").unwrap();
+    fs::write(t.private(&t.inner()), "[thread.view]\nentries = 11\n").unwrap();
     assert_eq!(
         Counts::read(&t.load()).unwrap(),
         Counts {
-            total: 11,
+            entries: 11,
             quoted: 10,
             ..Counts::default()
         }
@@ -1028,7 +1069,7 @@ fn a_thread_adds_up_instructions_and_overrides_its_worktree() {
     let t = Tree::new();
     fs::write(
         t.user(),
-        "[threads.stabiliser]\ninstructions = \"/home/me/stabiliser.md\"\nworktree = \"../mine\"\n\n[threads.solo]\nworktree = \"/w\"\n",
+        "[threads.stabiliser]\ninstructions = \"agents/stabiliser.md\"\nworktree = \"../mine\"\n\n[threads.solo]\ninstructions = \"/home/me/solo.md\"\nworktree = \"/w\"\n",
     )
     .unwrap();
     fs::write(
@@ -1046,7 +1087,7 @@ fn a_thread_adds_up_instructions_and_overrides_its_worktree() {
         s.thread("stabiliser").unwrap(),
         Some(Thread {
             instructions: vec![
-                "/home/me/stabiliser.md".into(),
+                t.tmp.path().join("agents/stabiliser.md"),
                 t.inner().join("ai/agents/stabiliser.md"),
                 t.inner().join("mine.md"),
             ],
@@ -1056,7 +1097,7 @@ fn a_thread_adds_up_instructions_and_overrides_its_worktree() {
     assert_eq!(
         s.thread("solo").unwrap(),
         Some(Thread {
-            instructions: vec![],
+            instructions: vec!["/home/me/solo.md".into()],
             worktree: Some("/w".into()),
         })
     );
