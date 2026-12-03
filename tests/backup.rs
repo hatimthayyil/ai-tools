@@ -685,14 +685,15 @@ fn thread_backup_tells_where_what_each_thread_read_is_and_fails_on_what_is_lost(
     assert_eq!(
         out,
         "Threads in ~/ai read 1 file: 0 backed up, 1 with no backup.\n\
-         No repository yet: `ai backup run` makes it.\n"
+         No repository yet: `ai backup run` makes it.\n",
+        "{err}"
     );
     assert!(ok_ && err.is_empty(), "{err}");
     assert!(!m.repo().exists(), "a check makes no repository");
 
     ok(&m.backup(&["run"]));
     let (out, err, ok_) = m.thread_backup();
-    assert_eq!(out, "Threads in ~/ai read 1 file: 1 backed up.\n");
+    assert_eq!(out, "Threads in ~/ai read 1 file: 1 backed up.\n", "{err}");
     assert!(ok_ && err.is_empty(), "{err}");
 
     // The file grew, and the thread read on: not in a snapshot until the next run.
@@ -722,7 +723,7 @@ fn thread_backup_tells_where_what_each_thread_read_is_and_fails_on_what_is_lost(
     );
     ok(&m.backup(&["run"]));
     let (out, err, ok_) = m.thread_backup();
-    assert_eq!(out, "Threads in ~/ai read 2 files: 2 backed up.\n");
+    assert_eq!(out, "Threads in ~/ai read 2 files: 2 backed up.\n", "{err}");
     assert!(ok_ && err.is_empty(), "{err}");
 
     // Bytes neither a file nor a snapshot holds are lost, and so are bytes a snapshot holds
@@ -740,7 +741,8 @@ fn thread_backup_tells_where_what_each_thread_read_is_and_fails_on_what_is_lost(
         out,
         "Threads in ~/ai read 5 files: 2 backed up, 1 on another machine, 2 lost.\n\
          \x20 /far/s.jsonl: repo.away read 4B of it on elsewhere, and no repository here holds \
-         them.\n"
+         them.\n",
+        "{err}"
     );
     assert_eq!(
         err,
@@ -784,14 +786,14 @@ fn what_a_thread_read_comes_back_from_the_remote_and_a_database_from_its_copy() 
     fs::remove_file(&db).unwrap();
     fs::remove_file(&transcript).unwrap();
     let (out, err, ok_) = m.thread_backup();
-    assert_eq!(out, "Threads in ~/ai read 2 files: 2 backed up.\n");
+    assert_eq!(out, "Threads in ~/ai read 2 files: 2 backed up.\n", "{err}");
     assert!(ok_ && err.is_empty(), "{err}");
 
     // With the local repository gone, the remote one holds them still.
     fs::remove_dir_all(m.repo()).unwrap();
     fs::remove_dir_all(m.ai().join("backup-staging")).unwrap();
     let (out, err, ok_) = m.thread_backup();
-    assert_eq!(out, "Threads in ~/ai read 2 files: 2 backed up.\n");
+    assert_eq!(out, "Threads in ~/ai read 2 files: 2 backed up.\n", "{err}");
     assert!(ok_ && err.is_empty(), "{err}");
 
     // A password command that fails is said, and the check fails rather than call bytes lost.
@@ -800,7 +802,7 @@ fn what_a_thread_read_comes_back_from_the_remote_and_a_database_from_its_copy() 
         remote.display()
     ));
     let (out, err, ok_) = m.thread_backup();
-    assert_eq!(out, "");
+    assert_eq!(out, "", "{err}");
     assert_eq!(
         err,
         "`[backup.remote] password-command = \"exit 3\"` failed: exit status: 3.\n"
