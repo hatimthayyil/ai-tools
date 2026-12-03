@@ -17,7 +17,7 @@ use crate::{
     backup, error,
     file::{self, AtPath, human, pretty},
     jsonl,
-    project::{PROJECTS, Project, read_id},
+    project::{Claim, PROJECTS, Project, read_id},
     repo,
     settings::Settings,
     settings_file::Homes,
@@ -308,7 +308,10 @@ impl Store {
     /// Claims the project's folder and makes the store's format file there, before its first
     /// write.
     fn ensure(&self) -> Result<()> {
-        self.project.claim(&self.homes)?;
+        Claim {
+            project: self.project.clone(),
+        }
+        .apply(&self.homes)?;
         file::ensure_format(&self.root, FORMAT)
     }
 
