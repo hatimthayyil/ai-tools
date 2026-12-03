@@ -1,18 +1,26 @@
-//! What a signal that ends `ai` leaves behind.
+//! What a signal that ends `ai`, or its exit, leaves behind.
 
 use std::{io, mem::MaybeUninit, ptr};
+
+use ai_tools::command;
 
 /// The signals git removes its lock files on before it dies of them.
 const TERMINATING: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM];
 
-/// Has each terminating signal remove the lock files gix holds (git's `config.lock`, while `ai`
-/// rewrites a git config) before the signal ends `ai` as it would have, as git's own handlers do:
-/// an interrupted write then leaves no lock to refuse every later one. A signal ignored when `ai`
-/// starts stays ignored, so `nohup` and a shell's background jobs keep their meaning.
+/// Has each terminating signal kill the programs `ai` runs in process groups of their own
+/// ([`command::kill_groups`]) and remove the lock files gix holds (git's `config.lock`, while
+/// `ai` rewrites a git config) before the signal ends `ai` as it would have, as git's own
+/// handlers do: an interrupted write then leaves no lock to refuse every later one. A signal
+/// ignored when `ai` starts stays ignored, so `nohup` and a shell's background jobs keep their
+/// meaning. Has `ai`'s exit kill those programs too.
 ///
-/// SIGKILL cannot be caught, so a lock can still be left behind; the error of the next write
-/// then names it.
+/// SIGKILL cannot be caught, so a lock can still be left behind, and what those programs
+/// started can run on; the error of the next write names the lock.
 pub fn clean_up_on_termination() -> io::Result<()> {
+    // SAFETY: `at_exit` takes no arguments and does not unwind.
+    if unsafe { libc::atexit(at_exit) } != 0 {
+        return Err(io::Error::other("atexit refused a handler"));
+    }
     // With no file to remove yet, this only makes gix's registry, so the handler never does.
     gix::tempfile::registry::cleanup_tempfiles_signal_safe();
     for sig in TERMINATING {
@@ -36,9 +44,15 @@ pub fn clean_up_on_termination() -> io::Result<()> {
     Ok(())
 }
 
-/// Removes gix's files, then dies of `sig`: the signal stays blocked while this runs, so the one
-/// raised here arrives as it returns, with the default action back in place.
+extern "C" fn at_exit() {
+    command::kill_groups();
+}
+
+/// Kills the process groups `ai` runs and removes gix's files, then dies of `sig`: the signal
+/// stays blocked while this runs, so the one raised here arrives as it returns, with the default
+/// action back in place.
 extern "C" fn clean_up(sig: libc::c_int) {
+    command::kill_groups();
     gix::tempfile::registry::cleanup_tempfiles_signal_safe();
     // SAFETY: signal and raise are async-signal-safe.
     unsafe {
