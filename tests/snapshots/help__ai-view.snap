@@ -1,0 +1,16 @@
+---
+source: tests/help.rs
+expression: help
+---
+Your whole memory, then a thread's view: one read to wake on.
+
+Usage: ai view [THREAD]
+
+Arguments:
+  [THREAD]  the thread [default: the one this session is attached to, else the project's only
+            thread, else one you pick on a terminal]
+
+Options:
+  -h, --help  Print help
+
+A view only reads: a session's turn is in its thread once the turn ends, when the session is synced.

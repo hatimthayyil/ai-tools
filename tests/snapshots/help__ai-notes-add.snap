@@ -1,0 +1,21 @@
+---
+source: tests/help.rs
+expression: help
+---
+file one claim under a topic.
+
+Usage: ai notes add [OPTIONS] --title <TITLE> --confidence <CONFIDENCE> <TOPIC> [TEXT]
+
+Arguments:
+  <TOPIC>  the topic to file it under: projects.ai-tools, physics.qm
+  [TEXT]   the claim, at most 1024 characters; read from stdin if absent or -
+
+Options:
+      --title <TITLE>            the claim in a few words, at most 80 characters: "Merge is binary"
+      --confidence <CONFIDENCE>  how far it can be trusted [possible values: verified, reported,
+                                 speculative, assessment]
+      --source <SOURCE>          where it comes from: a URL, file or session
+      --checked <YYYY-MM-DD>     when it was last verified
+      --decay <DECAY>            how fast its subject goes stale
+      --link <ID>                a note it points to; repeatable
+  -h, --help                     Print help

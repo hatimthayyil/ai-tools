@@ -15,7 +15,7 @@ use std::{
 };
 
 use ai_tools::{backup::host, file::sha256};
-use common::ISOLATE;
+use common::{isolated, ok};
 use rusqlite::Connection;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -64,23 +64,9 @@ impl Machine {
         fs::write(self.ai().join("ai.toml"), text).unwrap();
     }
 
-    fn isolate(&self, c: &mut Command) {
-        for k in ISOLATE.into_iter().chain(["RESTIC_CACHE_DIR"]) {
-            c.env_remove(k);
-        }
-        c.current_dir(self.home())
-            .env("HOME", self.home())
-            .env("XDG_CACHE_HOME", self.root.join("cache"))
-            .env("XDG_CONFIG_HOME", self.root.join("config"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CEILING_DIRECTORIES", &self.root)
-            .env("AI_MEMORY_SUMMARISE", "0");
-    }
-
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_ai"));
-        self.isolate(&mut c);
-        c.args(args);
+        let mut c = common::ai(&self.root);
+        c.current_dir(self.home()).args(args);
         c
     }
 
@@ -91,8 +77,7 @@ impl Machine {
 
     /// `restic args` on `repo`, opened with the flag `password`.
     fn restic(&self, repo: &Path, password: &str, args: &[&str]) -> Output {
-        let mut c = Command::new("restic");
-        self.isolate(&mut c);
+        let mut c = isolated("restic", &self.root);
         c.arg("--repo").arg(repo).arg(password).args(args);
         c.output().expect("the tests need restic on PATH")
     }
@@ -147,16 +132,6 @@ impl Machine {
             Err(_) => Value::Null,
         }
     }
-}
-
-fn ok(o: &Output) -> String {
-    assert!(
-        o.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    );
-    String::from_utf8(o.stdout.clone()).unwrap()
 }
 
 /// The error output of a command that failed.

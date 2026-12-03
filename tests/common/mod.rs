@@ -1,25 +1,124 @@
-//! What the integration tests that run a built `ai` share.
+//! How the integration tests start `ai`, and the tools they run beside it, isolated from the
+//! tester's own homes, settings and session; and readings of what a run printed.
 
-/// Variables of the tester's own setup that must not reach an `ai` under test: the homes, the
-/// harness and session it runs in, and git's identity and transport.
-pub const ISOLATE: [&str; 19] = [
-    "AI_HOME",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "AI_AGENT",
-    "AI_MODEL",
-    "AI_SESSION",
-    "CLAUDECODE",
-    "CLAUDE_CODE_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "CODEX_SANDBOX",
-    "CODEX_SANDBOX_NETWORK_DISABLED",
-    "GIT_DIR",
-    "GIT_AUTHOR_NAME",
-    "GIT_AUTHOR_EMAIL",
-    "GIT_COMMITTER_NAME",
-    "GIT_COMMITTER_EMAIL",
-    "EMAIL",
-    "GIT_SSH",
-    "GIT_SSH_COMMAND",
-];
+// Each test crate uses a part of this module.
+#![allow(dead_code)]
+
+use std::{
+    ffi::OsStr,
+    path::Path,
+    process::{Command, Output},
+};
+
+/// `ai`, as [`isolated`] runs a program.
+pub fn ai(root: &Path) -> Command {
+    isolated(env!("CARGO_BIN_EXE_ai"), root)
+}
+
+/// `program` run in `root`, a test's temporary directory, by a user whose home is `root/home`.
+/// Of the tester's environment it sees `PATH` alone. `HOME`, `AI_HOME` and the XDG homes are in
+/// `root/home`; git reads no config but that home's and finds no repository above `root`; and
+/// `ai` starts no summariser in the background. A test that needs more sets it on the command.
+pub fn isolated(program: impl AsRef<OsStr>, root: &Path) -> Command {
+    let home = root.join("home");
+    let mut c = Command::new(program);
+    c.env_clear()
+        .current_dir(root)
+        .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
+        .env("HOME", &home)
+        .env("AI_HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CEILING_DIRECTORIES",
+            root.parent().expect("root has a parent"),
+        )
+        .env("AI_MEMORY_SUMMARISE", "0")
+        .env("AI_NOTES_SUMMARISE", "0");
+    c
+}
+
+pub fn stdout(o: &Output) -> String {
+    String::from_utf8(o.stdout.clone()).expect("stdout is UTF-8")
+}
+
+pub fn stderr(o: &Output) -> String {
+    String::from_utf8(o.stderr.clone()).expect("stderr is UTF-8")
+}
+
+/// The exit code; a run killed by a signal has none, and fails the test.
+pub fn code(o: &Output) -> i32 {
+    o.status.code().expect("exited, not killed")
+}
+
+/// Everything `o` printed, stdout then stderr, for a failed assertion's message.
+pub fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+/// The stdout of `o`, which must have succeeded.
+pub fn ok(o: &Output) -> String {
+    assert!(o.status.success(), "{}: {}", o.status, text(o));
+    stdout(o)
+}
+
+/// What `o` showed: whether and how it exited, then its stdout and its stderr.
+pub fn shown(o: &Output) -> String {
+    format!(
+        "{}\n----- stdout -----\n{}----- stderr -----\n{}",
+        o.status,
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+/// The snapshot settings that make what `ai` prints the same from run to run: each test's
+/// temporary directory, times, durations, ids and sizes are replaced by a name for each.
+pub fn redactions() -> insta::Settings {
+    let mut s = insta::Settings::clone_current();
+    let tmp = std::env::temp_dir();
+    for dir in [tmp.canonicalize().unwrap(), tmp] {
+        let dir = regex::escape(dir.to_str().unwrap());
+        s.add_filter(&format!(r"{dir}/\.tmp[0-9A-Za-z]+"), "[TMP]");
+    }
+    for (re, name) in [
+        (
+            r"\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?",
+            "[TIME]",
+        ),
+        (r"\b\d{4}-\d\d-\d\d \d\d:\d\d\b", "[TIME]"),
+        (r"\b\d{8}T\d{6}Z?\b", "[STAMP]"),
+        (r"\b\d{4}-\d\d-\d\d\b", "[DATE]"),
+        (
+            r"\b\d+h \d\dm\b|\b\d+m \d\ds\b|\b\d+(\.\d+)?(ns|µs|ms|s)\b",
+            "[DURATION]",
+        ),
+        (r"\b([a-z]+)_[0-7][0-9a-hjkmnp-tv-z]{25}\b", "${1}_[ID]"),
+        (
+            r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+            "[UUID]",
+        ),
+        (r"\b[0-9a-f]{64}\b", "[SHA256]"),
+        (r"\b[0-9a-f]{40}\b", "[HASH]"),
+        (r"\b\d+(\.\d)?[KMGT]\b|\b\d+B\b", "[SIZE]"),
+        (r"\bpid=\d+", "pid=[PID]"),
+    ] {
+        s.add_filter(re, name);
+    }
+    s
+}
+
+/// `insta::assert_snapshot!` with the [`redactions`].
+#[allow(unused_macros)]
+macro_rules! snapshot {
+    ($($arg:tt)*) => {
+        $crate::common::redactions().bind(|| insta::assert_snapshot!($($arg)*))
+    };
+}
+#[allow(unused_imports)]
+pub(crate) use snapshot;

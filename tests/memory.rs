@@ -12,7 +12,7 @@ use std::{
 };
 
 use ai_tools::{
-    file::{self, pretty},
+    file,
     memory::{
         Cli, Compactor, Config, Event, Field, GaveUp, HIDDEN, Kind, LONG_PROMPT, Mem, Message,
         Meta, Options, PLACEHOLDER, Place, REMIND_EVERY, REMINDER, Runtime, Site, Store, VIEW,
@@ -27,6 +27,8 @@ use anyhow::{Result, bail};
 use clap::Parser;
 use regex::Regex;
 use tempfile::TempDir;
+
+mod common;
 
 const AWAKE: &str = "You are awake.";
 
@@ -1431,28 +1433,10 @@ fn a_build_off_a_terminal_prints_its_plan_each_summary_and_its_end() {
     s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
         .unwrap();
     let r = run(&d, &["build"]);
-    let log = regex::escape(&pretty(&site(&d).dir().join("summarise.log")));
-    let want = format!(
-        "^Building memory with sonnet, 8 calls at once\\.
-  level             lines  written  to write
-  L0  1 message         2        0         2
-  L1  2 messages        1        0         1
-Up to 3 model calls: a line whose sources fit in one is joined without a call\\.
-No past calls to estimate cost and time from\\.
-Log: {log}
-\\[1/3\\]   built [01]          \\d+\\.\\ds  300 chars  \\$0\\.0100
-\\[2/3\\]   built [01]          \\d+\\.\\ds  300 chars  \\$0\\.0100
-\\[3/3\\]   built 0\\+2        \\d+\\.\\ds  300 chars  \\$0\\.0100
-Built 3 summaries in \\d+s: 3 by the model, 0 joined\\.
-3 calls \\(0 to shorten a line, 0 after a failure\\), \\$0\\.0300, 330 tokens\\.
-Log: {log}
-$"
-    );
-    assert!(
-        Regex::new(&want).unwrap().is_match(&r.stdout),
-        "{}",
-        r.stdout
-    );
+    // The two lines built by the model end in either order.
+    let mut redactions = common::redactions();
+    redactions.add_filter(r"built [01] ", "built [0 or 1] ");
+    redactions.bind(|| insta::assert_snapshot!(r.stdout));
 }
 
 #[test]
@@ -1466,22 +1450,8 @@ fn a_dry_run_prints_the_plan_with_past_costs_and_builds_nothing() {
         .unwrap();
     let fake = Arc::new(Fake::summaries());
     let rt = runtime(Arc::new(Model(fake.clone())));
-    let log = pretty(&site(&d).dir().join("summarise.log"));
     let r = run_rt(&d, &rt, &["build", "--dry-run"]);
-    assert_eq!(
-        r.stdout,
-        format!(
-            "Building memory with sonnet, 8 calls at once.
-  level             lines  written  to write
-  L0  1 message         4        2         2
-  L1  2 messages        2        1         1
-  L2  4 messages        1        0         1
-Up to 4 model calls: a line whose sources fit in one is joined without a call.
-About $0.0400 and 0s, at the average of the last 3 calls.
-Log: {log}
-"
-        )
-    );
+    common::snapshot!(r.stdout);
     assert_eq!(
         fake.calls.load(Ordering::SeqCst),
         0,

@@ -1,0 +1,37 @@
+---
+source: tests/help.rs
+expression: help
+---
+Quote an answer to one of your messages, each line after '> ', to reply inline.
+
+Usage: ai reply [REF]...
+
+Arguments:
+  [REF]...  -N, N, #k, -N#k or N#k, as the examples below show [default: -1]
+
+Options:
+  -h, --help  Print help
+
+Examples:
+  ai reply          the latest answer
+  ai reply -2       the answer before it
+  ai reply '#2'     the second reply in the latest answer
+  ai reply 597      the answer to your message at turn 597
+  ai reply 597#2    the second reply in that answer
+  ai reply 595 -1   both, in that order
+  ai reply 595,-1   the same
+
+An answer is what the assistant replies to one of your messages, up to your next message, a fold or
+a compaction between turns, without what it writes between tool calls.
+
+Turns count from 0. Each message to the assistant starts one, yours or a fork's report. An attached
+session numbers them as its thread's view does, and counts answers back through its thread, into the
+sessions before it: right after /fold, -1 is the last answer before the fold. Any other session
+counts its own. If the project's threads cannot be read, -N counts in the session's own transcript
+and a warning says so, while a turn's number fails.
+
+Spaces or commas separate references, and quotes around one are dropped. Quote '#k' in a shell,
+where # starts a comment. If one reference fails, nothing prints.
+
+In Claude Code, /reply puts the quote in the prompt box. With nothing after it, it quotes the text
+you selected with the mouse, if any, else the latest answer.

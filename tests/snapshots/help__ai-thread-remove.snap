@@ -1,0 +1,18 @@
+---
+source: tests/help.rs
+expression: help
+---
+remove a thread: it leaves the project, and ~/ai's history keeps it.
+
+Usage: ai thread remove <NAME>
+
+Arguments:
+  <NAME>  the thread
+
+Options:
+  -h, --help  Print help
+
+It refuses while a Claude Code session attached to the thread runs on this machine, and prints the
+command that restores the thread. ai.toml files stay as they are: it prints the file and line of
+each [threads.<NAME>] table. Transcripts stay as they are, in the harness's own folder and in the
+backup.

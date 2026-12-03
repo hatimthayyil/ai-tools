@@ -1,0 +1,9 @@
+---
+source: tests/notes.rs
+expression: "n.ok(&[\"zoom\", \"physics.qm\"])"
+---
+physics.qm (1): scope of decoherence
+gist of decoherence: 1 items
+
+physics.qm.decoherence (1): scope of decoherence
+gist of decoherence: 1 items

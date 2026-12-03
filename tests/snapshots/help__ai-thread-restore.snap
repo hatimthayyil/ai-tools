@@ -1,0 +1,17 @@
+---
+source: tests/help.rs
+expression: help
+---
+restore a removed thread as a commit of ~/ai holds it.
+
+Usage: ai thread restore --commit <COMMIT> <NAME>
+
+Arguments:
+  <NAME>  the thread
+
+Options:
+      --commit <COMMIT>  the commit of ~/ai that holds the thread: the id ai thread remove printed
+  -h, --help             Print help
+
+It refuses while a thread has the name. A session the thread held attached that is attached to
+another thread now stays with that one.

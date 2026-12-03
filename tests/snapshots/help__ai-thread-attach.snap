@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+attach this session to a thread.
+
+Usage: ai thread attach <NAME>
+
+Arguments:
+  <NAME>  the thread
+
+Options:
+  -h, --help  Print help

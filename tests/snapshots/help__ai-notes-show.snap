@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+print one note whole, wherever it sits.
+
+Usage: ai notes show <ID>
+
+Arguments:
+  <ID>  a note's id, as printed: 20261013T221500
+
+Options:
+  -h, --help  Print help

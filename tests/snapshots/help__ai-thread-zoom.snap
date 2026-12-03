@@ -1,0 +1,16 @@
+---
+source: tests/help.rs
+expression: help
+---
+open a line of the view, or any turn, item or range.
+
+Usage: ai thread zoom [OPTIONS] <ID>
+
+Arguments:
+  <ID>  an id: 12 (turn 12), 8+4 (turns 8 to 11), 12.3 (item 3 of turn 12)
+
+Options:
+  -t, --thread <NAME>  the thread [default: the one this session is attached to, else the project's
+                       only thread, else one you pick on a terminal]
+      --tool-output    include tool output
+  -h, --help           Print help

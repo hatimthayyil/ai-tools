@@ -27,7 +27,7 @@ use ai_tools::{
     view,
 };
 use clap::Parser;
-use common::ISOLATE;
+use common::{code, stderr, stdout};
 use regex::Regex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -218,18 +218,10 @@ done
 
     /// `ai` run in `dir`.
     fn bin(&self, dir: &Path) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_ai"));
-        for k in ISOLATE {
-            c.env_remove(k);
-        }
+        let mut c = common::ai(&self.root);
         let path = std::env::var("PATH").unwrap();
         c.current_dir(dir)
-            .env("HOME", self.root.join("home"))
             .env("CLAUDE_CONFIG_DIR", self.root.join("claude"))
-            .env("XDG_CACHE_HOME", self.root.join("cache"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CEILING_DIRECTORIES", &self.root)
-            .env("AI_MEMORY_SUMMARISE", "0")
             .env(
                 "PATH",
                 format!("{}:{path}", self.root.join("bin").display()),
@@ -362,10 +354,6 @@ fn canonical(t: &File) -> bool {
     unsafe { tio.assume_init() }.c_lflag & libc::ICANON != 0
 }
 
-fn stdout(o: &Output) -> String {
-    String::from_utf8(o.stdout.clone()).unwrap()
-}
-
 /// `git args` in `dir`, which must succeed: its stdout.
 fn git(dir: &Path, args: &[&str]) -> String {
     let o = Command::new("git")
@@ -387,14 +375,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn branch_lock(dir: &Path) -> PathBuf {
     let head = git(dir, &["symbolic-ref", "HEAD"]);
     dir.join(".git").join(format!("{}.lock", head.trim()))
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8(o.stderr.clone()).unwrap()
-}
-
-fn code(o: &Output) -> i32 {
-    o.status.code().unwrap()
 }
 
 /// Exit 0 with this stdout.
@@ -2954,36 +2934,10 @@ fn build_off_a_terminal_prints_its_plan_each_line_and_its_end() {
     );
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let o = s.ai_in("s-1", &["build"]);
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{}", stdout(&o));
-    let log = s.store().thread("dev").unwrap().log_path();
-    let log = regex::escape(&format!(
-        "~/{}",
-        log.strip_prefix(s.root.join("home")).unwrap().display()
-    ));
-    let want = format!(
-        "^Building thread dev with sonnet, 8 calls at once\\.
-  level           lines  written  to write
-  L0  work            2        0         2
-  L1  1 turn          2        0         2
-  L2  2 turns         1        0         1
-Up to 5 model calls: a line whose sources fit in one is joined without a call\\.
-No past calls to estimate cost and time from\\.
-Log: {log}
-\\[1/5\\]  joined 0\\.1
-\\[2/5\\]  joined 1\\.1
-\\[3/5\\]   built [01]          \\d+\\.\\ds  6 chars  \\$0\\.0000
-\\[4/5\\]   built [01]          \\d+\\.\\ds  6 chars  \\$0\\.0000
-\\[5/5\\]  joined 0\\+2
-Built 5 lines in \\d+s: 2 by the model, 3 joined\\.
-2 calls \\(0 to shorten a line, 0 after a failure\\), \\$0\\.0000, 0 tokens\\.
-Log: {log}
-$"
-    );
-    assert!(
-        Regex::new(&want).unwrap().is_match(&stdout(&o)),
-        "{}",
-        stdout(&o)
-    );
+    // The two lines built by the model end in either order.
+    let mut redactions = common::redactions();
+    redactions.add_filter(r"built [01] ", "built [0 or 1] ");
+    redactions.bind(|| insta::assert_snapshot!(common::shown(&o)));
     let past = s.ai_in("s-1", &["build", "--rebuild"]);
     assert!(
         stdout(&past).contains("\nAbout $0.0000 and 0s, at the average of the last 2 calls.\n"),

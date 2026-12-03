@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+show where one message or summary came from.
+
+Usage: ai memory show <ID>
+
+Arguments:
+  <ID>  a line's id, as printed: 2184+8, or 7 for message 7
+
+Options:
+  -h, --help  Print help

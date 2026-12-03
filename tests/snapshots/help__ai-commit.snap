@@ -1,0 +1,14 @@
+---
+source: tests/help.rs
+expression: help
+---
+Commit what waits to be committed to ~/ai, after any commit under way.
+
+Usage: ai commit
+
+Options:
+  -h, --help  Print help
+
+Claude Code's hooks and memory writes commit in the background: each asks for a commit, and a
+committer of its own makes it. When one fails, every ai thread command tells why until a commit
+succeeds; once the cause is fixed, the next event commits what waits, or this does now.

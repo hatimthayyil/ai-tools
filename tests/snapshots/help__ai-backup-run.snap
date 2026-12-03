@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+back up what every harness wrote since the last run, once.
+
+Usage: ai backup run
+
+Options:
+  -h, --help  Print help

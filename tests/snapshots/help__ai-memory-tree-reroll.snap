@@ -1,0 +1,15 @@
+---
+source: tests/help.rs
+expression: help
+---
+mark one summary stale, keeping its children: rebuilt from them, as a re-roll.
+
+Usage: ai memory tree reroll <ID>
+
+Arguments:
+  <ID>  a summary's line id, like 2184+8
+
+Options:
+  -h, --help  Print help
+
+The summaries above it are marked stale too. Build then rewrites them.

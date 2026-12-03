@@ -1,0 +1,11 @@
+---
+source: tests/help.rs
+expression: help
+---
+have restic check the local repository, and the remote one if set.
+
+Usage: ai backup check [OPTIONS]
+
+Options:
+      --read-data  read and verify every byte the repositories hold
+  -h, --help       Print help

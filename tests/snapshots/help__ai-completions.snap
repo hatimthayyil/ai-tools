@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+Print a completion script for a shell: ai completions bash.
+
+Usage: ai completions <SHELL>
+
+Arguments:
+  <SHELL>  the shell to complete for [possible values: bash, elvish, fish, powershell, zsh]
+
+Options:
+  -h, --help  Print help

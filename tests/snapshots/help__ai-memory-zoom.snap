@@ -1,0 +1,18 @@
+---
+source: tests/help.rs
+expression: help
+---
+open a line of the view into the four lines two levels under it.
+
+Usage: ai memory zoom [OPTIONS] <ID>
+
+Arguments:
+  <ID>  a line's id, as printed: 2184+8, or 7 for message 7
+
+Options:
+      --tree <N>            read tree N, not the current one
+      --time                add the time of day (UTC) to the dates
+      --fields <FIELD,...>  add these fields; mixed values show as the commonest and (+k) others
+                            [possible values: origin, repo, project, head, branch, agent, model,
+                            session, kind]
+  -h, --help                Print help

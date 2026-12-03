@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+open a topic: its subtopics' scope and gist, and its notes.
+
+Usage: ai notes zoom <TOPIC>
+
+Arguments:
+  <TOPIC>  a topic, as printed: linguistics.syntax
+
+Options:
+  -h, --help  Print help

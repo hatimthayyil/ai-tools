@@ -1,0 +1,23 @@
+---
+source: tests/help.rs
+expression: help
+---
+A global knowledge store for AI agents.
+
+Usage: ai notes [COMMAND]
+
+Commands:
+  view   print the top of the tree: each topic's scope (the default).
+  zoom   open a topic: its subtopics' scope and gist, and its notes.
+  show   print one note whole, wherever it sits.
+  grep   search every note and summary.
+  add    file one claim under a topic.
+  mv     move a note (by id) or a topic (by name) to another topic.
+  link   link a note to another: a weak cross-topic reference.
+  build  rebuild every summary out of date, with Claude Code.
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+The notes live in ~/.ai/notes.
