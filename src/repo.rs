@@ -4,8 +4,7 @@ use std::{
     io::{self, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Output, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    process::{Command, Output, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -18,10 +17,10 @@ use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::{Homes, Settings},
     error,
     file::{self, AtPath, pretty},
-    git, log, thread,
+    git, log,
+    settings_file::Homes,
 };
 
 const GIT: &str = ".git";
@@ -51,6 +50,7 @@ const FSYNC_ALL: &str = "all";
 /// nothing.
 const COMMIT: [&str; 4] = ["commit", "--quiet", "--no-verify", "--no-gpg-sign"];
 
+/// Whether `dir` is a git repository: it holds a `.git` directory.
 pub fn exists(dir: &Path) -> bool {
     git_dir(dir).is_dir()
 }
@@ -224,36 +224,6 @@ pub fn failed(dir: &Path) -> Result<Option<String>> {
     }
 }
 
-/// `ai commit`.
-#[derive(clap::Args)]
-pub struct Commit {}
-
-impl Commit {
-    /// Makes the commits `~/ai`'s queue holds ([`commit_asked`]), with what `ai.toml` sets in the
-    /// current directory, and says what it did. A committer [`commit_later`] started runs it,
-    /// with no stdout.
-    pub fn exec(self) -> Result<ExitCode> {
-        let cwd = env::current_dir().context("Cannot read the current directory.")?;
-        let homes = Homes::user()?;
-        let n = commit_asked(&homes, &Settings::find(&homes, &cwd))?;
-        let mut out = io::stdout().lock();
-        match n {
-            0 => writeln!(out, "Nothing waits to be committed to ~/ai.")?,
-            1 => writeln!(out, "Committed 1 event's changes to ~/ai.")?,
-            n => writeln!(out, "Committed {n} events' changes to ~/ai.")?,
-        }
-        Ok(ExitCode::SUCCESS)
-    }
-}
-
-/// Makes every commit `~/ai`'s queue holds ([`commit_queued`]), waiting for a commit under way,
-/// then starts `git gc` if `settings` say it is due ([`pack`]); how many asks it committed.
-pub fn commit_asked(homes: &Homes, settings: &Settings) -> Result<usize> {
-    let n = commit_queued(&homes.repo, "ai")?;
-    pack(homes, settings);
-    Ok(n)
-}
-
 /// Asks for `rel`, a path of `~/ai` relative to it, to be committed as `msg` by a committer of
 /// its own, started in `cwd` unless one is running ([`spawn_committer`]), and returns without
 /// waiting for it.
@@ -290,35 +260,6 @@ fn spawn_committer(homes: &Homes, cwd: &Path) -> Result<()> {
     }
     c.spawn().context("Cannot start a commit of ~/ai.")?;
     Ok(())
-}
-
-/// After a commit to `~/ai`, starts `git gc` on it once the loose objects written since the last
-/// one pass `[thread] gc-after-mib` as `settings` read it. The commit stands whatever happens
-/// here, so a problem is only told: a bad `[thread]` table each time, a missing `git` once per
-/// process.
-fn pack(homes: &Homes, settings: &Settings) {
-    static NO_GIT: AtomicBool = AtomicBool::new(false);
-    let limit = match thread::Table::read(settings) {
-        Ok(t) => t.gc_after(),
-        Err(e) => {
-            eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e));
-            return;
-        }
-    };
-    match gc(&homes.repo, limit) {
-        Ok(Gc::Within | Gc::Started) => {}
-        Ok(Gc::NoGit) => {
-            if !NO_GIT.swap(true, Ordering::Relaxed) {
-                eprintln!(
-                    "Cannot pack {}: no git program on PATH. Install git: ai runs git gc on it \
-                     once more than [thread] gc-after-mib of loose objects have been written \
-                     since its last one.",
-                    pretty(&homes.repo)
-                );
-            }
-        }
-        Err(e) => eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e)),
-    }
 }
 
 /// Makes `dir` a git repository unless it is one. `.git` is made beside `dir` and renamed in,

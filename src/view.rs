@@ -9,10 +9,10 @@ use anyhow::{Context, Result};
 use clap::Args;
 
 use crate::{
-    config::Settings,
     error,
     memory::{self, Site, prov},
     page,
+    settings::Settings,
     summariser::Who,
     thread,
 };

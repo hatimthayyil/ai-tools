@@ -11,7 +11,6 @@ use clap::{Parser, Subcommand};
 use tracing::{info, info_span};
 
 use crate::{
-    config::{self as settings, Settings},
     error,
     file::{AtPath, pretty},
     grep::{self as pattern, Trouble},
@@ -34,6 +33,8 @@ use crate::{
     page,
     progress::{self, About, Level, Mode, Past, Progress},
     project::Project,
+    settings::Settings,
+    settings_file,
     summariser::{self, CALLS, MakeBackend, Spend, Who},
     text::plural,
     tree::{Coord, LEVELS, ancestors, overlapping},
@@ -481,7 +482,7 @@ fn init(site: &Site, out: &mut dyn Write, cfg: &Config) -> Result<ExitCode> {
     writeln!(
         out,
         "Sizes live under [memory] in ~/.ai/{}; the defaults are fine.\n",
-        settings::FILE
+        settings_file::FILE
     )?;
     writeln!(
         out,

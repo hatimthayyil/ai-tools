@@ -14,10 +14,10 @@ use tempfile::NamedTempFile;
 use toml_edit::DocumentMut;
 
 use crate::{
-    config::{self, FILE, Homes, LOCAL, Layer},
     error,
     file::{AtPath, pretty},
     repo,
+    settings_file::{self, FILE, Homes, LOCAL, Layer},
 };
 
 /// The type of a project's id: `project_` and a UUIDv7, as a TypeID.
@@ -35,7 +35,7 @@ pub struct Table {
 /// file as a whole and that table are checked: a bad key elsewhere in it stops nothing that needs
 /// the project.
 fn table(p: &Path) -> Result<Option<Table>> {
-    config::file_part(p, Layer::Project, "project")
+    settings_file::file_part(p, Layer::Project, "project")
 }
 
 /// A project: the directory of the nearest `ai.toml` at or above where `ai` runs, never the
@@ -63,7 +63,7 @@ impl Project {
     /// The project at or above `dir`; `None` without an `ai.toml` holding an id. The user's own
     /// `ai.toml` in `homes` is never a project's.
     pub fn find(homes: &Homes, dir: &Path) -> Result<Option<Project>> {
-        match config::project_file(homes, dir) {
+        match settings_file::project_file(homes, dir) {
             Some(p) => Project::at(&p),
             None => Ok(None),
         }
@@ -74,7 +74,7 @@ impl Project {
         if let Some(p) = Project::find(homes, dir)? {
             return Ok(p);
         }
-        match config::project_file(homes, dir) {
+        match settings_file::project_file(homes, dir) {
             Some(p) => bail!(
                 "{} has no project id. Run `ai init` in {}.",
                 pretty(&p),
@@ -114,7 +114,7 @@ impl Project {
     /// settings made there and linked from its `ai.local.toml`, that link in its `.gitignore`.
     pub fn init_in(dir: &Path, homes: &Homes) -> Result<Project> {
         let p = dir.join(FILE);
-        if config::is_user(homes, &p) {
+        if settings_file::is_user(homes, &p) {
             bail!(
                 "{} holds your own settings; a project's {FILE} sits in its top directory.",
                 pretty(&p)
@@ -134,7 +134,7 @@ impl Project {
                 &p,
             )?,
         };
-        config::check_link(&at, &folder.join(FILE))?;
+        settings_file::check_link(&at, &folder.join(FILE))?;
         let project = match found {
             Some(project) => project,
             None => mint(dir, &p)?,
@@ -339,7 +339,7 @@ fn link(link: &Path, target: &Path) -> Result<()> {
         return Ok(());
     }
     let dir = link.parent().unwrap_or(Path::new("."));
-    config::check_link(dir, target)?;
+    settings_file::check_link(dir, target)?;
     let tmp = dir.join(format!(".{LOCAL}.{}", std::process::id()));
     let _ = fs::remove_file(&tmp);
     std::os::unix::fs::symlink(target, &tmp).at(&tmp)?;

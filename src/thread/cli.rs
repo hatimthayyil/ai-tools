@@ -1,3 +1,6 @@
+//! The `ai thread` commands, and the commands of threads outside it: `ai resume`, `ai reply`, and
+//! `ai commit`, which packs `~/ai` as `[thread] gc-after-mib` says.
+
 use std::{
     cmp::Reverse,
     collections::BTreeMap,
@@ -17,14 +20,14 @@ use dialoguer::Select;
 use jiff::Timestamp;
 
 use crate::{
-    backup, claude_code,
-    config::{FILE, Homes, Settings},
-    error,
+    backup, claude_code, error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
     page,
     progress::{About, Mode, Past, Progress},
     repo,
+    settings::Settings,
+    settings_file::{FILE, Homes},
     summariser::{self, Backend, WAIT},
     text::plural,
     thread::{
@@ -33,10 +36,11 @@ use crate::{
         record::{Binding, Key},
         rollup::Rollup,
         source::{self, Version},
-        store::{Snapshot, Store, Thread, ThreadInfo},
+        store::{Snapshot, Store, Thread, ThreadInfo, commit_asked},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
         sync::Synced,
-        view::{Branch, Counts, DEFAULT_THREAD, Table},
+        table::{Counts, DEFAULT_THREAD, Table},
+        view::Branch,
     },
 };
 
@@ -280,6 +284,28 @@ impl Resume {
         committing(homes, cwd, &msg, When::Now, || {
             resume(homes, cwd, &name, &self.args, self.restore, self.new)
         })
+    }
+}
+
+/// `ai commit`.
+#[derive(Args, Debug)]
+pub struct Commit {}
+
+impl Commit {
+    /// Makes the commits `~/ai`'s queue holds ([`commit_asked`]), with what `ai.toml` sets in the
+    /// current directory, and says what it did. A committer [`repo::commit_later`] started runs
+    /// it, with no stdout.
+    pub fn exec(self) -> Result<ExitCode> {
+        let cwd = env::current_dir().context("Cannot read the current directory.")?;
+        let homes = Homes::user()?;
+        let n = commit_asked(&homes, &Settings::find(&homes, &cwd))?;
+        let mut out = io::stdout().lock();
+        match n {
+            0 => writeln!(out, "Nothing waits to be committed to ~/ai.")?,
+            1 => writeln!(out, "Committed 1 event's changes to ~/ai.")?,
+            n => writeln!(out, "Committed {n} events' changes to ~/ai.")?,
+        }
+        Ok(ExitCode::SUCCESS)
     }
 }
 

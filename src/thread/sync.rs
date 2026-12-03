@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     claude_code,
-    config::Homes,
+    settings_file::Homes,
     thread::{
         claude,
         record::{Binding, State, Track, check_id},

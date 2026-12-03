@@ -6,6 +6,7 @@ use std::{
     fs, io,
     ops::Range,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 
@@ -14,21 +15,22 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::{
-    backup,
-    config::Homes,
-    error,
+    backup, error,
     file::{self, AtPath, human, pretty},
     jsonl,
     project::{PROJECTS, Project, read_id},
-    repo,
+    repo::{self, Gc},
+    settings::Settings,
+    settings_file::Homes,
     summariser::{CALLS, Who},
     thread::{
         model::{Item, Kind, SourceId, Subagent, Tree},
         record::{
             Agent, Binding, Event, Head, Key, Line, LineKind, LineOp, Pointer, Row, State, Tag,
-            Track, check_id,
+            Track, check_id, check_name,
         },
         source::{self, Version},
+        table::Table,
     },
 };
 
@@ -61,21 +63,6 @@ const WRITE_LOCK: &str = "write.lock";
 /// The compactor's lock on a thread, and its log.
 const COMPACT_LOCK: &str = "compact.lock";
 const COMPACT_LOG: &str = "compact.log";
-
-/// `name` if it names a thread: letters, digits, `-` and `_`, starting with a letter or digit.
-pub fn check_name(name: &str) -> Result<&str> {
-    let ok = name
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if !ok {
-        bail!("'{name}' is not a thread name: letters, digits, '-' and '_'.");
-    }
-    Ok(name)
-}
 
 /// The items nothing follows, in order.
 fn tips(heads: &[Head]) -> Vec<u64> {
@@ -617,12 +604,11 @@ impl Store {
     }
 
     /// Commits the project's folder of `~/ai` as `msg`, with whatever else the queue holds
-    /// ([`repo::commit_asked`], with what `ai.toml` sets where this store was found), leaving the
-    /// rest of the repository as it is; nothing if nothing changed. It waits for a commit under
-    /// way.
+    /// ([`commit_asked`], with what `ai.toml` sets where this store was found), leaving the rest
+    /// of the repository as it is; nothing if nothing changed. It waits for a commit under way.
     pub fn commit(&self, msg: &str) -> Result<()> {
         self.ask(msg)?;
-        repo::commit_asked(&self.homes, &self.settings())?;
+        commit_asked(&self.homes, &self.settings())?;
         Ok(())
     }
 
@@ -1541,6 +1527,43 @@ impl Append {
             ends_turn: item.ends_turn,
         });
         self.keys.insert(key(&item.id), seq);
+    }
+}
+
+/// Makes every commit `~/ai`'s queue holds ([`repo::commit_queued`]), waiting for a commit under
+/// way, then starts `git gc` if `settings` say it is due ([`pack`]); how many asks it committed.
+pub fn commit_asked(homes: &Homes, settings: &Settings) -> Result<usize> {
+    let n = repo::commit_queued(&homes.repo, "ai")?;
+    pack(homes, settings);
+    Ok(n)
+}
+
+/// After a commit to `~/ai`, starts `git gc` on it once the loose objects written since the last
+/// one pass `[thread] gc-after-mib` as `settings` read it ([`repo::gc`]). The commit stands
+/// whatever happens here, so a problem is only told: a bad `[thread]` table each time, a missing
+/// `git` once per process.
+fn pack(homes: &Homes, settings: &Settings) {
+    static NO_GIT: AtomicBool = AtomicBool::new(false);
+    let limit = match Table::read(settings) {
+        Ok(t) => t.gc_after(),
+        Err(e) => {
+            eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e));
+            return;
+        }
+    };
+    match repo::gc(&homes.repo, limit) {
+        Ok(Gc::Within | Gc::Started) => {}
+        Ok(Gc::NoGit) => {
+            if !NO_GIT.swap(true, Ordering::Relaxed) {
+                eprintln!(
+                    "Cannot pack {}: no git program on PATH. Install git: ai runs git gc on it \
+                     once more than [thread] gc-after-mib of loose objects have been written \
+                     since its last one.",
+                    pretty(&homes.repo)
+                );
+            }
+        }
+        Err(e) => eprintln!("Cannot pack {}: {}", pretty(&homes.repo), error::line(&e)),
     }
 }
 

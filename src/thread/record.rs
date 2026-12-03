@@ -178,6 +178,23 @@ pub(super) enum LineOp {
     Clear,
 }
 
+/// `name` if it names a thread: letters, digits, `-` and `_`, starting with a letter or digit.
+pub fn check_name(name: &str) -> Result<&str> {
+    let ok = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !ok {
+        bail!("'{name}' is not a thread name: letters, digits, '-' and '_'.");
+    }
+    Ok(name)
+}
+
+/// `s` if it can be the id of a `what`, such as a harness or a session: letters, digits, `.`, `_` and
+/// `-`, not starting with `.`.
 pub fn check_id<'s>(s: &'s str, what: &str) -> Result<&'s str> {
     let ok = !s.is_empty()
         && !s.starts_with('.')

@@ -1,5 +1,7 @@
+//! One settings file, `ai.toml`: where the user's and a project's sit, with the user's [`Homes`];
+//! the tables each may hold; and reading one table of one file.
+
 use std::{
-    collections::BTreeMap,
     fmt, fs, io,
     marker::PhantomData,
     path::{Path, PathBuf},
@@ -11,12 +13,8 @@ use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
 };
-use toml::Spanned;
 
-use crate::{
-    file::{AtPath, pretty},
-    project::{self, Project},
-};
+use crate::file::{AtPath, pretty};
 
 /// The settings file: the user's in `~/.ai`, a project's at or above where `ai` runs.
 pub const FILE: &str = "ai.toml";
@@ -25,7 +23,8 @@ pub const FILE: &str = "ai.toml";
 /// the directory it names, and the rest of the user's home stays where it is.
 pub const HOME_VAR: &str = "AI_HOME";
 
-/// The link in a project's top directory to its [private settings](Project::private).
+/// The link in a project's top directory to its private settings, the `ai.toml` in the project's
+/// folder of `~/ai`.
 pub const LOCAL: &str = "ai.local.toml";
 
 /// Refuses an [`LOCAL`] in `home` that is a file of its own rather than the link to `private`,
@@ -121,7 +120,8 @@ pub fn is_user(homes: &Homes, p: &Path) -> bool {
     same(&homes.settings(), p)
 }
 
-fn nearest(user: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
+/// The nearest `ai.toml` at or above `cwd` that is not `user`, the user's own.
+pub(crate) fn nearest(user: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
     cwd.ancestors()
         .map(|d| d.join(FILE))
         .filter(|p| !user.is_some_and(|u| same(u, p)))
@@ -152,63 +152,11 @@ struct Tables {
     backup: Option<IgnoredAny>,
 }
 
-/// `[threads.<name>]`: what a thread runs with. A relative `instructions` is from the folder of the
-/// file that sets it, or for the private settings from the project's [`home`](project::home), where
-/// their [link](LOCAL) sits; a relative `worktree` is from the home, so every checkout of the
-/// project names the same directory.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Thread {
-    /// The Markdown files of the thread's instructions, one from each file that names one: the
-    /// user's, then the project's, then the local one.
-    pub instructions: Vec<PathBuf>,
-    /// The directory the thread's sessions run in.
-    pub worktree: Option<PathBuf>,
-}
-
-/// The keys of `[threads.<name>]`, as one file sets them.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Keys {
-    #[serde(deserialize_with = "paths")]
-    instructions: Vec<PathBuf>,
-    #[serde(deserialize_with = "path")]
-    worktree: Option<PathBuf>,
-}
-
-fn path<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
-    match String::deserialize(d)?.trim() {
-        "" => Err(D::Error::custom(
-            "is empty: name a path, or leave the key out",
-        )),
-        p => Ok(Some(p.into())),
-    }
-}
-
 /// A whole number of 1 or more.
 pub(crate) fn positive<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
     match usize::deserialize(d)? {
         0 => Err(D::Error::custom("must be a positive whole number")),
         n => Ok(Some(n)),
-    }
-}
-
-fn paths<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
-    Ok(path(d)?.into_iter().collect())
-}
-
-impl Thread {
-    fn over(self, base: Thread) -> Thread {
-        Thread {
-            instructions: [base.instructions, self.instructions].concat(),
-            worktree: self.worktree.or(base.worktree),
-        }
-    }
-
-    fn under(self, root: &Path) -> Thread {
-        Thread {
-            worktree: self.worktree.map(|p| root.join(p)),
-            ..self
-        }
     }
 }
 
@@ -251,7 +199,7 @@ impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for Only<'_, S> {
 
 /// One `ai.toml` that exists: where it is, the folder its relative instructions are from, its
 /// place, and its text, which is TOML holding only the tables its place allows.
-struct Source {
+pub(crate) struct Source {
     path: PathBuf,
     dir: PathBuf,
     layer: Layer,
@@ -262,7 +210,7 @@ impl Source {
     /// The `ai.toml` at `path`, `None` without the file. Refuses text that is not TOML, a table
     /// no part of the settings has, and `[project]` outside a project's own file: each leaves
     /// every part of the file in doubt.
-    fn read(path: &Path, dir: PathBuf, layer: Layer) -> Result<Option<Source>> {
+    pub(crate) fn read(path: &Path, dir: PathBuf, layer: Layer) -> Result<Option<Source>> {
         let text = match fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -306,11 +254,44 @@ impl Source {
     }
 
     /// Table `key`, `None` when the file has none.
-    fn part<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+    pub(crate) fn part<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         self.de(Only {
             key,
             seed: PhantomData,
         })
+    }
+
+    /// Key `key` of table `table`, `None` when the file has neither. Of the table, only that
+    /// key is checked.
+    pub(crate) fn entry<T: DeserializeOwned>(&self, table: &str, key: &str) -> Result<Option<T>> {
+        let found = self.de(Only {
+            key: table,
+            seed: Only {
+                key,
+                seed: PhantomData,
+            },
+        })?;
+        Ok(found.flatten())
+    }
+
+    /// Where the file is.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The folder its relative paths are from.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Where it sits.
+    pub(crate) fn layer(&self) -> Layer {
+        self.layer
+    }
+
+    /// The line of its text that byte `offset` falls on, from 1.
+    pub(crate) fn line(&self, offset: usize) -> usize {
+        self.text[..offset].matches('\n').count() + 1
     }
 }
 
@@ -329,173 +310,6 @@ pub(crate) fn file_part<T: DeserializeOwned>(
     }
 }
 
-/// What `ai.toml` sets: the project's private settings over its `ai.toml` over the user's, key by
-/// key, except a thread's instructions, which add up; unset keys keep their defaults.
-///
-/// Each part is read when a command asks for it, from the files as they are then, so a bad key
-/// or value stops only the commands that read its part. A file that is not TOML, or holds a table
-/// no part has, stops every part read from it: what it was meant to set is unknown.
-#[derive(Clone, Debug)]
-pub struct Settings {
-    user: Option<PathBuf>,
-    homes: Option<Homes>,
-    cwd: PathBuf,
-}
-
-impl Settings {
-    /// The user's `ai.toml` in `homes`, under the nearest one at or above `cwd`, under that
-    /// project's [private settings](Project::private) in `homes`.
-    pub fn find(homes: &Homes, cwd: &Path) -> Settings {
-        Settings::load(Some(&homes.settings()), Some(homes), cwd)
-    }
-
-    /// [`Settings::find`] with the user's file at `user` and the private settings under
-    /// `homes`; without `homes`, no private settings.
-    pub fn load(user: Option<&Path>, homes: Option<&Homes>, cwd: &Path) -> Settings {
-        Settings {
-            user: user.map(Path::to_path_buf),
-            homes: homes.cloned(),
-            cwd: cwd.to_path_buf(),
-        }
-    }
-
-    /// The user's own `ai.toml`, as a message names it.
-    pub(crate) fn user_file(&self) -> String {
-        self.user
-            .as_deref()
-            .map_or_else(|| format!("~/.ai/{FILE}"), pretty)
-    }
-
-    /// `[threads.<name>]`, its paths absolute, except a relative `worktree` outside a project;
-    /// `None` when no file has the table. Of the threads' tables, only this thread's are checked.
-    pub fn thread(&self, name: &str) -> Result<Option<Thread>> {
-        let (sources, home) = self.sources()?;
-        let mut found: Option<Thread> = None;
-        for s in &sources {
-            let keys = s.de(Only {
-                key: "threads",
-                seed: Only {
-                    key: name,
-                    seed: PhantomData::<Keys>,
-                },
-            })?;
-            if let Some(k) = keys.flatten() {
-                let t = Thread {
-                    instructions: k.instructions.iter().map(|p| s.dir.join(p)).collect(),
-                    worktree: k.worktree,
-                };
-                found = Some(t.over(found.unwrap_or_default()));
-            }
-        }
-        Ok(found.map(|t| match &home {
-            Some(h) => t.under(h),
-            None => t,
-        }))
-    }
-
-    /// Each `[threads.<name>]` table a file holds for thread `name`, lowest file first. Only the
-    /// threads' tables are read, and of them only that each is a table, so a bad key stops
-    /// nothing.
-    pub fn mentions(&self, name: &str) -> Result<Vec<Mention>> {
-        let (sources, _) = self.sources()?;
-        let mut out = Vec::new();
-        for s in &sources {
-            let threads: Option<BTreeMap<Spanned<String>, BTreeMap<String, IgnoredAny>>> =
-                s.part("threads")?;
-            out.extend(
-                threads
-                    .unwrap_or_default()
-                    .into_keys()
-                    .filter(|t| t.get_ref() == name)
-                    .map(|t| Mention {
-                        path: s.path.clone(),
-                        line: s.text[..t.span().start].matches('\n').count() + 1,
-                    }),
-            );
-        }
-        Ok(out)
-    }
-
-    /// Table `key` of every file, each over those beneath it by `over`; `T::default()` when no
-    /// file has the table. Only the files as a whole and that table are checked.
-    pub(crate) fn part<T: DeserializeOwned + Default>(
-        &self,
-        key: &str,
-        over: fn(T, T) -> T,
-    ) -> Result<T> {
-        self.part_checked(key, over, |_, _, _| Ok(()))
-    }
-
-    /// [`Settings::part`], each file's table first passing `check`, which gets the file's path
-    /// and layer.
-    pub(crate) fn part_checked<T: DeserializeOwned + Default>(
-        &self,
-        key: &str,
-        over: fn(T, T) -> T,
-        check: impl Fn(&Path, Layer, &T) -> Result<()>,
-    ) -> Result<T> {
-        let (sources, _) = self.sources()?;
-        sources.iter().try_fold(T::default(), |base, s| {
-            Ok(match s.part(key)? {
-                Some(t) => {
-                    check(&s.path, s.layer, &t)?;
-                    over(t, base)
-                }
-                None => base,
-            })
-        })
-    }
-
-    /// The files that exist, lowest first: the user's, the nearest project's, its private one;
-    /// and the project's [`home`](project::home), if in one.
-    fn sources(&self) -> Result<(Vec<Source>, Option<PathBuf>)> {
-        let user = self.user.as_deref();
-        let project = nearest(user, &self.cwd);
-        let home = match project.as_deref().and_then(Path::parent) {
-            Some(dir) => Some(project::home(dir)?),
-            None => None,
-        };
-        let private = match (project.as_deref(), &self.homes) {
-            (Some(p), Some(homes)) => match Project::at(p)? {
-                Some(project) => {
-                    let private = project.private(homes)?;
-                    if private.is_none() {
-                        project.warn_unconverted(homes)?;
-                    }
-                    private
-                }
-                None => None,
-            },
-            _ => None,
-        };
-        if let (Some(h), Some(p)) = (&home, &private) {
-            check_link(h, p)?;
-        }
-        let beside = |p: &Path| p.parent().unwrap_or(Path::new("")).to_path_buf();
-        let sources = [
-            user.map(|p| (p.to_path_buf(), beside(p), Layer::User)),
-            project.map(|p| {
-                let dir = beside(&p);
-                (p, dir, Layer::Project)
-            }),
-            private.zip(home.clone()).map(|(p, h)| (p, h, Layer::Local)),
-        ]
-        .into_iter()
-        .flatten()
-        .filter_map(|(p, dir, layer)| Source::read(&p, dir, layer).transpose())
-        .collect::<Result<Vec<_>>>()?;
-        Ok((sources, home))
-    }
-}
-
-/// A thread's table in a settings file, as [`Settings::mentions`] finds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Mention {
-    pub path: PathBuf,
-    /// Its line, from 1.
-    pub line: usize,
-}
-
 /// Where a settings file sits, which decides the tables and keys it may hold.
 #[derive(Clone, Copy)]
 pub(crate) enum Layer {
@@ -503,6 +317,6 @@ pub(crate) enum Layer {
     User,
     /// A project's, the nearest at or above where `ai` runs.
     Project,
-    /// The project's [private settings](Project::private).
+    /// The project's private settings, in its folder of `~/ai`.
     Local,
 }
