@@ -30,6 +30,13 @@ or with Nix:
 nix profile add github:hatimthayyil/ai-tools
 ```
 
+or with the flake's Home Manager module, `ai-tools.homeModules.default`, which installs `ai` and can run the backup as a systemd user service with the same build:
+
+```nix
+programs.ai-tools.enable = true;
+services.ai-tools.backup.enable = true;
+```
+
 `ai thread` needs the Claude Code plugin, which the Nix package ships in `<prefix>/share/ai/plugins`, where `<prefix>` is where the package is installed, such as `~/.nix-profile`:
 
 ```sh
