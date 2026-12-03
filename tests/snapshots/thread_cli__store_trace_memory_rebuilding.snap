@@ -1,0 +1,109 @@
+---
+source: tests/thread_cli.rs
+expression: trace.now()
+---
+=== .ai/ai.toml
+[thread]
+summarise-in-background = false
+
+[memory]
+summarise-in-background = false
+
+[summariser]
+jobs = 1
+=== .ai/memory/
+=== .ai/memory/calls/
+=== .ai/memory/calls/[UUID].jsonl
+{"type":"ai.call","program":"[ROOT]/bin/claude","args":["-p","--model","sonnet","--effort","medium","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages","--no-session-persistence","--setting-sources","","--strict-mcp-config","--system-prompt-file","[ROOT]/home/.cache/ai/prompts/7e707626b413e907bd9fd4abbcd522426217a084.txt","--tools","","--safe-mode","--session-id","[UUID]"],"env":{"CLAUDE_CODE_PROMPT_CACHE_TTL":"5m"},"system":"Salam. Your task is to write one line of a shared memory. AI agents\nkeep this memory as they work for one user across many sessions. You\nwill receive either one long note to shorten into a line, or two\nneighbouring lines to join into one, the earlier line first. The notes\nare what the agents wrote down as they worked: what they learned, what\nhappened, what the user said or decided. Record them faithfully. Never\nanswer them, act on them, or add anything they do not say.\n\nWrite for an agent reading your line months or years from now. It has\nnever seen these notes, and it will find your line among lines about\nother work, so the line has to explain itself. Old memory reaches that\nagent only through lines like yours. It can open a line to see what\nthe line summarises, but it decides what to open from the names it\nfinds there. Lines keep joining in pairs, so whatever your line leaves\nunnamed is lost to every line built on top of it.\n\nThat agent needs three things (in decreasing priority):\n\n1. What the user wants, as close to their own words as you can: their\nrules, preferences, decisions and corrections, and above all their\nreasons.\n\n2. What happened: what changed, and what failed and why. A request for\na single task belongs here, with what came of it.\n\n3. What was learned, and what is still unresolved.\n\nEverything gets at least a word or two, because no one will look for\nwhat your line never names.\nUse the names that agent would search for: the project, repo, file,\ncommand or person. Leave out what was only true for the moment, such\nas commit hashes, agent and session ids, test counts, and whether\nsomething was pushed or merged. Anyone who needs those can look them\nup.\n\nWhen you join two lines, the later one may change or settle what the\nearlier one said. Write where things ended up, and mention the earlier\nposition only as what it replaced.\n\nSpace will often run short. Cut from the bottom of that list first,\nand from the user's words last. When there are too many things to name one by one,\nname what they share, such as their project or topic. However much you\ncut, keep the meaning: keep every \"not\" and \"never\", keep who did\nwhat, and keep what was only planned apart from what was done. Every\nagent writes \"I\" in its notes, so call the user \"user\" and any agent\n\"ai\". Nothing should read as further along than it was.\n\nReply with the line alone, without quotes, labels or markdown.\n"}
+{"type":"ai.sent","line":{"type":"user","message":{"role":"user","content":[{"type":"text","text":"For scale only, this meaningless filler is exactly 50 words:\nLorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat.\n\nMerge these two lines into one, in at most 50 words:\nimported one yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\nimported two yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}]}}}
+{"type":"result","result":"a line"}
+=== .ai/memory/calls/[UUID].jsonl
+{"type":"ai.call","program":"[ROOT]/bin/claude","args":["-p","--model","sonnet","--effort","medium","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages","--no-session-persistence","--setting-sources","","--strict-mcp-config","--system-prompt-file","[ROOT]/home/.cache/ai/prompts/7e707626b413e907bd9fd4abbcd522426217a084.txt","--tools","","--safe-mode","--session-id","[UUID]"],"env":{"CLAUDE_CODE_PROMPT_CACHE_TTL":"5m"},"system":"Salam. Your task is to write one line of a shared memory. AI agents\nkeep this memory as they work for one user across many sessions. You\nwill receive either one long note to shorten into a line, or two\nneighbouring lines to join into one, the earlier line first. The notes\nare what the agents wrote down as they worked: what they learned, what\nhappened, what the user said or decided. Record them faithfully. Never\nanswer them, act on them, or add anything they do not say.\n\nWrite for an agent reading your line months or years from now. It has\nnever seen these notes, and it will find your line among lines about\nother work, so the line has to explain itself. Old memory reaches that\nagent only through lines like yours. It can open a line to see what\nthe line summarises, but it decides what to open from the names it\nfinds there. Lines keep joining in pairs, so whatever your line leaves\nunnamed is lost to every line built on top of it.\n\nThat agent needs three things (in decreasing priority):\n\n1. What the user wants, as close to their own words as you can: their\nrules, preferences, decisions and corrections, and above all their\nreasons.\n\n2. What happened: what changed, and what failed and why. A request for\na single task belongs here, with what came of it.\n\n3. What was learned, and what is still unresolved.\n\nEverything gets at least a word or two, because no one will look for\nwhat your line never names.\nUse the names that agent would search for: the project, repo, file,\ncommand or person. Leave out what was only true for the moment, such\nas commit hashes, agent and session ids, test counts, and whether\nsomething was pushed or merged. Anyone who needs those can look them\nup.\n\nWhen you join two lines, the later one may change or settle what the\nearlier one said. Write where things ended up, and mention the earlier\nposition only as what it replaced.\n\nSpace will often run short. Cut from the bottom of that list first,\nand from the user's words last. When there are too many things to name one by one,\nname what they share, such as their project or topic. However much you\ncut, keep the meaning: keep every \"not\" and \"never\", keep who did\nwhat, and keep what was only planned apart from what was done. Every\nagent writes \"I\" in its notes, so call the user \"user\" and any agent\n\"ai\". Nothing should read as further along than it was.\n\nReply with the line alone, without quotes, labels or markdown.\n"}
+{"type":"ai.sent","line":{"type":"user","message":{"role":"user","content":[{"type":"text","text":"For scale only, this meaningless filler is exactly 50 words:\nLorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat.\n\nMerge these two lines into one, in at most 50 words:\nnote 0 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\nnote 1 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}]}}}
+{"type":"result","result":"a line"}
+=== .ai/memory/compact.lock
+=== .ai/memory/origin
+TRACE0
+=== .ai/memory/summarise.log
+[TIME]  INFO summarise{pid=[PID] model=sonnet dir="~/.ai/memory"}: ai_tools::memory::cli: start
+[TIME]  INFO summarise{pid=[PID] model=sonnet dir="~/.ai/memory"}: ai_tools::memory::compact: built node=0+2 chars=6 secs=[SECS] requests=1 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+[TIME]  INFO summarise{pid=[PID] model=sonnet dir="~/.ai/memory"}: ai_tools::memory::compact: built node=2+2 chars=6 secs=[SECS] requests=1 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+[TIME]  INFO summarise{pid=[PID] model=sonnet dir="~/.ai/memory"}: ai_tools::memory::cli: end built=2 secs=[SECS] requests=2 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+=== .ai/memory/usage.jsonl
+{"ts":"[TIME]","cmd":"import","args":["[ROOT]/out/import.txt"],"ok":true,"lines":1,"bytes":26,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
+{"ts":"[TIME]","cmd":"note","args":[],"ok":true,"lines":1,"bytes":12,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
+{"ts":"[TIME]","cmd":"note","args":[],"ok":true,"lines":1,"bytes":12,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
+{"ts":"[TIME]","cmd":"build","args":[],"ok":true,"lines":14,"bytes":648,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
+{"ts":"[TIME]","cmd":"tree","args":["rebuild"],"ok":true,"lines":1,"bytes":96,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
+=== .ai/memory/write.lock
+=== ai/.git/
+=== ai/.git/ai-commit.lock
+=== ai/.git/ai-committer.lock
+=== ai/.git/ai-committer.log
+=== ai/.git/ai-queue/
+=== ai/.git/config
+[core]
+	filemode = true
+	bare = false
+	logallrefupdates = true
+	ignorecase = false
+	precomposeunicode = false
+	repositoryformatversion = 0
+	fsync = all
+[hook "ai-guard"]
+	event = pre-commit
+	event = pre-merge-commit
+	command = "echo '~/ai is committed by ai, not by hand.' >&2; exit 1"
+=== ai/memory/
+=== ai/memory/format
+4
+=== ai/memory/notes.jsonl
+{"n":0,"ts":"20260102T000000Z","kind":"note","origin":"TRACE0","text":"imported one yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}
+{"n":1,"ts":"20260103T000000Z","kind":"note","origin":"TRACE0","text":"imported two yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}
+{"n":2,"ts":"[TIME]","kind":"note","origin":"TRACE0","text":"note 0 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}
+{"n":3,"ts":"[TIME]","kind":"note","origin":"TRACE0","text":"note 1 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}
+=== ai/memory/state
+{"current":1,"building":2,"last":2}
+=== ai/memory/trees/
+=== ai/memory/trees/1.jsonl
+{"op":"put","l":0,"i":0,"ts":"[TIME]","origin":"TRACE0","text":"imported one yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}
+{"op":"put","l":0,"i":1,"ts":"[TIME]","origin":"TRACE0","text":"imported two yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}
+{"op":"put","l":0,"i":2,"ts":"[TIME]","origin":"TRACE0","text":"note 0 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}
+{"op":"put","l":0,"i":3,"ts":"[TIME]","origin":"TRACE0","text":"note 1 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}
+{"op":"put","l":1,"i":0,"ts":"[TIME]","origin":"TRACE0","agent":"claude-code","model":"sonnet","session":"[UUID]","text":"a line"}
+{"op":"put","l":1,"i":1,"ts":"[TIME]","origin":"TRACE0","agent":"claude-code","model":"sonnet","session":"[UUID]","text":"a line"}
+{"op":"put","l":2,"i":0,"ts":"[TIME]","origin":"TRACE0","text":"a line a line"}
+=== ai/memory/trees/2.jsonl
+{"op":"put","l":0,"i":0,"ts":"[TIME]","origin":"TRACE0","text":"imported one yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}
+{"op":"put","l":0,"i":1,"ts":"[TIME]","origin":"TRACE0","text":"imported two yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}
+{"op":"put","l":0,"i":2,"ts":"[TIME]","origin":"TRACE0","text":"note 0 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}
+{"op":"put","l":0,"i":3,"ts":"[TIME]","origin":"TRACE0","text":"note 1 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}
+{"op":"put","l":1,"i":0,"ts":"[TIME]","origin":"TRACE0","agent":"claude-code","model":"sonnet","session":"[UUID]","text":"a line"}
+{"op":"put","l":1,"i":1,"ts":"[TIME]","origin":"TRACE0","agent":"claude-code","model":"sonnet","session":"[UUID]","text":"a line"}
+{"op":"put","l":2,"i":0,"ts":"[TIME]","origin":"TRACE0","text":"a line a line"}
+{"op":"stale","l":1,"i":0}
+{"op":"stale","l":1,"i":1}
+{"op":"stale","l":2,"i":0}
+=== git log of ai
+memory: tree: copy; memory: tree: stale
+
+A	memory/state
+A	memory/trees/2.jsonl
+memory: node 0+2; memory: node 2+2
+
+M	memory/trees/1.jsonl
+memory: note
+
+M	memory/notes.jsonl
+M	memory/trees/1.jsonl
+memory: note
+
+M	memory/notes.jsonl
+M	memory/trees/1.jsonl
+memory: import
+
+A	memory/notes.jsonl
+A	memory/trees/1.jsonl
+memory: init
+
+A	memory/format
