@@ -14,6 +14,8 @@
   # packages = [ pkgs.git ];
   packages = [
     pkgs.bacon
+    pkgs.cargo-insta
+    pkgs.cargo-machete
     pkgs.cargo-nextest
     pkgs.git-cliff
     pkgs.restic
@@ -51,7 +53,7 @@
 
   # https://devenv.sh/tests/
   enterTest = ''
-    cargo test
+    cargo nextest run
   '';
 
   # https://devenv.sh/git-hooks/

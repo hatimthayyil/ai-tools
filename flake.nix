@@ -118,7 +118,7 @@
             }
           );
           # cacert: the API backend's HTTP client loads the system's CA certificates, even in tests.
-          tests = craneLib.cargoTest (
+          tests = craneLib.cargoNextest (
             common
             // {
               inherit version cargoArtifacts;
@@ -129,13 +129,32 @@
               ];
             }
           );
+          fmt = craneLib.cargoFmt (common // { inherit version; });
+          clippy = craneLib.cargoClippy (
+            common
+            // {
+              inherit version cargoArtifacts;
+              cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+            }
+          );
+          machete = pkgs.runCommand "ai-machete" { nativeBuildInputs = [ pkgs.cargo-machete ]; } ''
+            cargo-machete ${src}
+            touch $out
+          '';
         in
         {
           packages = {
             inherit ai;
             default = ai;
           };
-          checks = { inherit tests; };
+          checks = {
+            inherit
+              tests
+              fmt
+              clippy
+              machete
+              ;
+          };
         };
     in
     {
