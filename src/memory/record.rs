@@ -83,7 +83,7 @@ pub fn valid_ts(ts: &str) -> bool {
 }
 
 impl Message {
-    /// Unstamped: [`crate::memory::Store::append`] gives it the time it lands in the log.
+    /// Unstamped: [`crate::memory::Append`] gives it the time it lands in the log.
     pub fn new(kind: Kind, text: &str) -> Message {
         Message {
             ts: String::new(),

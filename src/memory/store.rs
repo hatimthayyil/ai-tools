@@ -3,7 +3,8 @@
 //! change to one of its nodes; and `state`, naming the current tree, the one being built and
 //! the highest number given to one. Every file but `state` only grows; `state` is replaced
 //! whole. Writes hold one lock and write notes before the summaries over them; reads take no
-//! lock and read summaries before notes, so every summary read has its notes.
+//! lock and read summaries before notes, so every summary read has its notes. Each kind of
+//! write is an operation: a value holding what the write needs, which its `apply` writes.
 
 use std::{
     cell::RefCell,
@@ -34,6 +35,7 @@ use crate::{
     tree::{Coord, LEVELS},
 };
 
+/// The memory's command, as messages to the user name it.
 pub const ME: &str = "ai memory";
 /// The ref of the user's repository holding a memory as commits, of format 3 or older, which
 /// this ai does not read: `ai convert` makes the record from it.
@@ -65,6 +67,7 @@ pub type Built = Vec<(Coord, String)>;
 /// a summary into one; then the others stay as they were.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
+    /// The tree the memory is read from.
     pub current: u64,
     /// The tree a rebuild is writing into, if one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +165,8 @@ impl fmt::Display for Site {
     }
 }
 
+/// An open memory: where it is kept, and this machine's origin, stamped on what it writes.
+/// Reads go through its snapshots; writes are the operations applied to it.
 pub struct Store {
     site: Site,
     root: PathBuf,
@@ -191,7 +196,7 @@ fn crockford(bits: u32, len: usize) -> String {
 }
 
 impl Store {
-    /// Opens an existing memory; only [`Store::create`] makes one.
+    /// Opens an existing memory; only [`Init`] makes one.
     pub fn open(site: &Site) -> Result<Store> {
         match Store::find(site)? {
             Some(s) => Ok(s),
@@ -199,29 +204,7 @@ impl Store {
         }
     }
 
-    /// Opens the memory at `site`, setting it up if absent; returns whether it is new, with
-    /// nothing in it from another machine.
-    pub fn create(site: &Site) -> Result<(Store, bool)> {
-        if let Some(s) = Store::find(site)? {
-            return Ok((s, false));
-        }
-        let root = site.root();
-        let new = file::format(&root, WHAT)?.is_none();
-        if new && fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
-            bail!("{} is not a memory, and not empty.", pretty(&root));
-        }
-        repo::ensure(&site.0.repo)?;
-        file::ensure_format(&root, FORMAT)?;
-        let dir = site.dir();
-        fs::create_dir_all(&dir).at(&dir)?;
-        let s = Store::open(site)?;
-        if new {
-            s.commit_later("init");
-        }
-        Ok((s, new))
-    }
-
-    /// The memory at `site`, set up by [`Store::create`]: its record, and the directory of this
+    /// The memory at `site`, set up by [`Init`]: its record, and the directory of this
     /// machine's files. A record alone is no memory, so no command but `init` starts a memory,
     /// or takes up one from another machine. The memory needs the user's repository, and
     /// without a record is refused while that repository holds [`REF`].
@@ -282,17 +265,6 @@ impl Store {
     /// This store's id, stamped on every message and node it writes.
     pub fn origin(&self) -> &str {
         &self.origin
-    }
-
-    /// Replaces this store's id in its `origin` file.
-    pub fn set_origin(&mut self, origin: &str) -> Result<()> {
-        if origin.is_empty() || origin.contains(char::is_whitespace) {
-            bail!("'{origin}' is not an origin: one word.");
-        }
-        let p = self.dir.join(ORIGIN);
-        file::replace(&p, format!("{origin}\n").as_bytes())?;
-        self.origin = origin.into();
-        Ok(())
     }
 
     /// The memory as it is now, reading its current tree.
@@ -470,16 +442,56 @@ impl Store {
             eprintln!("Cannot commit {}: {}", pretty(&self.root), error::line(&e));
         }
     }
+}
 
-    /// Appends `items` in order, with every free node they complete, in the tree being built
-    /// and the current one; returns the first new id. A message without an origin gets this
-    /// store's, one without a ts the time it lands, never before the last message's: the log is
-    /// in time order. Every other field is kept as given, its whitespace as `_` ([`field`]).
-    pub fn append(&self, msg: &str, items: &[Message]) -> Result<(u64, Built, Snapshot<'_>)> {
-        let ((first, built), snap) = self.mutate(msg, |s| {
-            let mut ed = Edit::new(s, s.mirrors())?;
+/// Starts the memory at a site, or finds the one there. A new memory asks for its record to be
+/// committed.
+#[derive(Clone, Copy, Debug)]
+pub struct Init;
+
+impl Init {
+    /// Opens the memory at `site`, setting it up if absent; returns whether it is new, with
+    /// nothing in it from another machine.
+    pub fn apply(self, site: &Site) -> Result<(Store, bool)> {
+        if let Some(s) = Store::find(site)? {
+            return Ok((s, false));
+        }
+        let root = site.root();
+        let new = file::format(&root, WHAT)?.is_none();
+        if new && fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
+            bail!("{} is not a memory, and not empty.", pretty(&root));
+        }
+        repo::ensure(&site.0.repo)?;
+        file::ensure_format(&root, FORMAT)?;
+        let dir = site.dir();
+        fs::create_dir_all(&dir).at(&dir)?;
+        let s = Store::open(site)?;
+        if new {
+            s.commit_later("init");
+        }
+        Ok((s, new))
+    }
+}
+
+/// Appends messages to the log in order, with every free node they complete, in the tree being
+/// built and the current one. A message without an origin gets the store's, one without a ts
+/// the time it lands, never before the last message's: the log is in time order. Every other
+/// field is kept as given, its whitespace as `_` ([`field`]).
+#[derive(Clone, Debug)]
+pub struct Append {
+    /// Names the write in the commit it asks for: `memory: <msg>`.
+    pub msg: String,
+    pub items: Vec<Message>,
+}
+
+impl Append {
+    /// Writes it to the memory `s`; returns the first new id, the nodes written, and the memory
+    /// after.
+    pub fn apply(self, s: &Store) -> Result<(u64, Built, Snapshot<'_>)> {
+        let ((first, built), snap) = s.mutate(&self.msg, |snap| {
+            let mut ed = Edit::new(snap, snap.mirrors())?;
             let first = ed.t;
-            for m in items {
+            for m in &self.items {
                 ed.push(m)?;
             }
             let (built, ch) = ed.finish();
@@ -487,85 +499,105 @@ impl Store {
         })?;
         Ok((first, built, snap))
     }
+}
 
-    /// Writes node `c` in the tree being built, unless it is fresh there, with every free node
-    /// above it it completes.
-    pub fn put_node(&self, c: Coord, who: &Who, text: &str) -> Result<(Built, Snapshot<'_>)> {
-        self.mutate(&format!("node {c}"), |s| {
-            let tree = s.tree;
-            let mut ed = Edit::new(s, vec![tree])?;
+/// Writes a node in the tree being built, unless it is fresh there, with every free node above
+/// it that it completes.
+#[derive(Clone, Debug)]
+pub struct PutNode {
+    pub node: Coord,
+    pub who: Who,
+    pub text: String,
+}
+
+impl PutNode {
+    /// Writes it to the memory `s`; returns the nodes written and the memory after.
+    pub fn apply(self, s: &Store) -> Result<(Built, Snapshot<'_>)> {
+        let c = self.node;
+        s.mutate(&format!("node {c}"), |snap| {
+            let tree = snap.tree;
+            let mut ed = Edit::new(snap, vec![tree])?;
             if c.end() > ed.t {
                 bail!("Node {c} is beyond the log: it holds {} messages.", ed.t);
             }
             if !ed.fresh(tree, c) {
-                ed.put(tree, c, who, text)?;
+                ed.put(tree, c, &self.who, &self.text)?;
             }
             Ok(ed.finish())
         })
     }
+}
 
-    /// Makes a copy of tree `from` as the next tree, which is then being built, and writes into
-    /// it the free nodes that the messages make. Returns its number.
-    pub fn start_building(&self, from: u64) -> Result<u64> {
-        let b = self.copy_building(from)?;
-        self.complete_building()?;
-        Ok(b)
-    }
+/// Makes a copy of a tree as the next tree, which is then being built. The copy lacks the free
+/// nodes the messages make until [`CompleteTree`] writes them, so a crash between the two leaves
+/// a tree that the next [`CompleteTree`] completes.
+#[derive(Clone, Copy, Debug)]
+pub struct CopyTree {
+    pub from: u64,
+}
 
-    /// The copy of [`Store::start_building`], without the free nodes: a crash after it leaves
-    /// them to [`Store::complete_building`]. Returns the number of the copy.
-    pub fn copy_building(&self, from: u64) -> Result<u64> {
-        let (b, _) = self.mutate("tree: copy", |s| {
-            if s.state.building.is_some() {
+impl CopyTree {
+    /// Writes it to the memory `s`; returns the number of the copy.
+    pub fn apply(self, s: &Store) -> Result<u64> {
+        let (n, _) = s.mutate("tree: copy", |snap| {
+            if snap.state.building.is_some() {
                 bail!("A tree is already being built.");
             }
-            let n = s.state.last + 1;
+            let n = snap.state.last + 1;
             let ch = Changes {
-                copy: Some((n, s.load_tree(from)?.lines())),
+                copy: Some((n, snap.load_tree(self.from)?.lines())),
                 state: Some(State {
                     building: Some(n),
                     last: n,
-                    ..s.state
+                    ..snap.state
                 }),
                 ..Changes::default()
             };
             Ok((n, ch))
         })?;
-        Ok(b)
+        Ok(n)
     }
+}
 
-    /// Writes into the tree being built every free node that the messages make and it lacks,
-    /// which a crash in [`Store::copy_building`] may have left out. Nothing without a tree being
-    /// built, and no write when nothing is missing.
-    pub fn complete_building(&self) -> Result<()> {
-        match self.snapshot()?.state().building {
-            Some(b) => self.catch_up(b),
-            None => Ok(()),
-        }
-    }
+/// Writes into the tree being built every free node that the messages make and it lacks. Nothing
+/// without a tree being built, and no write when nothing is missing.
+#[derive(Clone, Copy, Debug)]
+pub struct CompleteTree;
 
-    /// Writes into `tree` every free node that the messages make and it lacks.
-    fn catch_up(&self, tree: u64) -> Result<()> {
-        self.mutate("tree: free nodes", |s| {
-            let mut ed = Edit::new(s, vec![tree])?;
+impl CompleteTree {
+    /// Writes it to the memory `s`.
+    pub fn apply(self, s: &Store) -> Result<()> {
+        let Some(tree) = s.snapshot()?.state().building else {
+            return Ok(());
+        };
+        s.mutate("tree: free nodes", |snap| {
+            let mut ed = Edit::new(snap, vec![tree])?;
             let end = ed.t;
-            s.scan(end, |i, m| ed.leaf(i, &m))?;
+            snap.scan(end, |i, m| ed.leaf(i, &m))?;
             Ok(((), ed.finish().1))
         })?;
         Ok(())
     }
+}
 
-    /// Marks each of `nodes` stale in the tree being built, skipping those it lacks; how many it
-    /// marked. A stale node keeps its text until a build rewrites it.
-    pub fn mark_stale(&self, nodes: &[Coord]) -> Result<u64> {
-        let (n, _) = self.mutate("tree: stale", |s| {
-            if s.state.building != Some(s.tree) {
+/// Marks nodes stale in the tree being built, skipping those it lacks. A stale node keeps its
+/// text until a build rewrites it.
+#[derive(Clone, Debug)]
+pub struct MarkStale {
+    pub nodes: Vec<Coord>,
+}
+
+impl MarkStale {
+    /// Writes it to the memory `s`; returns how many nodes it marked.
+    pub fn apply(self, s: &Store) -> Result<u64> {
+        let (n, _) = s.mutate("tree: stale", |snap| {
+            if snap.state.building != Some(snap.tree) {
                 bail!("No tree is being built.");
             }
-            let mut ed = Edit::new(s, vec![s.tree])?;
+            let mut ed = Edit::new(snap, vec![snap.tree])?;
             let mut n = 0;
-            for &c in nodes {
-                if ed.mark(s.tree, c)? {
+            for &c in &self.nodes {
+                if ed.mark(snap.tree, c)? {
                     n += 1;
                 }
             }
@@ -573,25 +605,43 @@ impl Store {
         })?;
         Ok(n)
     }
+}
 
-    /// Makes tree `to` the current tree, stale or not. A tree being built stays as it is, unless
-    /// it is `to`: then it is current, and no longer being built.
-    pub fn switch(&self, to: u64) -> Result<()> {
-        self.mutate("tree: use", |s| {
+/// Makes a tree the current tree, stale or not. A tree being built stays as it is, unless it is
+/// this one: then it is current, and no longer being built.
+#[derive(Clone, Copy, Debug)]
+pub struct UseTree {
+    pub tree: u64,
+}
+
+impl UseTree {
+    /// Writes it to the memory `s`.
+    pub fn apply(self, s: &Store) -> Result<()> {
+        let to = self.tree;
+        s.mutate("tree: use", |snap| {
             let st = State {
                 current: to,
-                building: s.state.building.filter(|&b| b != to),
-                ..s.state
+                building: snap.state.building.filter(|&b| b != to),
+                ..snap.state
             };
             Ok(((), Changes::state(st)))
         })?;
         Ok(())
     }
+}
 
-    /// Drops tree `n`, which is not the current one; dropping the tree being built cancels it.
-    pub fn drop_tree(&self, n: u64) -> Result<()> {
-        self.mutate("tree: drop", |s| {
-            let mut st = s.state;
+/// Drops a tree, which is not the current one; dropping the tree being built cancels it.
+#[derive(Clone, Copy, Debug)]
+pub struct DropTree {
+    pub tree: u64,
+}
+
+impl DropTree {
+    /// Writes it to the memory `s`.
+    pub fn apply(self, s: &Store) -> Result<()> {
+        let n = self.tree;
+        s.mutate("tree: drop", |snap| {
+            let mut st = snap.state;
             if st.current == n {
                 bail!("Tree {n} is current.");
             }
@@ -599,21 +649,33 @@ impl Store {
                 st.building = None;
             }
             let mut ch = Changes::state(st);
-            if s.has_tree(n)? {
+            if snap.has_tree(n)? {
                 ch.drop = Some(n);
             }
             Ok(((), ch))
         })?;
         Ok(())
     }
+}
 
-    /// Writes `memory` as the record at `site`, which holds no notes, and opens the memory
-    /// there, set up as [`Store::create`] sets one up. Every note keeps its number and fields,
-    /// every node its fields; the record's trees and state are replaced, a tree `memory` lacks
-    /// dropped. Notes are written first and the format file last: until it is there, no memory
-    /// is found at `site`, and an import cut short is made again whole. It asks for no commit.
-    pub fn import(site: &Site, memory: &Import) -> Result<Store> {
-        let files = memory.files()?;
+/// A whole memory to write as the record at a site that holds no notes: its notes in order, its
+/// trees by number, each its nodes by place, and its state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Import {
+    pub notes: Vec<Message>,
+    pub trees: BTreeMap<u64, BTreeMap<Coord, Node>>,
+    pub state: State,
+}
+
+impl Import {
+    /// Writes this memory as the record at `site` and opens the memory there, set up as
+    /// [`Init`] sets one up. Every note keeps its number and fields, every node its fields; the
+    /// record's trees and state are replaced, a tree this memory lacks dropped. Notes are written
+    /// first and the format file last: until it is there, no memory is found at `site`, and an
+    /// import cut short is made again whole. It asks for no commit. It borrows the memory, which
+    /// its callers read back against the record.
+    pub fn apply(&self, site: &Site) -> Result<Store> {
+        let files = self.files()?;
         repo::ensure(&site.0.repo)?;
         let s = Store {
             site: site.clone(),
@@ -643,18 +705,7 @@ impl Store {
         drop(held);
         Store::open(site)
     }
-}
 
-/// A whole memory for [`Store::import`] to write: its notes in order, its trees by number, each
-/// its nodes by place, and its state.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Import {
-    pub notes: Vec<Message>,
-    pub trees: BTreeMap<u64, BTreeMap<Coord, Node>>,
-    pub state: State,
-}
-
-impl Import {
     /// The files that hold this memory as it is; an error for any part of it they would change
     /// or leave unread.
     fn files(&self) -> Result<Files> {
@@ -1328,11 +1379,11 @@ mod tests {
             },
             ..Import::default()
         };
-        let started = Store::import(&site, &building).unwrap();
+        let started = building.apply(&site).unwrap();
         assert!(started.snapshot().unwrap().has_tree(2).unwrap());
         let memory = imported();
 
-        let s = Store::import(&site, &memory).unwrap();
+        let s = memory.apply(&site).unwrap();
         let snap = s.snapshot().unwrap();
         assert_eq!(snap.state(), memory.state);
         let mut notes = Vec::new();
@@ -1360,7 +1411,7 @@ mod tests {
         ));
         assert_eq!(text("trees/3.jsonl"), "");
 
-        let e = Store::import(&site, &memory).err().unwrap();
+        let e = memory.apply(&site).err().unwrap();
         assert_eq!(
             e.to_string(),
             format!("{} already holds notes.", pretty(&site.root()))
@@ -1375,7 +1426,7 @@ mod tests {
         let refused = |change: fn(&mut Import)| {
             let mut memory = imported();
             change(&mut memory);
-            Store::import(&site, &memory).err().unwrap().to_string()
+            memory.apply(&site).err().unwrap().to_string()
         };
         assert_eq!(
             refused(|m| m.notes[1].who.agent = "claude code".into()),
@@ -1424,10 +1475,10 @@ mod tests {
             pretty(&site.root())
         );
         assert_eq!(Store::open(&site).err().unwrap().to_string(), refused);
-        assert_eq!(Store::create(&site).err().unwrap().to_string(), refused);
+        assert_eq!(Init.apply(&site).err().unwrap().to_string(), refused);
         assert!(!site.root().exists());
 
-        Store::import(&site, &Import::default()).unwrap();
+        Import::default().apply(&site).unwrap();
         assert_eq!(
             Store::open(&site)
                 .unwrap()
