@@ -205,7 +205,7 @@ impl Record {
 /// A running `claude`: stream-json messages in, stdout lines out through a sink.
 pub struct Proc {
     child: Option<Child>,
-    group: Option<Group>,
+    _group: Group,
     stdin: Option<Sender<String>>,
     stderr: Arc<Mutex<String>>,
     live: Option<Live>,
@@ -225,8 +225,7 @@ impl Proc {
         if registry.as_ref().is_some_and(|l| l.stopped) {
             bail!("claude owner has stopped");
         }
-        let child = cmd
-            .spawn()
+        let (child, group) = command::spawn_held(&mut cmd)
             .context("Cannot run claude. Is Claude Code installed and on PATH?")?;
         if let Some(l) = &mut registry {
             l.pids.insert(child.id());
@@ -234,14 +233,13 @@ impl Proc {
         drop(registry);
         let mut proc = Proc {
             child: Some(child),
-            group: None,
+            _group: group,
             stdin: None,
             stderr: Arc::new(Mutex::new(String::new())),
             live: live.cloned(),
             record: record.clone(),
         };
         let child = proc.child.as_mut().expect("spawned child");
-        proc.group = Some(Group::hold(child).context("Cannot run claude.")?);
         let stdout = child.stdout.take().context("No stdout.")?;
         let mut err = child.stderr.take().context("No stderr.")?;
         proc.stdin = child.stdin.take().map(|mut pipe| {
