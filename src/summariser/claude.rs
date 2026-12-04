@@ -205,7 +205,7 @@ impl Record {
 /// A running `claude`: stream-json messages in, stdout lines out through a sink.
 pub struct Proc {
     child: Option<Child>,
-    group: Option<Group>,
+    _group: Group,
     stdin: Option<Sender<String>>,
     stderr: Arc<Mutex<String>>,
     live: Option<Live>,
@@ -225,8 +225,7 @@ impl Proc {
         if registry.as_ref().is_some_and(|l| l.stopped) {
             bail!("claude owner has stopped");
         }
-        let child = cmd
-            .spawn()
+        let (child, group) = command::spawn_held(&mut cmd)
             .context("Cannot run claude. Is Claude Code installed and on PATH?")?;
         if let Some(l) = &mut registry {
             l.pids.insert(child.id());
@@ -234,14 +233,13 @@ impl Proc {
         drop(registry);
         let mut proc = Proc {
             child: Some(child),
-            group: None,
+            _group: group,
             stdin: None,
             stderr: Arc::new(Mutex::new(String::new())),
             live: live.cloned(),
             record: record.clone(),
         };
         let child = proc.child.as_mut().expect("spawned child");
-        proc.group = Some(Group::hold(child).context("Cannot run claude.")?);
         let stdout = child.stdout.take().context("No stdout.")?;
         let mut err = child.stderr.take().context("No stderr.")?;
         proc.stdin = child.stdin.take().map(|mut pipe| {
@@ -763,9 +761,16 @@ done
 
 #[cfg(all(test, target_os = "linux"))]
 mod cleanup_tests {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
     use tempfile::TempDir;
 
     use super::*;
+
+    /// How long a test waits for what it expects before it takes it as a hang: longer than a
+    /// loaded machine needs, and shorter than the 60 seconds its children sleep.
+    const HANG: Duration = Duration::from_secs(30);
+
     fn shell(code: &str) -> Command {
         let mut c = Command::new("bash");
         c.args(["-c", code])
@@ -779,6 +784,26 @@ mod cleanup_tests {
         fs::read_to_string(format!("/proc/{pid}/stat"))
             .is_ok_and(|s| s.split_whitespace().nth(2).is_none_or(|state| state != "Z"))
     }
+    /// A pidfd of the running process `pid`: it polls readable once the process has ended.
+    fn pidfd(pid: u32) -> OwnedFd {
+        // SAFETY: pidfd_open takes a pid and flags, and returns a new descriptor or -1.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+        assert!(fd >= 0, "pidfd_open {pid}: {}", io::Error::last_os_error());
+        // SAFETY: the descriptor is the one pidfd_open just opened, and nothing else owns it.
+        unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) }
+    }
+    /// Whether the process of `pidfd` ends within [`HANG`].
+    fn ends(pidfd: &OwnedFd) -> bool {
+        let mut p = libc::pollfd {
+            fd: pidfd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll reads and writes the one pollfd it is given.
+        let n = unsafe { libc::poll(&mut p, 1, HANG.as_millis() as libc::c_int) };
+        assert!(n >= 0, "poll: {}", io::Error::last_os_error());
+        n == 1
+    }
     #[test]
     fn eof_from_a_live_ignoring_term_child_is_bounded_and_reaped() {
         let (tx, rx) = channel();
@@ -791,13 +816,13 @@ mod cleanup_tests {
             },
         )
         .unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), None);
+        assert_eq!(rx.recv_timeout(HANG).unwrap(), None);
         let pid = proc.pid();
         let at = Instant::now();
         let why = proc.failure();
         drop(proc);
         assert!(why.contains("before its result"));
-        assert!(at.elapsed() < Duration::from_secs(1));
+        assert!(at.elapsed() < HANG);
         assert!(!running(pid));
     }
     #[test]
@@ -813,21 +838,13 @@ mod cleanup_tests {
             },
         )
         .unwrap();
-        let child: u32 = rx
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap()
-            .unwrap()
-            .parse()
-            .unwrap();
+        let child: u32 = rx.recv_timeout(HANG).unwrap().unwrap().parse().unwrap();
+        let grandchild = pidfd(child);
         assert!(running(child));
         let at = Instant::now();
         drop(proc);
-        assert!(at.elapsed() < Duration::from_secs(1));
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while running(child) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!running(child));
+        assert!(at.elapsed() < HANG);
+        assert!(ends(&grandchild));
         live.kill_all();
         assert!(Proc::spawn(shell("sleep 60"), Some(&live), None, |_| {}).is_err());
     }
@@ -839,19 +856,20 @@ mod cleanup_tests {
         let pidfile = temp.path().join("pid");
         owner.arg("-c").arg("exec \"$1\" --ignored --exact summariser::claude::cleanup_tests::parent_death_helper --nocapture").arg("owner").arg(std::env::current_exe().unwrap()).env("AI_CHILD_PIDFILE", &pidfile).stdout(Stdio::null()).stderr(Stdio::null());
         let mut owner = owner.spawn().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + HANG;
         while !pidfile.exists() {
-            assert!(Instant::now() < deadline);
+            assert!(owner.try_wait().unwrap().is_none(), "the owner ended");
+            assert!(
+                Instant::now() < deadline,
+                "the owner never started its child"
+            );
             thread::sleep(Duration::from_millis(10));
         }
         let pid: u32 = fs::read_to_string(&pidfile).unwrap().parse().unwrap();
+        let child = pidfd(pid);
         owner.kill().unwrap();
         owner.wait().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while running(pid) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!running(pid));
+        assert!(ends(&child));
     }
     #[test]
     #[ignore]

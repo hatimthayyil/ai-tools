@@ -36,6 +36,8 @@ pub fn clean_up_on_termination() -> io::Result<()> {
         // SAFETY: an all-zero sigaction is a valid one: no flags and an empty mask.
         let mut action: libc::sigaction = unsafe { MaybeUninit::zeroed().assume_init() };
         action.sa_sigaction = clean_up as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        // The handler returns while a spawn is in flight, so the calls it interrupts restart.
+        action.sa_flags = libc::SA_RESTART;
         // SAFETY: `action` is initialised and `clean_up` does only async-signal-safe work.
         if unsafe { libc::sigaction(sig, &action, ptr::null_mut()) } != 0 {
             return Err(io::Error::last_os_error());
@@ -50,8 +52,12 @@ extern "C" fn at_exit() {
 
 /// Kills the process groups `ai` runs and removes gix's files, then dies of `sig`: the signal
 /// stays blocked while this runs, so the one raised here arrives as it returns, with the default
-/// action back in place.
+/// action back in place. While a program is being spawned, this returns at once, and the spawn
+/// raises `sig` again once it holds the program's group ([`command::ending`]).
 extern "C" fn clean_up(sig: libc::c_int) {
+    if !command::ending(sig) {
+        return;
+    }
     command::kill_groups();
     gix::tempfile::registry::cleanup_tempfiles_signal_safe();
     // SAFETY: signal and raise are async-signal-safe.
