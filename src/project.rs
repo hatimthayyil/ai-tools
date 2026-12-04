@@ -268,27 +268,12 @@ impl Claim {
         let named = project.folder(homes)?;
         fs::create_dir_all(&named).at(&named)?;
         let id = named.join(ID);
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&id)
-        {
-            Ok(mut f) => f
-                .write_all(format!("{}\n", project.id).as_bytes())
-                .at(&id)?,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e).at(&id),
+        if let Some(mut f) = file::create_new(&id)? {
+            f.write_all(format!("{}\n", project.id).as_bytes())
+                .at(&id)?;
         }
         let private = named.join(FILE);
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&private)
-        {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e).at(&private),
-        }
+        file::create_new(&private)?;
         link(&project.home.join(LOCAL), &private)?;
         Ok(named)
     }

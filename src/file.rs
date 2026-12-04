@@ -156,8 +156,13 @@ fn parent(p: &Path) -> &Path {
 /// and the disk after a crash, hold the old file or the new one whole, and writers at once
 /// leave one of their files there.
 pub fn replace(p: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = parent(p);
-    let mut f = NamedTempFile::new_in(dir).at(dir)?;
+    replace_via(parent(p), p, bytes)
+}
+
+/// Puts `bytes` at `p` in one step as [`replace`] does, through a temporary file in `tmp`, a
+/// directory on `p`'s file system.
+pub(crate) fn replace_via(tmp: &Path, p: &Path, bytes: &[u8]) -> Result<()> {
+    let mut f = NamedTempFile::new_in(tmp).at(tmp)?;
     f.write_all(bytes).at(f.path())?;
     persist(f, p)
 }
@@ -205,14 +210,20 @@ pub fn check_format(dir: &Path, format: u32, store: &str) -> Result<()> {
 pub fn ensure_format(dir: &Path, format: u32) -> Result<()> {
     fs::create_dir_all(dir).at(dir)?;
     let p = dir.join(FORMAT);
-    match OpenOptions::new().write(true).create_new(true).open(&p) {
-        Ok(mut f) => {
-            f.write_all(format!("{format}\n").as_bytes()).at(&p)?;
-            f.sync_data().at(&p)?;
-            sync_parent(&p)
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(e).at(&p),
+    if let Some(mut f) = create_new(&p)? {
+        f.write_all(format!("{format}\n").as_bytes()).at(&p)?;
+        f.sync_data().at(&p)?;
+        sync_parent(&p)?;
+    }
+    Ok(())
+}
+
+/// The new empty file `p`, open for writing; `None` if `p` exists.
+pub(crate) fn create_new(p: &Path) -> Result<Option<File>> {
+    match OpenOptions::new().write(true).create_new(true).open(p) {
+        Ok(f) => Ok(Some(f)),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(e) => Err(e).at(p),
     }
 }
 
