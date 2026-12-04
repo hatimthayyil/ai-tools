@@ -122,6 +122,20 @@ pub struct Transcript {
     pub main: PathBuf,
 }
 
+/// The rows a sync or attach appends to a thread, as [`Snapshot::ingest`] computes them, and
+/// what they add.
+pub(super) struct Ingest {
+    /// The records of the session's files, for `sources.jsonl`.
+    pub sources: Vec<Pointer>,
+    /// Each subagent's file of items, with the items it lacks.
+    pub agent_items: Vec<(PathBuf, Vec<Row>)>,
+    /// The main tree's new items, for `items.jsonl`.
+    pub items: Vec<Row>,
+    /// The subagents' new or changed records, for `subagents.jsonl`.
+    pub agents: Vec<Agent>,
+    pub added: Added,
+}
+
 /// A thread at a glance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadInfo {
@@ -308,7 +322,7 @@ impl Store {
 
     /// The thread `session` is attached to: the one whose last change of the session's
     /// attachment attached it. An error if several did, which no command of ai records but a
-    /// merge of `~/ai` can leave; [`Store::detach`] clears it.
+    /// merge of `~/ai` can leave; detaching the session clears it.
     pub(super) fn owner(&self, harness: &str, session: &str) -> Result<Option<String>> {
         let mut owners = self.owners(harness, session)?;
         match owners.len() {
@@ -857,18 +871,6 @@ impl Thread {
         unreachable!("a free name comes before the numbers run out")
     }
 
-    /// Records a session's branch; the caller holds the writer's lock.
-    pub(super) fn put_track(&self, t: &Track) -> Result<()> {
-        self.append(SESSIONS, std::slice::from_ref(t))
-    }
-
-    /// Records a change of a session's attachment to this thread; the caller holds the
-    /// session's lock.
-    pub(super) fn record(&self, harness: &str, session: &str, state: State) -> Result<()> {
-        let _w = self.writer()?;
-        self.put_event(harness, session, state)
-    }
-
     /// Appends a change of a session's attachment to this thread; the caller holds the
     /// session's lock and the writer's.
     pub(super) fn put_event(&self, harness: &str, session: &str, state: State) -> Result<()> {
@@ -1310,14 +1312,14 @@ impl Snapshot {
         Ok((out, unheld))
     }
 
-    /// Adds the items of `t` this thread lacks, for session `b`, and records its files: a root
-    /// hangs on `b.graft`, `b.tip` moves to its newest entry. Entries are known by harness and
-    /// entry id. The caller holds `thread`'s writer lock and read this snapshot under it.
-    pub(super) fn ingest(&self, thread: &Thread, b: &mut Track, t: &Transcript) -> Result<Added> {
+    /// The rows that add the items of `t` this thread lacks, for session `b`, and record its
+    /// files: a root hangs on `b.graft`, `b.tip` moves to its newest entry. Entries are known by
+    /// harness and entry id. The caller holds the thread's writer lock and read this snapshot
+    /// under it.
+    pub(super) fn ingest(&self, b: &mut Track, t: &Transcript) -> Result<Ingest> {
         check_id(&b.harness, "harness")?;
         check_id(&b.session, "session")?;
-        let (pointers, unheld) = self.point(b, t)?;
-        thread.append(SOURCES, &pointers)?;
+        let (sources, unheld) = self.point(b, t)?;
         let mut main = Append::new(self.heads()?);
         let first = main.len();
         for item in &t.items {
@@ -1331,7 +1333,8 @@ impl Snapshot {
         }
         let mut agents = self.agents()?;
         let mut records = Vec::new();
-        let mut agent_items = 0;
+        let mut agent_items = Vec::new();
+        let mut n = 0;
         for sub in &t.agents {
             let call = sub
                 .call
@@ -1351,13 +1354,10 @@ impl Snapshot {
                     items.push(item, parent);
                 }
             }
-            agent_items += items.rows.len() as u64;
-            if !items.rows.is_empty()
-                && let Some(dir) = path.parent()
-            {
-                fs::create_dir_all(dir).at(dir)?;
+            n += items.rows.len() as u64;
+            if !items.rows.is_empty() {
+                agent_items.push((path, items.rows));
             }
-            jsonl::append(&path, &items.rows)?;
             let i = agents
                 .iter()
                 .position(|a| a.harness == b.harness && a.agent == sub.agent);
@@ -1376,13 +1376,16 @@ impl Snapshot {
                 records.push(agent);
             }
         }
-        let added = first..main.len();
-        thread.append(ITEMS, &main.rows)?;
-        thread.append(SUBAGENTS, &records)?;
-        Ok(Added {
-            items: added,
+        Ok(Ingest {
+            added: Added {
+                items: first..main.len(),
+                agent_items: n,
+                unheld,
+            },
+            sources,
             agent_items,
-            unheld,
+            items: main.rows,
+            agents: records,
         })
     }
 }
@@ -1443,7 +1446,7 @@ mod tests {
         thread::{
             model::turns,
             record::LineKind,
-            write::{Commit, DropLines, PutLines, When},
+            write::{Attach, Commit, DropLines, PutLines, When},
         },
     };
 
@@ -1514,7 +1517,14 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/plain.jsonl");
         let p = dir.join(format!("{session}.jsonl"));
         fs::copy(fixture, &p).unwrap();
-        s.attach(name, "claude", session, Some(&p)).unwrap();
+        Attach {
+            thread: name.into(),
+            harness: "claude".into(),
+            session: session.into(),
+            transcript: Some(p.clone()),
+        }
+        .apply(s)
+        .unwrap();
         p
     }
 
@@ -1628,7 +1638,7 @@ mod tests {
         assert_eq!(err(stale.try_lock()), gone);
         assert_eq!(err(stale.lock()), gone);
         assert_eq!(err(stale.lock_before(Instant::now())), gone);
-        assert_eq!(err(stale.record("claude", "s-2", State::Attached)), gone);
+        assert_eq!(err(stale.writer()), gone);
         assert!(stale.snapshot().unwrap().is_empty().unwrap());
         assert!(!stale.exists().unwrap());
         assert_eq!(names(&s), ["reviewer"]);
@@ -1885,7 +1895,7 @@ mod tests {
         let gone = "Thread dev was renamed or removed while this ran.";
         assert_eq!(err(put_line(&s, "dev")), gone);
         assert_eq!(err(stale.lock()), gone);
-        assert_eq!(err(stale.record("claude", "s-2", State::Attached)), gone);
+        assert_eq!(err(stale.writer()), gone);
         assert!(!stale.exists().unwrap());
         assert!(names(&s).is_empty());
     }
@@ -2115,8 +2125,14 @@ mod tests {
         let removed = s.remove("dev", quiet, no, now(&s)).unwrap();
         let commit = removed.commit.clone().unwrap();
         removed.delete().unwrap();
-        s.attach("other", "claude", "s-1", Some(&transcript))
-            .unwrap();
+        Attach {
+            thread: "other".into(),
+            harness: "claude".into(),
+            session: "s-1".into(),
+            transcript: Some(transcript.clone()),
+        }
+        .apply(&s)
+        .unwrap();
 
         let restored = s.restore("dev", &commit).unwrap();
         assert_eq!(
