@@ -692,6 +692,9 @@ impl<'t, 'o> Run<'t, 'o> {
                     .built(k.level, &roll.id(k), took, chars, spent.all.cost)?;
             }
             Err(e) => {
+                if let Err(gone) = self.thread.here() {
+                    return Err(e.context(gone.to_string()));
+                }
                 let error = error::line(&e);
                 summariser::spend!(warn, spent, { line = %k, error, secs }, "failed");
                 self.progress.failed(&roll.id(k), &error, spent.all.cost)?;
