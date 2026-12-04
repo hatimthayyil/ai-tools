@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.21.1 - 2026-12-04
+
+### Bug fixes
+
+- **thread:** restore a thread that holds folders
+- **signal:** a signal between a spawn and its hold still ends the group
+- **memory:** a build ends at once when its store is gone
+
+### Features
+
+- **view:** list the project's threads before the thread's view
+- **thread:** a thread's description, set in its settings
+
 ## v0.21.0 - 2026-12-03
 
 ### Upgrading
