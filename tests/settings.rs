@@ -865,11 +865,24 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
 fn a_bad_threads_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
     shown_at_its_line(
         |s| s.thread("a").map(drop),
-        "[threads.a]\ninstructions = \"a.md\"\nworktree = \"w\"\n",
+        "[threads.a]\ninstructions = \"a.md\"\nworktree = \"w\"\ndescription = \"A.\"\n",
         &[
             (
+                "[threads.a]\ndescription = \" \"\n",
+                "threads.a.description: is empty: write one line, or leave the key out",
+            ),
+            (
+                "[threads.a]\ndescription = \"one\\ntwo\"\n",
+                "threads.a.description: holds a line break: write one line",
+            ),
+            (
+                "[threads.a]\ndescription = \"One.\\n\"\n",
+                "threads.a.description: holds a line break: write one line",
+            ),
+            (
                 "[threads.a]\nharness = \"pi\"\n",
-                "threads.a.harness: unknown field `harness`, expected `instructions` or `worktree`",
+                "threads.a.harness: unknown field `harness`, expected one of `instructions`, `worktree`, \
+                 `description`",
             ),
             (
                 "[threads.a]\nworktree = 3\n",
@@ -1092,6 +1105,7 @@ fn a_thread_adds_up_instructions_and_overrides_its_worktree() {
                 t.inner().join("mine.md"),
             ],
             worktree: Some(t.inner().join("../my-stabiliser")),
+            description: None,
         })
     );
     assert_eq!(
@@ -1099,9 +1113,38 @@ fn a_thread_adds_up_instructions_and_overrides_its_worktree() {
         Some(Thread {
             instructions: vec!["/home/me/solo.md".into()],
             worktree: Some("/w".into()),
+            description: None,
         })
     );
     assert_eq!(s.thread("developer").unwrap(), None);
+}
+
+#[test]
+fn a_threads_description_is_the_one_the_latest_file_sets() {
+    let t = Tree::new();
+    fs::write(
+        t.user(),
+        "[threads.a]\ndescription = \"The user's.\"\n\n[threads.b]\ndescription = \"The user's.\"\n\n[threads.c]\ndescription = \"  The user's.  \"\n",
+    )
+    .unwrap();
+    fs::write(
+        t.inner().join("ai.toml"),
+        "[threads.a]\ndescription = \"The project's.\"\n\n[threads.b]\ndescription = \"The project's.\"\n",
+    )
+    .unwrap();
+    fs::write(
+        t.private(&t.inner()),
+        "[threads.a]\ndescription = \"Mine.\"\n\n[threads.d]\nworktree = \"w\"\n",
+    )
+    .unwrap();
+    let description = |name: &str| {
+        let threads = t.load().threads().unwrap();
+        threads[name].description.clone()
+    };
+    assert_eq!(description("a").as_deref(), Some("Mine."));
+    assert_eq!(description("b").as_deref(), Some("The project's."));
+    assert_eq!(description("c").as_deref(), Some("The user's."));
+    assert_eq!(description("d"), None);
 }
 
 #[test]
@@ -1118,6 +1161,7 @@ fn a_users_thread_takes_its_instructions_from_beside_the_users_file() {
         Some(Thread {
             instructions: vec![t.tmp.path().join("agents/reviewer.md")],
             worktree: Some(t.inner().join("../review")),
+            description: None,
         })
     );
 }
@@ -1135,6 +1179,7 @@ fn outside_a_project_a_relative_worktree_stays_as_written() {
         Some(Thread {
             instructions: vec![t.tmp.path().join("helper.md")],
             worktree: Some("w".into()),
+            description: None,
         })
     );
 }

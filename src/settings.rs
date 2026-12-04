@@ -35,6 +35,10 @@ pub struct Thread {
     /// The directory the thread's sessions run in.
     #[setting(partial(serde(deserialize_with = "path", default)))]
     pub worktree: Option<PathBuf>,
+    /// One line on what the thread is for, shown beside it where the project's threads are
+    /// listed.
+    #[setting(partial(serde(deserialize_with = "line", default)))]
+    pub description: Option<String>,
 }
 
 /// An `ai.toml` as `[threads]` reads it: that table, the others left to the parts that read them.
@@ -56,6 +60,19 @@ fn path<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
 
 fn one_path<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<PathBuf>>, D::Error> {
     Ok(path(d)?.map(|p| vec![p]))
+}
+
+fn line<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let s = String::deserialize(d)?;
+    if s.contains(['\n', '\r']) {
+        return Err(D::Error::custom("holds a line break: write one line"));
+    }
+    match s.trim() {
+        "" => Err(D::Error::custom(
+            "is empty: write one line, or leave the key out",
+        )),
+        l => Ok(Some(l.into())),
+    }
 }
 
 /// What `ai.toml` sets: the project's private settings over its `ai.toml` over the user's, key by
@@ -99,8 +116,13 @@ impl Settings {
     /// `None` when no file has the table. Every thread's table is checked, so a mistake in any
     /// stops this.
     pub fn thread(&self, name: &str) -> Result<Option<Thread>> {
+        Ok(self.threads()?.remove(name))
+    }
+
+    /// Every `[threads.<name>]` table, by thread name, as [`Settings::thread`] reads each.
+    pub fn threads(&self) -> Result<BTreeMap<String, Thread>> {
         let (sources, home) = self.sources()?;
-        let mut threads = layer::<File>(sources, |s, own| {
+        let threads = layer::<File>(sources, |s, own| {
             for t in own.threads.iter_mut().flat_map(BTreeMap::values_mut) {
                 for p in t.instructions.iter_mut().flatten() {
                     *p = s.dir().join(&*p);
@@ -109,13 +131,19 @@ impl Settings {
         })?
         .config
         .threads;
-        Ok(threads.remove(name).map(|t| Thread {
-            worktree: match (t.worktree, &home) {
-                (Some(w), Some(h)) => Some(h.join(w)),
-                (w, _) => w,
-            },
-            ..t
-        }))
+        Ok(threads
+            .into_iter()
+            .map(|(name, t)| {
+                let t = Thread {
+                    worktree: match (t.worktree, &home) {
+                        (Some(w), Some(h)) => Some(h.join(w)),
+                        (w, _) => w,
+                    },
+                    ..t
+                };
+                (name, t)
+            })
+            .collect())
     }
 
     /// Each `[threads.<name>]` table a file holds for thread `name`, lowest file first. Only the

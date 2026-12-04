@@ -11,7 +11,7 @@ Commands:
   notes        A global knowledge store for AI agents.
   thread       Named threads that span harness sessions, kept in this project.
   resume       Continue a thread's newest session, else start one: ai thread resume.
-  view         Your whole memory, then a thread's view: one read to wake on.
+  view         Your whole memory, the project's threads, then a thread's view: one read to wake on.
   page         Print a part of a long output, as the part before it names it: ai page 17:2.
   reply        Quote an answer to one of your messages, each line after '> ', to reply inline.
   init         Make this directory a project: mint its id into its ai.toml, once.

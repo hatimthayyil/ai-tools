@@ -26,7 +26,7 @@ use crate::{
     page,
     progress::{About, Mode, Past, Progress},
     repo,
-    settings::Settings,
+    settings::{self, Settings},
     settings_file::{FILE, Homes},
     summariser::{self, Backend, WAIT},
     text::plural,
@@ -1213,9 +1213,9 @@ fn hurt(v: &Version, session: &str) -> Result<String> {
     })
 }
 
-/// Every thread: its turns, newest activity and branches; under it, its sessions, each with how
-/// many of the files the thread read of it on this machine no longer hold what it read, told
-/// by their size alone. A thread whose source records can't be read is said on stderr, and the
+/// Every thread: its turns, newest activity, branches and description; under it, its sessions,
+/// each with how many of the files the thread read of it on this machine no longer hold what it
+/// read, told by their size alone. A thread whose source records can't be read is said on stderr, and the
 /// listing fails once the rest is printed.
 fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
@@ -1227,11 +1227,15 @@ fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<Ex
         )?;
         return Ok(ExitCode::SUCCESS);
     }
+    let settings = store.settings().threads()?;
     let host = backup::host()?;
     let current = s.current();
     let (mut any, mut broken) = (false, false);
     for t in threads {
-        writeln!(out, "{}", row(&t))?;
+        match description(&settings, &t.name) {
+            Some(d) => writeln!(out, "{}  {d}", row(&t))?,
+            None => writeln!(out, "{}", row(&t))?,
+        }
         let sources = t.sources.as_deref().unwrap_or_else(|e| {
             eprintln!("{e}");
             broken = true;
@@ -1450,17 +1454,28 @@ fn compact_session(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -
     Ok(ExitCode::SUCCESS)
 }
 
-/// The thread view `ai view` prints after the memory, with the thread's name: [`pick`]'s
-/// thread in `homes`, of the session's branch when it is attached there, else of the newest, as
-/// its [`Branch::entries`]. Unnamed, a session reads only the thread it is attached to, and
-/// outside a project with threads there is none. `None` too while the branch holds no item. It
-/// writes nothing to the thread: a turn of the session not synced yet is not in it.
+/// What `ai view` prints after the memory: the project's threads, then one thread's view.
+pub struct ThreadView {
+    /// The thread the view is of.
+    pub name: String,
+    /// The project's threads with this one marked, as [`listing`] prints them; `None` when the
+    /// project has no other, and then its `[threads.<name>]` tables are not read.
+    pub threads: Option<String>,
+    /// The thread's view, as its [`Branch::entries`].
+    pub entries: Vec<String>,
+}
+
+/// The thread view `ai view` prints after the memory: [`pick`]'s thread in `homes`, of the
+/// session's branch when it is attached there, else of the newest. Unnamed, a session reads only
+/// the thread it is attached to, and outside a project with threads there is none. `None` too
+/// while the branch holds no item. It writes nothing to the thread: a turn of the session not
+/// synced yet is not in it.
 pub fn thread_view(
     homes: &Homes,
     cwd: &Path,
     name: Option<String>,
     s: Session,
-) -> Result<Option<(Vec<String>, String)>> {
+) -> Result<Option<ThreadView>> {
     let c = s.current();
     if name.is_none() {
         let Some(store) = Store::find_in(homes, cwd)? else {
@@ -1475,8 +1490,70 @@ pub fn thread_view(
         }
     }
     let (store, t, c) = pick(homes, cwd, name, c, "ai view <name>")?;
-    let view = view_in(&t, &t.snapshot()?, c.as_ref(), counts(&store)?)?;
-    Ok(view.map(|v| (v, t.name().to_string())))
+    let Some(entries) = view_in(&t, &t.snapshot()?, c.as_ref(), counts(&store)?)? else {
+        return Ok(None);
+    };
+    let all = store.list()?;
+    let threads = match all.iter().any(|i| i.name != t.name()) {
+        true => Some(listing(&all, t.name(), &store.settings().threads()?)),
+        false => None,
+    };
+    Ok(Some(ThreadView {
+        name: t.name().to_string(),
+        threads,
+        entries,
+    }))
+}
+
+/// The opening of [`listing`]; `{name}` is the thread the view is of.
+const THREADS: &str = include_str!("prompts/threads.txt");
+
+/// The section of `ai view` that lists `threads` in their order, thread `this` marked, each with
+/// its description in `settings`, the project's `[threads.<name>]` tables.
+fn listing(
+    threads: &[ThreadInfo],
+    this: &str,
+    settings: &BTreeMap<String, settings::Thread>,
+) -> String {
+    let rows: Vec<[String; 4]> = threads
+        .iter()
+        .map(|t| {
+            [
+                t.name.clone(),
+                t.newest.as_ref().map_or("-".into(), |h| when(&h.ts)),
+                plural(t.turns as u64, "turn"),
+                description(settings, &t.name).unwrap_or_default().into(),
+            ]
+        })
+        .collect();
+    let mut widths = [0; 4];
+    for row in &rows {
+        for (w, field) in widths.iter_mut().zip(row) {
+            *w = (*w).max(field.chars().count());
+        }
+    }
+    let mut text = format!("# Threads\n\n{}\n", THREADS.replace("{name}", this));
+    for row in &rows {
+        let mark = match row[0] == this {
+            true => '*',
+            false => ' ',
+        };
+        let fields: Vec<String> = row
+            .iter()
+            .zip(widths)
+            .map(|(field, w)| format!("{field:<w$}"))
+            .collect();
+        text += &format!("{mark} {}\n", fields.join("  ").trim_end());
+    }
+    text
+}
+
+/// Thread `name`'s description in `settings`, the project's `[threads.<name>]` tables.
+fn description<'a>(
+    settings: &'a BTreeMap<String, settings::Thread>,
+    name: &str,
+) -> Option<&'a str> {
+    settings.get(name).and_then(|t| t.description.as_deref())
 }
 
 /// The thread's view: of the session's branch when the session is attached to it, else of its
