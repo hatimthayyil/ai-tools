@@ -13,12 +13,14 @@ use tempfile::NamedTempFile;
 
 use crate::{
     file::{self, AtPath, pretty},
+    git::hash,
     notes::{
-        leaf::{Front, Leaf, parse_name},
+        leaf::{Front, Leaf, is_id, new_id, parse_name},
         topic::{Topic, is_slug},
     },
     repo,
     settings_file::Homes,
+    text::flat,
 };
 
 /// The author of the notes' commits.
@@ -93,6 +95,45 @@ impl Node {
         let mut found = None;
         self.walk(&mut |n| found = found.or_else(|| n.leaves.iter().find(|l| l.id == id)));
         found
+    }
+
+    /// The note with id `id` in this subtree; an error when `id` is not an id or names no note.
+    pub fn note(&self, id: &str) -> Result<&Leaf> {
+        if !is_id(id) {
+            bail!("'{id}' is not a note id. Copy one as printed, like 20261013T221500.");
+        }
+        match self.leaf(id) {
+            Some(l) => Ok(l),
+            None => bail!("No note {id}."),
+        }
+    }
+
+    /// What its summary is made from: its subtopics' summaries and its valid notes. `None` when
+    /// it has neither.
+    pub fn input(&self) -> Option<String> {
+        let mut lines = Vec::new();
+        for k in &self.kids {
+            if let Some(s) = &k.summary {
+                lines.push(format!(
+                    "- subtopic {}: {} | {}",
+                    k.topic.name(),
+                    s.scope,
+                    flat(&s.gist)
+                ));
+            }
+        }
+        for l in self.leaves.iter().filter(|l| l.is_valid()) {
+            let c = l.confidence().unwrap_or("unrated");
+            lines.push(format!("- note [{c}] {}: {}", l.title, flat(&l.body)));
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Topic: {}\n{}",
+            self.topic.name(),
+            lines.join("\n")
+        ))
     }
 
     /// The ids of every note in this subtree.
@@ -191,7 +232,7 @@ impl Store {
 
     /// Holds the write lock while `change` edits the files of the tree it is given, then commits
     /// every file as one commit `msg`. The first change creates the repository.
-    pub fn mutate<R>(&self, msg: &str, change: impl FnOnce(&Node) -> Result<R>) -> Result<R> {
+    fn mutate<R>(&self, msg: &str, change: impl FnOnce(&Node) -> Result<R>) -> Result<R> {
         self.create()?;
         let _lock = file::lock(&self.git_dir().join(LOCK))?;
         let r = change(&self.load()?)?;
@@ -208,7 +249,7 @@ impl Store {
         if self.exists() {
             return Ok(());
         }
-        if fs::read_dir(&self.dir).is_ok_and(|mut d| d.next().is_some()) && !self.exists() {
+        if fs::read_dir(&self.dir).is_ok_and(|mut d| d.next().is_some()) {
             bail!(
                 "{} holds files but no notes. Move the files elsewhere: ai keeps the notes there.",
                 pretty(&self.dir)
@@ -220,7 +261,7 @@ impl Store {
     /// Writes `text` to the file at `rel`, relative to the notes' folder, making its folder if
     /// needed, in one step as [`file::replace`] does. The temporary file is made in the git
     /// directory, so one a crash leaves is never committed.
-    pub fn write(&self, rel: &Path, text: &str) -> Result<()> {
+    fn write(&self, rel: &Path, text: &str) -> Result<()> {
         let p = self.path(rel);
         if let Some(d) = p.parent() {
             fs::create_dir_all(d).at(d)?;
@@ -232,7 +273,7 @@ impl Store {
     }
 
     /// Writes `l` under the name its title gives it, removing its old file if that differs.
-    pub fn put_leaf(&self, l: &Leaf) -> Result<()> {
+    fn put_leaf(&self, l: &Leaf) -> Result<()> {
         let rel = l.topic.rel().join(l.file_name());
         self.write(&rel, &l.render())?;
         if !l.name.is_empty() && rel != l.rel() && self.path(&l.rel()).exists() {
@@ -242,14 +283,14 @@ impl Store {
     }
 
     /// Removes the file at `rel`, relative to the notes' folder.
-    pub fn remove(&self, rel: &Path) -> Result<()> {
+    fn remove(&self, rel: &Path) -> Result<()> {
         let p = self.path(rel);
         fs::remove_file(&p).at(&p)
     }
 
     /// Moves the file at `from` to `to`, both relative to the notes' folder, making the folder of
     /// `to` if needed.
-    pub fn rename(&self, from: &Path, to: &Path) -> Result<()> {
+    fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         let (a, b) = (self.path(from), self.path(to));
         if let Some(d) = b.parent() {
             fs::create_dir_all(d).at(d)?;
@@ -258,7 +299,7 @@ impl Store {
     }
 
     /// Removes `t` and each topic above it that holds nothing but its summary.
-    pub fn prune(&self, t: &Topic) -> Result<()> {
+    fn prune(&self, t: &Topic) -> Result<()> {
         let mut t = t.clone();
         while !t.is_root() {
             let dir = self.path(&t.rel());
@@ -273,6 +314,154 @@ impl Store {
             t = t.parent().expect("not the root");
         }
         Ok(())
+    }
+}
+
+/// Files a new note in a topic, its id minted from the ids the notes hold.
+#[derive(Clone, Debug)]
+pub struct Add {
+    pub topic: Topic,
+    pub front: Front,
+    pub title: String,
+    pub body: String,
+    /// The ids of the notes it links to, each of which must exist.
+    pub links: Vec<String>,
+}
+
+impl Add {
+    /// Writes it to the notes `s` and commits it; returns the new note's id.
+    pub fn apply(self, s: &Store) -> Result<String> {
+        s.mutate(&format!("add {}", self.topic), |root| {
+            for l in &self.links {
+                root.note(l)?;
+            }
+            let mut links = self.links;
+            links.dedup();
+            let mut front = self.front;
+            if !links.is_empty() {
+                front.set_list("links", &links);
+            }
+            let leaf = Leaf::new(
+                new_id(&root.ids()),
+                self.topic,
+                front,
+                &self.title,
+                &self.body,
+            );
+            s.put_leaf(&leaf)?;
+            Ok(leaf.id)
+        })
+    }
+}
+
+/// Moves a note, or a topic with everything below it, into another topic, then removes the
+/// topics it leaves empty.
+#[derive(Clone, Debug)]
+pub struct Move {
+    /// A note's id or a topic.
+    pub from: String,
+    pub to: Topic,
+}
+
+impl Move {
+    /// Makes the move in the notes `s` and commits it.
+    pub fn apply(self, s: &Store) -> Result<()> {
+        let (from, dest) = (&self.from, &self.to);
+        s.mutate(&format!("mv {from} {dest}"), |root| {
+            if is_id(from) {
+                let l = root.note(from)?;
+                if l.topic == *dest {
+                    bail!("{from} is in {dest} already.");
+                }
+                s.rename(&l.rel(), &dest.rel().join(l.file_name()))?;
+                return s.prune(&l.topic);
+            }
+            let t = Topic::parse(from)?;
+            if root.find(&t).is_none() {
+                bail!("No topic {t}. Run: {ME}");
+            }
+            if dest.within(&t) {
+                bail!("Cannot move {t} into itself.");
+            }
+            if s.path(&dest.rel()).exists() {
+                bail!(
+                    "{dest} exists. Move {t} to a new topic, like {dest}.{}",
+                    t.name()
+                );
+            }
+            s.rename(&t.rel(), &dest.rel())?;
+            s.prune(&t.parent().expect("not the root"))
+        })
+    }
+}
+
+/// Adds a link from one note to another.
+#[derive(Clone, Debug)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+}
+
+impl Link {
+    /// Writes it to the notes `s` and commits it; returns whether the link is new.
+    pub fn apply(self, s: &Store) -> Result<bool> {
+        let (from, to) = (&self.from, &self.to);
+        s.mutate(&format!("link {from} {to}"), |root| {
+            let mut l = root.note(from)?.clone();
+            root.note(to)?;
+            if from == to {
+                bail!("A note cannot link to itself.");
+            }
+            let mut links = l.front.list("links");
+            if links.iter().any(|k| k == to) {
+                return Ok(false);
+            }
+            links.push(to.clone());
+            l.front.set_list("links", &links);
+            s.put_leaf(&l)?;
+            Ok(true)
+        })
+    }
+}
+
+/// Writes a topic's summary, or removes it, unless the topic's input has changed since the
+/// summary was made.
+#[derive(Clone, Debug)]
+pub struct PutSummary {
+    pub topic: Topic,
+    /// The input the summary was made from, as [`Node::input`] gave it.
+    pub input: Option<String>,
+    /// The scope and gist made from `input`; `None` removes the summary.
+    pub made: Option<(String, String)>,
+}
+
+impl PutSummary {
+    /// Writes it to the notes `s` and commits it; returns whether the topic's input was
+    /// unchanged, so the summary was written or removed.
+    pub fn apply(self, s: &Store) -> Result<bool> {
+        let t = &self.topic;
+        s.mutate(&format!("summary {t}"), |root| {
+            let Some(n) = root.find(t) else {
+                return Ok(false);
+            };
+            let now = n.input();
+            if now != self.input {
+                return Ok(false);
+            }
+            let rel = t.rel().join(SUMMARY);
+            match (now, self.made) {
+                (Some(i), Some((scope, gist))) => {
+                    let sum = Summary {
+                        hash: hash(&i)?,
+                        scope,
+                        gist,
+                    };
+                    s.write(&rel, &sum.render())?;
+                }
+                _ => s.remove(&rel)?,
+            }
+            Ok(true)
+        })
     }
 }
 

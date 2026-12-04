@@ -13,14 +13,13 @@ use tracing::{error, info, info_span, warn};
 use crate::{
     error,
     file::pretty,
-    git::hash,
     grep::{self as pattern, Around, Pattern, Shown, Trouble, passages},
     log,
     memory::{PLACEHOLDER, spawn_summariser},
     notes::{
-        leaf::{Confidence, Front, Leaf, check_body, check_title, is_id, new_id},
-        store::{ME, Node, SUMMARY, Store, Summary},
-        summary::{Job, due, input, only_child, summarise},
+        leaf::{Confidence, Front, Leaf, check_body, check_title},
+        store::{self, ME, Node, Store},
+        summary::{Job, due, only_child, summarise},
         topic::Topic,
     },
     page,
@@ -290,18 +289,8 @@ fn zoom(root: &Node, out: &mut dyn Write, t: &Topic) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn find<'a>(root: &'a Node, id: &str) -> Result<&'a Leaf> {
-    if !is_id(id) {
-        bail!("'{id}' is not a note id. Copy one as printed, like 20261013T221500.");
-    }
-    match root.leaf(id) {
-        Some(l) => Ok(l),
-        None => bail!("No note {id}."),
-    }
-}
-
 fn show(root: &Node, out: &mut dyn Write, id: &str) -> Result<ExitCode> {
-    let l = find(root, id)?;
+    let l = root.note(id)?;
     writeln!(out, "{}", l.rel().display())?;
     write!(out, "{}", l.render())?;
     let links = l.links();
@@ -442,20 +431,14 @@ fn add(s: &Store, out: &mut dyn Write, rt: &Runtime, a: Add) -> Result<ExitCode>
     if let Some(v) = &a.decay {
         front.set("decay", one_line("decay", v)?.into());
     }
-    let id = s.mutate(&format!("add {topic}"), |root| {
-        for l in &a.links {
-            find(root, l)?;
-        }
-        let mut links = a.links.clone();
-        links.dedup();
-        let mut front = front.clone();
-        if !links.is_empty() {
-            front.set_list("links", &links);
-        }
-        let leaf = Leaf::new(new_id(&root.ids()), topic.clone(), front, title, body);
-        s.put_leaf(&leaf)?;
-        Ok(leaf.id)
-    })?;
+    let id = store::Add {
+        topic: topic.clone(),
+        front,
+        title: title.into(),
+        body: body.into(),
+        links: a.links,
+    }
+    .apply(s)?;
     writeln!(out, "Saved as {id} in {topic}.")?;
     summarise_after(s, rt)?;
     Ok(ExitCode::SUCCESS)
@@ -463,52 +446,22 @@ fn add(s: &Store, out: &mut dyn Write, rt: &Runtime, a: Add) -> Result<ExitCode>
 
 fn mv(s: &Store, out: &mut dyn Write, rt: &Runtime, from: &str, to: &str) -> Result<ExitCode> {
     let dest = Topic::parse(to)?;
-    s.mutate(&format!("mv {from} {dest}"), |root| {
-        if is_id(from) {
-            let l = find(root, from)?;
-            if l.topic == dest {
-                bail!("{from} is in {dest} already.");
-            }
-            s.rename(&l.rel(), &dest.rel().join(l.file_name()))?;
-            return s.prune(&l.topic);
-        }
-        let t = Topic::parse(from)?;
-        if root.find(&t).is_none() {
-            bail!("No topic {t}. Run: {ME}");
-        }
-        if dest.within(&t) {
-            bail!("Cannot move {t} into itself.");
-        }
-        if s.path(&dest.rel()).exists() {
-            bail!(
-                "{dest} exists. Move {t} to a new topic, like {dest}.{}",
-                t.name()
-            );
-        }
-        s.rename(&t.rel(), &dest.rel())?;
-        s.prune(&t.parent().expect("not the root"))
-    })?;
+    store::Move {
+        from: from.into(),
+        to: dest.clone(),
+    }
+    .apply(s)?;
     writeln!(out, "Moved {from} to {dest}.")?;
     summarise_after(s, rt)?;
     Ok(ExitCode::SUCCESS)
 }
 
 fn link(s: &Store, out: &mut dyn Write, from: &str, to: &str) -> Result<ExitCode> {
-    let added = s.mutate(&format!("link {from} {to}"), |root| {
-        let mut l = find(root, from)?.clone();
-        find(root, to)?;
-        if from == to {
-            bail!("A note cannot link to itself.");
-        }
-        let mut links = l.front.list("links");
-        if links.iter().any(|k| k == to) {
-            return Ok(false);
-        }
-        links.push(to.into());
-        l.front.set_list("links", &links);
-        s.put_leaf(&l)?;
-        Ok(true)
-    })?;
+    let added = store::Link {
+        from: from.into(),
+        to: to.into(),
+    }
+    .apply(s)?;
     match added {
         true => writeln!(out, "Linked {from} to {to}.")?,
         false => writeln!(out, "{from} links to {to} already.")?,
@@ -598,32 +551,17 @@ fn round(s: &Store, pool: &mut Pool<usize, Option<(String, String)>>, jobs: &[Jo
     for (job, done) in jobs.iter().zip(done) {
         let made = done.result?;
         let t = &job.topic;
-        let wrote = s.mutate(&format!("summary {t}"), |root| {
-            let Some(n) = root.find(t) else {
-                return Ok(false);
-            };
-            let now = input(n);
-            if now != job.input {
-                return Ok(false);
-            }
-            let rel = t.rel().join(SUMMARY);
-            match (now, &made) {
-                (Some(i), Some((scope, gist))) => {
-                    let sum = Summary {
-                        hash: hash(&i)?,
-                        scope: scope.clone(),
-                        gist: gist.clone(),
-                    };
-                    s.write(&rel, &sum.render())?;
-                }
-                _ => s.remove(&rel)?,
-            }
-            Ok(true)
-        })?;
+        let made_one = made.is_some();
+        let wrote = store::PutSummary {
+            topic: t.clone(),
+            input: job.input.clone(),
+            made,
+        }
+        .apply(s)?;
         match wrote {
             true => {
                 info!(topic = %t, "built");
-                built += u64::from(made.is_some());
+                built += u64::from(made_one);
             }
             false => warn!(topic = %t, "changed while summarising; redone next round"),
         }
