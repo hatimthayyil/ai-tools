@@ -1,14 +1,20 @@
 //! How the integration tests start `ai`, and the tools they run beside it, isolated from the
-//! tester's own homes, settings and session; and readings of what a run printed.
+//! tester's own homes, settings and session; waiting for the commits a run asked for; and
+//! readings of what a run printed.
 
 // Each test crate uses a part of this module.
 #![allow(dead_code)]
 
 use std::{
     ffi::OsStr,
+    fs,
     path::Path,
     process::{Command, Output},
+    thread,
+    time::{Duration, Instant},
 };
+
+use ai_tools::repo;
 
 /// `ai`, as [`isolated`] runs a program.
 pub fn ai(root: &Path) -> Command {
@@ -49,6 +55,22 @@ pub fn path() -> String {
         env!("CARGO_MANIFEST_DIR"),
         std::env::var("PATH").expect("PATH is set")
     )
+}
+
+/// Waits until no commit of `repo`, a user's repository, is queued or being made, up to a
+/// minute.
+pub fn committed(repo: &Path) {
+    let queue = repo.join(".git/ai-queue");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let waiting = fs::read_dir(&queue).map_or(0, |d| d.count());
+        if waiting == 0 && !repo::committing(repo).unwrap() {
+            return;
+        }
+        let log = fs::read_to_string(repo.join(".git/ai-committer.log")).unwrap_or_default();
+        assert!(Instant::now() < deadline, "the commits never ended: {log}");
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 pub fn stdout(o: &Output) -> String {
