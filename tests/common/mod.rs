@@ -1,6 +1,6 @@
 //! How the integration tests start `ai`, and the tools they run beside it, isolated from the
-//! tester's own homes, settings and session; waiting for the commits a run asked for; and
-//! readings of what a run printed.
+//! tester's own homes, settings and session; waiting for the commits a run asked for; readings
+//! of what a run printed; and the thread store's writes as the tests build them.
 
 // Each test crate uses a part of this module.
 #![allow(dead_code)]
@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ai_tools::repo;
+use ai_tools::{repo, thread::write};
 
 /// `ai`, as [`isolated`] runs a program.
 pub fn ai(root: &Path) -> Command {
@@ -99,6 +99,45 @@ pub fn text(o: &Output) -> String {
 pub fn ok(o: &Output) -> String {
     assert!(o.status.success(), "{}: {}", o.status, text(o));
     stdout(o)
+}
+
+/// A creation of thread `name`.
+pub fn create(name: &str) -> write::Create {
+    write::Create {
+        thread: name.into(),
+    }
+}
+
+/// An attach of session `session` of `harness` to thread `name`, from `transcript`.
+pub fn attach(
+    name: &str,
+    harness: &str,
+    session: &str,
+    transcript: Option<&Path>,
+) -> write::Attach {
+    write::Attach {
+        thread: name.into(),
+        harness: harness.into(),
+        session: session.into(),
+        transcript: transcript.map(Path::to_path_buf),
+    }
+}
+
+/// A sync of session `session` of `harness`, from `transcript`.
+pub fn sync(harness: &str, session: &str, transcript: Option<&Path>) -> write::Sync {
+    write::Sync {
+        harness: harness.into(),
+        session: session.into(),
+        transcript: transcript.map(Path::to_path_buf),
+    }
+}
+
+/// A detach of session `session` of `harness`.
+pub fn detach(harness: &str, session: &str) -> write::Detach {
+    write::Detach {
+        harness: harness.into(),
+        session: session.into(),
+    }
 }
 
 /// The snapshot settings that make what `ai` prints the same from run to run: each test's

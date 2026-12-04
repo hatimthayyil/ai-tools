@@ -15,6 +15,8 @@ mod store;
 mod summarise;
 mod sync;
 mod table;
+#[cfg(test)]
+mod testing;
 mod view;
 pub mod write;
 

@@ -14,11 +14,15 @@ use ai_tools::{
     summariser::Who,
     thread::{
         Item, Key, Kind, Line, LineKind, Store, Tree, claude, read,
-        write::{self, Commit, PutLines, Synced, When},
+        write::{Commit, PutLines, Synced, When},
     },
 };
 use jiff::Timestamp;
 use tempfile::TempDir;
+
+use common::{attach, create, detach, sync};
+
+mod common;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -185,40 +189,6 @@ fn links(items: &[Item]) -> Vec<String> {
             format!("{}<-{p}", i.id.entry)
         })
         .collect()
-}
-
-/// A creation of thread `name`.
-fn create(name: &str) -> write::Create {
-    write::Create {
-        thread: name.into(),
-    }
-}
-
-/// An attach of session `session` of `harness` to thread `name`, from `transcript`.
-fn attach(name: &str, harness: &str, session: &str, transcript: Option<&Path>) -> write::Attach {
-    write::Attach {
-        thread: name.into(),
-        harness: harness.into(),
-        session: session.into(),
-        transcript: transcript.map(Path::to_path_buf),
-    }
-}
-
-/// A sync of session `session` of `harness`, from `transcript`.
-fn sync(harness: &str, session: &str, transcript: Option<&Path>) -> write::Sync {
-    write::Sync {
-        harness: harness.into(),
-        session: session.into(),
-        transcript: transcript.map(Path::to_path_buf),
-    }
-}
-
-/// A detach of session `session` of `harness`.
-fn detach(harness: &str, session: &str) -> write::Detach {
-    write::Detach {
-        harness: harness.into(),
-        session: session.into(),
-    }
 }
 
 /// Session `session` of `harness` synced in the project at `dir`, its threads in `homes`;
