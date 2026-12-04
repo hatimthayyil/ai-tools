@@ -25,6 +25,9 @@ pub use cover::cover;
 pub use hook::{LONG_PROMPT, REMIND_EVERY, REMINDER};
 pub use meta::{Field, Meta};
 pub use record::{Kind, Message, Node, Place, now, valid_ts};
-pub use store::{Built, Import, ME, NOTES, REF, STATE, Site, Snapshot, State, Store, TREES};
+pub use store::{
+    Append, Built, CompleteTree, CopyTree, DropTree, Import, Init, ME, MarkStale, NOTES, PutNode,
+    REF, STATE, Site, Snapshot, State, Store, TREES, UseTree,
+};
 pub use view::{HIDDEN, Mem, PLACEHOLDER, VIEW};
 pub use zoom::zoom;

@@ -14,9 +14,9 @@ use std::{
 use ai_tools::{
     file,
     memory::{
-        Cli, Compactor, Config, Event, Field, GaveUp, HIDDEN, Kind, LONG_PROMPT, Mem, Message,
-        Meta, Options, PLACEHOLDER, Place, REMIND_EVERY, REMINDER, Runtime, Site, Store, VIEW,
-        View, zoom,
+        Append, Cli, Compactor, Config, CopyTree, Event, Field, GaveUp, HIDDEN, Kind, LONG_PROMPT,
+        Mem, Message, Meta, Options, PLACEHOLDER, Place, PutNode, REMIND_EVERY, REMINDER, Runtime,
+        Site, Store, VIEW, View, zoom,
     },
     repo,
     settings_file::Homes,
@@ -512,16 +512,16 @@ fn due_is_every_ready_node_oldest_level_first() {
 fn short_messages_are_their_own_nodes() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
-    let (first, built, snap) = s
-        .append(
-            "t",
-            &[
-                msg(Kind::User, "hi\nthere"),
-                msg(Kind::Ai, "hello"),
-                msg(Kind::Tool, "Bash {\"command\":\"ls\"}\nsrc"),
-            ],
-        )
-        .unwrap();
+    let (first, built, snap) = Append {
+        msg: "t".into(),
+        items: vec![
+            msg(Kind::User, "hi\nthere"),
+            msg(Kind::Ai, "hello"),
+            msg(Kind::Tool, "Bash {\"command\":\"ls\"}\nsrc"),
+        ],
+    }
+    .apply(&s)
+    .unwrap();
     assert_eq!(first, 0);
     let names: Vec<_> = built.iter().map(|(c, t)| format!("{c}={t}")).collect();
     assert_eq!(
@@ -539,7 +539,12 @@ fn short_messages_are_their_own_nodes() {
     assert_eq!(free.origin, s.origin());
     let exact = "x".repeat(NODE);
     let line = exact.clone();
-    let (_, built, snap) = s.append("t", &[msg(Kind::Note, exact.clone())]).unwrap();
+    let (_, built, snap) = Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::Note, exact.clone())],
+    }
+    .apply(&s)
+    .unwrap();
     let names: Vec<_> = built.iter().map(|(c, t)| format!("{c}={t}")).collect();
     assert_eq!(
         names,
@@ -554,16 +559,36 @@ fn short_messages_are_their_own_nodes() {
         zoom(&snap, 2, 2, None).unwrap().unwrap(),
         format!("2|{HIDDEN}\n3|{line}")
     );
-    let (built, _) = s.put_node(Coord::new(2, 0), &fake_who(), "merged").unwrap();
+    let (built, _) = PutNode {
+        node: Coord::new(2, 0),
+        who: fake_who(),
+        text: "merged".into(),
+    }
+    .apply(&s)
+    .unwrap();
     assert_eq!(built.len(), 1);
-    let (again, _) = s.put_node(Coord::new(2, 0), &fake_who(), "other").unwrap();
+    let (again, _) = PutNode {
+        node: Coord::new(2, 0),
+        who: fake_who(),
+        text: "other".into(),
+    }
+    .apply(&s)
+    .unwrap();
     assert!(again.is_empty(), "built nodes never change");
     assert_eq!(
         zoom(&s.snapshot().unwrap(), 0, 4, None).unwrap().unwrap(),
         format!("0|user: hi there\n1|ai: hello\n2|{HIDDEN}\n3|{line}"),
         "a line over a free half and a merged half opens into all four messages"
     );
-    assert!(s.put_node(Coord::new(3, 0), &fake_who(), "x").is_err());
+    assert!(
+        PutNode {
+            node: Coord::new(3, 0),
+            who: fake_who(),
+            text: "x".into(),
+        }
+        .apply(&s)
+        .is_err()
+    );
     let m = Mem::load(&s.snapshot().unwrap(), VIEW).unwrap();
     assert_eq!(m.t(), 4);
     assert!(m.all_built());
@@ -582,8 +607,18 @@ fn zoom_opens_two_levels() {
     let items: Vec<_> = (0..16)
         .map(|i| msg(Kind::User, format!("w{i}\nm")))
         .collect();
-    s.append("t", &items).unwrap();
-    s.append("t", &[msg(Kind::Ai, long(16))]).unwrap();
+    Append {
+        msg: "t".into(),
+        items,
+    }
+    .apply(&s)
+    .unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::Ai, long(16))],
+    }
+    .apply(&s)
+    .unwrap();
     let snap = s.snapshot().unwrap();
     let z = |id, n| zoom(&snap, id, n, None).unwrap();
     let pair = |i: u64| format!("user: w{i} m user: w{} m", i + 1);
@@ -651,7 +686,12 @@ fn the_compactor_builds_everything_and_settles() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
     let items: Vec<_> = (0..12).map(|i| msg(Kind::User, long(i))).collect();
-    s.append("t", &items).unwrap();
+    Append {
+        msg: "t".into(),
+        items,
+    }
+    .apply(&s)
+    .unwrap();
     let fake = Arc::new(Fake::summaries().meeting().jobs(3));
     let mut c = compactor(&s, &fake, opts(VIEW));
     c.settle().unwrap();
@@ -704,7 +744,13 @@ fn the_compactor_folds_the_view_under_its_budget() {
     let fake = Arc::new(Fake::summaries());
     let mut c = compactor(&s, &fake, opts(3000));
     for i in 0..100 {
-        c.log(&[msg(Kind::Ai, long(i))]).unwrap();
+        Append {
+            msg: "t".into(),
+            items: vec![msg(Kind::Ai, long(i))],
+        }
+        .apply(&s)
+        .unwrap();
+        c.refresh().unwrap();
         c.settle().unwrap();
         check_tiles(c.mem());
         assert!(c.mem().size() <= 3000 || !mergeable(c.mem()));
@@ -725,11 +771,21 @@ fn the_compactor_folds_the_view_under_its_budget() {
 fn notes_from_elsewhere_are_picked_up() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
-    s.append("t", &[msg(Kind::User, long(0))]).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0))],
+    }
+    .apply(&s)
+    .unwrap();
     let fake = Arc::new(Fake::summaries());
     let mut c = compactor(&s, &fake, opts(VIEW));
     let other = Store::open(&site(&d)).unwrap();
-    other.append("t", &[msg(Kind::Note, long(1))]).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::Note, long(1))],
+    }
+    .apply(&other)
+    .unwrap();
     c.run(|_| Ok(())).unwrap();
     assert_eq!(c.mem().t(), 2);
     assert!(c.mem().built(Coord::new(1, 0)));
@@ -739,7 +795,12 @@ fn notes_from_elsewhere_are_picked_up() {
 fn overshoots_are_retried_in_the_same_conversation() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
-    s.append("t", &[msg(Kind::User, long(0))]).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0))],
+    }
+    .apply(&s)
+    .unwrap();
     let fake = Arc::new(Fake::new(|_, attempt| {
         Ok(format!("  {}  ", "z".repeat(600 - 40 * attempt)))
     }));
@@ -754,7 +815,12 @@ fn overshoots_are_retried_in_the_same_conversation() {
     );
     assert_eq!(c.mem().text(Coord::leaf(0)).unwrap().len(), 480);
 
-    s.append("t", &[msg(Kind::User, long(1))]).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(1))],
+    }
+    .apply(&s)
+    .unwrap();
     let stubborn = Arc::new(Fake::new(|_, attempt| Ok("w".repeat(700 - attempt))));
     drop(c);
     let mut c = compactor(&s, &stubborn, opts(VIEW));
@@ -789,7 +855,12 @@ fn failures(events: &[Event]) -> Vec<(Coord, &str, usize)> {
 fn failures_are_retried_and_each_reported() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
-    s.append("t", &[msg(Kind::User, long(0))]).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0))],
+    }
+    .apply(&s)
+    .unwrap();
     let left = Arc::new(Mutex::new(3));
     let l2 = left.clone();
     let fake = Arc::new(Fake::new(move |_, _| {
@@ -827,7 +898,12 @@ fn failures_are_retried_and_each_reported() {
         let n = blanks.fetch_add(1, Ordering::SeqCst);
         Ok(if n < 2 { "  ".into() } else { "x".into() })
     }));
-    s.append("t", &[msg(Kind::User, long(1))]).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(1))],
+    }
+    .apply(&s)
+    .unwrap();
     drop(c);
     let mut c = compactor(&s, &empty, opts(VIEW));
     c.run(|_| Ok(())).unwrap();
@@ -847,7 +923,12 @@ fn failures_are_retried_and_each_reported() {
 fn a_node_failing_past_its_retries_stops_the_compactor() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
-    s.append("t", &[msg(Kind::User, long(0))]).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0))],
+    }
+    .apply(&s)
+    .unwrap();
     let dead = Arc::new(Fake::new(|_, _| bail!("logged out")));
     let mut c = compactor(&s, &dead, opts(VIEW));
     let e = c.run(|_| Ok(())).unwrap_err();
@@ -871,10 +952,12 @@ fn a_node_failing_past_its_retries_stops_the_compactor() {
 #[test]
 fn a_call_that_panics_fails_and_settle_gives_up() {
     let (_home, d) = store();
-    Store::open(&site(&d))
-        .unwrap()
-        .append("t", &[msg(Kind::User, long(0))])
-        .unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0))],
+    }
+    .apply(&Store::open(&site(&d)).unwrap())
+    .unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let s = Store::open(&site(&d)).unwrap();
@@ -896,8 +979,12 @@ fn a_call_that_panics_fails_and_settle_gives_up() {
 fn a_summariser_on_a_dead_backend_gives_up_and_frees_the_lock() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
-    s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
-        .unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0)), msg(Kind::User, long(1))],
+    }
+    .apply(&s)
+    .unwrap();
     let dead = Fake::new(|_, _| bail!("usage limit reached"));
     let r = run_rt(&d, &runtime(Arc::new(Model(Arc::new(dead)))), &["build"]);
     assert_eq!(r.code, 1, "{}", r.stderr);
@@ -1291,7 +1378,7 @@ fn init_prints_the_block_and_is_idempotent() {
 #[test]
 fn every_store_has_one_origin_stamped_on_what_it_writes() {
     let (_home, d) = store();
-    let mut s = Store::open(&site(&d)).unwrap();
+    let s = Store::open(&site(&d)).unwrap();
     let origin = s.origin().to_string();
     assert!(
         Regex::new("^[0-9A-HJKMNP-TV-Z]{6}$")
@@ -1320,27 +1407,38 @@ fn every_store_has_one_origin_stamped_on_what_it_writes() {
         },
         ..msg(Kind::Note, "kept as given")
     };
-    s.append("restore", &[old.clone(), msg(Kind::Note, "stamped")])
-        .unwrap();
+    Append {
+        msg: "restore".into(),
+        items: vec![old.clone(), msg(Kind::Note, "stamped")],
+    }
+    .apply(&s)
+    .unwrap();
     let snap = s.snapshot().unwrap();
     assert_eq!(snap.message(0).unwrap(), old);
     assert_eq!(snap.message(1).unwrap().origin, origin);
     assert_eq!(snap.node(Coord::leaf(0)).unwrap().unwrap().origin, origin);
 
-    s.set_origin("NEW456").unwrap();
-    assert!(s.set_origin("a b").is_err() && s.set_origin("").is_err());
-    assert_eq!(Store::open(&site(&d)).unwrap().origin(), "NEW456");
-    s.append("t", &[msg(Kind::Note, "after")]).unwrap();
+    fs::write(site(&d).dir().join("origin"), "NEW456\n").unwrap();
+    let s = Store::open(&site(&d)).unwrap();
+    assert_eq!(s.origin(), "NEW456");
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::Note, "after")],
+    }
+    .apply(&s)
+    .unwrap();
     assert_eq!(s.snapshot().unwrap().message(2).unwrap().origin, "NEW456");
 
-    fs::write(site(&d).dir().join("origin"), "two words\n").unwrap();
-    assert!(
-        Store::open(&site(&d))
-            .err()
-            .unwrap()
-            .to_string()
-            .ends_with("/origin is not an origin: one word.")
-    );
+    for bad in ["two words\n", "\n"] {
+        fs::write(site(&d).dir().join("origin"), bad).unwrap();
+        assert!(
+            Store::open(&site(&d))
+                .err()
+                .unwrap()
+                .to_string()
+                .ends_with("/origin is not an origin: one word.")
+        );
+    }
 }
 
 #[test]
@@ -1352,18 +1450,31 @@ fn the_log_is_in_time_order() {
         ..msg(Kind::Note, "dated")
     };
     assert!(msg(Kind::Note, "x").ts.is_empty(), "stamped by the store");
-    s.append("t", &[msg(Kind::Note, "now")]).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::Note, "now")],
+    }
+    .apply(&s)
+    .unwrap();
     let now = s.snapshot().unwrap().message(0).unwrap().ts;
     assert_eq!(now.len(), 16);
-    let Err(e) = s.append("t", &[at("20200101T000000Z")]) else {
+    let Err(e) = Append {
+        msg: "t".into(),
+        items: vec![at("20200101T000000Z")],
+    }
+    .apply(&s) else {
         panic!("an earlier ts was appended");
     };
     assert!(
         e.to_string().contains("2020-01-01 00:00 cannot follow"),
         "{e}"
     );
-    s.append("t", &[at("29990101T000000Z"), msg(Kind::Note, "late")])
-        .unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![at("29990101T000000Z"), msg(Kind::Note, "late")],
+    }
+    .apply(&s)
+    .unwrap();
     let snap = s.snapshot().unwrap();
     assert_eq!(snap.log_len().unwrap(), 3);
     assert_eq!(
@@ -1439,8 +1550,12 @@ fn a_missing_memory_is_reported_not_created() {
 fn a_build_off_a_terminal_prints_its_plan_each_summary_and_its_end() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
-    s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
-        .unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0)), msg(Kind::User, long(1))],
+    }
+    .apply(&s)
+    .unwrap();
     let r = run(&d, &["build"]);
     // The two lines built by the model end in either order.
     let mut redactions = common::redactions();
@@ -1452,11 +1567,19 @@ fn a_build_off_a_terminal_prints_its_plan_each_summary_and_its_end() {
 fn a_dry_run_prints_the_plan_with_past_costs_and_builds_nothing() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
-    s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
-        .unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0)), msg(Kind::User, long(1))],
+    }
+    .apply(&s)
+    .unwrap();
     assert_eq!(ended(&run(&d, &["build"]).stdout), (3, 3, 0, None));
-    s.append("t", &[msg(Kind::User, long(2)), msg(Kind::User, long(3))])
-        .unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(2)), msg(Kind::User, long(3))],
+    }
+    .apply(&s)
+    .unwrap();
     let fake = Arc::new(Fake::summaries());
     let rt = runtime(Arc::new(Model(fake.clone())));
     let r = run_rt(&d, &rt, &["build", "--dry-run"]);
@@ -1477,8 +1600,12 @@ fn a_dry_run_prints_the_plan_with_past_costs_and_builds_nothing() {
 fn a_summariser_logs_timestamped_events_to_summarise_log() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
-    s.append("t", &[msg(Kind::User, long(0)), msg(Kind::User, long(1))])
-        .unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0)), msg(Kind::User, long(1))],
+    }
+    .apply(&s)
+    .unwrap();
     let r = run(&d, &["build"]);
     assert_eq!(ended(&r.stdout), (3, 3, 0, None), "{}", r.stderr);
     let line = |level: &str, event: &str| {
@@ -1501,7 +1628,12 @@ fn a_summariser_logs_timestamped_events_to_summarise_log() {
     }
     assert_eq!(log.lines().count(), 5, "{log}");
 
-    s.append("t", &[msg(Kind::User, long(2))]).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(2))],
+    }
+    .apply(&s)
+    .unwrap();
     let failed = AtomicUsize::new(0);
     let flaky = Fake::new(move |_, attempt| {
         if failed.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -1531,7 +1663,12 @@ fn a_summariser_logs_timestamped_events_to_summarise_log() {
 fn a_note_whose_summariser_finds_the_lock_taken_still_gets_built() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
-    s.append("t", &[msg(Kind::User, long(0))]).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0))],
+    }
+    .apply(&s)
+    .unwrap();
     let model: Arc<dyn Backend> = Arc::new(Model(Arc::new(Fake::summaries())));
     let late = Arc::new(Mutex::new(None::<String>));
     let (dir, seen, m2) = (d.clone(), late.clone(), model.clone());
@@ -1541,10 +1678,12 @@ fn a_note_whose_summariser_finds_the_lock_taken_still_gets_built() {
         if seen.is_some() {
             return;
         }
-        Store::open(&site(&dir))
-            .unwrap()
-            .append("note", &[msg(Kind::Note, long(1))])
-            .unwrap();
+        Append {
+            msg: "note".into(),
+            items: vec![msg(Kind::Note, long(1))],
+        }
+        .apply(&Store::open(&site(&dir)).unwrap())
+        .unwrap();
         *seen = Some(run_rt(&dir, &runtime(m2.clone()), &["build"]).stdout);
     });
     let r = run_rt(&d, &rt, &["build"]);
@@ -1565,15 +1704,16 @@ fn summarised() -> (Home, PathBuf) {
     let (home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
     let short = |t: &str| msg(Kind::User, t);
-    s.append(
-        "t",
-        &[
+    Append {
+        msg: "t".into(),
+        items: vec![
             msg(Kind::User, long(0)),
             msg(Kind::User, long(1)),
             short("a"),
             short("b"),
         ],
-    )
+    }
+    .apply(&s)
     .unwrap();
     assert_eq!(ended(&run(&d, &["build"]).stdout), (4, 3, 1, None));
     (home, d)
@@ -1809,13 +1949,17 @@ fn a_copy_cut_short_by_a_crash_gets_its_missing_notes_on_the_next_rebuild() {
     let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
     run_rt(&d, &rt, &["build"]);
     run(&d, &["tree", "use", "2"]);
-    Store::open(&site(&d))
-        .unwrap()
-        .append("t", &[msg(Kind::User, "c")])
-        .unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, "c")],
+    }
+    .apply(&Store::open(&site(&d)).unwrap())
+    .unwrap();
     run(&d, &["tree", "use", "1"]);
     assert_eq!(text_in(&d, 1, Coord::leaf(4)), None);
-    Store::open(&site(&d)).unwrap().copy_building(1).unwrap();
+    CopyTree { from: 1 }
+        .apply(&Store::open(&site(&d)).unwrap())
+        .unwrap();
     assert_eq!(
         text_in(&d, 3, Coord::leaf(4)),
         None,
@@ -1872,7 +2016,12 @@ fn notes_recorded_during_a_rebuild_join_both_trees() {
     let (_home, d) = summarised();
     run(&d, &["tree", "rebuild", "0"]);
     let s = Store::open(&site(&d)).unwrap();
-    s.append("t", &[msg(Kind::User, "late")]).unwrap();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, "late")],
+    }
+    .apply(&s)
+    .unwrap();
     for n in [1, 2] {
         assert_eq!(
             text_in(&d, n, Coord::leaf(4)).as_deref(),
@@ -1930,16 +2079,17 @@ fn stats_count_notes_from_the_store_and_reads_from_the_usage_log() {
         },
         ..msg(Kind::Note, "noted")
     };
-    s.append(
-        "t",
-        &[
+    Append {
+        msg: "t".into(),
+        items: vec![
             note("20200228T100000Z", "claude-code", "acme/a", "s0"),
             note("20200301T090000Z", "claude-code", "acme/a", "s1"),
             note("20200301T091000Z", "claude-code", "acme/a", "s1"),
             note("20200302T100000Z", "codex", "acme/b", "s2"),
             note("20200302T110000Z", "", "", ""),
         ],
-    )
+    }
+    .apply(&s)
     .unwrap();
     let call = |ts: &str, cmd: &str, ok: bool, agent: &str, repo: &str, session: &str| {
         format!(
