@@ -1,0 +1,4 @@
+The following are the threads in this project. Threads are separate
+conversations the user holds with you in parallel. You are in `{name}`,
+the line marked `*`. Each line is
+`name  last-active  turns  description`.

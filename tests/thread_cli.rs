@@ -1353,6 +1353,24 @@ fn list_shows_this_repositorys_threads_newest_first_and_their_sessions() {
          \x20 claude  s-1   attached  2026-10-14 13:02\n\
          \x20 claude  s-10  detached  2026-10-14 10:00\n",
     );
+
+    let toml = s.repo().join("ai.toml");
+    let project = fs::read_to_string(&toml).unwrap();
+    fs::write(
+        &toml,
+        format!(
+            "{project}\n[threads.dev]\ndescription = \"Owns the source.\"\n\n[threads.gone]\ndescription = \"No such thread.\"\n"
+        ),
+    )
+    .unwrap();
+    ok(
+        s.ai_in("s-2", &["list"]),
+        "long-one  100 turns  2026-10-14 10:01\n\
+         \x20 claude  s-2  attached  2026-10-14 10:01  this session\n\
+         dev  3 turns  2026-10-14 10:00  2 branches  Owns the source.\n\
+         \x20 claude  s-1   attached  2026-10-14 13:02\n\
+         \x20 claude  s-10  detached  2026-10-14 10:00\n",
+    );
 }
 
 #[test]
@@ -1498,6 +1516,12 @@ fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
         "Created thread dev. Start it: ai thread resume dev\n",
     );
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    s.transcript("s-2", &talk(1, |k| format!("other {k}")));
+    ok(
+        s.ai_in("s-2", &["new", "other"]),
+        "Created thread other. Start it: ai thread resume other\n",
+    );
+    ok(s.ai_in("s-2", &["attach", "other"]), "Attached to other.\n");
     let lines = |s: &Sandbox| {
         let t = s.store().thread("dev").unwrap();
         t.snapshot().unwrap().all_lines().unwrap().len()
@@ -1539,6 +1563,11 @@ fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
     ] {
         let o = ends(c, what);
         assert_eq!(code(&o), 0, "{what}: {}", stderr(&o));
+        assert_eq!(
+            stdout(&o).contains("\n# Threads\n"),
+            what.starts_with("ai view"),
+            "only ai view lists the project's threads"
+        );
         let turns: Vec<String> = section(&stdout(&o), "Turns")
             .into_iter()
             .take_while(|l| !l.is_empty())
@@ -1680,6 +1709,111 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
         8,
         "each ai view reads the memory once, after its thread is known: {usage}"
     );
+}
+
+#[test]
+fn ai_view_lists_the_projects_threads_when_there_are_several() {
+    let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
+    ok(
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    let view = |session: Option<&str>, args: &[&str]| {
+        let o = s.top(session, &[&["view", "--whole"][..], args].concat());
+        assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{args:?}");
+        stdout(&o)
+    };
+    let alone = view(Some("s-1"), &[]);
+    assert!(
+        !alone.contains("# Threads"),
+        "no list with one thread: {alone}"
+    );
+
+    let later = talk(3, |k| format!("other {k}")).replace("T10:", "T11:");
+    s.transcript("s-2", &later);
+    ok(
+        s.ai_in("s-2", &["new", "coding-2"]),
+        "Created thread coding-2. Start it: ai thread resume coding-2\n",
+    );
+    ok(
+        s.ai_in("s-2", &["attach", "coding-2"]),
+        "Attached to coding-2.\n",
+    );
+    ok(
+        s.ai(&["new", "empty"]),
+        "Created thread empty. Start it: ai thread resume empty\n",
+    );
+
+    let both = view(Some("s-1"), &[]);
+    let (memory, rest) = both.split_once("\n# Threads\n").expect(&both);
+    let (threads, thread) = rest.split_once("\n# Thread `dev`\n").expect(rest);
+    assert_eq!(
+        format!("{memory}\n# Thread `dev`\n{thread}"),
+        alone,
+        "the list comes between the memory and the thread, and changes neither"
+    );
+    insta::assert_snapshot!(format!("# Threads\n{threads}"));
+
+    let other = view(Some("s-2"), &[]);
+    assert!(
+        other.contains("You are in `coding-2`,\n")
+            && other.contains("\n* coding-2  2026-10-14 11:00  3 turns\n")
+            && other.contains("\n  dev       2026-10-14 10:00  2 turns\n"),
+        "each session's view marks its own thread: {other}"
+    );
+    assert_eq!(view(None, &["coding-2"]), other, "as does a named one");
+    let thread_view = stdout(&s.ai_in("s-1", &["view"]));
+    assert!(
+        !thread_view.contains("# Threads"),
+        "ai thread view has no list: {thread_view}"
+    );
+}
+
+#[test]
+fn ai_view_lists_each_threads_description_after_its_turns() {
+    let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
+    ok(
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    s.transcript(
+        "s-2",
+        &talk(3, |k| format!("other {k}")).replace("T10:", "T11:"),
+    );
+    ok(
+        s.ai_in("s-2", &["new", "coding-2"]),
+        "Created thread coding-2. Start it: ai thread resume coding-2\n",
+    );
+    ok(
+        s.ai_in("s-2", &["attach", "coding-2"]),
+        "Attached to coding-2.\n",
+    );
+    let toml = s.repo().join("ai.toml");
+    let project = fs::read_to_string(&toml).unwrap();
+    fs::write(
+        &toml,
+        format!(
+            "{project}\n[threads.dev]\ndescription = \"Owns the source: structure, refactors, fixes.\"\n\n[threads.gone]\ndescription = \"No such thread.\"\n"
+        ),
+    )
+    .unwrap();
+
+    let o = s.top(Some("s-1"), &["view", "--whole"]);
+    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    let view = stdout(&o);
+    let (_, rest) = view.split_once("\n# Threads\n").expect(&view);
+    let (threads, _) = rest.split_once("\n# Thread `dev`\n").expect(rest);
+    assert!(
+        !threads.contains(" \n"),
+        "no line ends in spaces: {threads:?}"
+    );
+    insta::assert_snapshot!(format!("# Threads\n{threads}"));
 }
 
 /// `ai view`, run in this process, whose own homes are the user's.
@@ -2338,6 +2472,7 @@ fn a_session_is_named_by_its_threads_address() {
 #[test]
 fn a_mistake_in_any_threads_table_stops_the_commands_that_read_them_alone() {
     let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
     s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -2352,20 +2487,26 @@ fn a_mistake_in_any_threads_table_stops_the_commands_that_read_them_alone() {
     fs::write(&toml, &text).unwrap();
     ok(s.ai_in("s-1", &["view"]), &view);
     ok(s.ai_in("s-1", &["sync-session"]), "");
-    let listed = stdout(&s.ai(&["list"]));
-    assert!(listed.contains("dev"), "{listed}");
-    let line = text.lines().position(|l| l == "worktree = \"\"").unwrap() + 1;
-    let o = s.ai(&["resume", "dev"]);
+    let alone = s.top(Some("s-1"), &["view", "--whole"]);
     assert_eq!(
-        (code(&o), stderr(&o)),
-        (
-            1,
-            format!(
-                "{}:{line}: threads.qa.worktree: is empty: name a path, or leave the key out\n",
-                toml.display()
-            )
-        )
+        (code(&alone), stderr(&alone).as_str()),
+        (0, ""),
+        "with one thread, ai view lists none and reads no thread's table"
     );
+    let line = text.lines().position(|l| l == "worktree = \"\"").unwrap() + 1;
+    let says = format!(
+        "{}:{line}: threads.qa.worktree: is empty: name a path, or leave the key out\n",
+        toml.display()
+    );
+    fails(s.ai(&["resume", "dev"]), &says);
+    fails(s.ai(&["list"]), &says);
+
+    ok(
+        s.ai(&["new", "other"]),
+        "Created thread other. Start it: ai thread resume other\n",
+    );
+    fails(s.top(Some("s-1"), &["view", "--whole"]), &says);
+    ok(s.ai_in("s-1", &["view"]), &view);
 }
 
 #[test]
