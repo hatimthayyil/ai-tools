@@ -73,6 +73,43 @@ pub fn committed(repo: &Path) {
     }
 }
 
+/// Waits until every process run with the home of `root`, as [`isolated`] sets it, has ended,
+/// up to a minute: the summarisers and commits that `ai` started in the background, and what
+/// they run. A process still running at the minute is killed, so that none outlives the test,
+/// and the test fails.
+pub fn ended(root: &Path) {
+    let home = format!("AI_HOME={}", root.join("home").display());
+    let running = || -> Vec<libc::pid_t> {
+        fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .filter(|pid| {
+                // A zombie's environment reads empty: it has ended.
+                fs::read(format!("/proc/{pid}/environ"))
+                    .is_ok_and(|env| env.split(|&b| b == 0).any(|v| v == home.as_bytes()))
+            })
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let left = running();
+        if left.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            for &pid in &left {
+                // SAFETY: kill takes a pid and a signal; each pid runs with this test's home.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+            if !thread::panicking() {
+                panic!("processes outlived the test: {left:?}");
+            }
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 pub fn stdout(o: &Output) -> String {
     String::from_utf8(o.stdout.clone()).expect("stdout is UTF-8")
 }

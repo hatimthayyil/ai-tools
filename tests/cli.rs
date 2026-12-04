@@ -21,6 +21,13 @@ struct Sandbox {
     tmp: TempDir,
 }
 
+/// Before its directory goes, waits for every process its runs of `ai` started to end.
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        common::ended(self.path());
+    }
+}
+
 impl Sandbox {
     fn new() -> Sandbox {
         let tmp = TempDir::new().unwrap();
@@ -228,27 +235,21 @@ fn a_memory_from_another_machine_is_taken_up_by_init_alone() {
 fn the_users_memory_is_files_of_the_users_repository_and_this_machines_files_stay_out_of_it() {
     let s = Sandbox::new();
     let (repo, machine) = (s.home().join("ai"), s.home().join(".ai/memory"));
+    s.user_toml("[memory]\nsummarise-in-background = false\n");
     assert!(s.ai(&["init"]).status.success());
     let path = s.fake_claude(FAKE_CLAUDE);
     for i in 0..2 {
-        let r = s
-            .cmd(s.path())
-            .args(["note", &format!("note {i} {}", "z".repeat(250))])
-            .env("PATH", &path)
-            .output()
-            .unwrap();
+        let r = s.ai(&["note", &format!("note {i} {}", "z".repeat(250))]);
         assert_eq!(stdout(&r), format!("Saved as {i}.\n"));
     }
+    let r = s
+        .cmd(s.path())
+        .arg("build")
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", stderr(&r));
     let usage = || fs::read_to_string(machine.join("usage.jsonl")).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !usage().contains("\"cmd\":\"build\"") {
-        assert!(
-            Instant::now() < deadline,
-            "no summariser: {}",
-            fs::read_to_string(machine.join("summarise.log")).unwrap_or_default()
-        );
-        thread::sleep(Duration::from_millis(50));
-    }
     s.committed();
 
     let summary = Store::open(&s.user())
