@@ -12,22 +12,17 @@ use tracing::{info, info_span, warn};
 use crate::{
     error, log,
     progress::{Level, Progress},
-    settings::Settings,
     summariser::{self, Backend, Block, Done, Pool, Spend, TRIES, Who, limit, write_line},
     thread::{
         record::{Key, Line},
         rollup::{PROMPT, Rollup},
         store::{Mark, Snapshot, Store, Thread},
         table::Table,
+        write::{DropKeys, DropLines, PutLines},
     },
 };
 
 impl Store {
-    /// What `ai.toml` sets where this store was found.
-    pub fn settings(&self) -> Settings {
-        Settings::find(self.homes(), self.cwd())
-    }
-
     /// The `[summariser]` backend, with `model` over its model, keeping its calls in `thread`'s
     /// [`Thread::calls_dir`].
     pub fn backend(&self, thread: &Thread, model: Option<&str>) -> Result<Arc<dyn Backend>> {
@@ -108,11 +103,12 @@ pub struct PreviewLine {
 /// a backend may run a key's command, which a run that finds another at work has no use for.
 pub type MakeBackend<'a> = &'a dyn Fn() -> Result<Arc<dyn Backend>>;
 
-/// Under the thread's lock, waiting for it however long, builds `keys` and the unbuilt lines
-/// they are made from, [`Backend::jobs`] calls at once, until they are built or a line fails;
-/// logs to [`Thread::log_path`]. A key that is no line of the thread is an error. Shows its
-/// progress on `progress`.
+/// Under the lock of `thread`, of `store`, waiting for it however long, builds `keys` and the
+/// unbuilt lines they are made from, [`Backend::jobs`] calls at once, until they are built or a
+/// line fails; logs to [`Thread::log_path`]. A key that is no line of the thread is an error.
+/// Shows its progress on `progress`.
 pub fn build(
+    store: &Store,
     thread: &Thread,
     backend: MakeBackend,
     keys: &[Key],
@@ -127,7 +123,13 @@ pub fn build(
             thread.lock()?
         }
     };
-    let mut run = Run::new(thread, backend()?, OnFail::Stop, progress);
+    let mut run = Run::new(
+        thread,
+        Out::Store(store),
+        backend()?,
+        OnFail::Stop,
+        progress,
+    );
     run.pass(Some(keys))?;
     let built = run.built.clone();
     drop(run);
@@ -135,11 +137,12 @@ pub fn build(
     Ok(built)
 }
 
-/// Under the thread's lock, builds every line that is ready on any branch, over each newer
-/// snapshot, until none is or failures stop it as `on_fail` says; logs to
+/// Under the lock of `thread`, of `store`, builds every line that is ready on any branch, over
+/// each newer snapshot, until none is or failures stop it as `on_fail` says; logs to
 /// [`Thread::log_path`]. `None` if another compactor holds the lock. Shows its progress on
 /// `progress`.
 pub fn summarise(
+    store: &Store,
     thread: &Thread,
     backend: MakeBackend,
     on_fail: OnFail,
@@ -159,7 +162,7 @@ pub fn summarise(
             None => {
                 let b = backend()?;
                 info!(model = b.model(), "start");
-                run.insert(Run::new(thread, b, on_fail, progress))
+                run.insert(Run::new(thread, Out::Store(store), b, on_fail, progress))
             }
         };
         let seen = loop {
@@ -184,11 +187,12 @@ pub fn summarise(
     }
 }
 
-/// Rewrites every line of the thread: under its lock, waiting for it until `deadline`, drops
-/// them all, then builds every line again as [`summarise`] does; logs to [`Thread::log_path`].
-/// How many lines it dropped and what it built; `None` if another summariser still holds the
-/// lock at the deadline. Shows its progress on `progress`.
+/// Rewrites every line of `thread`, of `store`: under its lock, waiting for it until `deadline`,
+/// drops them all, then builds every line again as [`summarise`] does; logs to
+/// [`Thread::log_path`]. How many lines it dropped and what it built; `None` if another
+/// summariser still holds the lock at the deadline. Shows its progress on `progress`.
 pub fn rebuild(
+    store: &Store,
     thread: &Thread,
     backend: MakeBackend,
     deadline: Instant,
@@ -203,9 +207,12 @@ pub fn rebuild(
     };
     let backend = backend()?;
     info!(model = backend.model(), "start");
-    let dropped = thread.drop_lines()?;
+    let dropped = DropLines {
+        thread: thread.name().into(),
+    }
+    .apply(store)?;
     info!(dropped, "dropped");
-    let mut run = Run::new(thread, backend, OnFail::Stop, progress);
+    let mut run = Run::new(thread, Out::Store(store), backend, OnFail::Stop, progress);
     loop {
         let tried = run.tried();
         run.pass(None)?;
@@ -236,12 +243,13 @@ pub struct Rewrote {
     pub built: Built,
 }
 
-/// Rewrites line `key`: under the thread's lock, waiting for it until `deadline`, drops it and
-/// the lines made from it up to the top, in one commit, then writes it again from the lines
-/// under it; logs to [`Thread::log_path`]. `None` if another summariser still holds the lock
-/// at the deadline. A key that is no line of the thread is an error. Shows its progress on
-/// `progress`.
+/// Rewrites line `key` of `thread`, of `store`: under the thread's lock, waiting for it until
+/// `deadline`, drops it and the lines made from it up to the top, in one commit, then writes it
+/// again from the lines under it; logs to [`Thread::log_path`]. `None` if another summariser
+/// still holds the lock at the deadline. A key that is no line of the thread is an error. Shows
+/// its progress on `progress`.
 pub fn rewrite(
+    store: &Store,
     thread: &Thread,
     backend: MakeBackend,
     key: Key,
@@ -273,9 +281,13 @@ pub fn rewrite(
     // Before the drop, so a backend that can't be made leaves every line as it was.
     let backend = backend()?;
     info!(model = backend.model(), "start");
-    let dropped = thread.drop_keys(&[&[key][..], &above].concat())?;
+    let dropped = DropKeys {
+        thread: thread.name().into(),
+        keys: [&[key][..], &above].concat(),
+    }
+    .apply(store)?;
     info!(dropped, "dropped");
-    let mut run = Run::new(thread, backend, OnFail::Stop, progress);
+    let mut run = Run::new(thread, Out::Store(store), backend, OnFail::Stop, progress);
     loop {
         let tried = run.tried();
         run.pass(Some(&[key]))?;
@@ -338,8 +350,13 @@ pub fn preview(
     .entered();
     info!(rebuild, "start");
     let quiet = Progress::quiet();
-    let mut run = Run::new(thread, backend, OnFail::Stop, &quiet);
-    run.preview = Some(Vec::new());
+    let mut run = Run::new(
+        thread,
+        Out::Preview(Vec::new()),
+        backend,
+        OnFail::Stop,
+        &quiet,
+    );
     run.anew = match (rebuild, line) {
         (false, _) => Anew::None,
         (true, None) => Anew::All,
@@ -350,7 +367,9 @@ pub fn preview(
     let snap = thread.snapshot()?;
     let roll = Rollup::new(&snap.tree()?);
     let old = snap.all_lines()?;
-    let mut built = run.preview.take().unwrap_or_default();
+    let Out::Preview(mut built) = run.out else {
+        unreachable!("a preview's run keeps its lines");
+    };
     built.sort_by_key(|(k, _)| order(*k));
     let lines = built
         .into_iter()
@@ -376,8 +395,8 @@ struct Run<'t, 'o> {
     /// Calls failed since the last that succeeded.
     streak: usize,
     built: Built,
-    /// A preview's lines, kept here instead of stored; `None` stores them.
-    preview: Option<Vec<(Key, String)>>,
+    /// Where its lines go.
+    out: Out<'t>,
     /// The stored lines read as unbuilt, to build them anew.
     anew: Anew,
     /// Shows the plan, the lines written as they are and the calls running.
@@ -390,6 +409,14 @@ enum Anew {
     None,
     All,
     Line(Key),
+}
+
+/// Where a run's lines go.
+enum Out<'t> {
+    /// Into the thread, in this store.
+    Store(&'t Store),
+    /// Into a preview, kept here and stored nowhere.
+    Preview(Vec<(Key, String)>),
 }
 
 /// Build order: oldest first, and a line before the node over it that ends where it ends.
@@ -472,6 +499,7 @@ fn levels(roll: &Rollup, lines: &HashMap<Key, String>, todo: &BTreeSet<(u64, u32
 impl<'t, 'o> Run<'t, 'o> {
     fn new(
         thread: &'t Thread,
+        out: Out<'t>,
         backend: Arc<dyn Backend>,
         on_fail: OnFail,
         progress: &'t Progress<'o>,
@@ -483,7 +511,7 @@ impl<'t, 'o> Run<'t, 'o> {
             on_fail,
             streak: 0,
             built: Built::default(),
-            preview: None,
+            out,
             anew: Anew::None,
             progress,
         }
@@ -562,14 +590,16 @@ impl<'t, 'o> Run<'t, 'o> {
                 return Ok(());
             }
             let keys: Vec<Key> = free.iter().map(|f| f.0).collect();
-            let texts: Vec<String> = match &mut self.preview {
-                None => self
-                    .thread
-                    .put_lines(free)?
-                    .into_iter()
-                    .map(|l| l.text)
-                    .collect(),
-                Some(preview) => {
+            let texts: Vec<String> = match &mut self.out {
+                Out::Store(store) => PutLines {
+                    thread: self.thread.name().into(),
+                    lines: free,
+                }
+                .apply(store)?
+                .into_iter()
+                .map(|l| l.text)
+                .collect(),
+                Out::Preview(preview) => {
                     preview.extend(free.iter().map(|(k, l)| (*k, l.text.clone())));
                     free.into_iter().map(|(_, l)| l.text).collect()
                 }
@@ -632,12 +662,23 @@ impl<'t, 'o> Run<'t, 'o> {
             Ok((who, text)) => {
                 let chars = text.chars().count();
                 summariser::spend!(info, spent, { line = %k, chars, secs }, "built");
-                let text = match &mut self.preview {
-                    None => {
-                        let kind = roll.source(k).expect("a planned line").kind();
-                        self.thread.put_line(k, kind, &who, &text)?.text
+                let text = match &mut self.out {
+                    Out::Store(store) => {
+                        let line = Line {
+                            ts: Timestamp::now(),
+                            kind: roll.source(k).expect("a planned line").kind(),
+                            who,
+                            text,
+                        };
+                        PutLines {
+                            thread: self.thread.name().into(),
+                            lines: vec![(k, line)],
+                        }
+                        .apply(store)?
+                        .remove(0)
+                        .text
                     }
-                    Some(preview) => {
+                    Out::Preview(preview) => {
                         preview.push((k, text.clone()));
                         text
                     }

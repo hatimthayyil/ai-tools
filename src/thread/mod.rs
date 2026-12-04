@@ -16,6 +16,7 @@ mod summarise;
 mod sync;
 mod table;
 mod view;
+pub mod write;
 
 pub use cli::{
     Cli, Commit, NOT_ATTACHED, Reply, Resume, Session, THREAD_HELP, VIEW_HELP, thread_view,
@@ -34,5 +35,5 @@ pub use summarise::{
     Built, OnFail, Preview, PreviewLine, Rewrote, STREAK, build, plan, preview, rebuild, rewrite,
     summarise,
 };
-pub use sync::{Attached, Synced, config_of, read, sync};
+pub use sync::{config_of, read};
 pub use table::{Counts, Table, View};

@@ -12,8 +12,12 @@ use ai_tools::{
     project::Project,
     settings_file::Homes,
     summariser::Who,
-    thread::{Item, Key, Kind, LineKind, Store, Synced, Tree, claude, read, sync},
+    thread::{
+        Item, Key, Kind, Line, LineKind, Store, Tree, claude, read,
+        write::{self, Commit, PutLines, Synced, When},
+    },
 };
+use jiff::Timestamp;
 use tempfile::TempDir;
 
 fn fixture(name: &str) -> PathBuf {
@@ -97,7 +101,7 @@ impl Repo {
         git(&repo, &["add", "ai.toml"]);
         git(&repo, &["commit", "-q", "-m", "root"]);
         let r = Repo { dir };
-        r.store().create("dev").unwrap();
+        create("dev").apply(&r.store()).unwrap();
         r
     }
 
@@ -183,6 +187,55 @@ fn links(items: &[Item]) -> Vec<String> {
         .collect()
 }
 
+/// A creation of thread `name`.
+fn create(name: &str) -> write::Create {
+    write::Create {
+        thread: name.into(),
+    }
+}
+
+/// An attach of session `session` of `harness` to thread `name`, from `transcript`.
+fn attach(name: &str, harness: &str, session: &str, transcript: Option<&Path>) -> write::Attach {
+    write::Attach {
+        thread: name.into(),
+        harness: harness.into(),
+        session: session.into(),
+        transcript: transcript.map(Path::to_path_buf),
+    }
+}
+
+/// A sync of session `session` of `harness`, from `transcript`.
+fn sync(harness: &str, session: &str, transcript: Option<&Path>) -> write::Sync {
+    write::Sync {
+        harness: harness.into(),
+        session: session.into(),
+        transcript: transcript.map(Path::to_path_buf),
+    }
+}
+
+/// A detach of session `session` of `harness`.
+fn detach(harness: &str, session: &str) -> write::Detach {
+    write::Detach {
+        harness: harness.into(),
+        session: session.into(),
+    }
+}
+
+/// Session `session` of `harness` synced in the project at `dir`, its threads in `homes`;
+/// [`Synced::NotAttached`] outside a project.
+fn synced(
+    homes: &Homes,
+    dir: &Path,
+    harness: &str,
+    session: &str,
+    transcript: Option<&Path>,
+) -> anyhow::Result<Synced> {
+    match Store::find_in(homes, dir)? {
+        Some(store) => sync(harness, session, transcript).apply(&store),
+        None => Ok(Synced::NotAttached),
+    }
+}
+
 fn added(s: Synced) -> std::ops::Range<u64> {
     match s {
         Synced::Attached { added, .. } => added.items,
@@ -229,15 +282,17 @@ fn attach_ingests_a_session_and_sync_adds_only_new_entries() {
     let all = lines("tools.jsonl");
     let path = r.transcript("s-1", &all[..8]);
     let store = r.store();
-    let a = store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    let a = attach("dev", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
     let first = a.added.items.clone();
     assert!(!first.is_empty() && first.start == 0);
 
     r.transcript("s-1", &all);
-    let more = added(sync(&r.homes(), &r.path(), "claude", "s-1", None).unwrap());
+    let more = added(synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap());
     assert_eq!(more.start, first.end);
     let head = r.state("dev");
-    let none = added(sync(&r.homes(), &r.path(), "claude", "s-1", Some(&path)).unwrap());
+    let none = added(synced(&r.homes(), &r.path(), "claude", "s-1", Some(&path)).unwrap());
     assert!(none.is_empty());
     assert_eq!(r.state("dev"), head, "no commit when nothing is new");
 
@@ -274,42 +329,43 @@ fn attach_ingests_a_session_and_sync_adds_only_new_entries() {
 fn an_unattached_session_is_not_attached() {
     let r = Repo::new();
     let outside = TempDir::new().unwrap();
-    let s = sync(&r.homes(), outside.path(), "claude", "s-1", None).unwrap();
+    let s = synced(&r.homes(), outside.path(), "claude", "s-1", None).unwrap();
     assert_eq!(s, Synced::NotAttached, "outside a repository");
     assert_eq!(
-        sync(&r.homes(), &r.path(), "claude", "s-1", None).unwrap(),
+        synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap(),
         Synced::NotAttached
     );
     let path = r.transcript("s-1", &lines("plain.jsonl"));
     let store = r.store();
-    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
     assert_eq!(
-        sync(&r.homes(), &r.path(), "claude", "s-2", None).unwrap(),
+        synced(&r.homes(), &r.path(), "claude", "s-2", None).unwrap(),
         Synced::NotAttached
     );
-    assert_eq!(store.detach("claude", "s-1").unwrap(), ["dev"]);
-    assert_eq!(store.detach("claude", "s-1").unwrap(), [""; 0]);
+    assert_eq!(detach("claude", "s-1").apply(&store).unwrap(), ["dev"]);
+    assert_eq!(detach("claude", "s-1").apply(&store).unwrap(), [""; 0]);
     let head = r.state("dev");
     assert_eq!(
-        sync(&r.homes(), &r.path(), "claude", "s-1", Some(&path)).unwrap(),
+        synced(&r.homes(), &r.path(), "claude", "s-1", Some(&path)).unwrap(),
         Synced::NotAttached
     );
     assert_eq!(r.state("dev"), head);
-    assert!(sync(&r.homes(), &r.path(), "claude", "../s-1", None).is_err());
+    assert!(synced(&r.homes(), &r.path(), "claude", "../s-1", None).is_err());
 }
 
 #[test]
 fn a_session_without_a_transcript_yet_is_bound_and_synced_later() {
     let r = Repo::new();
     let path = r.dir.path().join("s-1.jsonl");
-    let a = r
-        .store()
-        .attach("dev", "claude", "s-1", Some(&path))
+    let a = attach("dev", "claude", "s-1", Some(&path))
+        .apply(&r.store())
         .unwrap();
     assert!(a.added.is_empty());
     r.transcript("s-1", &lines("plain.jsonl"));
     assert_eq!(
-        added(sync(&r.homes(), &r.path(), "claude", "s-1", None).unwrap()),
+        added(synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap()),
         0..4
     );
 }
@@ -320,8 +376,12 @@ fn a_second_session_grafts_onto_the_newest_item() {
     let store = r.store();
     let p1 = r.transcript("s-1", &lines("plain.jsonl"));
     let p2 = r.transcript("s-2", &relabel(&lines("rewind.jsonl"), "b-"));
-    store.attach("dev", "claude", "s-1", Some(&p1)).unwrap();
-    let a = store.attach("dev", "claude", "s-2", Some(&p2)).unwrap();
+    attach("dev", "claude", "s-1", Some(&p1))
+        .apply(&store)
+        .unwrap();
+    let a = attach("dev", "claude", "s-2", Some(&p2))
+        .apply(&store)
+        .unwrap();
     assert_eq!(a.added.items, 4..14);
     let t = store.thread("dev").unwrap();
     let s = t.snapshot().unwrap();
@@ -362,7 +422,9 @@ fn a_fork_adds_only_its_new_entries() {
     let store = r.store();
     let all = lines("rewind.jsonl");
     let p1 = r.transcript("s-1", &all[..6]);
-    store.attach("dev", "claude", "s-1", Some(&p1)).unwrap();
+    attach("dev", "claude", "s-1", Some(&p1))
+        .apply(&store)
+        .unwrap();
     let n = store
         .thread("dev")
         .unwrap()
@@ -375,7 +437,9 @@ fn a_fork_adds_only_its_new_entries() {
         .map(|l| l.replace("3c4d5e6f", "99999999"))
         .collect();
     let p2 = r.transcript("s-2", &forked);
-    let a = store.attach("dev", "claude", "s-2", Some(&p2)).unwrap();
+    let a = attach("dev", "claude", "s-2", Some(&p2))
+        .apply(&store)
+        .unwrap();
     let t = store.thread("dev").unwrap();
     let s = t.snapshot().unwrap();
     let items = s.items().unwrap();
@@ -402,16 +466,20 @@ fn detach_and_reattach_catch_up() {
     let all = lines("interject.jsonl");
     let p = r.transcript("s-1", &all[..6]);
     let other = r.transcript("s-0", &relabel(&lines("plain.jsonl"), "z-"));
-    store.attach("dev", "claude", "s-0", Some(&other)).unwrap();
-    store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
-    store.detach("claude", "s-1").unwrap();
+    attach("dev", "claude", "s-0", Some(&other))
+        .apply(&store)
+        .unwrap();
+    attach("dev", "claude", "s-1", Some(&p))
+        .apply(&store)
+        .unwrap();
+    detach("claude", "s-1").apply(&store).unwrap();
     let t = store.thread("dev").unwrap();
     let s = t.snapshot().unwrap();
     let b = s.binding("claude", "s-1").unwrap().unwrap();
     assert!(!b.is_attached() && b.graft == Some(3));
     let before = s.len().unwrap();
     r.transcript("s-1", &all);
-    let a = store.attach("dev", "claude", "s-1", None).unwrap();
+    let a = attach("dev", "claude", "s-1", None).apply(&store).unwrap();
     let t = store.thread("dev").unwrap();
     let s = t.snapshot().unwrap();
     let b = s.binding("claude", "s-1").unwrap().unwrap();
@@ -428,10 +496,12 @@ fn detach_and_reattach_catch_up() {
 fn a_session_can_attach_to_another_thread_after_explicit_detach() {
     let r = Repo::new();
     let store = r.store();
-    store.create("one").unwrap();
-    store.create("two").unwrap();
+    create("one").apply(&store).unwrap();
+    create("two").apply(&store).unwrap();
     let p = r.transcript("s-1", &lines("plain.jsonl"));
-    store.attach("one", "claude", "s-1", Some(&p)).unwrap();
+    attach("one", "claude", "s-1", Some(&p))
+        .apply(&store)
+        .unwrap();
     let original = store
         .thread("one")
         .unwrap()
@@ -439,8 +509,10 @@ fn a_session_can_attach_to_another_thread_after_explicit_detach() {
         .unwrap()
         .items()
         .unwrap();
-    assert_eq!(store.detach("claude", "s-1").unwrap(), ["one"]);
-    let a = store.attach("two", "claude", "s-1", Some(&p)).unwrap();
+    assert_eq!(detach("claude", "s-1").apply(&store).unwrap(), ["one"]);
+    let a = attach("two", "claude", "s-1", Some(&p))
+        .apply(&store)
+        .unwrap();
     assert_eq!(
         a.added.items,
         0..4,
@@ -466,8 +538,8 @@ fn a_session_can_attach_to_another_thread_after_explicit_detach() {
     );
     let head = r.state("two");
     assert!(
-        store
-            .attach("two", "claude", "s-1", None)
+        attach("two", "claude", "s-1", None)
+            .apply(&store)
             .unwrap()
             .added
             .is_empty()
@@ -484,7 +556,7 @@ fn a_session_can_attach_to_another_thread_after_explicit_detach() {
         .map(|t| t.name().to_string())
         .collect();
     assert_eq!(names, ["dev", "one", "two"]);
-    match sync(&r.homes(), &r.path(), "claude", "s-1", None).unwrap() {
+    match synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap() {
         Synced::Attached { thread, added } => assert!(thread == "two" && added.is_empty()),
         Synced::NotAttached => panic!("attached to two"),
     }
@@ -494,17 +566,21 @@ fn a_session_can_attach_to_another_thread_after_explicit_detach() {
 fn attaching_elsewhere_is_rejected_before_reading_new_sources() {
     let r = Repo::new();
     let store = r.store();
-    store.create("one").unwrap();
-    store.create("two").unwrap();
+    create("one").apply(&store).unwrap();
+    create("two").apply(&store).unwrap();
     let path = r.transcript("s-1", &lines("plain.jsonl"));
-    store.attach("one", "claude", "s-1", Some(&path)).unwrap();
+    attach("one", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
     let before = r.state("one");
     let empty = r.state("two");
     let agents = path.with_extension("").join("subagents");
     fs::create_dir_all(&agents).unwrap();
     fs::write(agents.join("agent-.invalid.jsonl"), "").unwrap();
 
-    let error = store.attach("two", "claude", "s-1", None).unwrap_err();
+    let error = attach("two", "claude", "s-1", None)
+        .apply(&store)
+        .unwrap_err();
     assert!(error.to_string().contains("Run ai thread detach"));
 
     assert_eq!(r.state("one"), before);
@@ -518,15 +594,19 @@ fn attaching_elsewhere_is_rejected_before_reading_new_sources() {
 fn attaching_elsewhere_is_rejected_without_changing_either_thread() {
     let r = Repo::new();
     let store = r.store();
-    store.create("one").unwrap();
-    store.create("two").unwrap();
+    create("one").apply(&store).unwrap();
+    create("two").apply(&store).unwrap();
     let path = r.transcript("s-1", &lines("plain.jsonl"));
-    store.attach("one", "claude", "s-1", Some(&path)).unwrap();
+    attach("one", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
     let before = r.state("one");
-    store.attach("two", "claude", "s-2", None).unwrap();
+    attach("two", "claude", "s-2", None).apply(&store).unwrap();
     let destination = r.state("two");
 
-    let error = store.attach("two", "claude", "s-1", None).unwrap_err();
+    let error = attach("two", "claude", "s-1", None)
+        .apply(&store)
+        .unwrap_err();
     assert!(error.to_string().contains("Run ai thread detach"));
 
     assert_eq!(r.state("one"), before);
@@ -536,7 +616,7 @@ fn attaching_elsewhere_is_rejected_without_changing_either_thread() {
         "one"
     );
     assert!(matches!(
-        store.sync("claude", "s-1", None).unwrap(),
+        sync("claude", "s-1", None).apply(&store).unwrap(),
         Synced::Attached { thread, .. } if thread == "one"
     ));
 }
@@ -580,7 +660,9 @@ fn attaching_records_every_file_of_the_session_and_copies_none() {
     }
     fs::write(r.dir.path().join("unrelated.json"), "outside session").unwrap();
 
-    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
 
     let snapshot = store.thread("dev").unwrap().snapshot().unwrap();
     for (name, bytes) in &files {
@@ -602,7 +684,9 @@ fn sync_records_source_changes_without_new_projected_items() {
     let r = Repo::new();
     let store = r.store();
     let path = r.transcript("s-1", &lines("plain.jsonl"));
-    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
     let before = r.state("dev");
     fs::OpenOptions::new()
         .append(true)
@@ -613,14 +697,14 @@ fn sync_records_source_changes_without_new_projected_items() {
     let original = fs::read(&path).unwrap();
 
     assert!(matches!(
-        store.sync("claude", "s-1", None).unwrap(),
+        sync("claude", "s-1", None).apply(&store).unwrap(),
         Synced::Attached { added, .. } if added.is_empty()
     ));
 
     assert_source(&r, "dev", &path, &original);
     assert_ne!(r.state("dev"), before);
     let recorded = r.state("dev");
-    store.sync("claude", "s-1", None).unwrap();
+    sync("claude", "s-1", None).apply(&store).unwrap();
     assert_eq!(r.state("dev"), recorded, "unchanged sources write nothing");
 }
 
@@ -632,13 +716,15 @@ fn a_rewritten_companion_file_is_recorded_again() {
     let artifact = path.with_extension("").join("tool-results/output.bin");
     fs::create_dir_all(artifact.parent().unwrap()).unwrap();
     fs::write(&artifact, b"original\0artifact\xff").unwrap();
-    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
     let mut changed = fs::read(&path).unwrap();
     changed.extend_from_slice(b"{\"type\":\"future-event\"}\n");
     fs::write(&path, &changed).unwrap();
     fs::write(&artifact, b"changed artifact").unwrap();
 
-    store.sync("claude", "s-1", None).unwrap();
+    sync("claude", "s-1", None).apply(&store).unwrap();
 
     assert_source(&r, "dev", &path, &changed);
     assert_source(&r, "dev", &artifact, b"changed artifact");
@@ -672,7 +758,9 @@ fn a_harness_file_gone_or_cut_keeps_its_records_and_a_sync_tells_of_it() {
     let artifact = path.with_extension("").join("tool-results/output.bin");
     fs::create_dir_all(artifact.parent().unwrap()).unwrap();
     fs::write(&artifact, b"artifact").unwrap();
-    let a = store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    let a = attach("dev", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
     assert_eq!(a.added.unheld, Vec::<String>::new());
 
     fs::remove_file(&artifact).unwrap();
@@ -683,7 +771,7 @@ fn a_harness_file_gone_or_cut_keeps_its_records_and_a_sync_tells_of_it() {
     );
     for _ in 0..2 {
         assert_eq!(
-            unheld(store.sync("claude", "s-1", None).unwrap()),
+            unheld(sync("claude", "s-1", None).apply(&store).unwrap()),
             std::slice::from_ref(&gone),
             "a gone file is told on every sync"
         );
@@ -695,7 +783,7 @@ fn a_harness_file_gone_or_cut_keeps_its_records_and_a_sync_tells_of_it() {
     let cut = &all[..all.len() / 2];
     fs::write(&path, cut).unwrap();
     assert_eq!(
-        unheld(store.sync("claude", "s-1", None).unwrap()),
+        unheld(sync("claude", "s-1", None).apply(&store).unwrap()),
         [
             format!(
                 "Thread dev: {} no longer begins with the {} this thread read of it. {CHECK}",
@@ -707,7 +795,7 @@ fn a_harness_file_gone_or_cut_keeps_its_records_and_a_sync_tells_of_it() {
     );
     assert_source(&r, "dev", &path, cut);
     assert_eq!(
-        unheld(store.sync("claude", "s-1", None).unwrap()),
+        unheld(sync("claude", "s-1", None).apply(&store).unwrap()),
         [gone],
         "a changed file is told once, on the sync that finds it changed"
     );
@@ -741,13 +829,15 @@ fn a_subagent_meta_file_rewritten_begins_a_version_untold() {
     let first = fs::read(&meta).unwrap();
     let p = r.transcript("s-1", &lines("subagent.jsonl"));
     let store = r.store();
-    store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
+    attach("dev", "claude", "s-1", Some(&p))
+        .apply(&store)
+        .unwrap();
 
     let rewritten = br#"{"agentType":"fork","description":"rewritten"}"#;
     assert!(!rewritten.starts_with(&first));
     fs::write(&meta, rewritten).unwrap();
     assert_eq!(
-        unheld(store.sync("claude", "s-1", None).unwrap()),
+        unheld(sync("claude", "s-1", None).apply(&store).unwrap()),
         Vec::<String>::new(),
         "Claude Code rewrites a subagent's meta file by design"
     );
@@ -773,7 +863,9 @@ fn a_harness_file_is_recorded_where_it_really_sits() {
     let path = link.join("-x/s-1.jsonl");
     fs::write(&path, lines("plain.jsonl").concat()).unwrap();
     let store = r.store();
-    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
 
     let sits = fs::canonicalize(&elsewhere).unwrap().join("-x/s-1.jsonl");
     let snap = store.thread("dev").unwrap().snapshot().unwrap();
@@ -792,7 +884,7 @@ fn a_harness_file_is_recorded_where_it_really_sits() {
         .unwrap()
         .write_all(b"{\"type\":\"future-event\"}\n")
         .unwrap();
-    store.sync("claude", "s-1", None).unwrap();
+    sync("claude", "s-1", None).apply(&store).unwrap();
     assert_source(&r, "dev", &sits, &fs::read(&sits).unwrap());
 }
 
@@ -806,10 +898,12 @@ fn a_file_that_grows_is_recorded_as_going_on_from_what_was_read() {
     fs::create_dir_all(artifact.parent().unwrap()).unwrap();
     fs::write(&artifact, b"one\n").unwrap();
     fs::write(&empty, b"").unwrap();
-    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
     fs::write(&artifact, b"one\ntwo\n").unwrap();
     fs::write(&empty, b"no longer\n").unwrap();
-    store.sync("claude", "s-1", None).unwrap();
+    sync("claude", "s-1", None).apply(&store).unwrap();
 
     let of = |p: &Path| -> Vec<serde_json::Value> {
         let at = real(p);
@@ -860,7 +954,9 @@ fn a_source_record_that_goes_on_from_nothing_is_an_error_naming_it() {
     let r = Repo::new();
     let store = r.store();
     let path = r.transcript("s-1", &lines("plain.jsonl"));
-    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
     let file = r.store_dir().join("threads/dev/sources.jsonl");
     let mut row = records(&r, "dev").remove(0);
     row["from"] = 7.into();
@@ -892,7 +988,9 @@ fn subagents_are_kept_beside_the_main_tree() {
     }
     let p = r.transcript("s-1", &lines("subagent.jsonl"));
     let store = r.store();
-    let a = store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
+    let a = attach("dev", "claude", "s-1", Some(&p))
+        .apply(&store)
+        .unwrap();
     let read = read("claude", "s-1", Some(&p)).unwrap();
     assert_eq!(a.added.items, 0..read.items.len() as u64);
     assert_eq!(a.added.agent_items, 6);
@@ -923,7 +1021,7 @@ fn subagents_are_kept_beside_the_main_tree() {
     let items = s.agent_items("claude", &agent.agent).unwrap();
     assert_eq!(items, read.agents[0].items);
     let head = r.state("dev");
-    let again = sync(&r.homes(), &r.path(), "claude", "s-1", None).unwrap();
+    let again = synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap();
     assert!(matches!(again, Synced::Attached { added, .. } if added.is_empty()));
     assert_eq!(r.state("dev"), head);
 }
@@ -941,13 +1039,15 @@ fn a_missing_main_transcript_is_told_gone_and_keeps_subagent_linkage() {
         fs::copy(fixture("subagent/subagents").join(name), agents.join(name)).unwrap();
     }
     let store = r.store();
-    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
     let thread = store.thread("dev").unwrap();
     let before = thread.snapshot().unwrap().agents().unwrap();
     assert!(before[0].call.is_some());
     fs::remove_file(&path).unwrap();
 
-    let told = unheld(store.sync("claude", "s-1", None).unwrap());
+    let told = unheld(sync("claude", "s-1", None).apply(&store).unwrap());
 
     assert!(
         told.len() == 1 && told[0].contains(&format!("{} is gone", pretty(&real(&path)))),
@@ -961,25 +1061,35 @@ fn lines_are_built_once() {
     let r = Repo::new();
     let store = r.store();
     let p = r.transcript("s-1", &lines("plain.jsonl"));
-    store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
+    attach("dev", "claude", "s-1", Some(&p))
+        .apply(&store)
+        .unwrap();
     let t = store.thread("dev").unwrap();
     let who = Who {
         agent: "claude-code".into(),
         model: "claude-haiku-5-5".into(),
         session: "c-1".into(),
     };
+    let put = |key: Key, kind: LineKind, who: &Who, text: &str| {
+        let line = Line {
+            ts: Timestamp::now(),
+            kind,
+            who: who.clone(),
+            text: text.into(),
+        };
+        PutLines {
+            thread: "dev".into(),
+            lines: vec![(key, line)],
+        }
+        .apply(&store)
+        .map(|mut stored| stored.remove(0))
+    };
     let key = Key { level: 1, last: 1 };
-    let first = t
-        .put_line(key, LineKind::Turn, &who, "user: hi; ai: hello")
-        .unwrap();
-    let again = t
-        .put_line(key, LineKind::Turn, &Who::default(), "other")
-        .unwrap();
+    let first = put(key, LineKind::Turn, &who, "user: hi; ai: hello").unwrap();
+    let again = put(key, LineKind::Turn, &Who::default(), "other").unwrap();
     assert_eq!(again, first, "a built line never changes");
-    t.put_line(Key { level: 1, last: 3 }, LineKind::Turn, &who, "second")
-        .unwrap();
-    t.put_line(Key { level: 0, last: 3 }, LineKind::Chunk, &who, "chunk")
-        .unwrap();
+    put(Key { level: 1, last: 3 }, LineKind::Turn, &who, "second").unwrap();
+    put(Key { level: 0, last: 3 }, LineKind::Chunk, &who, "chunk").unwrap();
     let s = t.snapshot().unwrap();
     assert_eq!(s.line(key).unwrap(), Some(first.clone()));
     assert_eq!(s.line(Key { level: 2, last: 3 }).unwrap(), None);
@@ -994,9 +1104,7 @@ fn lines_are_built_once() {
         [(1, "user: hi; ai: hello".into()), (3, "second".into())]
     );
     assert_eq!(first.who, who);
-    let err = t
-        .put_line(Key { level: 0, last: 4 }, LineKind::Chunk, &who, "x")
-        .unwrap_err();
+    let err = put(Key { level: 0, last: 4 }, LineKind::Chunk, &who, "x").unwrap_err();
     assert_eq!(
         err.to_string(),
         "Line 0@4 is beyond the thread: it holds 4 items."
@@ -1007,7 +1115,10 @@ fn lines_are_built_once() {
 fn the_compactor_lock_is_per_thread() {
     let r = Repo::new();
     let store = r.store();
-    let (a, b) = (store.create("a").unwrap(), store.create("b").unwrap());
+    let (a, b) = (
+        create("a").apply(&store).unwrap(),
+        create("b").apply(&store).unwrap(),
+    );
     let held = a.try_lock().unwrap();
     assert!(held.is_some());
     assert!(r.store().thread("a").unwrap().try_lock().unwrap().is_none());
@@ -1022,14 +1133,21 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     let r = Repo::new();
     let store = r.store();
     let p = r.transcript("s-1", &lines("plain.jsonl"));
-    store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
-    let t = store.create("other").unwrap();
+    attach("dev", "claude", "s-1", Some(&p))
+        .apply(&store)
+        .unwrap();
+    let t = create("other").apply(&store).unwrap();
     assert!(t.try_lock().unwrap().is_some());
     let ai = r.homes().repo;
     fs::write(ai.join("notes.md"), "staged\n").unwrap();
     git(&ai, &["add", "notes.md"]);
     fs::write(ai.join("draft.md"), "untracked\n").unwrap();
-    store.commit("ai thread attach dev").unwrap();
+    Commit {
+        msg: "ai thread attach dev".into(),
+        when: When::Now,
+    }
+    .apply(&store)
+    .unwrap();
 
     assert_eq!(git(&ai, &["log", "--format=%s"]), "ai thread attach dev\n");
     let files = git(&ai, &["ls-tree", "-r", "--name-only", "HEAD"]);
@@ -1070,10 +1188,15 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     );
     assert!(r.local_dir().join("threads/other/compact.lock").is_file());
 
-    store.commit("again").unwrap();
+    Commit {
+        msg: "again".into(),
+        when: When::Now,
+    }
+    .apply(&store)
+    .unwrap();
     assert_eq!(git(&ai, &["log", "--format=%s"]), "ai thread attach dev\n");
     assert_eq!(
-        store.create("dev").err().unwrap().to_string(),
+        create("dev").apply(&store).err().unwrap().to_string(),
         "Thread dev already exists in this project."
     );
 }
@@ -1083,23 +1206,28 @@ fn a_session_attached_to_two_threads_is_an_error_until_it_is_detached() {
     let r = Repo::new();
     let store = r.store();
     let p = r.transcript("s-1", &lines("plain.jsonl"));
-    store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
-    store.create("other").unwrap();
+    attach("dev", "claude", "s-1", Some(&p))
+        .apply(&store)
+        .unwrap();
+    create("other").apply(&store).unwrap();
     let events = r.store_dir().join("threads/dev/attachments.jsonl");
     fs::copy(
         &events,
         r.store_dir().join("threads/other/attachments.jsonl"),
     )
     .unwrap();
-    let e = sync(&r.homes(), &r.path(), "claude", "s-1", None).unwrap_err();
+    let e = synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap_err();
     assert_eq!(
         e.to_string(),
         "Session claude s-1 is attached to dev and other. Detach it, which detaches it from \
          each (ai thread detach --harness claude --session s-1), then attach it to one."
     );
-    assert_eq!(store.detach("claude", "s-1").unwrap(), ["dev", "other"]);
     assert_eq!(
-        sync(&r.homes(), &r.path(), "claude", "s-1", None).unwrap(),
+        detach("claude", "s-1").apply(&store).unwrap(),
+        ["dev", "other"]
+    );
+    assert_eq!(
+        synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap(),
         Synced::NotAttached
     );
 }
@@ -1114,7 +1242,9 @@ fn worktrees_share_the_threads() {
     let sub = wt.join("deep");
     fs::create_dir_all(&sub).unwrap();
     let store = Store::find_in(&r.homes(), &sub).unwrap().unwrap();
-    store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
+    attach("dev", "claude", "s-1", Some(&p))
+        .apply(&store)
+        .unwrap();
     let names: Vec<String> = r
         .store()
         .threads()
@@ -1138,7 +1268,7 @@ fn worktrees_share_the_threads() {
         4
     );
     assert!(matches!(
-        sync(&r.homes(), &r.path(), "claude", "s-1", None).unwrap(),
+        synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap(),
         Synced::Attached { .. }
     ));
 }
@@ -1147,13 +1277,15 @@ fn worktrees_share_the_threads() {
 fn a_newer_store_is_refused() {
     let r = Repo::new();
     let p = r.transcript("s-1", &lines("plain.jsonl"));
-    r.store().attach("dev", "claude", "s-1", Some(&p)).unwrap();
+    attach("dev", "claude", "s-1", Some(&p))
+        .apply(&r.store())
+        .unwrap();
     let before = r.state("dev");
     fs::write(r.store_dir().join("format"), "8\n").unwrap();
     let want = "This thread store is format 8; this ai reads up to 7. Upgrade ai.";
     let found = Store::find_in(&r.homes(), &r.path()).map(|_| ());
     assert_eq!(found.unwrap_err().to_string(), want);
-    let s = sync(&r.homes(), &r.path(), "claude", "s-1", None).map(|_| ());
+    let s = synced(&r.homes(), &r.path(), "claude", "s-1", None).map(|_| ());
     assert_eq!(s.unwrap_err().to_string(), want);
     assert_eq!(r.state("dev"), before);
 }
@@ -1163,7 +1295,9 @@ fn rows_keep_source_ids_exact() {
     let r = Repo::new();
     let path = r.transcript("s-1", &relabel(&lines("plain.jsonl"), "with space "));
     let store = r.store();
-    store.attach("dev", "claude", "s-1", Some(&path)).unwrap();
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&store)
+        .unwrap();
     let snapshot = store.thread("dev").unwrap().snapshot().unwrap();
 
     assert_eq!(
@@ -1213,7 +1347,9 @@ fn corrupt_records_are_errors_naming_thread_and_record() {
         let r = Repo::new();
         let p = r.transcript("s-1", &lines("plain.jsonl"));
         let store = r.store();
-        store.attach("dev", "claude", "s-1", Some(&p)).unwrap();
+        attach("dev", "claude", "s-1", Some(&p))
+            .apply(&store)
+            .unwrap();
         corrupt(&r, file, line);
         let s = store.thread("dev").unwrap().snapshot().unwrap();
         let e = match file {
@@ -1236,20 +1372,29 @@ fn a_corrupt_thread_leaves_other_sessions_working() {
     let store = r.store();
     let pa = r.transcript("s-a", &lines("plain.jsonl"));
     let pb = r.transcript("s-b", &relabel(&lines("plain.jsonl"), "b-"));
-    store.attach("dev", "claude", "s-a", Some(&pa)).unwrap();
-    store.create("other").unwrap();
-    store.attach("other", "claude", "s-b", Some(&pb)).unwrap();
+    attach("dev", "claude", "s-a", Some(&pa))
+        .apply(&store)
+        .unwrap();
+    create("other").apply(&store).unwrap();
+    attach("other", "claude", "s-b", Some(&pb))
+        .apply(&store)
+        .unwrap();
     corrupt(&r, "items.jsonl", serde_json::json!({"seq": "broken"}));
 
-    assert!(store.sync("claude", "s-a", None).is_err());
+    assert!(sync("claude", "s-a", None).apply(&store).is_err());
     assert!(matches!(
-        store.sync("claude", "s-b", None).unwrap(),
+        sync("claude", "s-b", None).apply(&store).unwrap(),
         Synced::Attached { thread, .. } if thread == "other"
     ));
-    assert_eq!(store.detach("claude", "s-b").unwrap(), ["other"]);
-    let e = store.detach("claude", "s-a").unwrap_err().to_string();
+    assert_eq!(detach("claude", "s-b").apply(&store).unwrap(), ["other"]);
+    let e = detach("claude", "s-a")
+        .apply(&store)
+        .unwrap_err()
+        .to_string();
     assert_eq!(e, "Detached from dev without its newest entries");
-    store.attach("other", "claude", "s-a", Some(&pa)).unwrap();
+    attach("other", "claude", "s-a", Some(&pa))
+        .apply(&store)
+        .unwrap();
 }
 
 #[test]
@@ -1259,8 +1404,8 @@ fn names_and_ids_are_checked() {
     for bad in ["", "-x", "a/b", "a.b", "a b"] {
         assert!(store.thread(bad).is_err(), "{bad}");
     }
-    assert!(store.attach("dev", "claude", "a/b", None).is_err());
-    assert!(store.attach("dev", "", "s-1", None).is_err());
+    assert!(attach("dev", "claude", "a/b", None).apply(&store).is_err());
+    assert!(attach("dev", "", "s-1", None).apply(&store).is_err());
     assert!(store.attached("claude", "s-1").unwrap().is_none());
 }
 
@@ -1274,7 +1419,7 @@ fn sync_child() {
         return;
     };
     let (repo, session) = arg.split_once(' ').unwrap();
-    let s = sync(
+    let s = synced(
         &homes_of(Path::new(repo)),
         Path::new(repo),
         "claude",
@@ -1292,8 +1437,12 @@ fn two_processes_syncing_one_thread_lose_nothing() {
     let b = relabel(&lines("tools.jsonl"), "b-");
     let pa = r.transcript("s-a", &a[..1]);
     let pb = r.transcript("s-b", &b[..1]);
-    r.store().attach("dev", "claude", "s-a", Some(&pa)).unwrap();
-    r.store().attach("dev", "claude", "s-b", Some(&pb)).unwrap();
+    attach("dev", "claude", "s-a", Some(&pa))
+        .apply(&r.store())
+        .unwrap();
+    attach("dev", "claude", "s-b", Some(&pb))
+        .apply(&r.store())
+        .unwrap();
     let steps = a.len().max(b.len());
     let me = std::env::current_exe().unwrap();
     for k in 1..=steps {

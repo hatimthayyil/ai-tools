@@ -9,11 +9,10 @@ use std::{
 
 use ai_tools::{
     memory::{Message, Site, Store},
-    repo,
     settings_file::Homes,
     tree::Coord,
 };
-use common::{isolated, stderr, stdout};
+use common::{committed, isolated, stderr, stdout};
 use tempfile::TempDir;
 
 mod common;
@@ -167,22 +166,6 @@ impl Sandbox {
             .collect();
         names.sort();
         names
-    }
-}
-
-/// Waits until no commit of `repo`, a user's repository, is queued or being made, up to a
-/// minute.
-fn committed(repo: &Path) {
-    let queue = repo.join(".git/ai-queue");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let waiting = fs::read_dir(&queue).map_or(0, |d| d.count());
-        if waiting == 0 && !repo::committing(repo).unwrap() {
-            return;
-        }
-        let log = fs::read_to_string(repo.join(".git/ai-committer.log")).unwrap_or_default();
-        assert!(Instant::now() < deadline, "the commits never ended: {log}");
-        thread::sleep(Duration::from_millis(50));
     }
 }
 

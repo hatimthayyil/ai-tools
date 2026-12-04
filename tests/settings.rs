@@ -7,7 +7,7 @@ use std::{
 use ai_tools::{
     file::pretty,
     memory::{self, Knob},
-    project::Project,
+    project::{Claim, Project},
     settings::{Mention, Settings, Thread},
     settings_file::Homes,
     store,
@@ -83,7 +83,7 @@ fn private_in(homes: &Homes, dir: &Path) -> PathBuf {
     }
     ai_tools::repo::ensure(&homes.repo).unwrap();
     let project = Project::find(homes, dir).unwrap().unwrap();
-    project.claim(homes).unwrap().join("ai.toml")
+    Claim { project }.apply(homes).unwrap().join("ai.toml")
 }
 
 #[test]

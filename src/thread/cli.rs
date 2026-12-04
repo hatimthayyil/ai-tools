@@ -36,11 +36,11 @@ use crate::{
         record::{Binding, Key},
         rollup::Rollup,
         source::{self, Version},
-        store::{Snapshot, Store, Thread, ThreadInfo, commit_asked},
+        store::{Snapshot, Store, Thread, ThreadInfo},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
-        sync::Synced,
         table::{Counts, DEFAULT_THREAD, Table},
         view::Branch,
+        write::{self, Synced, When},
     },
 };
 
@@ -280,8 +280,11 @@ impl Resume {
                 .default_thread()
                 .to_string(),
         };
-        let msg = format!("ai thread resume {name}");
-        committing(homes, cwd, &msg, When::Now, || {
+        let commit = write::Commit {
+            msg: format!("ai thread resume {name}"),
+            when: When::Now,
+        };
+        committing(homes, cwd, commit, || {
             resume(homes, cwd, &name, &self.args, self.restore, self.new)
         })
     }
@@ -292,13 +295,13 @@ impl Resume {
 pub struct Commit {}
 
 impl Commit {
-    /// Makes the commits `~/ai`'s queue holds ([`commit_asked`]), with what `ai.toml` sets in the
+    /// Makes the commits `~/ai`'s queue holds ([`write::commit_asked`]), with what `ai.toml` sets in the
     /// current directory, and says what it did. A committer [`repo::commit_later`] started runs
     /// it, with no stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let homes = Homes::user()?;
-        let n = commit_asked(&homes, &Settings::find(&homes, &cwd))?;
+        let n = write::commit_asked(&homes, &Settings::find(&homes, &cwd))?;
         let mut out = io::stdout().lock();
         match n {
             0 => writeln!(out, "Nothing waits to be committed to ~/ai.")?,
@@ -425,32 +428,25 @@ fn tell_failed(homes: &Homes) {
     }
 }
 
-/// When an event's commit is made.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum When {
-    /// Before the command returns: what a person runs, which tells them of a failure at once.
-    Now,
-    /// By a committer in the background ([`Store::commit_later`]): what Claude Code's hooks run,
-    /// whose processes Claude Code may end at any instant. The command tells of an earlier
-    /// commit's failure instead.
-    Later,
-}
-
-/// Runs `op`, then commits the thread store in `homes` of the project at or above `cwd` as `msg`,
-/// `when` it says, whatever `op` returned, so what it wrote before failing is kept. `op`'s error
-/// comes first. A store this ai cannot read fails before `op` runs.
+/// Runs `op`, then applies `commit` to the thread store in `homes` of the project at or above
+/// `cwd`, whatever `op` returned, so what it wrote before failing is kept. `op`'s error comes
+/// first. A store this ai cannot read fails before `op` runs. A commit made [`When::Later`]
+/// fails unseen, so the command tells of an earlier commit's failure instead.
 fn committing<T>(
     homes: &Homes,
     cwd: &Path,
-    msg: &str,
-    when: When,
+    commit: write::Commit,
     op: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let store = Store::find_in(homes, cwd)?;
     let r = op();
-    let c = store.as_ref().map_or(Ok(()), |s| match when {
-        When::Now => s.commit(msg),
-        When::Later => s.commit_later(msg).map(|()| tell_failed(s.homes())),
+    let c = store.as_ref().map_or(Ok(()), |s| {
+        let when = commit.when;
+        commit.apply(s)?;
+        if when == When::Later {
+            tell_failed(s.homes());
+        }
+        Ok(())
     });
     match (r, c) {
         (Ok(v), Ok(())) => Ok(v),
@@ -521,7 +517,7 @@ impl Cli {
                 return command.dispatch(homes, cwd, out, terminal);
             }
         };
-        committing(homes, cwd, &msg, when, || {
+        committing(homes, cwd, write::Commit { msg, when }, || {
             command.dispatch(homes, cwd, out, terminal)
         })
     }
@@ -739,6 +735,7 @@ fn ready(
             bail!("{msg}\nWrite them, then try again: ai thread build -t {name}")
         }
         built = Some(build(
+            store,
             t,
             &|| store.backend(t, None),
             &keys,
@@ -767,7 +764,11 @@ fn start_summariser(homes: &Homes, cwd: &Path, thread: &str) -> Result<()> {
 /// Commits the store as resuming thread `name`, then runs `claude args` in `dir`, in place of
 /// this process.
 fn exec_claude(store: &Store, name: &str, dir: &Path, args: &[String]) -> Result<ExitCode> {
-    store.commit(&format!("ai thread resume {name}"))?;
+    write::Commit {
+        msg: format!("ai thread resume {name}"),
+        when: When::Now,
+    }
+    .apply(store)?;
     let e = process::Command::new("claude")
         .args(args)
         .current_dir(dir)
@@ -777,7 +778,10 @@ fn exec_claude(store: &Store, name: &str, dir: &Path, args: &[String]) -> Result
 
 /// Creates thread `name`.
 fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
-    Store::open_in(homes, cwd)?.create(name)?;
+    write::Create {
+        thread: name.into(),
+    }
+    .apply(&Store::open_in(homes, cwd)?)?;
     writeln!(
         out,
         "Created thread {name}. Start it: ai thread resume {name}"
@@ -796,7 +800,11 @@ fn rename(
     new: &str,
 ) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
-    let thread = store.rename(old, new, |t| {
+    let rename = write::Rename {
+        old: old.into(),
+        new: new.into(),
+    };
+    let thread = rename.apply(&store, |t| {
         eprintln!("Waiting for thread {t}'s summariser to finish.")
     })?;
     writeln!(out, "Renamed thread {old} to {new}.")?;
@@ -840,8 +848,11 @@ fn rename(
 /// names on stderr each place a settings file still names it, changing none.
 fn remove(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
-    let removed = store.remove(
-        name,
+    let remove = write::Remove {
+        thread: name.into(),
+    };
+    let removed = remove.apply(
+        &store,
         |t| eprintln!("Waiting for thread {t}'s summariser to finish."),
         |sessions| refuse_running(&store, name, sessions),
     )?;
@@ -873,7 +884,11 @@ fn restore(
     name: &str,
     commit: &str,
 ) -> Result<ExitCode> {
-    let restored = Store::open_in(homes, cwd)?.restore(name, commit)?;
+    let restored = write::Restore {
+        thread: name.into(),
+        commit: commit.into(),
+    }
+    .apply(&Store::open_in(homes, cwd)?)?;
     writeln!(out, "Restored thread {name}.")?;
     for (harness, session, owner) in restored.detached {
         eprintln!(
@@ -1060,7 +1075,13 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
     let session = claude_code::uuid();
     let config = claude_config().context("No home directory: set CLAUDE_CONFIG_DIR.")?;
     let path = claude_code::transcript_path(&config, &session, &dir);
-    store.attach(name, claude::HARNESS, &session, Some(&path))?;
+    write::Attach {
+        thread: name.into(),
+        harness: claude::HARNESS.into(),
+        session: session.clone(),
+        transcript: Some(path),
+    }
+    .apply(&store)?;
     exec_claude(
         &store,
         name,
@@ -1138,7 +1159,13 @@ fn resume(
         (None, Some(p)) => match claude::session_dir(p) {
             Some(dir) if store.holds(&dir) => {
                 let instructions = instructions(&store, name)?;
-                store.attach(name, claude::HARNESS, &b.session, Some(p))?;
+                write::Attach {
+                    thread: name.into(),
+                    harness: claude::HARNESS.into(),
+                    session: b.session.clone(),
+                    transcript: Some(p.clone()),
+                }
+                .apply(&store)?;
                 return exec_claude(
                     &store,
                     name,
@@ -1277,12 +1304,14 @@ fn attach(
     let Some(c) = s.current() else {
         bail!("No session: run this inside a session, or pass --session.");
     };
-    let a = Store::open_in(homes, cwd)?.attach(
-        name,
-        &c.harness,
-        &c.session,
-        c.transcript(cwd).as_deref(),
-    )?;
+    let store = Store::open_in(homes, cwd)?;
+    let a = write::Attach {
+        thread: name.into(),
+        transcript: c.transcript(cwd),
+        harness: c.harness,
+        session: c.session,
+    }
+    .apply(&store)?;
     writeln!(out, "Attached to {}.", a.thread)?;
     if !a.added.is_empty() {
         start_summariser(homes, cwd, &a.thread)?;
@@ -1294,7 +1323,12 @@ fn detach(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<
     let Some(c) = s.current() else {
         bail!("No session: run this inside a session, or pass --session.");
     };
-    let threads = Store::open_in(homes, cwd)?.detach(&c.harness, &c.session)?;
+    let store = Store::open_in(homes, cwd)?;
+    let threads = write::Detach {
+        harness: c.harness,
+        session: c.session,
+    }
+    .apply(&store)?;
     if threads.is_empty() {
         bail!("This session is not attached to a thread.");
     }
@@ -1306,7 +1340,15 @@ fn sync_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
     let Some(c) = s.current() else {
         return not_attached();
     };
-    match super::sync(homes, cwd, &c.harness, &c.session, c.transcript.as_deref())? {
+    let Some(store) = Store::find_in(homes, cwd)? else {
+        return not_attached();
+    };
+    let sync = write::Sync {
+        harness: c.harness,
+        session: c.session,
+        transcript: c.transcript,
+    };
+    match sync.apply(&store)? {
         Synced::NotAttached => not_attached(),
         Synced::Attached { thread, added } => {
             if !added.is_empty() {
@@ -1330,7 +1372,7 @@ fn end_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
     synced
 }
 
-/// Attaches session `s` to the thread session `from` is attached to, as [`Store::carry`] does;
+/// Attaches session `s` to the thread session `from` is attached to, as [`write::Carry`] does;
 /// outside a project, or while `from` is attached to no thread, it is not attached.
 fn carry_session(
     homes: &Homes,
@@ -1345,8 +1387,13 @@ fn carry_session(
     let Some(store) = Store::find_in(homes, cwd)? else {
         return not_attached();
     };
-    let transcript = c.transcript(cwd);
-    let Some(a) = store.carry(&c.harness, from, &c.session, transcript.as_deref())? else {
+    let carry = write::Carry {
+        transcript: c.transcript(cwd),
+        harness: c.harness,
+        from: from.into(),
+        to: c.session,
+    };
+    let Some(a) = carry.apply(&store)? else {
         return not_attached();
     };
     writeln!(out, "Attached to {}.", a.thread)?;
@@ -1375,7 +1422,12 @@ fn synced_session(
     let Some(store) = Store::find_in(homes, cwd)? else {
         return Ok(None);
     };
-    if store.sync(&c.harness, &c.session, c.transcript.as_deref())? == Synced::NotAttached {
+    let sync = write::Sync {
+        harness: c.harness.clone(),
+        session: c.session.clone(),
+        transcript: c.transcript.clone(),
+    };
+    if sync.apply(&store)? == Synced::NotAttached {
         return Ok(None);
     }
     Ok(store
@@ -1796,7 +1848,8 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
     let progress = Progress::new(&mut *out, Mode::of(!background), about);
     let built = match (again, line) {
         (true, Some((id, key))) => {
-            let Some(r) = rewrite(&t, backend, key, Instant::now() + WAIT, &progress)? else {
+            let Some(r) = rewrite(&store, &t, backend, key, Instant::now() + WAIT, &progress)?
+            else {
                 bail!("A summariser is still running on {name}. Try again when it ends.");
             };
             progress.end(Some(r.dropped as u64), r.built.spent)?;
@@ -1810,7 +1863,7 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
             r.built
         }
         (false, Some((id, key))) => {
-            let b = build(&t, backend, &[key], &progress)?;
+            let b = build(&store, &t, backend, &[key], &progress)?;
             match progress.planned() {
                 true => progress.end(None, b.spent)?,
                 false => {
@@ -1821,7 +1874,9 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
             b
         }
         (true, None) => {
-            let Some((dropped, b)) = rebuild(&t, backend, Instant::now() + WAIT, &progress)? else {
+            let Some((dropped, b)) =
+                rebuild(&store, &t, backend, Instant::now() + WAIT, &progress)?
+            else {
                 bail!("A summariser is still running on {name}. Try again when it ends.");
             };
             progress.end(Some(dropped as u64), b.spent)?;
@@ -1832,7 +1887,7 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
                 true => OnFail::Continue,
                 false => OnFail::Stop,
             };
-            let Some(b) = summarise(&t, backend, on_fail, &progress)? else {
+            let Some(b) = summarise(&store, &t, backend, on_fail, &progress)? else {
                 drop(progress);
                 writeln!(
                     out,
