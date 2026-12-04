@@ -449,6 +449,7 @@ fn of_the_users_own_git_config_ais_commit_takes_only_the_identity() {
     fs::write(s.home().join(".gitconfig"), config).unwrap();
 
     assert!(s.ai(&["init"]).status.success());
+    s.committed();
     assert_eq!(stdout(&s.ai(&["note", "the first"])), "Saved as 0.\n");
     s.committed();
     let who = "Their Name <they@example.org>";
