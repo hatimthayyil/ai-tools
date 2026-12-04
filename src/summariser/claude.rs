@@ -147,6 +147,10 @@ impl Record {
     /// Creates the record of call `session` in `dir`, its first line `call`. `dir` is made if
     /// absent, but not the directory holding it: that is a store's, and a call that outlives
     /// its store's move must not remake it.
+    ///
+    /// A thread's records are in its folder of `~/ai`, and this writes them outside the thread
+    /// store's operations: a record is appended to for the call's whole life, so a call cut short
+    /// still leaves what it did.
     pub fn start(dir: &Path, session: &str, call: &Value) -> Result<Record> {
         match fs::create_dir(dir) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e).at(dir),

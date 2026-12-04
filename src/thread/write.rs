@@ -827,84 +827,10 @@ mod tests {
     use std::{io::Write, sync::mpsc, thread, time::Duration};
 
     use super::*;
-    use crate::thread::sync::read;
-
-    /// An attach of session `session` of `harness` to thread `name`, from `transcript`.
-    fn attach(name: &str, harness: &str, session: &str, transcript: Option<&Path>) -> Attach {
-        Attach {
-            thread: name.into(),
-            harness: harness.into(),
-            session: session.into(),
-            transcript: transcript.map(Path::to_path_buf),
-        }
-    }
-
-    /// A sync of session `session` of `harness`, from `transcript`.
-    fn sync(harness: &str, session: &str, transcript: Option<&Path>) -> Sync {
-        Sync {
-            harness: harness.into(),
-            session: session.into(),
-            transcript: transcript.map(Path::to_path_buf),
-        }
-    }
-
-    /// A detach of session `session` of `harness`.
-    fn detach(harness: &str, session: &str) -> Detach {
-        Detach {
-            harness: harness.into(),
-            session: session.into(),
-        }
-    }
-
-    /// A carry of session `from` of `harness` to session `to`, from `to`'s `transcript`.
-    fn carry(harness: &str, from: &str, to: &str, transcript: Option<&Path>) -> Carry {
-        Carry {
-            harness: harness.into(),
-            from: from.into(),
-            to: to.into(),
-            transcript: transcript.map(Path::to_path_buf),
-        }
-    }
-
-    /// A creation of thread `name`.
-    fn create(name: &str) -> Create {
-        Create {
-            thread: name.into(),
-        }
-    }
-
-    /// A rename of thread `old` to `new`.
-    fn rename(old: &str, new: &str) -> Rename {
-        Rename {
-            old: old.into(),
-            new: new.into(),
-        }
-    }
-
-    /// A removal of thread `name`.
-    fn remove(name: &str) -> Remove {
-        Remove {
-            thread: name.into(),
-        }
-    }
-
-    /// A project at `dir` with `threads`.
-    fn init(dir: &Path, threads: &[&str]) {
-        crate::project::Project::init_in(dir, &homes(dir)).unwrap();
-        for t in threads {
-            create(t).apply(&open(dir)).unwrap();
-        }
-    }
-
-    /// The thread store of the project at `dir`.
-    fn open(dir: &Path) -> Store {
-        Store::find_in(&homes(dir), dir).unwrap().unwrap()
-    }
-
-    /// The user's homes for the project at `dir`: in it, never the real ones.
-    fn homes(dir: &Path) -> Homes {
-        Homes::at(&dir.join("home"))
-    }
+    use crate::thread::{
+        sync::read,
+        testing::{attach, carry, create, detach, init, open, remove, rename, sync},
+    };
 
     fn plain() -> String {
         let fixture =
@@ -915,8 +841,7 @@ mod tests {
     #[test]
     fn an_older_sync_finishing_last_preserves_newer_progress() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path(), &["dev"]);
-        let store = open(dir.path());
+        let store = init(dir.path(), &["dev"]);
         let all = plain();
         let prefix: String = all.split_inclusive('\n').take(3).collect();
         let transcript = dir.path().join("s-1.jsonl");
@@ -955,8 +880,7 @@ mod tests {
         newer.join().unwrap();
 
         let fresh = tempfile::TempDir::new().unwrap();
-        init(fresh.path(), &["dev"]);
-        let whole = open(fresh.path());
+        let whole = init(fresh.path(), &["dev"]);
         attach("dev", "claude", "s-1", Some(&transcript))
             .apply(&whole)
             .unwrap();
@@ -972,8 +896,7 @@ mod tests {
     #[test]
     fn a_sync_under_way_finishes_into_its_thread_before_the_thread_is_renamed() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path(), &["dev"]);
-        let store = open(dir.path());
+        let store = init(dir.path(), &["dev"]);
         let all = plain();
         let prefix: String = all.split_inclusive('\n').take(3).collect();
         let transcript = dir.path().join("s-1.jsonl");
@@ -1008,8 +931,7 @@ mod tests {
         assert_eq!(renaming.join().unwrap().unwrap(), "reviewer");
 
         let fresh = tempfile::TempDir::new().unwrap();
-        init(fresh.path(), &["dev"]);
-        let whole = open(fresh.path());
+        let whole = init(fresh.path(), &["dev"]);
         attach("dev", "claude", "s-1", Some(&transcript))
             .apply(&whole)
             .unwrap();
@@ -1063,8 +985,7 @@ mod tests {
     #[test]
     fn recorded_source_and_projection_use_the_same_captured_bytes() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path(), &["dev"]);
-        let store = open(dir.path());
+        let store = init(dir.path(), &["dev"]);
         let all = plain();
         let original: String = all.split_inclusive('\n').take(3).collect();
         let path = dir.path().join("s-1.jsonl");
@@ -1100,8 +1021,7 @@ mod tests {
     #[test]
     fn detach_keeps_entries_written_since_the_last_sync() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path(), &["dev"]);
-        let store = open(dir.path());
+        let store = init(dir.path(), &["dev"]);
         let all = plain();
         let transcript = dir.path().join("s-1.jsonl");
         let prefix: String = all.split_inclusive('\n').take(3).collect();
@@ -1120,8 +1040,7 @@ mod tests {
     #[test]
     fn only_create_makes_a_thread() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path(), &[]);
-        let store = open(dir.path());
+        let store = init(dir.path(), &[]);
         let e = attach("dev", "claude", "s-1", None)
             .apply(&store)
             .unwrap_err();
@@ -1142,8 +1061,7 @@ mod tests {
     #[test]
     fn a_failed_catch_up_still_detaches() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path(), &["dev"]);
-        let store = open(dir.path());
+        let store = init(dir.path(), &["dev"]);
         attach("dev", "claude", "s-1", None).apply(&store).unwrap();
         let e = detach("claude", "s-1")
             .apply_with(&store, |_, _, _| bail!("unreadable"))
@@ -1159,8 +1077,7 @@ mod tests {
     #[test]
     fn a_failed_catch_up_still_carries() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path(), &["dev"]);
-        let store = open(dir.path());
+        let store = init(dir.path(), &["dev"]);
         let transcript = dir.path().join("s-1.jsonl");
         fs::write(&transcript, plain()).unwrap();
         attach("dev", "claude", "s-1", Some(&transcript))
@@ -1280,8 +1197,7 @@ mod tests {
     #[test]
     fn detach_clears_a_session_attached_to_two_threads() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path(), &["one", "two"]);
-        let store = open(dir.path());
+        let store = init(dir.path(), &["one", "two"]);
         let transcript = dir.path().join("s-1.jsonl");
         fs::write(&transcript, plain()).unwrap();
         attach("one", "claude", "s-1", Some(&transcript))
@@ -1322,8 +1238,7 @@ mod tests {
     #[test]
     fn a_session_keeps_the_configuration_directory_its_transcript_names() {
         let dir = tempfile::TempDir::new().unwrap();
-        init(dir.path(), &["dev"]);
-        let store = open(dir.path());
+        let store = init(dir.path(), &["dev"]);
         let config = |s: &str| {
             let snap = store.thread("dev").unwrap().snapshot().unwrap();
             snap.binding("claude", s).unwrap().unwrap().config

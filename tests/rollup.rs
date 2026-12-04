@@ -17,13 +17,17 @@ use ai_tools::{
     summariser::{Backend, Block, Config, Conversation, JOBS, NODE, SCALE, Usage},
     thread::{
         Built, Id, Key, Line, LineKind, Mark, OnFail, Rollup, STREAK, Source, Store, Table, Thread,
-        build, plan, preview, rebuild, rewrite, rollup, summarise, write,
+        build, plan, preview, rebuild, rewrite, rollup, summarise,
     },
 };
 use anyhow::{Result, bail};
 use regex::Regex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use common::{attach, create};
+
+mod common;
 
 /// A Claude Code transcript, entry by entry; each entry is one item, numbered in file order.
 struct Script {
@@ -138,15 +142,8 @@ impl Repo {
         let p = self.dir.path().join("s1.jsonl");
         fs::write(&p, s.lines.concat()).unwrap();
         let store = self.store();
-        let t = write::Create { thread: "t".into() }.apply(&store).unwrap();
-        write::Attach {
-            thread: "t".into(),
-            harness: "claude".into(),
-            session: "s1".into(),
-            transcript: Some(p),
-        }
-        .apply(&store)
-        .unwrap();
+        let t = create("t").apply(&store).unwrap();
+        attach("t", "claude", "s1", Some(&p)).apply(&store).unwrap();
         t
     }
 }
