@@ -36,11 +36,12 @@ use crate::{
         record::{Binding, Key},
         rollup::Rollup,
         source::{self, Version},
-        store::{Snapshot, Store, Thread, ThreadInfo, commit_asked},
+        store::{Snapshot, Store, Thread, ThreadInfo},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
         sync::Synced,
         table::{Counts, DEFAULT_THREAD, Table},
         view::Branch,
+        write::{self, When},
     },
 };
 
@@ -280,8 +281,11 @@ impl Resume {
                 .default_thread()
                 .to_string(),
         };
-        let msg = format!("ai thread resume {name}");
-        committing(homes, cwd, &msg, When::Now, || {
+        let commit = write::Commit {
+            msg: format!("ai thread resume {name}"),
+            when: When::Now,
+        };
+        committing(homes, cwd, commit, || {
             resume(homes, cwd, &name, &self.args, self.restore, self.new)
         })
     }
@@ -292,13 +296,13 @@ impl Resume {
 pub struct Commit {}
 
 impl Commit {
-    /// Makes the commits `~/ai`'s queue holds ([`commit_asked`]), with what `ai.toml` sets in the
+    /// Makes the commits `~/ai`'s queue holds ([`write::commit_asked`]), with what `ai.toml` sets in the
     /// current directory, and says what it did. A committer [`repo::commit_later`] started runs
     /// it, with no stdout.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let homes = Homes::user()?;
-        let n = commit_asked(&homes, &Settings::find(&homes, &cwd))?;
+        let n = write::commit_asked(&homes, &Settings::find(&homes, &cwd))?;
         let mut out = io::stdout().lock();
         match n {
             0 => writeln!(out, "Nothing waits to be committed to ~/ai.")?,
@@ -425,32 +429,25 @@ fn tell_failed(homes: &Homes) {
     }
 }
 
-/// When an event's commit is made.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum When {
-    /// Before the command returns: what a person runs, which tells them of a failure at once.
-    Now,
-    /// By a committer in the background ([`Store::commit_later`]): what Claude Code's hooks run,
-    /// whose processes Claude Code may end at any instant. The command tells of an earlier
-    /// commit's failure instead.
-    Later,
-}
-
-/// Runs `op`, then commits the thread store in `homes` of the project at or above `cwd` as `msg`,
-/// `when` it says, whatever `op` returned, so what it wrote before failing is kept. `op`'s error
-/// comes first. A store this ai cannot read fails before `op` runs.
+/// Runs `op`, then applies `commit` to the thread store in `homes` of the project at or above
+/// `cwd`, whatever `op` returned, so what it wrote before failing is kept. `op`'s error comes
+/// first. A store this ai cannot read fails before `op` runs. A commit made [`When::Later`]
+/// fails unseen, so the command tells of an earlier commit's failure instead.
 fn committing<T>(
     homes: &Homes,
     cwd: &Path,
-    msg: &str,
-    when: When,
+    commit: write::Commit,
     op: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let store = Store::find_in(homes, cwd)?;
     let r = op();
-    let c = store.as_ref().map_or(Ok(()), |s| match when {
-        When::Now => s.commit(msg),
-        When::Later => s.commit_later(msg).map(|()| tell_failed(s.homes())),
+    let c = store.as_ref().map_or(Ok(()), |s| {
+        let when = commit.when;
+        commit.apply(s)?;
+        if when == When::Later {
+            tell_failed(s.homes());
+        }
+        Ok(())
     });
     match (r, c) {
         (Ok(v), Ok(())) => Ok(v),
@@ -521,7 +518,7 @@ impl Cli {
                 return command.dispatch(homes, cwd, out, terminal);
             }
         };
-        committing(homes, cwd, &msg, when, || {
+        committing(homes, cwd, write::Commit { msg, when }, || {
             command.dispatch(homes, cwd, out, terminal)
         })
     }
@@ -739,6 +736,7 @@ fn ready(
             bail!("{msg}\nWrite them, then try again: ai thread build -t {name}")
         }
         built = Some(build(
+            store,
             t,
             &|| store.backend(t, None),
             &keys,
@@ -767,7 +765,11 @@ fn start_summariser(homes: &Homes, cwd: &Path, thread: &str) -> Result<()> {
 /// Commits the store as resuming thread `name`, then runs `claude args` in `dir`, in place of
 /// this process.
 fn exec_claude(store: &Store, name: &str, dir: &Path, args: &[String]) -> Result<ExitCode> {
-    store.commit(&format!("ai thread resume {name}"))?;
+    write::Commit {
+        msg: format!("ai thread resume {name}"),
+        when: When::Now,
+    }
+    .apply(store)?;
     let e = process::Command::new("claude")
         .args(args)
         .current_dir(dir)
@@ -844,6 +846,13 @@ fn remove(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<
         name,
         |t| eprintln!("Waiting for thread {t}'s summariser to finish."),
         |sessions| refuse_running(&store, name, sessions),
+        |msg| {
+            write::Commit {
+                msg: msg.into(),
+                when: When::Now,
+            }
+            .apply(&store)
+        },
     )?;
     match &removed.commit {
         Some(c) => writeln!(
@@ -1796,7 +1805,8 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
     let progress = Progress::new(&mut *out, Mode::of(!background), about);
     let built = match (again, line) {
         (true, Some((id, key))) => {
-            let Some(r) = rewrite(&t, backend, key, Instant::now() + WAIT, &progress)? else {
+            let Some(r) = rewrite(&store, &t, backend, key, Instant::now() + WAIT, &progress)?
+            else {
                 bail!("A summariser is still running on {name}. Try again when it ends.");
             };
             progress.end(Some(r.dropped as u64), r.built.spent)?;
@@ -1810,7 +1820,7 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
             r.built
         }
         (false, Some((id, key))) => {
-            let b = build(&t, backend, &[key], &progress)?;
+            let b = build(&store, &t, backend, &[key], &progress)?;
             match progress.planned() {
                 true => progress.end(None, b.spent)?,
                 false => {
@@ -1821,7 +1831,9 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
             b
         }
         (true, None) => {
-            let Some((dropped, b)) = rebuild(&t, backend, Instant::now() + WAIT, &progress)? else {
+            let Some((dropped, b)) =
+                rebuild(&store, &t, backend, Instant::now() + WAIT, &progress)?
+            else {
                 bail!("A summariser is still running on {name}. Try again when it ends.");
             };
             progress.end(Some(dropped as u64), b.spent)?;
@@ -1832,7 +1844,7 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
                 true => OnFail::Continue,
                 false => OnFail::Stop,
             };
-            let Some(b) = summarise(&t, backend, on_fail, &progress)? else {
+            let Some(b) = summarise(&store, &t, backend, on_fail, &progress)? else {
                 drop(progress);
                 writeln!(
                     out,

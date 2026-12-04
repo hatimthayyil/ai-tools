@@ -12,8 +12,12 @@ use ai_tools::{
     project::Project,
     settings_file::Homes,
     summariser::Who,
-    thread::{Item, Key, Kind, LineKind, Store, Synced, Tree, claude, read, sync},
+    thread::{
+        Item, Key, Kind, Line, LineKind, Store, Synced, Tree, claude, read, sync,
+        write::{Commit, PutLines, When},
+    },
 };
+use jiff::Timestamp;
 use tempfile::TempDir;
 
 fn fixture(name: &str) -> PathBuf {
@@ -968,18 +972,26 @@ fn lines_are_built_once() {
         model: "claude-haiku-5-5".into(),
         session: "c-1".into(),
     };
+    let put = |key: Key, kind: LineKind, who: &Who, text: &str| {
+        let line = Line {
+            ts: Timestamp::now(),
+            kind,
+            who: who.clone(),
+            text: text.into(),
+        };
+        PutLines {
+            thread: "dev".into(),
+            lines: vec![(key, line)],
+        }
+        .apply(&store)
+        .map(|mut stored| stored.remove(0))
+    };
     let key = Key { level: 1, last: 1 };
-    let first = t
-        .put_line(key, LineKind::Turn, &who, "user: hi; ai: hello")
-        .unwrap();
-    let again = t
-        .put_line(key, LineKind::Turn, &Who::default(), "other")
-        .unwrap();
+    let first = put(key, LineKind::Turn, &who, "user: hi; ai: hello").unwrap();
+    let again = put(key, LineKind::Turn, &Who::default(), "other").unwrap();
     assert_eq!(again, first, "a built line never changes");
-    t.put_line(Key { level: 1, last: 3 }, LineKind::Turn, &who, "second")
-        .unwrap();
-    t.put_line(Key { level: 0, last: 3 }, LineKind::Chunk, &who, "chunk")
-        .unwrap();
+    put(Key { level: 1, last: 3 }, LineKind::Turn, &who, "second").unwrap();
+    put(Key { level: 0, last: 3 }, LineKind::Chunk, &who, "chunk").unwrap();
     let s = t.snapshot().unwrap();
     assert_eq!(s.line(key).unwrap(), Some(first.clone()));
     assert_eq!(s.line(Key { level: 2, last: 3 }).unwrap(), None);
@@ -994,9 +1006,7 @@ fn lines_are_built_once() {
         [(1, "user: hi; ai: hello".into()), (3, "second".into())]
     );
     assert_eq!(first.who, who);
-    let err = t
-        .put_line(Key { level: 0, last: 4 }, LineKind::Chunk, &who, "x")
-        .unwrap_err();
+    let err = put(Key { level: 0, last: 4 }, LineKind::Chunk, &who, "x").unwrap_err();
     assert_eq!(
         err.to_string(),
         "Line 0@4 is beyond the thread: it holds 4 items."
@@ -1029,7 +1039,12 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     fs::write(ai.join("notes.md"), "staged\n").unwrap();
     git(&ai, &["add", "notes.md"]);
     fs::write(ai.join("draft.md"), "untracked\n").unwrap();
-    store.commit("ai thread attach dev").unwrap();
+    Commit {
+        msg: "ai thread attach dev".into(),
+        when: When::Now,
+    }
+    .apply(&store)
+    .unwrap();
 
     assert_eq!(git(&ai, &["log", "--format=%s"]), "ai thread attach dev\n");
     let files = git(&ai, &["ls-tree", "-r", "--name-only", "HEAD"]);
@@ -1070,7 +1085,12 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     );
     assert!(r.local_dir().join("threads/other/compact.lock").is_file());
 
-    store.commit("again").unwrap();
+    Commit {
+        msg: "again".into(),
+        when: When::Now,
+    }
+    .apply(&store)
+    .unwrap();
     assert_eq!(git(&ai, &["log", "--format=%s"]), "ai thread attach dev\n");
     assert_eq!(
         store.create("dev").err().unwrap().to_string(),
