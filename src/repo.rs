@@ -1,3 +1,8 @@
+//! The git repositories the stores are kept in, `~/ai` and the notes' folder: making them,
+//! committing to them, packing them, and reading files back from their commits. It writes git
+//! directories, which are no store's, outside the stores' operations; a store's files it writes
+//! only into the folder [`checkout`] is given.
+
 use std::{
     collections::HashSet,
     env, fs,
