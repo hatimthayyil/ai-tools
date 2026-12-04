@@ -778,7 +778,10 @@ fn exec_claude(store: &Store, name: &str, dir: &Path, args: &[String]) -> Result
 
 /// Creates thread `name`.
 fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
-    Store::open_in(homes, cwd)?.create(name)?;
+    write::Create {
+        thread: name.into(),
+    }
+    .apply(&Store::open_in(homes, cwd)?)?;
     writeln!(
         out,
         "Created thread {name}. Start it: ai thread resume {name}"
@@ -797,7 +800,11 @@ fn rename(
     new: &str,
 ) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
-    let thread = store.rename(old, new, |t| {
+    let rename = write::Rename {
+        old: old.into(),
+        new: new.into(),
+    };
+    let thread = rename.apply(&store, |t| {
         eprintln!("Waiting for thread {t}'s summariser to finish.")
     })?;
     writeln!(out, "Renamed thread {old} to {new}.")?;
@@ -841,17 +848,13 @@ fn rename(
 /// names on stderr each place a settings file still names it, changing none.
 fn remove(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
-    let removed = store.remove(
-        name,
+    let remove = write::Remove {
+        thread: name.into(),
+    };
+    let removed = remove.apply(
+        &store,
         |t| eprintln!("Waiting for thread {t}'s summariser to finish."),
         |sessions| refuse_running(&store, name, sessions),
-        |msg| {
-            write::Commit {
-                msg: msg.into(),
-                when: When::Now,
-            }
-            .apply(&store)
-        },
     )?;
     match &removed.commit {
         Some(c) => writeln!(
@@ -881,7 +884,11 @@ fn restore(
     name: &str,
     commit: &str,
 ) -> Result<ExitCode> {
-    let restored = Store::open_in(homes, cwd)?.restore(name, commit)?;
+    let restored = write::Restore {
+        thread: name.into(),
+        commit: commit.into(),
+    }
+    .apply(&Store::open_in(homes, cwd)?)?;
     writeln!(out, "Restored thread {name}.")?;
     for (harness, session, owner) in restored.detached {
         eprintln!(
