@@ -1016,12 +1016,13 @@ fn worktree(store: &Store, cwd: &Path, name: &str) -> Result<PathBuf> {
     }
     let dir = fs::canonicalize(dir).at(dir)?;
     if !store.holds(&dir) {
+        let project = store.project()?;
         bail!(
             "Thread {name}'s worktree {} does not share this project's threads: make it a checkout \
              of {}, holding an {FILE} with the id {}.",
             file::pretty(&dir),
-            file::pretty(&store.project().home),
-            store.project().id
+            file::pretty(&project.home),
+            project.id
         );
     }
     Ok(dir)

@@ -232,12 +232,40 @@ fn folders(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(out.into_iter().collect())
 }
 
+/// The project's folder and the thread's name in `address`, `<project>.<thread>` as
+/// [`Store::address`] makes it: split at its last dot, since a thread's name holds none.
+pub fn split_address(address: &str) -> Result<(&str, &str)> {
+    let Some((project, name)) = address.rsplit_once('.') else {
+        bail!("'{address}' is not a thread's address: <project>.<thread>.");
+    };
+    if !folder_name(project) {
+        bail!(
+            "'{address}' is not a thread's address: <project>.<thread>, the project's folder \
+             named with letters, digits, '.', '-' and '_'."
+        );
+    }
+    Ok((project, check_name(name)?))
+}
+
+/// Whether `name` can name a project's folder in an address: letters, digits, `.`, `-` and `_`,
+/// but not `.` or `..`.
+fn folder_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
 /// The threads of one project, shared by its checkouts: a directory of [threads](Thread) in the
 /// project's [folder](Project::folder) of the user's repository `~/ai`, which `ai` commits, and
 /// the store's format in the folder's `format`. The threads' locks and logs and the sessions'
 /// locks are this machine's, in [`local`].
 pub struct Store {
-    project: Project,
+    /// The project as a checkout of it found it; `None` for a store opened by its folder's name
+    /// ([`Store::named`]).
+    project: Option<Project>,
+    /// The project's id.
+    id: String,
     homes: Homes,
     root: PathBuf,
     /// This machine's files for the project's threads.
@@ -272,15 +300,54 @@ impl Store {
         file::check_format(&root, FORMAT, "thread")?;
         Ok(Store {
             local: local(homes, &project.id),
-            project,
+            id: project.id.clone(),
+            project: Some(project),
             homes: homes.clone(),
             root,
             cwd: cwd.to_path_buf(),
         })
     }
 
-    pub(super) fn project(&self) -> &Project {
-        &self.project
+    /// The threads of the project whose folder of `~/ai/projects` in `homes` is named `folder`,
+    /// opened without a checkout of the project, from `cwd`: what an address names, so a thread
+    /// of any project can be reached from any directory. A folder that holds no project id, and
+    /// a store that [`refuse_old`] or the format check refuses, are refused.
+    pub fn named(homes: &Homes, folder: &str, cwd: &Path) -> Result<Store> {
+        let projects = homes.repo.join(PROJECTS);
+        let root = projects.join(folder);
+        let id = if folder_name(folder) {
+            read_id(&root)?
+        } else {
+            None
+        };
+        let Some(id) = id else {
+            bail!(
+                "No project {folder} in {}. Run `ai init` in its checkout.",
+                pretty(&projects)
+            );
+        };
+        refuse_old(homes, &root, Some(&id))?;
+        file::check_format(&root, FORMAT, "thread")?;
+        Ok(Store {
+            local: local(homes, &id),
+            id,
+            project: None,
+            homes: homes.clone(),
+            root,
+            cwd: cwd.to_path_buf(),
+        })
+    }
+
+    /// The project as a checkout of it found it; an error for a store opened by its folder's
+    /// name, which has none.
+    pub(super) fn project(&self) -> Result<&Project> {
+        self.project.as_ref().with_context(|| {
+            format!(
+                "The threads of {} were opened by the folder's name, without a checkout of the \
+                 project, which this needs.",
+                pretty(&self.root)
+            )
+        })
     }
 
     /// Where it lives: the user's `~/ai` and this machine's `~/.ai`.
@@ -378,11 +445,7 @@ impl Store {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        let ok = !project.is_empty()
-            && project
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-        if !ok {
+        if !folder_name(project) {
             bail!(
                 "The project's folder {} has a name a thread's address can't begin with: use \
                  letters, digits, '.', '-' and '_'. Rename the folder; ai finds it by its id.",
@@ -505,7 +568,7 @@ impl Store {
     /// Whether `dir` shares this store: an existing directory of this project, in any checkout or
     /// clone of it.
     pub fn holds(&self, dir: &Path) -> bool {
-        Project::find(&self.homes, dir).is_ok_and(|p| p.is_some_and(|p| p.id == self.project.id))
+        Project::find(&self.homes, dir).is_ok_and(|p| p.is_some_and(|p| p.id == self.id))
     }
 }
 
@@ -1202,7 +1265,7 @@ mod tests {
         thread::{
             model::turns,
             record::LineKind,
-            testing::{create, init, open, remove, rename, restore},
+            testing::{create, homes, init, init_beside, open, remove, rename, restore},
             write::{Attach, Commit, DropLines, PutLines, When},
         },
     };
@@ -1299,6 +1362,90 @@ mod tests {
             state: State::Attached,
         };
         jsonl::append(&t.dir.join(ATTACHMENTS), &[e]).unwrap();
+    }
+
+    /// The name of `s`'s folder in `~/ai/projects`.
+    fn folder(s: &Store) -> &str {
+        s.dir().file_name().unwrap().to_str().unwrap()
+    }
+
+    #[test]
+    fn named_opens_a_project_by_its_folder_without_a_checkout() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev"]);
+        let b = init_beside(dir.path(), "b", &["main", "other"]);
+        let elsewhere = tempfile::TempDir::new().unwrap();
+
+        let named = Store::named(&homes(dir.path()), "b", elsewhere.path()).unwrap();
+        assert_eq!(named.dir(), b.dir());
+        assert_eq!(names(&named), ["main", "other"]);
+        assert_eq!(named.address("main").unwrap(), "b.main");
+        assert!(named.holds(&dir.path().join("b")));
+        assert!(!named.holds(dir.path()));
+        assert!(
+            err(named.project()).ends_with("without a checkout of the project, which this needs.")
+        );
+        assert_eq!(
+            named.thread("main").unwrap().local,
+            b.thread("main").unwrap().local
+        );
+
+        let named = Store::named(&homes(dir.path()), folder(&s), elsewhere.path()).unwrap();
+        assert_eq!(names(&named), ["dev"]);
+        assert_eq!(
+            named.thread("dev").unwrap().local,
+            s.thread("dev").unwrap().local
+        );
+    }
+
+    #[test]
+    fn named_refuses_a_folder_without_a_project_and_a_store_it_cannot_read() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev"]);
+        let homes = homes(dir.path());
+        let projects = homes.repo.join(PROJECTS);
+        let no = |f: &str| {
+            format!(
+                "No project {f} in {}. Run `ai init` in its checkout.",
+                pretty(&projects)
+            )
+        };
+        fs::create_dir(projects.join("bare")).unwrap();
+        for f in ["nope", "bare", "", ".", "..", "../ai", "a b"] {
+            assert_eq!(err(Store::named(&homes, f, dir.path())), no(f), "{f}");
+        }
+
+        fs::create_dir(s.dir().join(OLD_DIR)).unwrap();
+        assert!(
+            err(Store::named(&homes, folder(&s), dir.path()))
+                .starts_with("The threads of project ")
+        );
+        fs::remove_dir(s.dir().join(OLD_DIR)).unwrap();
+        fs::write(s.dir().join("format"), "99\n").unwrap();
+        assert_eq!(
+            err(Store::named(&homes, folder(&s), dir.path())),
+            "This thread store is format 99; this ai reads up to 7. Upgrade ai."
+        );
+    }
+
+    #[test]
+    fn an_address_splits_at_its_last_dot() {
+        assert_eq!(split_address("proofs.main").unwrap(), ("proofs", "main"));
+        assert_eq!(split_address("a.b-c.dev_2").unwrap(), ("a.b-c", "dev_2"));
+        assert_eq!(
+            err(split_address("main")),
+            "'main' is not a thread's address: <project>.<thread>."
+        );
+        for bad in [".main", "a b.main", "...main"] {
+            assert!(
+                err(split_address(bad)).starts_with(&format!("'{bad}' is not a thread's address")),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            err(split_address("proofs.")),
+            "'' is not a thread name: letters, digits, '-' and '_'."
+        );
     }
 
     #[test]
@@ -1529,7 +1676,7 @@ mod tests {
         assert_eq!(s.owner("claude", "s-1").unwrap(), None);
         assert_eq!(
             repo.join(&removed.path),
-            Store::root(s.homes(), s.project())
+            Store::root(s.homes(), s.project().unwrap())
                 .unwrap()
                 .join("threads/dev")
         );
