@@ -245,7 +245,7 @@ struct Build {
 #[derive(Args, Debug)]
 #[command(
     about = "continue the thread's newest Claude Code session; start one if it has none.",
-    after_help = "A session resumes where it ran. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins."
+    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins."
 )]
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"))]
@@ -1092,7 +1092,9 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
 }
 
 /// The thread's newest Claude Code session, resumed attached in the directory it ran in, with
-/// the thread's instructions; a new one when the thread has none, or `new` asks for one. A session
+/// the thread's instructions; one that ran outside this project, as a thread moved from another
+/// does, resumes where a new one would start ([`worktree`]), which Claude Code finds it from by
+/// its id. A new one when the thread has none, or `new` asks for one. A session
 /// that can't be resumed is refused, saying why and what can be done: with `restore`, its files
 /// that no longer hold what the thread read are first put back from the backup. Either way the
 /// session is named by the thread's address. The newest is the one furthest along the thread, by
@@ -1158,7 +1160,12 @@ fn resume(
             b.session
         ),
         (None, Some(p)) => match claude::session_dir(p) {
-            Some(dir) if store.holds(&dir) => {
+            Some(ran) => {
+                let dir = if store.holds(&ran) {
+                    ran.clone()
+                } else {
+                    worktree(&store, cwd, name)?
+                };
                 let instructions = instructions(&store, name)?;
                 write::Attach {
                     thread: name.into(),
@@ -1167,6 +1174,14 @@ fn resume(
                     transcript: Some(p.clone()),
                 }
                 .apply(&store)?;
+                if dir != ran {
+                    eprintln!(
+                        "Session {} ran in {}; resuming it in {}.",
+                        b.session,
+                        file::pretty(&ran),
+                        file::pretty(&dir)
+                    );
+                }
                 return exec_claude(
                     &store,
                     name,
@@ -1174,11 +1189,6 @@ fn resume(
                     &claude_args(["--resume", &b.session], &title, &instructions, args),
                 );
             }
-            Some(dir) => format!(
-                "session {} ran in {}, outside this project",
-                b.session,
-                file::pretty(&dir)
-            ),
             None => format!("the transcript of session {} names no directory", b.session),
         },
     };

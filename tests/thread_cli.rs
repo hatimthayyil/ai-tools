@@ -2278,16 +2278,24 @@ fn resume_continues_the_newest_session_in_its_directory_or_starts_one() {
 
     s.transcript("s-3", &ran_in(&talk(2, |k| format!("away {k}")), &away));
     ok(s.ai_in("s-3", &["attach", "dev"]), "Attached to dev.\n");
-    fails(
-        s.ai(&["resume", "dev"]),
-        &format!(
-            "Cannot resume dev: session s-3 ran in {}, outside this project.\n{new}",
-            away.display()
-        ),
+    let o = s.cmd(&sub).args(["resume", "dev"]).output().unwrap();
+    assert_eq!(
+        (code(&o), stdout(&o).as_str(), stderr(&o)),
+        (
+            0,
+            "",
+            format!(
+                "Session s-3 ran in {}; resuming it in {}.\n",
+                away.display(),
+                sub.display()
+            )
+        )
     );
-    assert!(
-        !s.root.join("out/argv").exists(),
-        "Claude Code did not start"
+    assert_eq!(s.argv(), ["--resume", "s-3", "--name=repo.dev"]);
+    assert_eq!(
+        s.claude_dir(),
+        sub,
+        "a session that ran outside the project resumes where a new one would start"
     );
 
     ok(
@@ -2690,6 +2698,29 @@ fn a_thread_runs_in_its_worktree_with_its_instructions() {
         argv[4..].join("\n"),
         "Keep it short.\n\nSay why.",
         "the project's instructions, then the local ones (argv is saved a line per argument)"
+    );
+
+    let away = s.root.join("out");
+    s.transcript_in(&away, "s-away", &ran_in(&fixture("plain.jsonl"), &away));
+    ok(s.ai_in("s-away", &["attach", "dev"]), "Attached to dev.\n");
+    let o = s.ai(&["resume", "dev"]);
+    assert_eq!(
+        (code(&o), stdout(&o).as_str(), stderr(&o)),
+        (
+            0,
+            "",
+            format!(
+                "Session s-away ran in {}; resuming it in {}.\n",
+                away.display(),
+                wt.display()
+            )
+        )
+    );
+    assert_eq!(s.argv()[..3], ["--resume", "s-away", "--name=repo.dev"]);
+    assert_eq!(
+        s.claude_dir(),
+        wt,
+        "a session that ran outside the project resumes in the thread's worktree"
     );
 }
 
