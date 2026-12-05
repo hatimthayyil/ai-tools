@@ -9,6 +9,7 @@ Usage: ai thread [COMMAND]
 Commands:
   new      create an empty thread that sessions attach to.
   rename   rename a thread; its sessions stay attached.
+  move     move a thread to another project; its sessions stay attached.
   remove   remove a thread: it leaves the project, and ~/ai's history keeps it.
   restore  restore a removed thread as a commit of ~/ai holds it.
   resume   continue the thread's newest Claude Code session; start one if it has none.

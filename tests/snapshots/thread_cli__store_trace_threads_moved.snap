@@ -1,0 +1,116 @@
+---
+source: tests/thread_cli.rs
+expression: trace.now()
+---
+=== .ai/ai.toml
+[thread]
+summarise-in-background = false
+
+[memory]
+summarise-in-background = false
+
+[summariser]
+jobs = 1
+=== .ai/memory/
+=== .ai/memory/origin
+TRACE0
+=== .ai/projects/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/claude/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/claude/s-1.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/dev/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/dev/compact.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/threads/dev/write.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy5/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy5/sessions/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy5/sessions/claude/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy5/sessions/claude/s-1.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy5/threads/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy5/threads/dev/
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy5/threads/dev/compact.lock
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy5/threads/dev/compact.log
+[TIME]  INFO summarise{pid=[PID] thread="dev"}: ai_tools::thread::summarise: start model="sonnet"
+[TIME]  INFO summarise{pid=[PID] thread="dev"}: ai_tools::thread::summarise: end lines=2 calls=0 failed=0 secs=[SECS] requests=0 retries=0 tokens=0 thinking=0 cost=0.0 retry_tokens=0 retry_cost=0.0
+=== .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy5/threads/dev/write.lock
+=== ai/.git/
+=== ai/.git/ai-commit.lock
+=== ai/.git/ai-committer.lock
+=== ai/.git/ai-queue/
+=== ai/.git/config
+[core]
+	filemode = true
+	bare = false
+	logallrefupdates = true
+	ignorecase = false
+	precomposeunicode = false
+	repositoryformatversion = 0
+	fsync = all
+[hook "ai-guard"]
+	event = pre-commit
+	event = pre-merge-commit
+	command = "echo '~/ai is committed by ai, not by hand.' >&2; exit 1"
+=== ai/projects/
+=== ai/projects/other/
+=== ai/projects/other/ai.toml
+=== ai/projects/other/format
+7
+=== ai/projects/other/id
+project_01m5h1sxw1eh2rcnjyd5hb8fy5
+=== ai/projects/other/threads/
+=== ai/projects/other/threads/dev/
+=== ai/projects/other/threads/dev/attachments.jsonl
+{"harness":"claude","session":"s-1","at":"[TIME]","state":"attached"}
+=== ai/projects/other/threads/dev/items.jsonl
+{"seq":0,"parent":null,"harness":"claude","session":"s-1","entry":"u0","ts":"2026-10-14T10:00:00Z","kind":"user","content":"question 0"}
+{"seq":1,"parent":0,"harness":"claude","session":"s-1","entry":"a0","ts":"2026-10-14T10:00:00Z","kind":"text","content":"reply 0"}
+{"seq":2,"parent":1,"harness":"claude","session":"s-1","entry":"u1","ts":"2026-10-14T10:00:01Z","kind":"user","content":"question 1"}
+{"seq":3,"parent":2,"harness":"claude","session":"s-1","entry":"a1","ts":"2026-10-14T10:00:01Z","kind":"text","content":"reply 1"}
+=== ai/projects/other/threads/dev/lines.jsonl
+{"op":"put","key":{"level":0,"last":1},"line":{"ts":"[TIME]","kind":"chunk","who":{"agent":"","model":"","session":""},"text":"ai: reply 0"}}
+{"op":"put","key":{"level":1,"last":1},"line":{"ts":"[TIME]","kind":"turn","who":{"agent":"","model":"","session":""},"text":"user: question 0 ai: reply 0"}}
+=== ai/projects/other/threads/dev/sessions.jsonl
+{"harness":"claude","session":"s-1","transcript":"[ROOT]/claude/projects/[ROOT]-repo/s-1.jsonl","config":"[ROOT]/claude","graft":null,"tip":3}
+=== ai/projects/other/threads/dev/sources.jsonl
+{"harness":"claude","session":"s-1","host":"[HOST]","path":"[ROOT]/claude/projects/[ROOT]-repo/s-1.jsonl","from":0,"len":704,"sha256":"5905dd35742079d2f9ed6a500cc732e533cf3cd377294d8e58002652847b3abb","at":"[TIME]"}
+=== ai/projects/other/threads/main/
+=== ai/projects/repo/
+=== ai/projects/repo/ai.toml
+=== ai/projects/repo/format
+7
+=== ai/projects/repo/id
+project_01m5h1sxw1eh2rcnjyd5hb8fy4
+=== ai/projects/repo/threads/
+=== git log of ai
+ai thread move repo.dev other.dev
+
+A	projects/other/threads/dev/attachments.jsonl
+A	projects/other/threads/dev/items.jsonl
+A	projects/other/threads/dev/lines.jsonl
+A	projects/other/threads/dev/sessions.jsonl
+A	projects/other/threads/dev/sources.jsonl
+D	projects/repo/threads/dev/attachments.jsonl
+D	projects/repo/threads/dev/items.jsonl
+D	projects/repo/threads/dev/lines.jsonl
+D	projects/repo/threads/dev/sessions.jsonl
+D	projects/repo/threads/dev/sources.jsonl
+ai thread new main
+
+A	projects/other/ai.toml
+A	projects/other/format
+A	projects/other/id
+ai thread build dev
+
+A	projects/repo/threads/dev/lines.jsonl
+ai thread attach dev
+
+A	projects/repo/threads/dev/attachments.jsonl
+A	projects/repo/threads/dev/items.jsonl
+A	projects/repo/threads/dev/sessions.jsonl
+A	projects/repo/threads/dev/sources.jsonl
+ai thread new dev
+
+A	projects/repo/ai.toml
+A	projects/repo/format
+A	projects/repo/id
