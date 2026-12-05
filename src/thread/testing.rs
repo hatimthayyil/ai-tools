@@ -8,7 +8,7 @@ use crate::{
     settings_file::Homes,
     thread::{
         Store,
-        write::{Attach, Carry, Create, Detach, Remove, Rename, Restore, Sync},
+        write::{Attach, Carry, Create, Detach, Move, Remove, Rename, Restore, Sync},
     },
 };
 
@@ -22,6 +22,14 @@ pub(super) fn create(name: &str) -> Create {
 /// A rename of thread `old` to `new`.
 pub(super) fn rename(old: &str, new: &str) -> Rename {
     Rename {
+        old: old.into(),
+        new: new.into(),
+    }
+}
+
+/// A move of thread `old` to `new` in another project.
+pub(super) fn mv(old: &str, new: &str) -> Move {
+    Move {
         old: old.into(),
         new: new.into(),
     }
