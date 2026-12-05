@@ -2307,6 +2307,32 @@ fn resume_continues_the_newest_session_in_its_directory_or_starts_one() {
 }
 
 #[test]
+fn a_session_synced_with_a_transcript_path_that_names_no_file_still_resumes() {
+    let s = Sandbox::new();
+    let real = s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
+    ok(
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    // Resumed from a worktree, Claude Code names at the session's start the file the session
+    // would have in the worktree's folder, while it goes on writing the one it ran in.
+    let absent = s.project(&s.repo().join("worktree")).join("s-1.jsonl");
+    let o = s
+        .cmd(&s.repo())
+        .args(["sync-session", "--session", "s-1", "--transcript"])
+        .arg(&absent)
+        .output()
+        .unwrap();
+    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    assert!(real.is_file() && !absent.exists());
+
+    ok(s.ai(&["resume", "dev"]), "");
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
+    assert_eq!(s.claude_dir(), s.repo());
+}
+
+#[test]
 fn ai_resume_is_ai_thread_resume() {
     let s = Sandbox::new();
     let o = s.top(None, &["resume", "dev"]);
