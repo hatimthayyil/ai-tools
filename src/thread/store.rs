@@ -338,6 +338,11 @@ impl Store {
         })
     }
 
+    /// The project's id.
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
     /// The project as a checkout of it found it; an error for a store opened by its folder's
     /// name, which has none.
     pub(super) fn project(&self) -> Result<&Project> {
@@ -455,20 +460,25 @@ impl Store {
         Ok(format!("{project}.{name}"))
     }
 
-    /// Stills thread `t`, and `beside` with it: takes their compactor locks, then the locks of
-    /// the sessions attached to `t`, then their writer locks, each kind in name order. While
-    /// they are held, no summariser, sync or attach of `t` is mid-write, and one that found `t`
-    /// before fails at its next lock if `t` has moved. `waiting` hears the name of each
-    /// compactor it waits for. An attach records its attachment under the writer's lock, so a
-    /// session attached while this waited for that lock is seen, and its lock taken too.
+    /// Stills thread `t`, and `beside` with it, a thread of this store or of `other`: takes their
+    /// compactor locks, then the locks of the sessions attached to `t`, in this store and in
+    /// `other`, then their writer locks; threads in the order of their directories, stores in
+    /// the order of their ids. While they are held, no summariser, sync or attach of `t` is
+    /// mid-write, and one that found `t` before fails at its next lock if `t` has moved.
+    /// `waiting` hears the name of each compactor it waits for. An attach records its attachment
+    /// under the writer's lock, so a session attached while this waited for that lock is seen,
+    /// and its lock taken too.
     pub(super) fn still(
         &self,
         t: &Thread,
         beside: Option<&Thread>,
+        other: Option<&Store>,
         waiting: impl Fn(&str),
     ) -> Result<Still> {
         let mut threads: Vec<&Thread> = std::iter::once(t).chain(beside).collect();
-        threads.sort_by(|a, b| a.name.cmp(&b.name));
+        threads.sort_by(|a, b| a.dir.cmp(&b.dir));
+        let mut stores: Vec<&Store> = std::iter::once(self).chain(other).collect();
+        stores.sort_by(|a, b| a.id.cmp(&b.id));
         let mut held = Vec::new();
         for t in &threads {
             let p = t.local_file(COMPACT_LOCK)?;
@@ -482,9 +492,9 @@ impl Store {
         }
         loop {
             let attached = t.attached()?;
-            let mut locks = attached
+            let mut locks = stores
                 .iter()
-                .map(|(h, s)| self.session_lock(h, s))
+                .flat_map(|store| attached.iter().map(|(h, s)| store.session_lock(h, s)))
                 .collect::<Result<Vec<_>>>()?;
             for t in &threads {
                 locks.push(file::lock(&t.local_file(WRITE_LOCK)?)?);
@@ -1265,8 +1275,8 @@ mod tests {
         thread::{
             model::turns,
             record::LineKind,
-            testing::{create, homes, init, init_beside, open, remove, rename, restore},
-            write::{Attach, Commit, DropLines, PutLines, When},
+            testing::{create, homes, init, init_beside, mv, open, remove, rename, restore},
+            write::{Attach, Commit, DropLines, PutLines, When, commit_asked},
         },
     };
 
@@ -2048,5 +2058,314 @@ mod tests {
         assert!(names(&s).is_empty());
         restore("dev", &commit).apply(&s).unwrap();
         assert_eq!(names(&s), ["dev"]);
+    }
+
+    /// The store of project `folder` in the homes of the project at `dir`, opened by its folder's
+    /// name.
+    fn named(dir: &Path, folder: &str) -> Store {
+        Store::named(&homes(dir), folder, dir).unwrap()
+    }
+
+    #[test]
+    fn move_carries_the_thread_as_it_is_with_its_sessions_and_log() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev", "other"]);
+        attach(&s, dir.path(), "dev", "s-1");
+        let dev = s.thread("dev").unwrap();
+        fs::write(dev.log_path(), "dev's log\n").unwrap();
+        let before = on_disk(&dev.dir, &dev.dir);
+        init_beside(dir.path(), "b", &[]);
+        let to = named(dir.path(), "b");
+        assert!(!to.dir().join("format").exists());
+
+        let t = mv("dev", "main").apply(&s, &to, quiet, no).unwrap();
+        assert_eq!(t.name(), "main");
+        assert_eq!(names(&s), ["other"]);
+        assert_eq!(names(&to), ["main"]);
+        assert!(!dev.exists().unwrap());
+        assert_eq!(on_disk(&t.dir, &t.dir), before, "moved byte for byte");
+        assert_eq!(
+            fs::read_to_string(to.dir().join("format")).unwrap(),
+            format!("{FORMAT}\n")
+        );
+        assert_eq!(s.owner("claude", "s-1").unwrap(), None);
+        let (owner, b) = to.attached("claude", "s-1").unwrap().unwrap();
+        assert_eq!(owner.name(), "main");
+        assert!(b.is_attached());
+        assert!(t.log_path().starts_with(local(to.homes(), to.id())));
+        assert_eq!(fs::read_to_string(t.log_path()).unwrap(), "dev's log\n");
+        assert!(!dev.log_path().exists());
+        assert!(dev.local.join(COMPACT_LOCK).exists() && dev.local.join(WRITE_LOCK).exists());
+    }
+
+    #[test]
+    fn move_refuses_a_missing_thread_a_taken_name_a_bad_one_and_its_own_project() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev"]);
+        init_beside(dir.path(), "b", &["main"]);
+        let to = named(dir.path(), "b");
+        let a = folder(&s).to_string();
+        assert_eq!(
+            err(mv("nope", "x").apply(&s, &to, quiet, no)),
+            format!("No thread {a}.nope.")
+        );
+        assert_eq!(
+            err(mv("dev", "main").apply(&s, &to, quiet, no)),
+            "Thread b.main already exists."
+        );
+        assert_eq!(
+            err(mv("dev", "a b").apply(&s, &to, quiet, no)),
+            "'a b' is not a thread name: letters, digits, '-' and '_'."
+        );
+        let same = named(dir.path(), &a);
+        assert_eq!(
+            err(mv("dev", "x").apply(&s, &same, quiet, no)),
+            format!(
+                "{a}.dev and {a}.x are threads of one project. To rename it: ai thread rename dev x"
+            )
+        );
+        assert_eq!(names(&s), ["dev"]);
+        assert_eq!(names(&to), ["main"]);
+    }
+
+    #[test]
+    fn move_stops_at_a_refusal_or_a_session_attached_in_the_other_project_and_changes_nothing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev"]);
+        let transcript = attach(&s, dir.path(), "dev", "s-1");
+        let dev = s.thread("dev").unwrap();
+        fs::write(dev.log_path(), "dev's log\n").unwrap();
+        let b = init_beside(dir.path(), "b", &[]);
+        let to = named(dir.path(), "b");
+        let queue = repo::git_dir(&s.homes().repo).join("ai-queue");
+        let asks = || fs::read_dir(&queue).map_or(0, |d| d.count());
+        let unchanged = || {
+            assert_eq!(names(&s), ["dev"]);
+            assert_eq!(s.owner("claude", "s-1").unwrap().as_deref(), Some("dev"));
+            assert_eq!(fs::read_to_string(dev.log_path()).unwrap(), "dev's log\n");
+            assert_eq!(asks(), 0);
+        };
+
+        let seen = std::cell::RefCell::new(Vec::new());
+        let r = mv("dev", "dev").apply(&s, &to, quiet, |sessions| {
+            seen.borrow_mut().extend_from_slice(sessions);
+            bail!("It runs.")
+        });
+        assert_eq!(err(r), "It runs.");
+        assert_eq!(*seen.borrow(), [("claude".to_string(), "s-1".to_string())]);
+        unchanged();
+        assert!(!to.dir().join("format").exists() && !to.dir().join(THREADS).exists());
+
+        create("main").apply(&b).unwrap();
+        Attach {
+            thread: "main".into(),
+            harness: "claude".into(),
+            session: "s-1".into(),
+            transcript: Some(transcript),
+        }
+        .apply(&b)
+        .unwrap();
+        let a = folder(&s);
+        assert_eq!(
+            err(mv("dev", "dev").apply(&s, &to, quiet, no)),
+            format!(
+                "Cannot move {a}.dev: its session claude s-1 is attached to b.main too, and would \
+                 be attached to two threads there. Detach it from one of them first: ai thread \
+                 detach --harness claude --session s-1, run in that thread's project."
+            )
+        );
+        unchanged();
+        assert_eq!(names(&to), ["main"]);
+        assert_eq!(to.owner("claude", "s-1").unwrap().as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn move_never_replaces_a_thread_made_after_its_check() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev"]);
+        let b = init_beside(dir.path(), "b", &[]);
+        let w = s.thread("dev").unwrap().writer().unwrap();
+        let path = dir.path().to_path_buf();
+        let moving = thread::spawn(move || {
+            mv("dev", "late")
+                .apply(&open(&path), &named(&path, "b"), quiet, no)
+                .map(|t| t.name)
+        });
+        thread::sleep(Duration::from_millis(200));
+        create("late").apply(&b).unwrap();
+        drop(w);
+        assert_eq!(err(moving.join().unwrap()), "Thread b.late already exists.");
+        assert_eq!(names(&s), ["dev"]);
+        assert_eq!(names(&b), ["late"]);
+    }
+
+    #[test]
+    fn a_thread_found_before_its_move_is_never_written_or_remade() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev"]);
+        attach(&s, dir.path(), "dev", "s-1");
+        init_beside(dir.path(), "b", &[]);
+        let to = named(dir.path(), "b");
+        let stale = s.thread("dev").unwrap();
+        mv("dev", "dev").apply(&s, &to, quiet, no).unwrap();
+
+        let gone = "Thread dev was renamed or removed while this ran.";
+        assert_eq!(err(put_line(&s, "dev")), gone);
+        let clear = DropLines {
+            thread: "dev".into(),
+        };
+        assert_eq!(err(clear.apply(&s)), gone);
+        assert_eq!(err(stale.try_lock()), gone);
+        assert_eq!(err(stale.lock()), gone);
+        assert_eq!(err(stale.lock_before(Instant::now())), gone);
+        assert_eq!(err(stale.writer()), gone);
+        assert!(stale.snapshot().unwrap().is_empty().unwrap());
+        assert!(!stale.exists().unwrap());
+        assert!(names(&s).is_empty());
+        assert_eq!(names(&to), ["dev"]);
+    }
+
+    #[test]
+    fn move_waits_for_both_compactors_and_writers() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev"]);
+        init_beside(dir.path(), "b", &[]);
+        let to = named(dir.path(), "b");
+        let (dev, moved) = (s.thread("dev").unwrap(), to.thread("moved").unwrap());
+        let lock = |t: &Thread, name| file::lock(&t.local_file(name).unwrap()).unwrap();
+        let compacting = lock(&dev, COMPACT_LOCK);
+        let compacting_there = lock(&moved, COMPACT_LOCK);
+        let writing_there = lock(&moved, WRITE_LOCK);
+        let (heard, waited) = mpsc::channel();
+        let path = dir.path().to_path_buf();
+        let moving = thread::spawn(move || {
+            mv("dev", "moved")
+                .apply(
+                    &open(&path),
+                    &named(&path, "b"),
+                    |t| heard.send(t.to_string()).unwrap(),
+                    no,
+                )
+                .map(|t| t.name)
+        });
+        let wait = || waited.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(wait(), "dev");
+        drop(compacting);
+        assert_eq!(wait(), "moved");
+        drop(compacting_there);
+        thread::sleep(Duration::from_millis(200));
+        assert!(dev.exists().unwrap(), "it moved under the writer's lock");
+        drop(writing_there);
+        assert_eq!(moving.join().unwrap().unwrap(), "moved");
+        assert_eq!(names(&to), ["moved"]);
+    }
+
+    #[test]
+    fn move_waits_for_the_sessions_locks_in_both_projects() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev"]);
+        attach(&s, dir.path(), "dev", "s-1");
+        init_beside(dir.path(), "b", &[]);
+        let to = named(dir.path(), "b");
+        let dev = s.thread("dev").unwrap();
+        let there = to.session_lock("claude", "s-1").unwrap();
+        let writing = dev.writer().unwrap();
+        let path = dir.path().to_path_buf();
+        let moving = thread::spawn(move || {
+            mv("dev", "dev")
+                .apply(&open(&path), &named(&path, "b"), quiet, no)
+                .map(|t| t.name)
+        });
+        thread::sleep(Duration::from_millis(200));
+        let session = s.session_lock("claude", "s-2").unwrap();
+        attach_event(&dev, "s-2");
+        drop(writing);
+        thread::sleep(Duration::from_millis(200));
+        assert!(dev.exists().unwrap(), "it moved under a session's lock");
+        drop(session);
+        thread::sleep(Duration::from_millis(200));
+        assert!(dev.exists().unwrap(), "it moved under a session's lock");
+        drop(there);
+        assert_eq!(moving.join().unwrap().unwrap(), "dev");
+        for session in ["s-1", "s-2"] {
+            assert_eq!(to.owner("claude", session).unwrap().as_deref(), Some("dev"));
+        }
+    }
+
+    #[test]
+    fn move_moves_aside_a_log_left_under_the_new_name() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev"]);
+        init_beside(dir.path(), "b", &[]);
+        let to = named(dir.path(), "b");
+        let (dev, there) = (s.thread("dev").unwrap(), to.thread("dev").unwrap());
+        fs::write(dev.local_file(COMPACT_LOG).unwrap(), "dev\n").unwrap();
+        fs::write(
+            there.local_file(COMPACT_LOG).unwrap(),
+            "an earlier dev of b\n",
+        )
+        .unwrap();
+        mv("dev", "dev").apply(&s, &to, quiet, no).unwrap();
+        assert_eq!(fs::read_to_string(there.log_path()).unwrap(), "dev\n");
+        assert_eq!(retired(&there), ["an earlier dev of b\n"]);
+        assert!(!dev.log_path().exists());
+    }
+
+    #[test]
+    fn a_move_stands_when_its_log_cannot_move() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev"]);
+        init_beside(dir.path(), "b", &[]);
+        let to = named(dir.path(), "b");
+        let dev = s.thread("dev").unwrap();
+        fs::write(dev.local_file(COMPACT_LOG).unwrap(), "dev\n").unwrap();
+        let moved = with_fixed_local(&dev, || mv("dev", "dev").apply(&s, &to, quiet, no));
+        assert_eq!(moved.unwrap().name(), "dev");
+        assert!(names(&s).is_empty());
+        assert_eq!(names(&to), ["dev"]);
+        assert_eq!(fs::read_to_string(dev.log_path()).unwrap(), "dev\n");
+    }
+
+    #[test]
+    fn a_move_cut_short_before_its_commit_is_committed_whole_by_the_next() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let s = init(dir.path(), &["dev"]);
+        attach(&s, dir.path(), "dev", "s-1");
+        init_beside(dir.path(), "b", &[]);
+        let to = named(dir.path(), "b");
+        Commit {
+            msg: "before".into(),
+            when: When::Now,
+        }
+        .apply(&s)
+        .unwrap();
+        let repo = s.homes().repo.clone();
+        let head = || gix::open(&repo).unwrap().head_id().unwrap().detach();
+        let was = head();
+        let from = s.path_in_repo(&s.thread("dev").unwrap());
+        assert!(!committed(&repo, &was.to_string(), &from).is_empty());
+
+        let t = mv("dev", "dev").apply(&s, &to, quiet, no).unwrap();
+        assert_eq!(head(), was, "the move commits nothing itself");
+        // Cut short here, the move is in the next commit of ~/ai, as `ai commit` makes it.
+        assert_eq!(commit_asked(to.homes(), &to.settings()).unwrap(), 2);
+        let now = head();
+        let repository = gix::open(&repo).unwrap();
+        let commit = repository.find_commit(now).unwrap();
+        assert_eq!(commit.parent_ids().collect::<Vec<_>>(), [was]);
+        assert_eq!(
+            commit.message_raw_sloppy().to_string().trim(),
+            format!("ai thread move {}.dev b.dev", folder(&s))
+        );
+        assert!(committed(&repo, &now.to_string(), &from).is_empty());
+        let there = to.path_in_repo(&t);
+        assert_eq!(
+            committed(&repo, &now.to_string(), &there),
+            on_disk(&repo, &t.dir)
+        );
+        assert_eq!(
+            committed(&repo, &now.to_string(), Path::new("projects/b/format")).len(),
+            1
+        );
     }
 }
