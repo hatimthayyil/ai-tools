@@ -247,6 +247,15 @@ pub fn split_address(address: &str) -> Result<(&str, &str)> {
     Ok((project, check_name(name)?))
 }
 
+/// The id of the project whose folder of `~/ai/projects` in `homes` is named `folder`; `None`
+/// when no folder of that name holds one.
+pub(super) fn folder_id(homes: &Homes, folder: &str) -> Result<Option<String>> {
+    if !folder_name(folder) {
+        return Ok(None);
+    }
+    read_id(&homes.repo.join(PROJECTS).join(folder))
+}
+
 /// Whether `name` can name a project's folder in an address: letters, digits, `.`, `-` and `_`,
 /// but not `.` or `..`.
 fn folder_name(name: &str) -> bool {
@@ -315,12 +324,7 @@ impl Store {
     pub fn named(homes: &Homes, folder: &str, cwd: &Path) -> Result<Store> {
         let projects = homes.repo.join(PROJECTS);
         let root = projects.join(folder);
-        let id = if folder_name(folder) {
-            read_id(&root)?
-        } else {
-            None
-        };
-        let Some(id) = id else {
+        let Some(id) = folder_id(homes, folder)? else {
             bail!(
                 "No project {folder} in {}. Run `ai init` in its checkout.",
                 pretty(&projects)
@@ -365,9 +369,13 @@ impl Store {
         &self.cwd
     }
 
-    /// What `ai.toml` sets where this store was found.
+    /// What `ai.toml` sets where this store was found; for a store opened by its folder's name,
+    /// what the user's and the project's private settings set ([`Settings::without_checkout`]).
     pub fn settings(&self) -> Settings {
-        Settings::find(&self.homes, &self.cwd)
+        match self.project {
+            Some(_) => Settings::find(&self.homes, &self.cwd),
+            None => Settings::without_checkout(&self.homes, &self.root),
+        }
     }
 
     /// The store's directory: the project's folder of `~/ai`.
