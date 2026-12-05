@@ -19,6 +19,8 @@ fn ai(args: &[&str]) -> Output {
     let cwd = tempfile::TempDir::new().unwrap();
     Command::new(env!("CARGO_BIN_EXE_ai"))
         .env_clear()
+        // Keeps `cargo llvm-cov`'s coverage of `ai`, as in `common::isolated`.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|p| ("LLVM_PROFILE_FILE", p)))
         .current_dir(cwd.path())
         .args(args)
         .output()
