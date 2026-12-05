@@ -6934,6 +6934,303 @@ fn resume_refuses_a_damaged_transcript_and_restores_it_only_when_asked() {
     );
 }
 
+/// A sandbox whose backup takes in Claude Code's transcripts, with thread dev attached to session
+/// s-1, whose transcript and a file of its companion folder were backed up after the thread read
+/// them: the transcript, the companion file, and what the thread read of the transcript.
+fn backed_up_session() -> (Sandbox, PathBuf, PathBuf, String) {
+    let s = Sandbox::new();
+    let config = s.root.join("home/.ai/ai.toml");
+    let mut settings = fs::read_to_string(&config).unwrap();
+    settings.push_str(&format!(
+        "[backup]\nextra-folders = [\"{}\"]\n",
+        s.root.join("claude/projects").display()
+    ));
+    fs::write(&config, settings).unwrap();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let text = ran_in(&talk(2, |k| format!("ask {k}")), &s.repo());
+    let transcript = s.transcript("s-1", &text);
+    let artifact = transcript.with_extension("").join("tool-results/out.txt");
+    fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+    fs::write(&artifact, "kept\n").unwrap();
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    let o = s.top(None, &["backup", "run"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    (s, transcript, artifact, text)
+}
+
+/// `p` with `.damaged` added to its name, where a restore sets a damaged file aside.
+fn damaged(p: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.damaged", p.display()))
+}
+
+#[test]
+fn restore_sets_aside_and_brings_back_every_damaged_file_of_the_session() {
+    let (s, transcript, artifact, text) = backed_up_session();
+    fs::write(&transcript, "damaged transcript\n").unwrap();
+    fs::write(&artifact, "changed\n").unwrap();
+
+    // The companion file sorts before the transcript: it is named first, the other counted.
+    fails(
+        s.ai(&["resume", "dev"]),
+        &format!(
+            "Cannot resume dev: {}, a file of session s-1, no longer begins with the {} the \
+             thread read, and 1 more of it no longer hold what it read.\nThe backup holds what \
+             the thread read. Put it back, then resume: ai thread resume dev --restore\nStart a \
+             new session instead: ai thread resume dev --new\n",
+            artifact.display(),
+            human(5)
+        ),
+    );
+    assert_eq!(
+        fs::read_to_string(&transcript).unwrap(),
+        "damaged transcript\n"
+    );
+    assert!(!damaged(&transcript).exists() && !damaged(&artifact).exists());
+
+    let o = s.ai(&["resume", "dev", "--restore"]);
+    assert_eq!(
+        (code(&o), stderr(&o)),
+        (
+            0,
+            format!(
+                "Set {} aside as {}.\nSet {} aside as {}.\nBrought 2 files of session s-1 back \
+                 from the backup.\n",
+                artifact.display(),
+                damaged(&artifact).display(),
+                transcript.display(),
+                damaged(&transcript).display()
+            )
+        )
+    );
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
+    assert_eq!(fs::read_to_string(&transcript).unwrap(), text);
+    assert_eq!(fs::read_to_string(&artifact).unwrap(), "kept\n");
+    assert_eq!(
+        fs::read_to_string(damaged(&transcript)).unwrap(),
+        "damaged transcript\n",
+        "each damaged file is kept"
+    );
+    assert_eq!(fs::read_to_string(damaged(&artifact)).unwrap(), "changed\n");
+}
+
+#[test]
+fn restore_never_sets_a_file_aside_over_an_earlier_copy_and_loses_nothing_when_it_stops() {
+    let (s, transcript, artifact, text) = backed_up_session();
+    // An earlier restore's copy of the transcript is still there.
+    fs::write(damaged(&transcript), "earlier copy\n").unwrap();
+    fs::write(&transcript, "damaged transcript\n").unwrap();
+    fs::write(&artifact, "changed\n").unwrap();
+
+    let o = s.ai(&["resume", "dev", "--restore"]);
+    let e = stderr(&o);
+    assert_eq!(code(&o), 1, "{e}");
+    assert!(e.contains(&transcript.display().to_string()), "{e}");
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
+    assert_eq!(
+        fs::read_to_string(damaged(&transcript)).unwrap(),
+        "earlier copy\n",
+        "the earlier copy is not overwritten"
+    );
+    assert_eq!(
+        fs::read_to_string(&transcript).unwrap(),
+        "damaged transcript\n",
+        "the transcript stays where it is"
+    );
+    // The companion file, first in order, was set aside before the transcript stopped it, and
+    // is not brought back.
+    assert!(!artifact.exists());
+    assert_eq!(fs::read_to_string(damaged(&artifact)).unwrap(), "changed\n");
+
+    // With the earlier copy moved away, a second restore finishes: the companion file, now
+    // gone, is brought back with nothing set aside, and its copy stays.
+    let older = s.root.join("older");
+    fs::rename(damaged(&transcript), &older).unwrap();
+    let o = s.ai(&["resume", "dev", "--restore"]);
+    assert_eq!(
+        (code(&o), stderr(&o)),
+        (
+            0,
+            format!(
+                "Set {} aside as {}.\nBrought 2 files of session s-1 back from the backup.\n",
+                transcript.display(),
+                damaged(&transcript).display()
+            )
+        )
+    );
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
+    assert_eq!(fs::read_to_string(&transcript).unwrap(), text);
+    assert_eq!(fs::read_to_string(&artifact).unwrap(), "kept\n");
+    assert_eq!(
+        fs::read_to_string(damaged(&transcript)).unwrap(),
+        "damaged transcript\n"
+    );
+    assert_eq!(fs::read_to_string(damaged(&artifact)).unwrap(), "changed\n");
+    assert_eq!(fs::read_to_string(&older).unwrap(), "earlier copy\n");
+}
+
+#[test]
+fn restore_that_cannot_write_a_file_back_keeps_what_it_set_aside() {
+    use std::os::unix::fs::PermissionsExt;
+    let (s, transcript, artifact, text) = backed_up_session();
+    fs::write(&transcript, "damaged transcript\n").unwrap();
+    fs::remove_file(&artifact).unwrap();
+    let folder = artifact.parent().unwrap();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+
+    // The companion file, first in order, can't be written back: the transcript was set aside
+    // already and stays aside.
+    let o = s.ai(&["resume", "dev", "--restore"]);
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    let e = stderr(&o);
+    assert_eq!(code(&o), 1, "{e}");
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
+    assert!(!artifact.exists() && !transcript.exists());
+    assert_eq!(
+        fs::read_to_string(damaged(&transcript)).unwrap(),
+        "damaged transcript\n"
+    );
+    assert_eq!(
+        fs::read_dir(folder).unwrap().count(),
+        0,
+        "no temporary file is left behind"
+    );
+
+    let o = s.ai(&["resume", "dev", "--restore"]);
+    assert_eq!(
+        (code(&o), stderr(&o).as_str()),
+        (0, "Brought 2 files of session s-1 back from the backup.\n")
+    );
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
+    assert_eq!(fs::read_to_string(&transcript).unwrap(), text);
+    assert_eq!(fs::read_to_string(&artifact).unwrap(), "kept\n");
+    assert_eq!(
+        fs::read_to_string(damaged(&transcript)).unwrap(),
+        "damaged transcript\n",
+        "the copy set aside before the failure is kept"
+    );
+}
+
+#[test]
+fn restore_without_a_backup_moves_nothing_and_with_nothing_damaged_just_resumes() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let text = ran_in(&talk(2, |k| format!("ask {k}")), &s.repo());
+    let transcript = s.transcript("s-1", &text);
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+
+    ok(s.ai(&["resume", "dev", "--restore"]), "");
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
+
+    fs::write(&transcript, "damaged transcript\n").unwrap();
+    let o = s.ai(&["resume", "dev", "--restore"]);
+    let e = stderr(&o);
+    assert_eq!(code(&o), 1, "{e}");
+    assert!(
+        e.contains("there is no backup to bring it back from: `ai backup run` makes one"),
+        "{e}"
+    );
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
+    assert_eq!(
+        fs::read_to_string(&transcript).unwrap(),
+        "damaged transcript\n"
+    );
+    assert!(!damaged(&transcript).exists(), "nothing is set aside");
+}
+
+#[test]
+#[ignore = "bug: a --restore that stops partway does not say which files it set aside as \
+            .damaged, and a set-aside blocked by an earlier .damaged copy names the file, not \
+            the copy in its way"]
+fn a_restore_that_stops_partway_says_what_it_set_aside_and_what_is_in_its_way() {
+    use std::os::unix::fs::PermissionsExt;
+    let (s, transcript, artifact, _) = backed_up_session();
+    fs::write(&transcript, "damaged transcript\n").unwrap();
+    fs::remove_file(&artifact).unwrap();
+    let folder = artifact.parent().unwrap();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let o = s.ai(&["resume", "dev", "--restore"]);
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    let e = stderr(&o);
+    assert_eq!(code(&o), 1, "{e}");
+    assert!(
+        e.contains(&format!(
+            "Set {} aside as {}.",
+            transcript.display(),
+            damaged(&transcript).display()
+        )),
+        "the transcript was moved: say where: {e}"
+    );
+
+    let (s, transcript, artifact, _) = backed_up_session();
+    fs::write(damaged(&transcript), "earlier copy\n").unwrap();
+    fs::write(&transcript, "damaged transcript\n").unwrap();
+    fs::write(&artifact, "changed\n").unwrap();
+    let o = s.ai(&["resume", "dev", "--restore"]);
+    let e = stderr(&o);
+    assert_eq!(code(&o), 1, "{e}");
+    assert!(
+        e.contains(&format!(
+            "Set {} aside as {}.",
+            artifact.display(),
+            damaged(&artifact).display()
+        )),
+        "the companion file was moved: say where: {e}"
+    );
+    assert!(
+        e.contains(&damaged(&transcript).display().to_string()),
+        "name the earlier copy that is in the way: {e}"
+    );
+}
+
+#[test]
+fn resume_refuses_a_session_whose_record_names_no_transcript() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    s.transcript("s-1", &ran_in(&talk(2, |k| format!("ask {k}")), &s.repo()));
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    // The session's newest record, as a harness that names no transcript leaves it.
+    let sessions = s.store().dir().join("threads/dev/sessions.jsonl");
+    let last = fs::read_to_string(&sessions)
+        .unwrap()
+        .lines()
+        .last()
+        .unwrap()
+        .to_owned();
+    let mut track: Value = serde_json::from_str(&last).unwrap();
+    assert!(track["tip"].is_u64(), "{track}");
+    track["transcript"] = Value::Null;
+    let mut f = File::options().append(true).open(&sessions).unwrap();
+    writeln!(f, "{track}").unwrap();
+
+    fails(
+        s.ai(&["resume", "dev"]),
+        "Cannot resume dev: session s-1 has no transcript.\nStart a new session instead: ai \
+         thread resume dev --new\n",
+    );
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
+}
+
 #[test]
 fn restore_refuses_while_a_thread_has_the_name_and_keeps_that_thread_whole() {
     let s = Sandbox::new();
