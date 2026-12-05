@@ -43,6 +43,11 @@ pub fn isolated(program: impl AsRef<OsStr>, root: &Path) -> Command {
             root.parent().expect("root has a parent"),
         )
         .env("AI_NOTES_SUMMARISE", "0");
+    // Under `cargo llvm-cov`, `ai` writes its coverage where this says; without it, `ai` would
+    // write `default_*.profraw` into `root` and the coverage would be lost.
+    if let Some(p) = std::env::var_os("LLVM_PROFILE_FILE") {
+        c.env("LLVM_PROFILE_FILE", p);
+    }
     c
 }
 
