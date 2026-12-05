@@ -492,7 +492,7 @@ impl Create {
 /// write.
 fn ensure(s: &Store) -> Result<()> {
     Claim {
-        project: s.project().clone(),
+        project: s.project()?.clone(),
     }
     .apply(s.homes())?;
     file::ensure_format(s.dir(), FORMAT)
@@ -784,7 +784,7 @@ impl Commit {
 /// The project's folder, relative to `~/ai`; `None` while it does not exist.
 fn folder(s: &Store) -> Result<Option<PathBuf>> {
     let homes = s.homes();
-    let folder = s.project().folder(homes)?;
+    let folder = s.project()?.folder(homes)?;
     if !folder.exists() {
         return Ok(None);
     }

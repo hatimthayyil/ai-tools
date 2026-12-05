@@ -94,6 +94,19 @@ pub(super) fn init(dir: &Path, threads: &[&str]) -> Store {
     s
 }
 
+/// The thread store of a new project at `dir/<name>`, with `threads`, in the homes of the project
+/// at `dir`.
+pub(super) fn init_beside(dir: &Path, name: &str, threads: &[&str]) -> Store {
+    let at = dir.join(name);
+    std::fs::create_dir_all(&at).unwrap();
+    Project::init_in(&at, &homes(dir)).unwrap();
+    let s = Store::find_in(&homes(dir), &at).unwrap().unwrap();
+    for t in threads {
+        create(t).apply(&s).unwrap();
+    }
+    s
+}
+
 /// The thread store of the project at `dir`.
 pub(super) fn open(dir: &Path) -> Store {
     Store::find_in(&homes(dir), dir).unwrap().unwrap()
