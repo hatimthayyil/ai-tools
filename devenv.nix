@@ -13,20 +13,14 @@
   # https://devenv.sh/packages/
   # packages = [ pkgs.git ];
   packages = [
-    pkgs.bacon
     pkgs.cargo-insta
     pkgs.cargo-machete
-    pkgs.cargo-nextest
     pkgs.git-cliff
     pkgs.restic
   ];
 
   # https://devenv.sh/languages/
-  # languages.rust.enable = true;
-  languages.rust = {
-    enable = true;
-    channel = "stable";
-  };
+  # languages.rust comes from dev/envs/rust (devenv.yaml).
 
   # https://devenv.sh/processes/
   # processes.dev.exec = "${lib.getExe pkgs.watchexec} -n -- ls -la";
