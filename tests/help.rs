@@ -39,3 +39,15 @@ fn every_command_has_its_help() {
     }
     assert!(seen > 40, "only {seen} helps");
 }
+
+/// `--version` gives the package's version, then the commit and its date when the build set
+/// them; `-V` gives the package's version alone.
+#[test]
+fn version_long_and_short() {
+    let tmp = TempDir::new().unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let long = common::ok(&common::ai(tmp.path()).arg("--version").output().unwrap());
+    assert!(long.starts_with(&format!("ai {version}")), "{long}");
+    let short = common::ok(&common::ai(tmp.path()).arg("-V").output().unwrap());
+    assert_eq!(short, format!("ai {version}\n"));
+}
