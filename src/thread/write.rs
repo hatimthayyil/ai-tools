@@ -219,9 +219,9 @@ impl Attach {
             );
         }
         let bound = target.snapshot()?.track(harness, session)?;
-        let path: Option<PathBuf> = transcript
-            .map(source::real)
-            .or_else(|| bound.as_ref().and_then(|b| b.transcript.clone()));
+        let recorded = bound.as_ref().and_then(|b| b.transcript.clone());
+        let transcript = given(transcript, recorded.as_deref());
+        let path: Option<PathBuf> = transcript.map(source::real).or(recorded);
         let t = read(harness, session, path.as_deref())?;
         let config = transcript.and_then(|p| config_of(harness, p));
         let _w = target.writer()?;
@@ -376,6 +376,7 @@ fn catch_up(
             graft: None,
             tip: None,
         });
+    let transcript = given(transcript, old.transcript.as_deref());
     let path = transcript
         .map(source::real)
         .or_else(|| old.transcript.clone());
@@ -394,6 +395,14 @@ fn catch_up(
         put_track(&thread, &b)?;
     }
     Ok(added)
+}
+
+/// The transcript a session's harness gave, `given`, unless it names no file while the one its
+/// thread records, `recorded`, does: resumed from another directory, Claude Code names at the
+/// session's start the file the session would have in that directory's folder, while it goes on
+/// writing the one it ran in. `None` keeps the recorded one.
+fn given<'a>(given: Option<&'a Path>, recorded: Option<&Path>) -> Option<&'a Path> {
+    given.filter(|p| p.is_file() || !recorded.is_some_and(Path::is_file))
 }
 
 /// Appends to `thread` the rows [`Snapshot::ingest`] finds in `t` for session `b`, from `snap`:
@@ -1233,6 +1242,60 @@ mod tests {
         attach("two", "claude", "s-1", None).apply(&store).unwrap();
         let (owner, _) = store.attached("claude", "s-1").unwrap().unwrap();
         assert_eq!(owner.name(), "two");
+    }
+
+    #[test]
+    fn a_transcript_path_that_names_no_file_never_replaces_one_that_does() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = init(dir.path(), &["dev"]);
+        let transcript = |s: &str| {
+            let snap = store.thread("dev").unwrap().snapshot().unwrap();
+            snap.binding("claude", s).unwrap().unwrap().transcript
+        };
+        let ran = dir.path().join("ran/projects/-repo");
+        fs::create_dir_all(&ran).unwrap();
+        let real = ran.join("s-1.jsonl");
+        fs::write(&real, plain()).unwrap();
+        attach("dev", "claude", "s-1", Some(&real))
+            .apply(&store)
+            .unwrap();
+        // Claude Code names the file a resumed session would have in the folder of the directory
+        // it now runs in, while it goes on writing the one it ran in.
+        let elsewhere = dir.path().join("ran/projects/-repo-worktree");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let absent = elsewhere.join("s-1.jsonl");
+
+        let synced = sync("claude", "s-1", Some(&absent)).apply(&store).unwrap();
+        assert!(
+            matches!(&synced, Synced::Attached { thread, added }
+                if thread == "dev" && added.is_empty() && added.unheld.is_empty()),
+            "nothing is new, and nothing the thread read is gone: {synced:?}"
+        );
+        assert_eq!(transcript("s-1"), Some(source::real(&real)));
+        attach("dev", "claude", "s-1", Some(&absent))
+            .apply(&store)
+            .unwrap();
+        assert_eq!(transcript("s-1"), Some(source::real(&real)));
+        let mut more = plain();
+        more.push_str(&plain().replace("\"uuid\":\"", "\"uuid\":\"more-"));
+        fs::write(&real, more).unwrap();
+        let synced = sync("claude", "s-1", Some(&absent)).apply(&store).unwrap();
+        assert!(
+            matches!(&synced, Synced::Attached { added, .. } if !added.items.is_empty()),
+            "the recorded transcript is read: {synced:?}"
+        );
+
+        let gone = ran.join("s-2.jsonl");
+        attach("dev", "claude", "s-2", Some(&gone))
+            .apply(&store)
+            .unwrap();
+        assert_eq!(transcript("s-2"), Some(source::real(&gone)));
+        sync("claude", "s-2", Some(&absent)).apply(&store).unwrap();
+        assert_eq!(
+            transcript("s-2"),
+            Some(source::real(&absent)),
+            "where neither names a file, the path given is recorded, as before"
+        );
     }
 
     #[test]
