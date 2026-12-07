@@ -1420,8 +1420,9 @@ fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<Ex
 }
 
 /// How many files of session `b` on the machine `host`, of the versions `sources` its thread
-/// read, are gone or shorter than what it read of them: `  2 files changed or gone`; empty
-/// when none is. A file counts as its newest version.
+/// read, are gone or shorter than what it read of them, a file its harness rewrites
+/// ([`source::rewritten`]) only when gone: `  2 files changed or gone`; empty when none is. A
+/// file counts as its newest version.
 fn unheld(sources: &[Version], b: &Binding, host: &str) -> Result<String> {
     let mut newest: BTreeMap<&Path, &Version> = BTreeMap::new();
     for v in sources
@@ -1432,7 +1433,11 @@ fn unheld(sources: &[Version], b: &Binding, host: &str) -> Result<String> {
     }
     let mut n = 0;
     for v in newest.values() {
-        n += u64::from(!v.read.stands()?);
+        let held = match source::rewritten(v) {
+            true => v.read.path.try_exists().at(&v.read.path)?,
+            false => v.read.stands()?,
+        };
+        n += u64::from(!held);
     }
     Ok(match n {
         0 => String::new(),
