@@ -16,7 +16,7 @@ use crate::{
     file::{self, AtPath, hex, human, pretty},
     jsonl,
     settings_file::Homes,
-    thread::record::Pointer,
+    thread::{claude, record::Pointer},
 };
 
 /// `p` where it really sits: its folder's links resolved. While its folder doesn't exist, `p`
@@ -131,9 +131,24 @@ pub(super) fn hashes(bytes: &[u8], old: Option<&Want>) -> (bool, String) {
     (begins, hex(all.finish().as_ref()))
 }
 
+/// Whether the harness of `v`'s session rewrites its file in place by design rather than only
+/// appending to it: such a file holds what the thread read of it while it is there.
+pub fn rewritten(v: &Version) -> bool {
+    v.harness == claude::HARNESS && claude::rewrites(&v.read.path)
+}
+
+/// Whether the file of `v`, the newest version of it, on this machine holds what the thread
+/// read of it: one its harness rewrites ([`rewritten`]) while it is there, any other while it
+/// begins with every byte the thread read.
+pub fn holds(v: &Version) -> Result<bool> {
+    match rewritten(v) {
+        true => v.read.path.try_exists().at(&v.read.path),
+        false => v.read.live(),
+    }
+}
+
 /// Of `versions`, one session's, the newest version of each file on the machine `host` that the
-/// file no longer holds: gone, or no longer beginning with every byte the thread read of it. A
-/// version that read nothing is held by any file.
+/// file no longer [`holds`]. A version that read nothing is held by any file.
 pub fn damaged<'a>(versions: &[&'a Version], host: &str) -> Result<Vec<&'a Version>> {
     let mut newest: BTreeMap<&Path, &Version> = BTreeMap::new();
     for v in versions.iter().filter(|v| v.read.host == host) {
@@ -141,7 +156,7 @@ pub fn damaged<'a>(versions: &[&'a Version], host: &str) -> Result<Vec<&'a Versi
     }
     let mut out = Vec::new();
     for v in newest.into_values() {
-        if v.read.len > 0 && !v.read.live()? {
+        if v.read.len > 0 && !holds(v)? {
             out.push(v);
         }
     }

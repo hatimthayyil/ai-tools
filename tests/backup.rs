@@ -756,6 +756,85 @@ fn thread_backup_tells_where_what_each_thread_read_is_and_fails_on_what_is_lost(
     assert!(!ok_);
 }
 
+/// A machine whose thread dev read session s-1's transcript and its subagent's meta file, at
+/// two versions the meta file was rewritten through before a run backed up the second: the
+/// transcript and the meta file.
+fn meta_rewritten_before_a_run() -> (Machine, PathBuf, PathBuf) {
+    let m = Machine::new();
+    let host = host().unwrap();
+    let transcript = m.claude().join("p/s-1.jsonl");
+    append(&transcript, "one\n");
+    m.read_by("dev", &host, &transcript, 0, b"one\n");
+    let meta = m.claude().join("p/s-1/subagents/agent-a1.meta.json");
+    append(&meta, "{\"agentType\":\"fork\"}");
+    m.read_by("dev", &host, &meta, 0, b"{\"agentType\":\"fork\"}");
+    fs::write(&meta, "{\"agentType\":\"fork\",\"x\":1}").unwrap();
+    m.read_by("dev", &host, &meta, 0, b"{\"agentType\":\"fork\",\"x\":1}");
+    ok(&m.backup(&["run"]));
+    (m, transcript, meta)
+}
+
+#[test]
+fn a_replaced_version_of_a_file_its_harness_rewrites_is_not_lost() {
+    let (m, _, _) = meta_rewritten_before_a_run();
+    let (out, err, ok_) = m.thread_backup();
+    assert_eq!(out, "Threads in ~/ai read 2 files: 2 backed up.\n", "{err}");
+    assert!(ok_ && err.is_empty(), "{err}");
+}
+
+#[test]
+fn the_newest_version_of_a_rewritten_file_is_held_while_the_file_is_there() {
+    let (m, transcript, meta) = meta_rewritten_before_a_run();
+    let host = host().unwrap();
+    // Recorded at a newer version, then rewritten with no sync after: the file is there, and
+    // the snapshot holds it as it was.
+    fs::write(&meta, "{\"agentType\":\"fork\",\"x\":22}").unwrap();
+    m.read_by("dev", &host, &meta, 0, b"{\"agentType\":\"fork\",\"x\":22}");
+    fs::write(&meta, "{}").unwrap();
+    // Another subagent's meta file rewritten the same way, and the transcript grown: on disk
+    // and in no snapshot yet, alike.
+    let other = meta.with_file_name("agent-b2.meta.json");
+    append(&other, "{\"agentType\":\"fork\",\"x\":1}");
+    m.read_by("dev", &host, &other, 0, b"{\"agentType\":\"fork\",\"x\":1}");
+    fs::write(&other, "{}").unwrap();
+    append(&transcript, "two\n");
+    m.read_by("dev", &host, &transcript, 4, b"one\ntwo\n");
+    let (out, err, ok_) = m.thread_backup();
+    assert_eq!(
+        out, "Threads in ~/ai read 3 files: 1 backed up, 2 not yet backed up.\n",
+        "{err}"
+    );
+    assert!(ok_ && err.is_empty(), "{err}");
+}
+
+#[test]
+fn the_newest_version_of_a_rewritten_file_gone_and_any_of_a_transcript_can_still_be_lost() {
+    let (m, transcript, meta) = meta_rewritten_before_a_run();
+    let host = host().unwrap();
+    // The newest version of the meta file, and the transcript as it grew, in no snapshot; the
+    // meta file gone, the transcript cut.
+    fs::write(&meta, "{\"agentType\":\"fork\",\"x\":22}").unwrap();
+    m.read_by("dev", &host, &meta, 0, b"{\"agentType\":\"fork\",\"x\":22}");
+    fs::remove_file(&meta).unwrap();
+    append(&transcript, "two\n");
+    m.read_by("dev", &host, &transcript, 4, b"one\ntwo\n");
+    fs::write(&transcript, "cut\n").unwrap();
+    m.read_by("dev", &host, &transcript, 0, b"cut\n");
+    let (out, err, ok_) = m.thread_backup();
+    assert_eq!(
+        out, "Threads in ~/ai read 2 files: 0 backed up, 2 lost.\n",
+        "{err}"
+    );
+    assert_eq!(
+        err,
+        "~/.claude/projects/p/s-1/subagents/agent-a1.meta.json: the 27B repo.dev read of it \
+         are lost: the file no longer holds them, and no repository does.\n\
+         ~/.claude/projects/p/s-1.jsonl: the 8B repo.dev read of it are lost: the file no \
+         longer holds them, and no repository does.\n"
+    );
+    assert!(!ok_);
+}
+
 #[test]
 fn what_a_thread_read_comes_back_from_the_remote_and_a_database_from_its_copy() {
     let m = Machine::new();
