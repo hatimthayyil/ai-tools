@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::Result;
 
-use super::{Version, everywhere};
+use super::{Version, everywhere, source};
 use crate::{
     backup::{host, read::Backup},
     error,
@@ -38,9 +38,16 @@ pub enum State {
 }
 
 /// The state of each version of `versions`, one thread's, in their order: a file's newest
-/// version on this machine is compared with the file, every byte; any other is read back from
-/// the repositories of `backup`.
-fn states(versions: &[Version], host: &str, backup: &mut Option<Backup>) -> Result<Vec<State>> {
+/// version on this machine is held while the file [holds](source::holds) it, and backed up
+/// once the newest snapshot has the file at least that long, or at all if its harness rewrites
+/// it ([`source::rewritten`]); any other version is read back from the repositories of
+/// `backup`. None for a version a later one replaced of a file its harness rewrites: a resume
+/// needs only the newest.
+fn states(
+    versions: &[Version],
+    host: &str,
+    backup: &mut Option<Backup>,
+) -> Result<Vec<Option<State>>> {
     let mut newest: HashMap<(&str, &Path), usize> = HashMap::new();
     for (i, v) in versions.iter().enumerate() {
         newest.insert((&v.read.host, &v.read.path), i);
@@ -49,12 +56,14 @@ fn states(versions: &[Version], host: &str, backup: &mut Option<Backup>) -> Resu
     let mut states = Vec::with_capacity(versions.len());
     for (i, v) in versions.iter().enumerate() {
         let here = v.read.host == host;
+        let replaced = newest[&(v.read.host.as_str(), v.read.path.as_path())] != i;
+        if replaced && source::rewritten(v) {
+            states.push(None);
+            continue;
+        }
         let state = if v.read.len == 0 {
             State::Held
-        } else if here
-            && newest[&(v.read.host.as_str(), v.read.path.as_path())] == i
-            && v.read.live()?
-        {
+        } else if here && !replaced && source::holds(v)? {
             live.push(i);
             State::Bare
         } else {
@@ -68,7 +77,7 @@ fn states(versions: &[Version], host: &str, backup: &mut Option<Backup>) -> Resu
                 (false, false) => State::Away,
             }
         };
-        states.push(state);
+        states.push(Some(state));
     }
     if let Some(b) = backup.as_mut().filter(|b| b.has_local()) {
         let paths: Vec<PathBuf> = live
@@ -77,11 +86,11 @@ fn states(versions: &[Version], host: &str, backup: &mut Option<Backup>) -> Resu
             .collect();
         let sizes = b.newest(&paths)?;
         for i in live {
-            let v = &versions[i].read;
-            states[i] = match sizes.get(&v.path) {
-                Some(&size) if size >= v.len => State::Held,
+            let v = &versions[i];
+            states[i] = Some(match sizes.get(&v.read.path) {
+                Some(&size) if size >= v.read.len || source::rewritten(v) => State::Held,
                 _ => State::Pending,
-            };
+            });
         }
     }
     Ok(states)
@@ -107,6 +116,7 @@ pub fn check(homes: &Homes, out: &mut dyn Write, err: &mut dyn Write) -> Result<
             }
         };
         for (v, s) in versions.iter().zip(states(versions, &host, &mut backup)?) {
+            let Some(s) = s else { continue };
             let w = worst.entry((address, &v.read.path)).or_insert((s, v));
             if s > w.0 {
                 *w = (s, v);
