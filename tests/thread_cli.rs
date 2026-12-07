@@ -2340,6 +2340,91 @@ fn a_session_synced_with_a_transcript_path_that_names_no_file_still_resumes() {
     assert_eq!(s.claude_dir(), s.repo());
 }
 
+/// Session s-1 of the subagent fixture, ran in the repository, with its subagent's transcript
+/// and meta file, attached to thread dev; then its meta file rewritten longer and synced, and
+/// rewritten back, as Claude Code does as the subagent's state changes. Returns the
+/// transcript, what was written to it and the meta file.
+fn meta_rewritten_shorter() -> (Sandbox, PathBuf, String, PathBuf) {
+    const AGENT: &str = "a1b2c3d4e5f6a7b8c";
+    let s = Sandbox::new();
+    let text = ran_in(&fixture("subagent.jsonl"), &s.repo());
+    let transcript = s.transcript("s-1", &text);
+    let dir = transcript.with_extension("").join("subagents");
+    fs::create_dir_all(&dir).unwrap();
+    let sub = format!("subagent/subagents/agent-{AGENT}");
+    fs::write(
+        dir.join(format!("agent-{AGENT}.jsonl")),
+        fixture(&format!("{sub}.jsonl")),
+    )
+    .unwrap();
+    let meta = dir.join(format!("agent-{AGENT}.meta.json"));
+    let first = fixture(&format!("{sub}.meta.json"));
+    fs::write(&meta, &first).unwrap();
+    ok(
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    fs::write(&meta, first.replace('}', ",\"status\":\"running\"}")).unwrap();
+    ok(s.ai_in("s-1", &["sync-session"]), "");
+    fs::write(&meta, &first).unwrap();
+    (s, transcript, text, meta)
+}
+
+#[test]
+fn a_subagent_meta_file_claude_code_rewrote_shorter_never_stops_a_resume() {
+    let (s, _, _, _) = meta_rewritten_shorter();
+    ok(s.ai(&["resume", "dev"]), "");
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
+
+    let o = s.ai_in("s-1", &["list"]);
+    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    let line = stdout(&o)
+        .lines()
+        .find(|l| l.contains("  s-1  "))
+        .unwrap()
+        .to_owned();
+    assert!(line.ends_with("this session"), "{line}");
+}
+
+#[test]
+fn a_damaged_transcript_beside_a_rewritten_meta_file_still_stops_a_resume() {
+    let (s, transcript, text, meta) = meta_rewritten_shorter();
+    let new = "Start a new session instead: ai thread resume dev --new\n";
+    let no_backup = "It can't be put back: there is no backup to bring it back from: `ai backup run` \
+                     makes one.\n";
+    let cut: String = text.split_inclusive('\n').take(2).collect();
+    fs::write(&transcript, &cut).unwrap();
+    fails(
+        s.ai(&["resume", "dev"]),
+        &format!(
+            "Cannot resume dev: {}, a file of session s-1, holds {} of the {} the thread \
+             read.\n{no_backup}{new}",
+            transcript.display(),
+            human(cut.len() as u64),
+            human(text.len() as u64)
+        ),
+    );
+
+    // A meta file that is gone is no rewrite: as sync warns of it, resume refuses.
+    fs::write(&transcript, &text).unwrap();
+    let read = fs::metadata(&meta).unwrap().len() + ",\"status\":\"running\"".len() as u64;
+    fs::remove_file(&meta).unwrap();
+    fails(
+        s.ai(&["resume", "dev"]),
+        &format!(
+            "Cannot resume dev: {}, a file of session s-1, is gone; the thread read {} of \
+             it.\n{no_backup}{new}",
+            meta.display(),
+            human(read)
+        ),
+    );
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
+}
+
 #[test]
 fn ai_resume_is_ai_thread_resume() {
     let s = Sandbox::new();
