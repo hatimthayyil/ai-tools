@@ -32,7 +32,7 @@ pub use source::{Version, restore};
 pub use store::{
     ATTACHMENTS, Added, FORMAT, ITEMS, LINES, Mark, OLD_DIR, SESSIONS, SOURCES, SUBAGENT_ITEMS,
     SUBAGENTS, Snapshot, Store, THREADS, Thread, ThreadInfo, Transcript, everywhere, local,
-    refuse_old,
+    refuse_old, split_address,
 };
 pub use summarise::{
     Built, OnFail, Preview, PreviewLine, Rewrote, STREAK, build, plan, preview, rebuild, rewrite,

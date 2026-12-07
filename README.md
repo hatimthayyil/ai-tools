@@ -64,6 +64,7 @@ ai thread grep <pattern>       # search a thread, newest first
 ai thread attach <name>        # attach this session to a thread
 ai thread detach               # detach this session from its thread
 ai thread rename <old> <new>   # rename a thread
+ai thread move <thread> <to>   # move a thread to another project, its sessions with it
 ai thread remove <name>        # remove a thread
 ai thread backup               # where the transcripts each thread read are: backed up, not yet, or lost
 

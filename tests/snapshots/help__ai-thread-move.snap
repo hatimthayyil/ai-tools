@@ -1,0 +1,21 @@
+---
+source: tests/help.rs
+expression: help
+---
+move a thread to another project; its sessions stay attached.
+
+Usage: ai thread move <THREAD> <TO>
+
+Arguments:
+  <THREAD>  the thread: <project>.<thread>
+  <TO>      the project to move it to, <project>, where it keeps its name; or <project>.<new name>
+
+Options:
+  -h, --help  Print help
+
+It runs in any directory: a project is named by its folder in ~/ai/projects. End the thread's
+sessions first, on every machine: it refuses while one runs on this machine, and one running on
+another would go on writing to the old project. Resumed in the new project with ai thread resume, a
+session of the thread goes on where it was; transcripts stay where they are. ai.toml files stay as
+they are: it prints the file and line of each [threads.<name>] table that no longer applies to the
+thread and of each that now does, and says when it was its project's default thread.

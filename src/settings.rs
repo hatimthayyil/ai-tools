@@ -86,6 +86,9 @@ pub struct Settings {
     user: Option<PathBuf>,
     homes: Option<Homes>,
     cwd: PathBuf,
+    /// The private settings read in place of those `cwd` finds, by
+    /// [`Settings::without_checkout`].
+    private: Option<PathBuf>,
 }
 
 impl Settings {
@@ -102,6 +105,18 @@ impl Settings {
             user: user.map(Path::to_path_buf),
             homes: homes.cloned(),
             cwd: cwd.to_path_buf(),
+            private: None,
+        }
+    }
+
+    /// The user's `ai.toml` in `homes`, under the private settings in `folder`, a project's
+    /// folder of `homes.repo`: what applies to the project that can be read without a checkout
+    /// of it, which alone holds the project's own `ai.toml`. With no checkout there is no home
+    /// either, so a relative path the private settings set is read from `folder`.
+    pub fn without_checkout(homes: &Homes, folder: &Path) -> Settings {
+        Settings {
+            private: Some(folder.join(FILE)),
+            ..Settings::find(homes, folder)
         }
     }
 
@@ -185,38 +200,49 @@ impl Settings {
     }
 
     /// The files that exist, lowest first: the user's, the nearest project's, its private one;
-    /// and the project's [`home`](project::home), if in one.
+    /// and the project's [`home`](project::home), if in one. [`Settings::without_checkout`] has
+    /// the user's and the private one it names, and no home.
     fn sources(&self) -> Result<(Vec<Source>, Option<PathBuf>)> {
         let user = self.user.as_deref();
-        let project = nearest(user, &self.cwd);
-        let home = match project.as_deref().and_then(Path::parent) {
-            Some(dir) => Some(project::home(dir)?),
-            None => None,
-        };
-        let private = match (project.as_deref(), &self.homes) {
-            (Some(p), Some(homes)) => match Project::at(p)? {
-                Some(project) => {
-                    let private = project.private(homes)?;
-                    if private.is_none() {
-                        project.warn_unconverted(homes)?;
-                    }
-                    private
-                }
-                None => None,
-            },
-            _ => None,
-        };
-        if let (Some(h), Some(p)) = (&home, &private) {
-            check_link(h, p)?;
-        }
         let beside = |p: &Path| p.parent().unwrap_or(Path::new("")).to_path_buf();
+        let (project, private, home) = match &self.private {
+            Some(p) => (None, Some((p.clone(), beside(p), Layer::Local)), None),
+            None => {
+                let project = nearest(user, &self.cwd);
+                let home = match project.as_deref().and_then(Path::parent) {
+                    Some(dir) => Some(project::home(dir)?),
+                    None => None,
+                };
+                let private = match (project.as_deref(), &self.homes) {
+                    (Some(p), Some(homes)) => match Project::at(p)? {
+                        Some(project) => {
+                            let private = project.private(homes)?;
+                            if private.is_none() {
+                                project.warn_unconverted(homes)?;
+                            }
+                            private
+                        }
+                        None => None,
+                    },
+                    _ => None,
+                };
+                if let (Some(h), Some(p)) = (&home, &private) {
+                    check_link(h, p)?;
+                }
+                (
+                    project.map(|p| {
+                        let dir = beside(&p);
+                        (p, dir, Layer::Project)
+                    }),
+                    private.zip(home.clone()).map(|(p, h)| (p, h, Layer::Local)),
+                    home,
+                )
+            }
+        };
         let sources = [
             user.map(|p| (p.to_path_buf(), beside(p), Layer::User)),
-            project.map(|p| {
-                let dir = beside(&p);
-                (p, dir, Layer::Project)
-            }),
-            private.zip(home.clone()).map(|(p, h)| (p, h, Layer::Local)),
+            project,
+            private,
         ]
         .into_iter()
         .flatten()

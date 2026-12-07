@@ -492,7 +492,7 @@ impl Create {
 /// write.
 fn ensure(s: &Store) -> Result<()> {
     Claim {
-        project: s.project().clone(),
+        project: s.project()?.clone(),
     }
     .apply(s.homes())?;
     file::ensure_format(s.dir(), FORMAT)
@@ -522,28 +522,128 @@ impl Rename {
         if old == new {
             bail!("Thread {old} is already called {new}.");
         }
+        let taken = format!("Thread {new} already exists in this project.");
         if to.exists()? {
-            bail!("Thread {new} already exists in this project.");
+            bail!(taken);
         }
-        let _still = s.still(&from, Some(&to), waiting)?;
-        {
-            let _commits = repo::lock(&s.homes().repo)?;
-            match file::rename_new(from.dir(), to.dir()) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    bail!("Thread {new} already exists in this project.")
-                }
-                r => r.at(from.dir())?,
-            }
-        }
-        if let Err(e) = move_log(&from, &to) {
-            eprintln!(
-                "Thread {old} is now {new}, but its summariser's log stayed at {}: {}",
-                pretty(&from.log_path()),
-                error::line(&e)
-            );
-        }
+        let _still = s.still(&from, Some(&to), None, waiting)?;
+        relocate(s.homes(), (&from, old), (&to, new), &taken, || Ok(()))?;
         Ok(to)
     }
+}
+
+/// Moves thread `old` of the project of one store to thread `new` of another's, a name no
+/// thread there has: its directory moves as it is to the other project's `threads/<new>`, and
+/// its sessions stay attached, since a thread holds its sessions' attachments. No record is
+/// rewritten and no session detached.
+///
+/// Both threads are [still](Store::still) meanwhile, with the locks of `old`'s sessions taken in
+/// both projects. A session attached to a thread of the other project too stops the move, since
+/// it would leave the session attached to two threads there. The other project's folder gets the
+/// store's format file and `threads/` if it lacks them. The move is one rename that never
+/// replaces, under `~/ai`'s commit lock, once a commit of both projects' folders is asked for
+/// ([`repo::ask`]): a crash leaves the thread whole in one of them, and the next commit of
+/// `~/ai` holds both. This machine's compactor log follows it, as a [`Rename`] moves it; the lock
+/// files stay, as there. The caller makes the commit.
+#[derive(Clone, Debug)]
+pub struct Move {
+    pub old: String,
+    pub new: String,
+}
+
+impl Move {
+    /// Returns the thread in `to`, moved from `from`: two projects' stores in one `~/ai`.
+    /// `waiting` hears the name of each compactor it waits for; `refuse` gets the sessions
+    /// attached to the thread, by harness and session id, and stops the move with its error.
+    /// Both run under the threads' locks.
+    pub fn apply(
+        self,
+        from: &Store,
+        to: &Store,
+        waiting: impl Fn(&str),
+        refuse: impl Fn(&[(String, String)]) -> Result<()>,
+    ) -> Result<Thread> {
+        let (old, new) = (self.old.as_str(), self.new.as_str());
+        let (was, is) = (from.address(old)?, to.address(new)?);
+        if from.id() == to.id() {
+            bail!(
+                "{was} and {is} are threads of one project. To rename it: ai thread rename {old} \
+                 {new}"
+            );
+        }
+        let source = from.thread(old)?;
+        if !source.exists()? {
+            bail!("No thread {was}.");
+        }
+        let target = to.thread(new)?;
+        let taken = format!("Thread {is} already exists.");
+        if target.exists()? {
+            bail!(taken);
+        }
+        let still = from.still(&source, Some(&target), Some(to), waiting)?;
+        for (harness, session) in &still.attached {
+            if let Some(owner) = to.owners(harness, session)?.first() {
+                bail!(
+                    "Cannot move {was}: its session {harness} {session} is attached to {} too, \
+                     and would be attached to two threads there. Detach it from one of them \
+                     first: ai thread detach --harness {harness} --session {session}, run in \
+                     that thread's project.",
+                    to.address(owner)?
+                );
+            }
+        }
+        refuse(&still.attached)?;
+        file::ensure_format(to.dir(), FORMAT)?;
+        let threads = to.dir().join(THREADS);
+        fs::create_dir_all(&threads).at(&threads)?;
+        let msg = format!("ai thread move {was} {is}");
+        relocate(
+            from.homes(),
+            (&source, &was),
+            (&target, &is),
+            &taken,
+            || {
+                for s in [from, to] {
+                    let rel = s
+                        .dir()
+                        .strip_prefix(&s.homes().repo)
+                        .expect("a project's folder is in the user's repository");
+                    repo::ask(&s.homes().repo, rel, &msg)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(target)
+    }
+}
+
+/// Moves thread `from`, named `old`, to `to`, named `new`, in one rename that never replaces,
+/// under `~/ai`'s commit lock, once `ask` has run under it; `taken` is the error when `to`
+/// exists. Then moves this machine's compactor log of it, which a warning tells if it cannot:
+/// the thread is moved either way. The caller holds both threads [still](Store::still).
+fn relocate(
+    homes: &Homes,
+    (from, old): (&Thread, &str),
+    (to, new): (&Thread, &str),
+    taken: &str,
+    ask: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    {
+        let _commits = repo::lock(&homes.repo)?;
+        ask()?;
+        match file::rename_new(from.dir(), to.dir()) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => bail!("{taken}"),
+            r => r.at(from.dir())?,
+        }
+    }
+    if let Err(e) = move_log(from, to) {
+        eprintln!(
+            "Thread {old} is now {new}, but its summariser's log stayed at {}: {}",
+            pretty(&from.log_path()),
+            error::line(&e)
+        );
+    }
+    Ok(())
 }
 
 /// Removes thread `thread`: it leaves the store and `~/ai`'s history keeps it.
@@ -572,7 +672,7 @@ impl Remove {
     ) -> Result<Removed> {
         let name = &self.thread;
         let t = s.existing(name)?;
-        let still = s.still(&t, None, waiting)?;
+        let still = s.still(&t, None, None, waiting)?;
         refuse(&still.attached)?;
         let path = s.path_in_repo(&t);
         if let Some(f) = repo::left_out(&s.homes().repo, &path)?.first() {
@@ -784,7 +884,7 @@ impl Commit {
 /// The project's folder, relative to `~/ai`; `None` while it does not exist.
 fn folder(s: &Store) -> Result<Option<PathBuf>> {
     let homes = s.homes();
-    let folder = s.project().folder(homes)?;
+    let folder = s.project()?.folder(homes)?;
     if !folder.exists() {
         return Ok(None);
     }
@@ -838,7 +938,9 @@ mod tests {
     use super::*;
     use crate::thread::{
         sync::read,
-        testing::{attach, carry, create, detach, init, open, remove, rename, sync},
+        testing::{
+            attach, carry, create, detach, homes, init, init_beside, mv, open, remove, rename, sync,
+        },
     };
 
     fn plain() -> String {
@@ -1114,8 +1216,8 @@ mod tests {
         assert_eq!(tip("s-3"), None);
     }
 
-    /// Starts an attach of `s-1` to `dev` and `other`, a rename or removal of `dev`, so both wait
-    /// for `dev`'s writer's lock, then lets them go; returns the attach's outcome.
+    /// Starts an attach of `s-1` to `dev` and `other`, a rename, move or removal of `dev`, so both
+    /// wait for `dev`'s writer's lock, then lets them go; returns the attach's outcome.
     fn attach_beside(dir: &Path, other: impl FnOnce(Store) + Send + 'static) -> Result<Attached> {
         let store = open(dir);
         let transcript = dir.join("s-1.jsonl");
@@ -1155,6 +1257,39 @@ mod tests {
                 Ok(a) => {
                     assert_eq!(a.thread, "dev");
                     assert_eq!(owner.as_deref(), Some("reviewer"));
+                    assert!(snap.len().unwrap() > 0);
+                }
+                Err(e) => {
+                    assert!(e.to_string().contains("renamed or removed"), "{e:#}");
+                    assert_eq!(owner, None);
+                    assert_eq!(snap.track("claude", "s-1").unwrap(), None);
+                    assert_eq!(snap.len().unwrap(), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_attach_beside_a_move_ends_attached_to_the_moved_thread_or_writes_nothing() {
+        for _ in 0..10 {
+            let dir = tempfile::TempDir::new().unwrap();
+            init(dir.path(), &["dev"]);
+            init_beside(dir.path(), "b", &[]);
+            let named = |dir: &Path| Store::named(&homes(dir), "b", dir).unwrap();
+            let path = dir.path().to_path_buf();
+            let attached = attach_beside(dir.path(), move |s| {
+                mv("dev", "moved")
+                    .apply(&s, &named(&path), |_| {}, |_| Ok(()))
+                    .unwrap();
+            });
+            let (from, to) = (open(dir.path()), named(dir.path()));
+            assert_eq!(from.owner("claude", "s-1").unwrap(), None);
+            let owner = to.owner("claude", "s-1").unwrap();
+            let snap = to.thread("moved").unwrap().snapshot().unwrap();
+            match attached {
+                Ok(a) => {
+                    assert_eq!(a.thread, "dev");
+                    assert_eq!(owner.as_deref(), Some("moved"));
                     assert!(snap.len().unwrap() > 0);
                 }
                 Err(e) => {

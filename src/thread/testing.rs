@@ -8,7 +8,7 @@ use crate::{
     settings_file::Homes,
     thread::{
         Store,
-        write::{Attach, Carry, Create, Detach, Remove, Rename, Restore, Sync},
+        write::{Attach, Carry, Create, Detach, Move, Remove, Rename, Restore, Sync},
     },
 };
 
@@ -22,6 +22,14 @@ pub(super) fn create(name: &str) -> Create {
 /// A rename of thread `old` to `new`.
 pub(super) fn rename(old: &str, new: &str) -> Rename {
     Rename {
+        old: old.into(),
+        new: new.into(),
+    }
+}
+
+/// A move of thread `old` to `new` in another project.
+pub(super) fn mv(old: &str, new: &str) -> Move {
+    Move {
         old: old.into(),
         new: new.into(),
     }
@@ -88,6 +96,19 @@ pub(super) fn carry(harness: &str, from: &str, to: &str, transcript: Option<&Pat
 pub(super) fn init(dir: &Path, threads: &[&str]) -> Store {
     Project::init_in(dir, &homes(dir)).unwrap();
     let s = open(dir);
+    for t in threads {
+        create(t).apply(&s).unwrap();
+    }
+    s
+}
+
+/// The thread store of a new project at `dir/<name>`, with `threads`, in the homes of the project
+/// at `dir`.
+pub(super) fn init_beside(dir: &Path, name: &str, threads: &[&str]) -> Store {
+    let at = dir.join(name);
+    std::fs::create_dir_all(&at).unwrap();
+    Project::init_in(&at, &homes(dir)).unwrap();
+    let s = Store::find_in(&homes(dir), &at).unwrap().unwrap();
     for t in threads {
         create(t).apply(&s).unwrap();
     }
