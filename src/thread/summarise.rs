@@ -46,11 +46,12 @@ impl Store {
         {
             return Ok(false);
         }
+        let dir = &self.project()?.dir;
         log::spawn(&thread.log_path(), |c| {
             self.homes()
                 .name_to(c)
                 .args(["thread", "build", "-t", thread.name(), "--background"])
-                .current_dir(&self.project().dir)
+                .current_dir(dir)
         })?;
         Ok(true)
     }

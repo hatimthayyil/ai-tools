@@ -2278,16 +2278,24 @@ fn resume_continues_the_newest_session_in_its_directory_or_starts_one() {
 
     s.transcript("s-3", &ran_in(&talk(2, |k| format!("away {k}")), &away));
     ok(s.ai_in("s-3", &["attach", "dev"]), "Attached to dev.\n");
-    fails(
-        s.ai(&["resume", "dev"]),
-        &format!(
-            "Cannot resume dev: session s-3 ran in {}, outside this project.\n{new}",
-            away.display()
-        ),
+    let o = s.cmd(&sub).args(["resume", "dev"]).output().unwrap();
+    assert_eq!(
+        (code(&o), stdout(&o).as_str(), stderr(&o)),
+        (
+            0,
+            "",
+            format!(
+                "Session s-3 ran in {}; resuming it in {}.\n",
+                away.display(),
+                sub.display()
+            )
+        )
     );
-    assert!(
-        !s.root.join("out/argv").exists(),
-        "Claude Code did not start"
+    assert_eq!(s.argv(), ["--resume", "s-3", "--name=repo.dev"]);
+    assert_eq!(
+        s.claude_dir(),
+        sub,
+        "a session that ran outside the project resumes where a new one would start"
     );
 
     ok(
@@ -2690,6 +2698,29 @@ fn a_thread_runs_in_its_worktree_with_its_instructions() {
         argv[4..].join("\n"),
         "Keep it short.\n\nSay why.",
         "the project's instructions, then the local ones (argv is saved a line per argument)"
+    );
+
+    let away = s.root.join("out");
+    s.transcript_in(&away, "s-away", &ran_in(&fixture("plain.jsonl"), &away));
+    ok(s.ai_in("s-away", &["attach", "dev"]), "Attached to dev.\n");
+    let o = s.ai(&["resume", "dev"]);
+    assert_eq!(
+        (code(&o), stdout(&o).as_str(), stderr(&o)),
+        (
+            0,
+            "",
+            format!(
+                "Session s-away ran in {}; resuming it in {}.\n",
+                away.display(),
+                wt.display()
+            )
+        )
+    );
+    assert_eq!(s.argv()[..3], ["--resume", "s-away", "--name=repo.dev"]);
+    assert_eq!(
+        s.claude_dir(),
+        wt,
+        "a session that ran outside the project resumes in the thread's worktree"
     );
 }
 
@@ -4541,6 +4572,266 @@ fn remove_names_each_setting_that_still_names_the_thread_and_changes_none() {
     assert_eq!(fs::read_to_string(&project).unwrap(), text);
 }
 
+impl Sandbox {
+    /// A second project, in `other` beside the repository: its directory.
+    fn other(&self) -> PathBuf {
+        let dir = self.root.join("other");
+        self.init(&dir);
+        dir
+    }
+}
+
+/// What a move run outside both projects says of each project's own `ai.toml`, which it could
+/// not read: of thread `old` of `repo`, now `to`.
+fn unread(old: &str, to: &str) -> String {
+    let (project, new) = to.rsplit_once('.').unwrap();
+    format!(
+        "Project repo's own ai.toml, in its checkouts, was not read, as this ran outside them: a \
+         [threads.{old}] table there no longer applies to {to}, and a [thread] default there may \
+         name {old}.\nProject {project}'s own ai.toml, in its checkouts, was not read, as this ran \
+         outside them: a [threads.{new}] table there applies to {to} now.\n"
+    )
+}
+
+#[test]
+fn move_takes_a_thread_to_another_project_where_its_session_resumes() {
+    let s = Sandbox::new();
+    let other = s.other();
+    ok(
+        s.cmd(&other).args(["new", "main"]).output().unwrap(),
+        "Created thread main. Start it: ai thread resume main\n",
+    );
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let transcript = s.transcript("s-1", &ran_in(&talk(2, |k| format!("ask {k}")), &s.repo()));
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    let bytes = fs::read(&transcript).unwrap();
+    let ai = s.homes().repo;
+    let before = git(&ai, &["rev-parse", "HEAD"]);
+
+    let o = s.outside(&["move", "repo.dev", "other"]);
+    assert_eq!(
+        (code(&o), stdout(&o).as_str(), stderr(&o)),
+        (
+            0,
+            "Moved thread repo.dev to other.dev.\n",
+            unread("dev", "other.dev")
+        )
+    );
+    assert_eq!(git(&ai, &["rev-parse", "HEAD~1"]), before, "one commit");
+    let commit = git(
+        &ai,
+        &["show", "--no-renames", "--name-status", "--format=%s"],
+    );
+    assert!(
+        commit.starts_with("ai thread move repo.dev other.dev\n")
+            && commit.contains("D\tprojects/repo/threads/dev/items.jsonl\n")
+            && commit.contains("A\tprojects/other/threads/dev/items.jsonl\n"),
+        "{commit}"
+    );
+    assert_eq!(git(&ai, &["status", "--porcelain"]), "");
+    ok(
+        s.ai(&["list"]),
+        "No threads in this project. Create one: ai thread new <name>\n",
+    );
+    let o = s.cmd(&other).args(["list"]).output().unwrap();
+    let list = stdout(&o);
+    assert!(
+        list.starts_with("dev  2 turns  2026-10-14 10:00\n  claude  s-1  attached  ")
+            && list.contains("main  0 turns  -\n"),
+        "{list}"
+    );
+    unattached(s.ai_in("s-1", &["sync-session"]));
+    assert_eq!(
+        fs::read(&transcript).unwrap(),
+        bytes,
+        "the transcript stays"
+    );
+
+    let o = s.cmd(&other).args(["resume", "dev"]).output().unwrap();
+    assert_eq!(
+        (code(&o), stdout(&o).as_str(), stderr(&o)),
+        (
+            0,
+            "",
+            format!(
+                "Session s-1 ran in {}; resuming it in {}.\n",
+                s.repo().display(),
+                other.display()
+            )
+        )
+    );
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=other.dev"]);
+    assert_eq!(s.claude_dir(), other);
+    // Resumed elsewhere, Claude Code goes on appending to the transcript where it is.
+    let turn: String = ran_in(&talk(3, |k| format!("ask {k}")), &other)
+        .lines()
+        .skip(4)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .unwrap()
+        .write_all(turn.as_bytes())
+        .unwrap();
+    ok(s.ai_at(&other, "s-1", &["sync-session"]), "");
+    let list = stdout(&s.cmd(&other).args(["list"]).output().unwrap());
+    assert!(list.starts_with("dev  3 turns  "), "{list}");
+}
+
+#[test]
+fn move_refuses_with_its_reason_and_changes_nothing() {
+    let s = Sandbox::new();
+    let other = s.other();
+    ok(
+        s.cmd(&other).args(["new", "main"]).output().unwrap(),
+        "Created thread main. Start it: ai thread resume main\n",
+    );
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    s.init(&s.root.join("other.x"));
+    let ai = s.homes().repo;
+    let before = git(&ai, &["log", "--format=%H"]);
+
+    let no_project =
+        |p: &str| format!("No project {p} in ~/ai/projects. Run `ai init` in its checkout.\n");
+    for (args, err) in [
+        (["repo.dev", "other.main"], "Thread other.main already exists.\n".into()),
+        (
+            ["repo.dev", "repo.x"],
+            "repo.dev and repo.x are threads of one project. To rename it: ai thread rename dev x\n"
+                .into(),
+        ),
+        (["repo.nope", "other"], "No thread repo.nope.\n".into()),
+        (["nope.dev", "other"], no_project("nope")),
+        (["repo.dev", "nope"], no_project("nope")),
+        (["repo.dev", "nope.x"], no_project("nope")),
+        (
+            ["dev", "other"],
+            "'dev' is not a thread's address: <project>.<thread>.\n".into(),
+        ),
+        (
+            ["repo.dev", "other.x"],
+            "other.x names two places: project other.x, and project other with the new name x. \
+             For project other.x, name the thread too: other.x.dev\n"
+                .into(),
+        ),
+        (
+            ["repo.dev", "other.a b"],
+            "'a b' is not a thread name: letters, digits, '-' and '_'.\n".into(),
+        ),
+    ] {
+        fails(s.ai(&[&["move"][..], &args].concat()), &err);
+    }
+
+    let agents = s.root.join("out/agents.json");
+    fs::write(&agents, r#"[{"sessionId":"s-1","name":"repo.dev"}]"#).unwrap();
+    fails(
+        s.outside(&["move", "repo.dev", "other"]),
+        "Thread dev's session claude s-1 (repo.dev) is running. End it, then try again.\n",
+    );
+    fs::remove_file(&agents).unwrap();
+    assert_eq!(git(&ai, &["log", "--format=%H"]), before);
+
+    ok(
+        s.ai_at(&other, "s-1", &["attach", "main"]),
+        "Attached to main.\n",
+    );
+    let before = git(&ai, &["log", "--format=%H"]);
+    fails(
+        s.outside(&["move", "repo.dev", "other"]),
+        "Cannot move repo.dev: its session claude s-1 is attached to other.main too, and would \
+         be attached to two threads there. Detach it from one of them first: ai thread detach \
+         --harness claude --session s-1, run in that thread's project.\n",
+    );
+    assert_eq!(git(&ai, &["log", "--format=%H"]), before);
+    assert_eq!(
+        git(
+            &ai,
+            &["status", "--porcelain", "projects/repo", "projects/other"]
+        ),
+        ""
+    );
+    assert!(stdout(&s.ai(&["list"])).starts_with("dev  2 turns"));
+    assert!(!ai.join("projects/other/threads/dev").exists());
+}
+
+#[test]
+fn move_names_the_settings_that_no_longer_apply_to_the_thread_and_those_that_now_do() {
+    let s = Sandbox::new();
+    let other = s.other();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let user = s.root.join("home/.ai/ai.toml");
+    let project = s.repo().join("ai.toml");
+    let private = s.homes().repo.join("projects/repo/ai.toml");
+    let theirs = s.homes().repo.join("projects/other/ai.toml");
+    let append = |p: &Path, text: &str| {
+        let mut f = fs::OpenOptions::new().append(true).open(p).unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+    };
+    append(&user, "\n[threads.dev]\n\n[threads.lead]\n");
+    append(&project, "\n[thread]\ndefault = \"dev\"\n\n[threads.dev]\n");
+    fs::write(&private, "[threads.dev]\n").unwrap();
+    fs::write(&theirs, "[threads.qa]\n\n[threads.lead]\n").unwrap();
+    let files = [&user, &project, &private, &theirs];
+    let texts: Vec<String> = files
+        .iter()
+        .map(|p| fs::read_to_string(p).unwrap())
+        .collect();
+    let line_of =
+        |text: &str, needle: &str| text.lines().position(|l| l.contains(needle)).unwrap() + 1;
+
+    let o = s.ai(&["move", "repo.dev", "other.lead"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), "Moved thread repo.dev to other.lead.\n");
+    assert_eq!(
+        stderr(&o),
+        format!(
+            "~/.ai/ai.toml:{}: [threads.dev] no longer applies to other.lead.\n\
+             {}:{}: [threads.dev] no longer applies to other.lead.\n\
+             ~/ai/projects/repo/ai.toml:1: [threads.dev] no longer applies to other.lead.\n\
+             ~/.ai/ai.toml:{}: [threads.lead] applies to other.lead now.\n\
+             ~/ai/projects/other/ai.toml:3: [threads.lead] applies to other.lead now.\n\
+             Project other's own ai.toml, in its checkouts, was not read, as this ran outside \
+             them: a [threads.lead] table there applies to other.lead now.\n\
+             dev was project repo's default thread: ai thread resume there, given no thread, \
+             finds none now.\n",
+            line_of(&texts[0], "[threads.dev]"),
+            project.display(),
+            line_of(&texts[1], "[threads.dev]"),
+            line_of(&texts[0], "[threads.lead]"),
+        )
+    );
+    for (p, text) in files.iter().zip(&texts) {
+        assert_eq!(&fs::read_to_string(p).unwrap(), text, "{}", p.display());
+    }
+
+    let o = s
+        .cmd(&other)
+        .args(["move", "other.lead", "repo"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), "Moved thread other.lead to repo.lead.\n");
+    assert_eq!(
+        stderr(&o),
+        "~/ai/projects/other/ai.toml:3: [threads.lead] no longer applies to repo.lead.\n\
+         Project repo's own ai.toml, in its checkouts, was not read, as this ran outside them: a \
+         [threads.lead] table there applies to repo.lead now.\n",
+        "the user's own table applies to a thread of that name in every project"
+    );
+}
+
 #[test]
 fn rename_waits_for_a_running_summariser() {
     let s = Sandbox::new();
@@ -5291,6 +5582,31 @@ fn store_trace_of_a_project_and_its_threads() {
         "Nothing waits to be committed to ~/ai.\n"
     );
     insta::assert_snapshot!("store_trace_threads_end", trace.now());
+}
+
+#[test]
+fn store_trace_of_a_thread_moved_to_another_project() {
+    let s = Sandbox::traced();
+    let trace = Trace::begin(&s);
+    let (repo, other) = (s.repo(), s.root.join("other"));
+    for (dir, id) in [
+        (&repo, TRACE_ID),
+        (&other, "project_01m5h1sxw1eh2rcnjyd5hb8fy5"),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("ai.toml"), format!("[project]\nid = \"{id}\"\n")).unwrap();
+        s.traced_run(dir, None, &["init"]);
+    }
+    let thread = |dir: &Path, session: Option<&str>, args: &[&str]| {
+        s.traced_run(dir, session, &[&["thread"], args].concat())
+    };
+    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
+    thread(&repo, None, &["new", "dev"]);
+    thread(&repo, Some("s-1"), &["attach", "dev"]);
+    thread(&repo, None, &["build", "-t", "dev"]);
+    thread(&other, None, &["new", "main"]);
+    thread(&repo, None, &["move", "repo.dev", "other"]);
+    insta::assert_snapshot!("store_trace_threads_moved", trace.now());
 }
 
 #[test]

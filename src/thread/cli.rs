@@ -25,6 +25,7 @@ use crate::{
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
     page,
     progress::{About, Mode, Past, Progress},
+    project::Project,
     repo,
     settings::{self, Settings},
     settings_file::{FILE, Homes},
@@ -36,7 +37,7 @@ use crate::{
         record::{Binding, Key},
         rollup::Rollup,
         source::{self, Version},
-        store::{Snapshot, Store, Thread, ThreadInfo},
+        store::{Snapshot, Store, Thread, ThreadInfo, folder_id, split_address},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
         table::{Counts, DEFAULT_THREAD, Table},
         view::Branch,
@@ -74,6 +75,18 @@ enum Command {
         old: String,
         #[arg(help = "its new name: letters, digits, '-' and '_'")]
         new: String,
+    },
+    #[command(
+        about = "move a thread to another project; its sessions stay attached.",
+        after_help = "It runs in any directory: a project is named by its folder in ~/ai/projects. End the thread's sessions first, on every machine: it refuses while one runs on this machine, and one running on another would go on writing to the old project. Resumed in the new project with ai thread resume, a session of the thread goes on where it was; transcripts stay where they are. ai.toml files stay as they are: it prints the file and line of each [threads.<name>] table that no longer applies to the thread and of each that now does, and says when it was its project's default thread."
+    )]
+    Move {
+        #[arg(help = "the thread: <project>.<thread>")]
+        thread: String,
+        #[arg(
+            help = "the project to move it to, <project>, where it keeps its name; or <project>.<new name>"
+        )]
+        to: String,
     },
     #[command(
         about = "remove a thread: it leaves the project, and ~/ai's history keeps it.",
@@ -245,7 +258,7 @@ struct Build {
 #[derive(Args, Debug)]
 #[command(
     about = "continue the thread's newest Claude Code session; start one if it has none.",
-    after_help = "A session resumes where it ran. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins."
+    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins."
 )]
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"))]
@@ -473,9 +486,9 @@ impl Cli {
 
     /// Runs in `cwd` on `homes`, printing to `out`; views, zooms and searches print whole on a
     /// `terminal`.
-    /// Events commit the store: creating, renaming or removing a thread, attaching, detaching,
-    /// resuming, a build but the background summariser's, a compaction and a session's end. A
-    /// turn's sync leaves what it wrote for the next event's commit. The events
+    /// Events commit the store: creating, renaming, moving or removing a thread, attaching,
+    /// detaching, resuming, a build but the background summariser's, a compaction and a session's
+    /// end. A turn's sync leaves what it wrote for the next event's commit. The events
     /// Claude Code's hooks run (a compaction, a carry, a session's end) only ask for their commit
     /// ([`When::Later`]); every other command tells of a failed one.
     pub fn run(
@@ -503,7 +516,7 @@ impl Cli {
             Command::CompactSession { .. } => ("ai thread compact-session".into(), When::Later),
             Command::EndSession { .. } => ("ai thread end-session".into(), When::Later),
             Command::CarrySession { .. } => ("ai thread carry-session".into(), When::Later),
-            Command::Resume(_) | Command::Backup => {
+            Command::Resume(_) | Command::Backup | Command::Move { .. } => {
                 return command.dispatch(homes, cwd, out, terminal);
             }
             Command::List { .. }
@@ -535,6 +548,7 @@ impl Command {
         match self {
             Command::New { name } => new(homes, cwd, out, &name),
             Command::Rename { old, new } => rename(homes, cwd, out, &old, &new),
+            Command::Move { thread, to } => move_thread(homes, cwd, out, &thread, &to),
             Command::Remove { name } => remove(homes, cwd, out, &name),
             Command::Restore { name, commit } => restore(homes, cwd, out, &name, &commit),
             Command::Resume(r) => r.run(homes, cwd),
@@ -840,6 +854,7 @@ fn rename(
         &store,
         old,
         &format!("[threads.{old}] no longer applies here: {new} reads [threads.{new}]."),
+        true,
     );
     Ok(ExitCode::SUCCESS)
 }
@@ -870,9 +885,123 @@ fn remove(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<
         &store,
         name,
         &format!("[threads.{name}] applies to no thread now."),
+        true,
     );
     removed.delete()?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Moves `thread`, `<project>.<thread>`, to the project `to` names, unless a session attached
+/// to it runs; then tells on stderr what the settings say of it that changed, changing none:
+/// each `[threads.<name>]` table that no longer applies to it, each that now does, and whether it
+/// was its project's default thread. A project's own `ai.toml` is read only in a checkout of it,
+/// and that it was not is told. Last it commits `~/ai`, both projects' folders in one commit.
+fn move_thread(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    thread: &str,
+    to: &str,
+) -> Result<ExitCode> {
+    let (folder, old) = split_address(thread)?;
+    let from = project_store(homes, cwd, folder)?;
+    let (target, new) = target(homes, cwd, to, old)?;
+    let moving = write::Move {
+        old: old.into(),
+        new: new.into(),
+    };
+    moving.apply(
+        &from,
+        &target,
+        |t| eprintln!("Waiting for thread {t}'s summariser to finish."),
+        |sessions| refuse_running(&from, old, sessions),
+    )?;
+    let is = target.address(new)?;
+    writeln!(out, "Moved thread {thread} to {is}.")?;
+    let renamed = old != new;
+    mentions(
+        &from,
+        old,
+        &format!("[threads.{old}] no longer applies to {is}."),
+        renamed,
+    );
+    mentions(
+        &target,
+        new,
+        &format!("[threads.{new}] applies to {is} now."),
+        renamed,
+    );
+    let unread = [
+        (
+            &from,
+            format!(
+                "a [threads.{old}] table there no longer applies to {is}, and a [thread] default \
+                 there may name {old}"
+            ),
+        ),
+        (
+            &target,
+            format!("a [threads.{new}] table there applies to {is} now"),
+        ),
+    ];
+    for (store, say) in unread {
+        if store.project().is_err() {
+            let folder = store
+                .dir()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            eprintln!(
+                "Project {folder}'s own {FILE}, in its checkouts, was not read, as this ran \
+                 outside them: {say}."
+            );
+        }
+    }
+    match Table::read(&from.settings()) {
+        Ok(t) if t.default_thread() == old => eprintln!(
+            "{old} was project {folder}'s default thread: ai thread resume there, given no \
+             thread, finds none now."
+        ),
+        Ok(_) => {}
+        Err(e) => eprintln!(
+            "Cannot check project {folder}'s default thread: {}",
+            error::line(&e)
+        ),
+    }
+    write::commit_asked(homes, &Settings::find(homes, cwd))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The store of the project whose folder of `~/ai/projects` is named `folder`: as its checkout
+/// finds it when `cwd` is in one, so every settings file of the project is read; else by the
+/// folder's name.
+fn project_store(homes: &Homes, cwd: &Path, folder: &str) -> Result<Store> {
+    let named = Store::named(homes, folder, cwd)?;
+    match Project::find(homes, cwd)? {
+        Some(p) if p.id == named.id() => Store::open_in(homes, cwd),
+        _ => Ok(named),
+    }
+}
+
+/// The store and the thread's name `to` names for thread `old`: the project whose folder is
+/// named `to`, where the thread keeps its name, else `<project>.<new name>`, split at its last
+/// dot. An error when both readings name a project.
+fn target<'a>(homes: &Homes, cwd: &Path, to: &'a str, old: &'a str) -> Result<(Store, &'a str)> {
+    let whole = folder_id(homes, to)?.is_some();
+    let split = match to.rsplit_once('.') {
+        Some((p, n)) if folder_id(homes, p)?.is_some() => Some((p, n)),
+        _ => None,
+    };
+    let (folder, name) = match (whole, split) {
+        (true, Some((p, n))) => bail!(
+            "{to} names two places: project {to}, and project {p} with the new name {n}. For \
+             project {to}, name the thread too: {to}.{old}"
+        ),
+        (true, None) => (to, old),
+        (false, Some(split)) => split,
+        (false, None) => (to.rsplit_once('.').map_or(to, |(p, _)| p), old),
+    };
+    Ok((project_store(homes, cwd, folder)?, name))
 }
 
 /// Restores thread `name` from `commit` of `~/ai`, then names on stderr each session it no longer
@@ -965,11 +1094,13 @@ fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> R
 }
 
 /// Names on stderr each `[threads.<name>]` table a settings file holds: its file and line, then
-/// `say`. A file it cannot read stops only this check.
-fn mentions(store: &Store, name: &str, say: &str) {
+/// `say`; the user's own file, whose tables apply in every project, is left out unless `user`. A
+/// file it cannot read stops only this check.
+fn mentions(store: &Store, name: &str, say: &str, user: bool) {
     match store.settings().mentions(name) {
         Ok(found) => {
-            for m in found {
+            let own = store.homes().settings();
+            for m in found.into_iter().filter(|m| user || m.path != own) {
                 eprintln!("{}:{}: {say}", file::pretty(&m.path), m.line);
             }
         }
@@ -1016,12 +1147,13 @@ fn worktree(store: &Store, cwd: &Path, name: &str) -> Result<PathBuf> {
     }
     let dir = fs::canonicalize(dir).at(dir)?;
     if !store.holds(&dir) {
+        let project = store.project()?;
         bail!(
             "Thread {name}'s worktree {} does not share this project's threads: make it a checkout \
              of {}, holding an {FILE} with the id {}.",
             file::pretty(&dir),
-            file::pretty(&store.project().home),
-            store.project().id
+            file::pretty(&project.home),
+            project.id
         );
     }
     Ok(dir)
@@ -1091,7 +1223,9 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
 }
 
 /// The thread's newest Claude Code session, resumed attached in the directory it ran in, with
-/// the thread's instructions; a new one when the thread has none, or `new` asks for one. A session
+/// the thread's instructions; one that ran outside this project, as a thread moved from another
+/// does, resumes where a new one would start ([`worktree`]), which Claude Code finds it from by
+/// its id. A new one when the thread has none, or `new` asks for one. A session
 /// that can't be resumed is refused, saying why and what can be done: with `restore`, its files
 /// that no longer hold what the thread read are first put back from the backup. Either way the
 /// session is named by the thread's address. The newest is the one furthest along the thread, by
@@ -1157,7 +1291,12 @@ fn resume(
             b.session
         ),
         (None, Some(p)) => match claude::session_dir(p) {
-            Some(dir) if store.holds(&dir) => {
+            Some(ran) => {
+                let dir = if store.holds(&ran) {
+                    ran.clone()
+                } else {
+                    worktree(&store, cwd, name)?
+                };
                 let instructions = instructions(&store, name)?;
                 write::Attach {
                     thread: name.into(),
@@ -1166,6 +1305,14 @@ fn resume(
                     transcript: Some(p.clone()),
                 }
                 .apply(&store)?;
+                if dir != ran {
+                    eprintln!(
+                        "Session {} ran in {}; resuming it in {}.",
+                        b.session,
+                        file::pretty(&ran),
+                        file::pretty(&dir)
+                    );
+                }
                 return exec_claude(
                     &store,
                     name,
@@ -1173,11 +1320,6 @@ fn resume(
                     &claude_args(["--resume", &b.session], &title, &instructions, args),
                 );
             }
-            Some(dir) => format!(
-                "session {} ran in {}, outside this project",
-                b.session,
-                file::pretty(&dir)
-            ),
             None => format!("the transcript of session {} names no directory", b.session),
         },
     };
