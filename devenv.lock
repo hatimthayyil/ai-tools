@@ -1,5 +1,21 @@
 {
   "nodes": {
+    "dev": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796628889,
+        "narHash": "sha256-t/Y3YXIC2H7z35oqtyhZfEwhMQ0yxWMB7GjWLsiHyJA=",
+        "owner": "hatimthayyil",
+        "repo": "dev",
+        "rev": "87a89b9ab8503d1fd2aa6257119d5d66340b3395",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hatimthayyil",
+        "repo": "dev",
+        "type": "github"
+      }
+    },
     "devenv": {
       "locked": {
         "dir": "src/modules",
@@ -55,6 +71,7 @@
     },
     "root": {
       "inputs": {
+        "dev": "dev",
         "devenv": "devenv",
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay"
