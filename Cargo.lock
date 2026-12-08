@@ -21,6 +21,8 @@ dependencies = [
 name = "ai-tools"
 version = "0.21.1"
 dependencies = [
+ "anstream",
+ "anstyle",
  "anyhow",
  "backon",
  "bytesize",
