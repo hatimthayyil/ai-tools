@@ -12,6 +12,7 @@ name = "ai"
 path = "src/main.rs"
 
 [dependencies]
+anstyle = "1.0.14"
 anyhow = "1.0.104"
 backon = { version = "1.6.0", default-features = false, features = ["std"] }
 bytesize = "2.7.0"
