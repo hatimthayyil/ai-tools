@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::Args;
+use clap_complete::ArgValueCandidates;
 
 use crate::{
     memory::{self, Site, prov},
@@ -21,7 +22,7 @@ use crate::{
 /// terminal, else in parts read on with `ai page`, cut between memory lines and thread entries.
 #[derive(Args, Debug)]
 pub struct Cli {
-    #[arg(help = thread::THREAD_HELP)]
+    #[arg(help = thread::THREAD_HELP, add = ArgValueCandidates::new(thread::complete::threads))]
     thread: Option<String>,
     #[arg(
         long,

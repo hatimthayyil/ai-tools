@@ -6,8 +6,9 @@ use std::{
 };
 
 use anyhow::Context;
+use clap::builder::PossibleValuesParser;
 use clap::{CommandFactory, Parser, Subcommand};
-use clap_complete::Shell;
+use clap_complete::{CompleteEnv, env::Shells};
 
 // Declared by the binary alone, so the `ai_tools` library never holds the converter.
 #[path = "../tools/convert/mod.rs"]
@@ -81,8 +82,11 @@ enum Command {
     Convert(convert::Cli),
     #[command(about = "Print a completion script for a shell: ai completions bash.")]
     Completions {
-        #[arg(help = "the shell to complete for")]
-        shell: Shell,
+        #[arg(
+            help = "the shell to complete for",
+            value_parser = PossibleValuesParser::new(Shells::builtins().names())
+        )]
+        shell: String,
     },
     #[command(
         hide = true,
@@ -95,6 +99,9 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // With COMPLETE set, the shell asks for the candidates of a Tab press: print them and exit.
+    // Nothing may write to stdout before this.
+    CompleteEnv::with_factory(Cli::command).complete();
     if let Err(e) = signal::clean_up_on_termination() {
         eprintln!(
             "Cannot handle termination, so ai may leave a git lock or a program it started \
@@ -113,7 +120,7 @@ fn main() -> ExitCode {
         Command::Commit(cli) => cli.exec(),
         Command::Backup(cli) => cli.exec(),
         Command::Convert(cli) => cli.exec(),
-        Command::Completions { shell } => completions(shell),
+        Command::Completions { shell } => completions(&shell),
         Command::Man { dir } => man(&dir),
     };
     match result {
@@ -127,31 +134,18 @@ fn main() -> ExitCode {
     }
 }
 
-/// `cmd` without its hidden commands and arguments, rebuilt from the parts the completion
-/// generators read.
-fn visible(cmd: &clap::Command) -> clap::Command {
-    // clap_complete completes what `hide` hides.
-    let mut out = clap::Command::new(cmd.get_name().to_owned())
-        .args(cmd.get_arguments().filter(|a| !a.is_hide_set()).cloned())
-        .subcommands(
-            cmd.get_subcommands()
-                .filter(|c| !c.is_hide_set())
-                .map(visible),
-        );
-    if let Some(about) = cmd.get_about() {
-        out = out.about(about.clone());
-    }
-    if let Some(version) = cmd.get_version() {
-        out = out.version(version.to_owned());
-    }
-    out
-}
-
-/// Prints the completion script for `shell`. It reads no settings and no store, so a package
-/// build can run it.
-fn completions(shell: Shell) -> anyhow::Result<ExitCode> {
+/// Prints the script that registers `ai`'s completion with `shell`: on each Tab it runs the `ai`
+/// on `PATH` with `COMPLETE` set, which [`CompleteEnv`] answers. It reads no settings and no
+/// store, so a package build can run it.
+fn completions(shell: &str) -> anyhow::Result<ExitCode> {
+    let shells = Shells::builtins();
+    let shell = shells
+        .completer(shell)
+        .with_context(|| format!("Cannot complete for {shell}."))?;
     let mut script = Vec::new();
-    clap_complete::generate(shell, &mut visible(&Cli::command()), "ai", &mut script);
+    // It calls the `ai` on PATH, not this binary's own path, which `COMPLETE=<shell> ai` would
+    // write in: a package build runs this from wherever its output is at the time.
+    shell.write_registration("COMPLETE", "ai", "ai", "ai", &mut script)?;
     io::stdout().write_all(&script)?;
     Ok(ExitCode::SUCCESS)
 }
