@@ -5,8 +5,9 @@ use std::{
     sync::LazyLock,
 };
 
+use anstyle::{AnsiColor, Style};
 use anyhow::Context;
-use clap::builder::PossibleValuesParser;
+use clap::builder::{PossibleValuesParser, Styles};
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{CompleteEnv, env::Shells};
 
@@ -30,12 +31,28 @@ fn long_version() -> &'static str {
     &LONG
 }
 
+/// Help's colours on a terminal, from the 16 ANSI colours so they follow the terminal's theme:
+/// headers and usage bold, commands and flags bold cyan, placeholders green. Help written to a
+/// pipe or a file is plain.
+fn styles() -> Styles {
+    let bold = Style::new().bold();
+    Styles::styled()
+        .header(bold)
+        .usage(bold)
+        .literal(AnsiColor::Cyan.on_default().bold())
+        .placeholder(AnsiColor::Green.on_default())
+        .error(AnsiColor::Red.on_default().bold())
+        .valid(AnsiColor::Green.on_default().bold())
+        .invalid(AnsiColor::Yellow.on_default().bold())
+}
+
 #[derive(Parser)]
 #[command(
     name = "ai",
     version,
     long_version = long_version(),
-    about = "Memory, threads and transcript backup for AI coding agents."
+    about = "Memory, threads and transcript backup for AI coding agents.",
+    styles = styles()
 )]
 struct Cli {
     #[command(subcommand)]

@@ -14,6 +14,8 @@ use std::{
     time::Instant,
 };
 
+use anstream::{AutoStream, ColorChoice};
+use anstyle::Style;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use clap_complete::{ArgValueCandidates, ArgValueCompleter};
@@ -555,7 +557,16 @@ impl Command {
             Command::Remove { name } => remove(homes, cwd, out, &name),
             Command::Restore { name, commit } => restore(homes, cwd, out, &name, &commit),
             Command::Resume(r) => r.run(homes, cwd),
-            Command::List { session } => list(homes, cwd, out, session),
+            Command::List { session } => {
+                // In colour on a terminal unless NO_COLOR is set or TERM is dumb, as anstream
+                // decides for stdout; off a terminal only when CLICOLOR_FORCE is set, as it
+                // decides for a stream that is no terminal.
+                let choice = match terminal {
+                    true => AutoStream::choice(&io::stdout()),
+                    false => AutoStream::<Vec<u8>>::choice(&Vec::new()),
+                };
+                list(homes, cwd, out, session, choice != ColorChoice::Never)
+            }
             Command::View { thread, session } => view(homes, cwd, out, thread, session, terminal),
             Command::Attach { name, session } => attach(homes, cwd, out, &name, session),
             Command::Detach { session } => detach(homes, cwd, out, session),
@@ -640,7 +651,7 @@ fn choose(store: &Store, session: bool, usage: &str) -> Result<Thread> {
     }
     let mut infos = store.list()?;
     infos.sort_by_key(|t| Reverse(t.newest.as_ref().map(|h| h.ts)));
-    let rows: Vec<String> = infos.iter().map(row).collect();
+    let rows = table(&rows(&infos, None), plain);
     if io::stdin().is_terminal() && io::stderr().is_terminal() {
         let picked = Select::new()
             .with_prompt("Which thread?")
@@ -670,19 +681,76 @@ fn when(ts: &Timestamp) -> String {
     ts.strftime("%Y-%m-%d %H:%M").to_string()
 }
 
-/// A thread's row in `list` and [`choose`]: its name, turns, newest item and, when more than
-/// one, branches.
-fn row(t: &ThreadInfo) -> String {
-    let last = t.newest.as_ref().map_or("-".into(), |h| when(&h.ts));
-    let branches = match t.tips.len() {
-        0 | 1 => String::new(),
-        n => format!("  {n} branches"),
-    };
-    format!(
-        "{}  {}  {last}{branches}",
-        t.name,
-        plural(t.turns as u64, "turn")
-    )
+/// The fields of `threads` in `list` and [`choose`], for [`table`]: each thread's name, turns
+/// with their counts right-aligned, newest item, branches when more than one, and its
+/// description in `settings` when given.
+fn rows(
+    threads: &[ThreadInfo],
+    settings: Option<&BTreeMap<String, settings::Thread>>,
+) -> Vec<[String; 5]> {
+    let digits = |t: &ThreadInfo| t.turns.to_string().len();
+    let width = threads.iter().map(digits).max().unwrap_or(0);
+    threads
+        .iter()
+        .map(|t| {
+            let pad = " ".repeat(width - digits(t));
+            [
+                t.name.clone(),
+                format!("{pad}{}", plural(t.turns as u64, "turn")),
+                t.newest.as_ref().map_or("-".into(), |h| when(&h.ts)),
+                match t.tips.len() {
+                    0 | 1 => String::new(),
+                    n => format!("{n} branches"),
+                },
+                settings
+                    .and_then(|s| description(s, &t.name))
+                    .unwrap_or_default()
+                    .into(),
+            ]
+        })
+        .collect()
+}
+
+/// `rows` in columns two spaces apart, each as wide as its widest field; a column empty in
+/// every row is left out, and no line ends in a space. The field in row `i`, column `c` is
+/// written in `style(i, c)`, the padding after it plain.
+fn table<const N: usize>(
+    rows: &[[String; N]],
+    style: impl Fn(usize, usize) -> Style,
+) -> Vec<String> {
+    let mut widths = [0; N];
+    for row in rows {
+        for (w, field) in widths.iter_mut().zip(row) {
+            *w = (*w).max(field.chars().count());
+        }
+    }
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let fields: Vec<String> = row
+                .iter()
+                .zip(widths)
+                .enumerate()
+                .filter(|&(_, (_, w))| w > 0)
+                .map(|(c, (field, w))| {
+                    let pad = " ".repeat(w - field.chars().count());
+                    match field.is_empty() {
+                        true => pad,
+                        false => {
+                            let s = style(i, c);
+                            format!("{s}{field}{s:#}{pad}")
+                        }
+                    }
+                })
+                .collect();
+            fields.join("  ").trim_end().to_string()
+        })
+        .collect()
+}
+
+/// No style: for a [`table`] in plain text.
+fn plain(_: usize, _: usize) -> Style {
+    Style::new()
 }
 
 /// How many entries the view shows at each level where `store` was found: `[thread.view]`.
@@ -1361,8 +1429,15 @@ fn hurt(v: &Version, session: &str) -> Result<String> {
 /// Every thread: its turns, newest activity, branches and description; under it, its sessions,
 /// each with how many of the files the thread read of it on this machine no longer hold what it
 /// read, told by their size alone. A thread whose source records can't be read is said on stderr, and the
-/// listing fails once the rest is printed.
-fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
+/// listing fails once the rest is printed. With `colour`, the current thread's name and this
+/// session are bold, and times and session ids dimmed.
+fn list(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    s: Session,
+    colour: bool,
+) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     let threads = store.list()?;
     if threads.is_empty() {
@@ -1376,11 +1451,22 @@ fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<Ex
     let host = backup::host()?;
     let current = s.current();
     let (mut any, mut broken) = (false, false);
-    for t in threads {
-        match description(&settings, &t.name) {
-            Some(d) => writeln!(out, "{}  {d}", row(&t))?,
-            None => writeln!(out, "{}", row(&t))?,
-        }
+    let (bold, dim) = match colour {
+        true => (Style::new().bold(), Style::new().dimmed()),
+        false => (Style::new(), Style::new()),
+    };
+    let here = |t: &ThreadInfo| {
+        let c = current.as_ref();
+        c.is_some_and(|c| t.sessions.iter().any(|(b, _)| c.is(b)))
+    };
+    let style = |i: usize, c: usize| match c {
+        0 if here(&threads[i]) => bold,
+        2 => dim,
+        _ => Style::new(),
+    };
+    let rows = table(&rows(&threads, Some(&settings)), style);
+    for (t, row) in threads.iter().zip(rows) {
+        writeln!(out, "{row}")?;
         let sources = t.sources.as_deref().unwrap_or_else(|e| {
             eprintln!("{e}");
             broken = true;
@@ -1395,14 +1481,15 @@ fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<Ex
                 false => "detached",
             };
             let here = match current.as_ref().is_some_and(|c| c.is(b)) {
-                true => "  this session",
-                false => "",
+                true => format!("  {bold}this session{bold:#}"),
+                false => String::new(),
             };
             let unheld = unheld(sources, b, &host)?;
             any |= !unheld.is_empty();
+            let pad = " ".repeat(ws.saturating_sub(b.session.chars().count()));
             writeln!(
                 out,
-                "  {:<wh$}  {:<ws$}  {state}  {}{here}{unheld}",
+                "  {:<wh$}  {dim}{}{dim:#}{pad}  {state}  {dim}{}{dim:#}{here}{unheld}",
                 b.harness,
                 b.session,
                 when(at)
@@ -1676,24 +1763,13 @@ fn listing(
             ]
         })
         .collect();
-    let mut widths = [0; 4];
-    for row in &rows {
-        for (w, field) in widths.iter_mut().zip(row) {
-            *w = (*w).max(field.chars().count());
-        }
-    }
     let mut text = format!("# Threads\n\n{}\n", THREADS.replace("{name}", this));
-    for row in &rows {
-        let mark = match row[0] == this {
+    for (t, line) in threads.iter().zip(table(&rows, plain)) {
+        let mark = match t.name == this {
             true => '*',
             false => ' ',
         };
-        let fields: Vec<String> = row
-            .iter()
-            .zip(widths)
-            .map(|(field, w)| format!("{field:<w$}"))
-            .collect();
-        text += &format!("{mark} {}\n", fields.join("  ").trim_end());
+        text += &format!("{mark} {line}\n");
     }
     text
 }
