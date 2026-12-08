@@ -640,7 +640,7 @@ fn choose(store: &Store, session: bool, usage: &str) -> Result<Thread> {
     }
     let mut infos = store.list()?;
     infos.sort_by_key(|t| Reverse(t.newest.as_ref().map(|h| h.ts)));
-    let rows: Vec<String> = infos.iter().map(row).collect();
+    let rows = rows(&infos, None);
     if io::stdin().is_terminal() && io::stderr().is_terminal() {
         let picked = Select::new()
             .with_prompt("Which thread?")
@@ -670,19 +670,56 @@ fn when(ts: &Timestamp) -> String {
     ts.strftime("%Y-%m-%d %H:%M").to_string()
 }
 
-/// A thread's row in `list` and [`choose`]: its name, turns, newest item and, when more than
-/// one, branches.
-fn row(t: &ThreadInfo) -> String {
-    let last = t.newest.as_ref().map_or("-".into(), |h| when(&h.ts));
-    let branches = match t.tips.len() {
-        0 | 1 => String::new(),
-        n => format!("  {n} branches"),
-    };
-    format!(
-        "{}  {}  {last}{branches}",
-        t.name,
-        plural(t.turns as u64, "turn")
-    )
+/// The rows of `threads` in `list` and [`choose`], in columns: each thread's name, turns, newest
+/// item, branches when more than one, and its description in `settings` when given.
+fn rows(
+    threads: &[ThreadInfo],
+    settings: Option<&BTreeMap<String, settings::Thread>>,
+) -> Vec<String> {
+    let digits = |t: &ThreadInfo| t.turns.to_string().len();
+    let width = threads.iter().map(digits).max().unwrap_or(0);
+    let rows: Vec<[String; 5]> = threads
+        .iter()
+        .map(|t| {
+            let pad = " ".repeat(width - digits(t));
+            [
+                t.name.clone(),
+                format!("{pad}{}", plural(t.turns as u64, "turn")),
+                t.newest.as_ref().map_or("-".into(), |h| when(&h.ts)),
+                match t.tips.len() {
+                    0 | 1 => String::new(),
+                    n => format!("{n} branches"),
+                },
+                settings
+                    .and_then(|s| description(s, &t.name))
+                    .unwrap_or_default()
+                    .into(),
+            ]
+        })
+        .collect();
+    table(&rows)
+}
+
+/// `rows` in columns two spaces apart, each as wide as its widest field; a column empty in
+/// every row is left out, and no line ends in a space.
+fn table<const N: usize>(rows: &[[String; N]]) -> Vec<String> {
+    let mut widths = [0; N];
+    for row in rows {
+        for (w, field) in widths.iter_mut().zip(row) {
+            *w = (*w).max(field.chars().count());
+        }
+    }
+    rows.iter()
+        .map(|row| {
+            let fields: Vec<String> = row
+                .iter()
+                .zip(widths)
+                .filter(|&(_, w)| w > 0)
+                .map(|(field, w)| format!("{field:<w$}"))
+                .collect();
+            fields.join("  ").trim_end().to_string()
+        })
+        .collect()
 }
 
 /// How many entries the view shows at each level where `store` was found: `[thread.view]`.
@@ -1376,11 +1413,9 @@ fn list(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<Ex
     let host = backup::host()?;
     let current = s.current();
     let (mut any, mut broken) = (false, false);
-    for t in threads {
-        match description(&settings, &t.name) {
-            Some(d) => writeln!(out, "{}  {d}", row(&t))?,
-            None => writeln!(out, "{}", row(&t))?,
-        }
+    let rows = rows(&threads, Some(&settings));
+    for (t, row) in threads.iter().zip(rows) {
+        writeln!(out, "{row}")?;
         let sources = t.sources.as_deref().unwrap_or_else(|e| {
             eprintln!("{e}");
             broken = true;
@@ -1676,24 +1711,13 @@ fn listing(
             ]
         })
         .collect();
-    let mut widths = [0; 4];
-    for row in &rows {
-        for (w, field) in widths.iter_mut().zip(row) {
-            *w = (*w).max(field.chars().count());
-        }
-    }
     let mut text = format!("# Threads\n\n{}\n", THREADS.replace("{name}", this));
-    for row in &rows {
-        let mark = match row[0] == this {
+    for (t, line) in threads.iter().zip(table(&rows)) {
+        let mark = match t.name == this {
             true => '*',
             false => ' ',
         };
-        let fields: Vec<String> = row
-            .iter()
-            .zip(widths)
-            .map(|(field, w)| format!("{field:<w$}"))
-            .collect();
-        text += &format!("{mark} {}\n", fields.join("  ").trim_end());
+        text += &format!("{mark} {line}\n");
     }
     text
 }

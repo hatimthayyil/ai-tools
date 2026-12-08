@@ -584,7 +584,7 @@ fn a_thread_is_named_else_attached_else_the_only_one_else_listed() {
         "Created thread other. Start it: ai thread resume other\n",
     );
     ok(s.ai_in("s-3", &["attach", "other"]), "Attached to other.\n");
-    let rows = "This project's threads, newest first:\n  other  3 turns  2026-10-14 10:00\n  dev  2 turns  2026-10-14 10:00\n";
+    let rows = "This project's threads, newest first:\n  other  3 turns  2026-10-14 10:00\n  dev    2 turns  2026-10-14 10:00\n";
     fails(
         s.ai(&["view"]),
         &format!("Name a thread: ai thread view <name>. {rows}"),
@@ -1349,7 +1349,7 @@ fn list_shows_this_repositorys_threads_newest_first_and_their_sessions() {
         s.ai_in("s-2", &["list"]),
         "long-one  100 turns  2026-10-14 10:01\n\
          \x20 claude  s-2  attached  2026-10-14 10:01  this session\n\
-         dev  3 turns  2026-10-14 10:00  2 branches\n\
+         dev         3 turns  2026-10-14 10:00  2 branches\n\
          \x20 claude  s-1   attached  2026-10-14 13:02\n\
          \x20 claude  s-10  detached  2026-10-14 10:00\n",
     );
@@ -1367,9 +1367,41 @@ fn list_shows_this_repositorys_threads_newest_first_and_their_sessions() {
         s.ai_in("s-2", &["list"]),
         "long-one  100 turns  2026-10-14 10:01\n\
          \x20 claude  s-2  attached  2026-10-14 10:01  this session\n\
-         dev  3 turns  2026-10-14 10:00  2 branches  Owns the source.\n\
+         dev         3 turns  2026-10-14 10:00  2 branches  Owns the source.\n\
          \x20 claude  s-1   attached  2026-10-14 13:02\n\
          \x20 claude  s-10  detached  2026-10-14 10:00\n",
+    );
+}
+
+/// `ai thread list` puts its threads in columns: names as wide as the widest, turn counts
+/// right-aligned, then the newest times and descriptions one under another.
+#[test]
+fn list_aligns_its_threads_in_columns() {
+    let s = Sandbox::new();
+    s.transcript("s-1", &talk(1, |k| format!("question {k}")));
+    s.transcript("s-2", &talk(12, |k| format!("question {k}")));
+    for (session, name) in [("s-1", "a"), ("s-2", "longer-name")] {
+        s.ai(&["new", name]);
+        ok(
+            s.ai_in(session, &["attach", name]),
+            &format!("Attached to {name}.\n"),
+        );
+    }
+    let toml = s.repo().join("ai.toml");
+    let project = fs::read_to_string(&toml).unwrap();
+    fs::write(
+        &toml,
+        format!(
+            "{project}\n[threads.a]\ndescription = \"Short.\"\n\n[threads.longer-name]\ndescription = \"Long.\"\n"
+        ),
+    )
+    .unwrap();
+    ok(
+        s.ai_in("s-2", &["list"]),
+        "longer-name  12 turns  2026-10-14 10:00  Long.\n\
+         \x20 claude  s-2  attached  2026-10-14 10:00  this session\n\
+         a             1 turn   2026-10-14 10:00  Short.\n\
+         \x20 claude  s-1  attached  2026-10-14 10:00\n",
     );
 }
 
@@ -1697,7 +1729,7 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
     ok(s.ai_in("s-3", &["attach", "other"]), "Attached to other.\n");
     fails(
         s.top(None, &["view"]),
-        "Name a thread: ai view <name>. This project's threads, newest first:\n  other  3 turns  2026-10-14 10:00\n  dev  2 turns  2026-10-14 10:00\n",
+        "Name a thread: ai view <name>. This project's threads, newest first:\n  other  3 turns  2026-10-14 10:00\n  dev    2 turns  2026-10-14 10:00\n",
     );
 
     let usage = fs::read_to_string(s.root.join("home/.ai/memory/usage.jsonl")).unwrap();
@@ -4724,7 +4756,7 @@ fn move_takes_a_thread_to_another_project_where_its_session_resumes() {
     let o = s.cmd(&other).args(["list"]).output().unwrap();
     let list = stdout(&o);
     assert!(
-        list.starts_with("dev  2 turns  2026-10-14 10:00\n  claude  s-1  attached  ")
+        list.starts_with("dev   2 turns  2026-10-14 10:00\n  claude  s-1  attached  ")
             && list.contains("main  0 turns  -\n"),
         "{list}"
     );
@@ -4764,7 +4796,7 @@ fn move_takes_a_thread_to_another_project_where_its_session_resumes() {
         .unwrap();
     ok(s.ai_at(&other, "s-1", &["sync-session"]), "");
     let list = stdout(&s.cmd(&other).args(["list"]).output().unwrap());
-    assert!(list.starts_with("dev  3 turns  "), "{list}");
+    assert!(list.starts_with("dev   3 turns  "), "{list}");
 }
 
 #[test]
@@ -5018,7 +5050,7 @@ fn list_goes_on_past_a_thread_whose_source_records_cannot_be_read() {
     );
     let out = stdout(&o);
     assert!(
-        out.contains("dev  1 turn") && out.contains("other  0 turns"),
+        out.contains("dev    1 turn") && out.contains("other  0 turns"),
         "{out}"
     );
     assert!(out.contains("  claude  s-1  attached"), "{out}");
