@@ -85,6 +85,18 @@
             common
             // {
               inherit version cargoArtifacts;
+              # `ai --version` prints the commit and its date. They are set here alone, so a new
+              # commit rebuilds this crate but not the dependencies or the checks. The date is the
+              # commit's, not the build's, so the build stays reproducible.
+              AI_COMMIT = self.shortRev or self.dirtyShortRev or "unknown";
+              AI_COMMIT_DATE =
+                let
+                  d = self.lastModifiedDate or null;
+                in
+                if d == null then
+                  "unknown"
+                else
+                  "${builtins.substring 0 4 d}-${builtins.substring 4 2 d}-${builtins.substring 6 2 d}";
               # checks.tests runs the tests.
               doCheck = false;
               nativeBuildInputs = common.nativeBuildInputs ++ [

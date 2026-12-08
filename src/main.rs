@@ -2,6 +2,7 @@ use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::LazyLock,
 };
 
 use anyhow::Context;
@@ -13,10 +14,26 @@ use clap_complete::Shell;
 mod convert;
 mod signal;
 
+/// The version `ai --version` prints: the package's version, then the commit it was built from
+/// and that commit's date, which the Nix build sets in `AI_COMMIT` and `AI_COMMIT_DATE`. A cargo
+/// build sets neither and prints the package's version alone, as `ai -V` always does.
+fn long_version() -> &'static str {
+    static LONG: LazyLock<String> = LazyLock::new(|| {
+        let version = env!("CARGO_PKG_VERSION");
+        match (option_env!("AI_COMMIT"), option_env!("AI_COMMIT_DATE")) {
+            (Some(commit), Some(date)) => format!("{version} ({commit} {date})"),
+            (Some(commit), None) => format!("{version} ({commit})"),
+            (None, _) => version.to_owned(),
+        }
+    });
+    &LONG
+}
+
 #[derive(Parser)]
 #[command(
     name = "ai",
     version,
+    long_version = long_version(),
     about = "Memory, threads and transcript backup for AI coding agents."
 )]
 struct Cli {
