@@ -1,9 +1,16 @@
 //! `ai completions` and `ai man`, which a package build runs in a sandbox: they must work with
-//! an empty environment, so with no HOME, no settings and no store.
+//! an empty environment, so with no HOME, no settings and no store. Then the completion that the
+//! script asks `ai` for on each Tab, with `COMPLETE` set.
 
-use std::process::{Command, Output};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    time::SystemTime,
+};
 
-use common::{code, ok, stderr};
+use common::{code, ok, stderr, stdout};
+use tempfile::TempDir;
 
 mod common;
 
@@ -19,25 +26,198 @@ fn ai(args: &[&str]) -> Output {
 }
 
 #[test]
-fn completions_print_a_script_for_each_shell_with_no_environment() {
-    for shell in ["bash", "zsh", "fish"] {
+fn completions_print_a_script_that_asks_the_ai_on_path_with_no_environment() {
+    for (shell, call) in [
+        ("bash", "COMPLETE=\"bash\" \\\n        \"ai\" -- "),
+        ("zsh", "COMPLETE=\"zsh\" \\\n        ai -- "),
+        ("fish", "(COMPLETE=fish ai -- "),
+        ("elvish", "COMPLETE=\"elvish\" ai -- "),
+        ("powershell", "& ai -- "),
+    ] {
         let script = ok(&ai(&["completions", shell]));
-        assert!(script.contains("thread"), "{shell}: {script}");
-        assert!(script.contains("completions"), "{shell}: {script}");
-        let transcript = if shell == "fish" {
-            "-l transcript"
-        } else {
-            "--transcript"
-        };
-        for hidden in [
-            "prompt-hook",
-            "sync-session",
-            "the harness running the session",
-            transcript,
-        ] {
-            assert!(!script.contains(hidden), "{shell}: {hidden}: {script}");
+        assert!(script.contains(call), "{shell}: {script}");
+        assert!(
+            !script.contains(env!("CARGO_BIN_EXE_ai")),
+            "{shell}: {script}"
+        );
+        for command in ["thread", "memory", "notes", "sync-session"] {
+            assert!(!script.contains(command), "{shell}: {command}: {script}");
         }
     }
+}
+
+/// A project with threads `dev`, which `[threads.dev]` describes, and `ops`, made by `ai` in
+/// `root/proj`, run by [`common::ai`] with its home in `root/home`.
+struct Project {
+    _tmp: TempDir,
+    root: PathBuf,
+}
+
+/// Before its directory goes, waits for every process its runs of `ai` started to end.
+impl Drop for Project {
+    fn drop(&mut self) {
+        common::ended(&self.root);
+    }
+}
+
+impl Project {
+    fn new() -> Project {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("home/.ai")).unwrap();
+        fs::write(
+            root.join("home/.ai/ai.toml"),
+            "[thread]\nsummarise-in-background = false\n\n[memory]\nsummarise-in-background = false\n",
+        )
+        .unwrap();
+        let p = Project { _tmp: tmp, root };
+        fs::create_dir_all(p.dir()).unwrap();
+        for args in [
+            &["init"][..],
+            &["thread", "new", "dev"],
+            &["thread", "new", "ops"],
+        ] {
+            ok(&common::ai(&p.root)
+                .current_dir(p.dir())
+                .args(args)
+                .output()
+                .unwrap());
+        }
+        p.describe("[threads.dev]\ndescription = \"Owns the source.\"\n");
+        common::committed(&p.root.join("home/ai"));
+        common::ended(&p.root);
+        p
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.root.join("proj")
+    }
+
+    /// Adds `tables` to the project's `ai.toml`.
+    fn describe(&self, tables: &str) {
+        let file = self.dir().join("ai.toml");
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, format!("{text}\n{tables}")).unwrap();
+    }
+
+    /// What Tab offers in `dir` for the last word of `words`, a command line after `ai`, as fish
+    /// asks for it: one candidate a line, its help after a tab.
+    fn complete(&self, dir: &Path, words: &[&str]) -> Output {
+        common::ai(&self.root)
+            .current_dir(dir)
+            .env("COMPLETE", "fish")
+            .args(["--", "ai"])
+            .args(words)
+            .output()
+            .unwrap()
+    }
+
+    /// The candidates [`Project::complete`] offers in the project, which must print nothing on
+    /// stderr.
+    fn offered(&self, words: &[&str]) -> Vec<String> {
+        let out = self.complete(&self.dir(), words);
+        assert_eq!(stderr(&out), "", "{words:?}");
+        ok(&out).lines().map(str::to_owned).collect()
+    }
+}
+
+#[test]
+fn completion_offers_the_projects_threads_with_their_descriptions() {
+    let p = Project::new();
+    let offered = p.offered(&["thread", "view", ""]);
+    assert!(
+        offered.contains(&"dev\tOwns the source.".into()),
+        "{offered:?}"
+    );
+    assert!(offered.contains(&"ops".into()), "{offered:?}");
+    assert_eq!(p.offered(&["view", "o"]), ["ops"]);
+    assert_eq!(
+        p.offered(&["thread", "zoom", "-t", ""]),
+        ["dev\tOwns the source.", "ops"]
+    );
+    assert_eq!(
+        p.offered(&["thread", "grep", "-t", "dev", "-t", "o"]),
+        ["ops"]
+    );
+}
+
+#[test]
+fn completion_offers_the_names_without_their_descriptions_when_the_tables_are_malformed() {
+    let p = Project::new();
+    p.describe("[threads.ops]\ndescription = 5\n");
+    assert_eq!(p.offered(&["thread", "zoom", "-t", ""]), ["dev", "ops"]);
+}
+
+#[test]
+fn completion_offers_visible_commands_and_not_hidden_ones() {
+    let p = Project::new();
+    let offered = p.offered(&["thread", ""]);
+    assert!(
+        offered.iter().any(|c| c.starts_with("view\t")),
+        "{offered:?}"
+    );
+    assert!(
+        !offered.iter().any(|c| c.starts_with("sync-session")),
+        "{offered:?}"
+    );
+}
+
+#[test]
+fn completion_of_move_offers_projects_then_their_threads() {
+    let p = Project::new();
+    assert!(p.offered(&["thread", "move", ""]).contains(&"proj.".into()));
+    assert_eq!(p.offered(&["thread", "move", "pr"]), ["proj."]);
+    assert_eq!(
+        p.offered(&["thread", "move", "proj."]),
+        ["proj.dev", "proj.ops"]
+    );
+    assert_eq!(p.offered(&["thread", "move", "proj.d"]), ["proj.dev"]);
+    assert_eq!(p.offered(&["thread", "move", "proj.dev", "pr"]), ["proj"]);
+}
+
+#[test]
+fn completion_outside_a_project_prints_nothing() {
+    let p = Project::new();
+    let elsewhere = p.root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    for words in [&["thread", "zoom", "-t", ""][..], &["thread", "view", "d"]] {
+        let out = p.complete(&elsewhere, words);
+        assert_eq!(code(&out), 0, "{words:?}");
+        assert_eq!(stdout(&out), "", "{words:?}");
+        assert_eq!(stderr(&out), "", "{words:?}");
+    }
+}
+
+#[test]
+fn completion_writes_nothing_to_the_store() {
+    let p = Project::new();
+    let before = files(&p.root.join("home"));
+    for words in [
+        &["thread", "view", ""][..],
+        &["thread", "zoom", "-t", ""],
+        &["thread", "move", "proj."],
+        &["resume", ""],
+    ] {
+        p.offered(words);
+    }
+    common::ended(&p.root);
+    assert_eq!(files(&p.root.join("home")), before);
+}
+
+/// Every file and directory under `dir`, `~/ai` and `~/.ai` among them, with its size and the
+/// time it was last changed.
+fn files(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).unwrap() {
+        let path = e.unwrap().path();
+        let m = fs::symlink_metadata(&path).unwrap();
+        out.push((path.clone(), m.len(), m.modified().unwrap()));
+        if m.is_dir() {
+            out.extend(files(&path));
+        }
+    }
+    out.sort();
+    out
 }
 
 #[test]
