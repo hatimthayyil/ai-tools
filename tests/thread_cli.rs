@@ -1405,6 +1405,35 @@ fn list_aligns_its_threads_in_columns() {
     );
 }
 
+/// `ai thread list` is plain to a pipe, with a current thread to mark, and styled only when
+/// CLICOLOR_FORCE asks for it and NO_COLOR does not forbid it.
+#[test]
+fn list_is_styled_only_when_asked() {
+    let s = Sandbox::new();
+    s.transcript("s-1", &talk(1, |k| format!("question {k}")));
+    s.ai(&["new", "dev"]);
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    let list = |env: &[(&str, &str)]| {
+        let mut c = s.cmd(&s.repo());
+        c.env("CLAUDE_CODE_SESSION_ID", "s-1")
+            .envs(env.iter().copied());
+        stdout(&c.arg("list").output().unwrap())
+    };
+    let plain = list(&[]);
+    assert!(
+        plain.contains("this session") && !plain.contains('\x1b'),
+        "{plain:?}"
+    );
+    let forced = list(&[("CLICOLOR_FORCE", "1")]);
+    assert_eq!(
+        forced,
+        "\x1b[1mdev\x1b[0m  1 turn  \x1b[2m2026-10-14 10:00\x1b[0m\n\
+         \x20 claude  \x1b[2ms-1\x1b[0m  attached  \x1b[2m2026-10-14 10:00\x1b[0m  \
+         \x1b[1mthis session\x1b[0m\n",
+    );
+    assert_eq!(list(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]), plain);
+}
+
 #[test]
 fn view_prints_a_thread_in_parts_from_one_state() {
     let s = Sandbox::new();
