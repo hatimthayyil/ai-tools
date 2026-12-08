@@ -16,6 +16,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
+use clap_complete::{ArgValueCandidates, ArgValueCompleter};
 use dialoguer::Select;
 use jiff::Timestamp;
 
@@ -32,7 +33,7 @@ use crate::{
     summariser::{self, Backend, WAIT},
     text::plural,
     thread::{
-        claude,
+        claude, complete,
         id::Id,
         record::{Binding, Key},
         rollup::Rollup,
@@ -71,7 +72,7 @@ enum Command {
         after_help = "A session of it that runs keeps the name it has in Claude Code: it prints the /rename to run in each. ai.toml files stay as they are: it prints the file and line of each [threads.<OLD>] table."
     )]
     Rename {
-        #[arg(help = "the thread")]
+        #[arg(help = "the thread", add = ArgValueCandidates::new(complete::threads))]
         old: String,
         #[arg(help = "its new name: letters, digits, '-' and '_'")]
         new: String,
@@ -81,10 +82,11 @@ enum Command {
         after_help = "It runs in any directory: a project is named by its folder in ~/ai/projects. End the thread's sessions first, on every machine: it refuses while one runs on this machine, and one running on another would go on writing to the old project. Resumed in the new project with ai thread resume, a session of the thread goes on where it was; transcripts stay where they are. ai.toml files stay as they are: it prints the file and line of each [threads.<name>] table that no longer applies to the thread and of each that now does, and says when it was its project's default thread."
     )]
     Move {
-        #[arg(help = "the thread: <project>.<thread>")]
+        #[arg(help = "the thread: <project>.<thread>", add = ArgValueCompleter::new(complete::addresses))]
         thread: String,
         #[arg(
-            help = "the project to move it to, <project>, where it keeps its name; or <project>.<new name>"
+            help = "the project to move it to, <project>, where it keeps its name; or <project>.<new name>",
+            add = ArgValueCompleter::new(complete::projects),
         )]
         to: String,
     },
@@ -93,7 +95,7 @@ enum Command {
         after_help = "It refuses while a Claude Code session attached to the thread runs on this machine, and prints the command that restores the thread. ai.toml files stay as they are: it prints the file and line of each [threads.<NAME>] table. Transcripts stay as they are, in the harness's own folder and in the backup."
     )]
     Remove {
-        #[arg(help = "the thread")]
+        #[arg(help = "the thread", add = ArgValueCandidates::new(complete::threads))]
         name: String,
     },
     #[command(
@@ -120,14 +122,14 @@ enum Command {
         after_help = VIEW_HELP
     )]
     View {
-        #[arg(help = THREAD_HELP)]
+        #[arg(help = THREAD_HELP, add = ArgValueCandidates::new(complete::threads))]
         thread: Option<String>,
         #[command(flatten)]
         session: Session,
     },
     #[command(about = "attach this session to a thread.")]
     Attach {
-        #[arg(help = "the thread")]
+        #[arg(help = "the thread", add = ArgValueCandidates::new(complete::threads))]
         name: String,
         #[command(flatten)]
         session: Session,
@@ -215,7 +217,7 @@ enum Command {
         about = "plumbing: print the name of the thread's Claude Code sessions, <project>.<thread>."
     )]
     SessionName {
-        #[arg(help = "the thread")]
+        #[arg(help = "the thread", add = ArgValueCandidates::new(complete::threads))]
         name: String,
     },
 }
@@ -261,7 +263,7 @@ struct Build {
     after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins."
 )]
 pub struct Resume {
-    #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"))]
+    #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"), add = ArgValueCandidates::new(complete::threads))]
     name: Option<String>,
     #[arg(long, default_value = claude::HARNESS, value_parser = [claude::HARNESS], help = "the harness to run it in")]
     harness: String,
@@ -353,7 +355,7 @@ pub const VIEW_HELP: &str = "A view only reads: a session's turn is in its threa
 /// The thread a command reads, by `-t`, as [`pick`] resolves it.
 #[derive(Args, Debug)]
 struct Target {
-    #[arg(short = 't', long = "thread", value_name = "NAME", help = THREAD_HELP)]
+    #[arg(short = 't', long = "thread", value_name = "NAME", help = THREAD_HELP, add = ArgValueCandidates::new(complete::threads))]
     thread: Option<String>,
     #[command(flatten)]
     session: Session,
@@ -366,7 +368,8 @@ struct Targets {
         short = 't',
         long = "thread",
         value_name = "NAME",
-        help = "a thread to search; repeat it to search several [default: the one this session is attached to, else the project's only thread, else one you pick on a terminal]"
+        help = "a thread to search; repeat it to search several [default: the one this session is attached to, else the project's only thread, else one you pick on a terminal]",
+        add = ArgValueCandidates::new(complete::threads),
     )]
     threads: Vec<String>,
     #[command(flatten)]

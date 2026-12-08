@@ -4,6 +4,7 @@
 mod backup;
 pub mod claude;
 mod cli;
+pub mod complete;
 pub mod id;
 pub mod model;
 pub mod record;
