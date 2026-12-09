@@ -195,11 +195,16 @@ pub fn refuse_old(homes: &Homes, folder: &Path, id: Option<&str>) -> Result<()> 
 
 /// The versions of every thread in `homes`' repository, by the thread's address: every thread of
 /// every project's folder under `~/ai/projects/`. A thread whose records can't be read has the
-/// error in their place. A project's threads still where [`refuse_old`] looks are refused.
+/// error in their place. A project's threads still where [`refuse_old`] looks are refused, and so
+/// are those of a project's folder whose name holds a dot ([`refuse_dotted`]).
 pub fn everywhere(homes: &Homes) -> Result<Vec<(String, Result<Vec<Version>>)>> {
     let mut out = Vec::new();
     for (project, dir) in folders(&homes.repo.join(PROJECTS))? {
-        refuse_old(homes, &dir, read_id(&dir)?.as_deref())?;
+        let id = read_id(&dir)?;
+        if id.is_some() {
+            refuse_dotted(&dir)?;
+        }
+        refuse_old(homes, &dir, id.as_deref())?;
         for (name, thread) in folders(&dir.join(THREADS))? {
             if check_name(&name).is_err() {
                 continue;
@@ -241,7 +246,7 @@ pub fn split_address(address: &str) -> Result<(&str, &str)> {
     if !folder_name(project) {
         bail!(
             "'{address}' is not a thread's address: <project>.<thread>, the project's folder \
-             named with letters, digits, '.', '-' and '_'."
+             named with letters, digits, '-' and '_'."
         );
     }
     Ok((project, check_name(name)?))
@@ -256,13 +261,36 @@ pub(super) fn folder_id(homes: &Homes, folder: &str) -> Result<Option<String>> {
     read_id(&homes.repo.join(PROJECTS).join(folder))
 }
 
-/// Whether `name` can name a project's folder in an address: letters, digits, `.`, `-` and `_`,
-/// but not `.` or `..`.
+/// Whether `name` can name a project's folder in an address: letters, digits, `-` and `_`. No
+/// dot, which ends the project's name in an address.
 fn folder_name(name: &str) -> bool {
-    !matches!(name, "" | "." | "..")
+    !name.is_empty()
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+/// Refuses the project folder `folder` of `~/ai/projects` while its name holds a dot, as an
+/// earlier ai, whose project names could hold one, may have named it: no address can name it
+/// now, so its threads are refused rather than passed over. `~/ai` refuses a commit by hand
+/// without `--no-verify`, which the rename it asks for needs.
+fn refuse_dotted(folder: &Path) -> Result<()> {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    if name.contains('.') {
+        let repo = folder.parent().and_then(Path::parent).unwrap_or(folder);
+        bail!(
+            "The project's folder {} has a dot in its name, which a thread's address, \
+             <project>.<thread>, keeps to end the project's name. Rename it in one commit, by \
+             hand: git -C {repo} mv {PROJECTS}/{name} {PROJECTS}/{new} && git -C {repo} commit \
+             --no-verify -m 'Rename project {name} to {new}'. ai finds the folder by its id. Then \
+             run `ai init` in each checkout of the project, which links its private settings \
+             there again.",
+            pretty(folder),
+            repo = pretty(repo),
+            new = name.replace('.', "-")
+        );
+    }
+    Ok(())
 }
 
 /// The threads of one project, shared by its checkouts: a directory of [threads](Thread) in the
@@ -305,6 +333,7 @@ impl Store {
     fn of(project: Project, homes: &Homes, cwd: &Path) -> Result<Store> {
         project.refuse_unconverted(homes)?;
         let root = Store::root(homes, &project)?;
+        refuse_dotted(&root)?;
         refuse_old(homes, &root, Some(&project.id))?;
         file::check_format(&root, FORMAT, "thread")?;
         Ok(Store {
@@ -320,11 +349,20 @@ impl Store {
     /// The threads of the project whose folder of `~/ai/projects` in `homes` is named `folder`,
     /// opened without a checkout of the project, from `cwd`: what an address names, so a thread
     /// of any project can be reached from any directory. A folder that holds no project id, and
-    /// a store that [`refuse_old`] or the format check refuses, are refused.
+    /// a store that [`refuse_old`] or the format check refuses, are refused. Without a project
+    /// folder `folder`, a project's folder whose name holds a dot and is `folder`, or `folder`, a
+    /// dot and more, is the one meant, and is refused as [`refuse_dotted`] refuses it.
     pub fn named(homes: &Homes, folder: &str, cwd: &Path) -> Result<Store> {
         let projects = homes.repo.join(PROJECTS);
         let root = projects.join(folder);
         let Some(id) = folder_id(homes, folder)? else {
+            for (name, dir) in folders(&projects)? {
+                let meant = !folder.is_empty()
+                    && (name == folder || name.starts_with(&format!("{folder}.")));
+                if meant && name.contains('.') && read_id(&dir)?.is_some() {
+                    refuse_dotted(&dir)?;
+                }
+            }
             bail!(
                 "No project {folder} in {}. Run `ai init` in its checkout.",
                 pretty(&projects)
@@ -461,7 +499,7 @@ impl Store {
         if !folder_name(project) {
             bail!(
                 "The project's folder {} has a name a thread's address can't begin with: use \
-                 letters, digits, '.', '-' and '_'. Rename the folder; ai finds it by its id.",
+                 letters, digits, '-' and '_'. Rename the folder; ai finds it by its id.",
                 pretty(folder)
             );
         }
@@ -1452,12 +1490,12 @@ mod tests {
     #[test]
     fn an_address_splits_at_its_last_dot() {
         assert_eq!(split_address("proofs.main").unwrap(), ("proofs", "main"));
-        assert_eq!(split_address("a.b-c.dev_2").unwrap(), ("a.b-c", "dev_2"));
+        assert_eq!(split_address("a-b_c.dev_2").unwrap(), ("a-b_c", "dev_2"));
         assert_eq!(
             err(split_address("main")),
             "'main' is not a thread's address: <project>.<thread>."
         );
-        for bad in [".main", "a b.main", "...main"] {
+        for bad in [".main", "a b.main", "...main", "a.b.main"] {
             assert!(
                 err(split_address(bad)).starts_with(&format!("'{bad}' is not a thread's address")),
                 "{bad}"

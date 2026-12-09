@@ -92,8 +92,15 @@ pub(super) fn carry(harness: &str, from: &str, to: &str, transcript: Option<&Pat
     }
 }
 
-/// The thread store of a new project at `dir`, with `threads`.
+/// The thread store of a new project at `dir`, with `threads`. A temporary directory's name
+/// starts with a dot, which a project's name can't hold, so a `dir` without an `ai.toml` gets one
+/// naming the project `a`: its folder sorts before those of [`init_beside`]'s projects, as the
+/// directory's name did.
 pub(super) fn init(dir: &Path, threads: &[&str]) -> Store {
+    let toml = dir.join(crate::settings_file::FILE);
+    if !toml.exists() {
+        std::fs::write(&toml, "[project]\nname = \"a\"\n").unwrap();
+    }
     Project::init_in(dir, &homes(dir)).unwrap();
     let s = open(dir);
     for t in threads {
