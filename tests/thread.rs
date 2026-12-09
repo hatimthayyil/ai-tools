@@ -1371,7 +1371,7 @@ fn a_corrupt_thread_leaves_other_sessions_working() {
 fn names_and_ids_are_checked() {
     let r = Repo::new();
     let store = r.store();
-    for bad in ["", "-x", "a/b", "a.b", "a b"] {
+    for bad in ["", "-x", "a/b", "a.b.c", "a.", "a b"] {
         assert!(store.thread(bad).is_err(), "{bad}");
     }
     assert!(attach("dev", "claude", "a/b", None).apply(&store).is_err());

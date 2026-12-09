@@ -30,7 +30,7 @@ use crate::{
     progress::{About, Mode, Past, Progress},
     project::Project,
     repo,
-    settings::{self, Settings},
+    settings::{self, Settings, header},
     settings_file::{FILE, Homes},
     summariser::{self, Backend, WAIT},
     text::plural,
@@ -66,7 +66,9 @@ pub struct Cli {
 enum Command {
     #[command(about = "create an empty thread that sessions attach to.")]
     New {
-        #[arg(help = "the thread: letters, digits, '-' and '_'")]
+        #[arg(
+            help = "the thread: letters, digits, '-' and '_'; <thread>.<child> for a child thread"
+        )]
         name: String,
     },
     #[command(
@@ -76,7 +78,9 @@ enum Command {
     Rename {
         #[arg(help = "the thread", add = ArgValueCandidates::new(complete::threads))]
         old: String,
-        #[arg(help = "its new name: letters, digits, '-' and '_'")]
+        #[arg(
+            help = "its new name: letters, digits, '-' and '_'; <thread>.<child> for a child thread"
+        )]
         new: String,
     },
     #[command(
@@ -924,7 +928,11 @@ fn rename(
     mentions(
         &store,
         old,
-        &format!("[threads.{old}] no longer applies here: {new} reads [threads.{new}]."),
+        &format!(
+            "{} no longer applies here: {new} reads {}.",
+            header(old),
+            header(new)
+        ),
         true,
     );
     Ok(ExitCode::SUCCESS)
@@ -955,7 +963,7 @@ fn remove(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<
     mentions(
         &store,
         name,
-        &format!("[threads.{name}] applies to no thread now."),
+        &format!("{} applies to no thread now.", header(name)),
         true,
     );
     removed.delete()?;
@@ -993,26 +1001,27 @@ fn move_thread(
     mentions(
         &from,
         old,
-        &format!("[threads.{old}] no longer applies to {is}."),
+        &format!("{} no longer applies to {is}.", header(old)),
         renamed,
     );
     mentions(
         &target,
         new,
-        &format!("[threads.{new}] applies to {is} now."),
+        &format!("{} applies to {is} now.", header(new)),
         renamed,
     );
     let unread = [
         (
             &from,
             format!(
-                "a [threads.{old}] table there no longer applies to {is}, and a [thread] default \
-                 there may name {old}"
+                "a {} table there no longer applies to {is}, and a [thread] default \
+                 there may name {old}",
+                header(old)
             ),
         ),
         (
             &target,
-            format!("a [threads.{new}] table there applies to {is} now"),
+            format!("a {} table there applies to {is} now", header(new)),
         ),
     ];
     for (store, say) in unread {

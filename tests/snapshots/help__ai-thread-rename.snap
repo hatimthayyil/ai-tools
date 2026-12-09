@@ -8,7 +8,7 @@ Usage: ai thread rename <OLD> <NEW>
 
 Arguments:
   <OLD>  the thread
-  <NEW>  its new name: letters, digits, '-' and '_'
+  <NEW>  its new name: letters, digits, '-' and '_'; <thread>.<child> for a child thread
 
 Options:
   -h, --help  Print help

@@ -902,3 +902,20 @@ fn thread_backup_needs_no_restic_while_every_file_holds_what_was_read() {
         .unwrap();
     assert!(ok(&o).contains("1 with no backup"));
 }
+
+/// A child thread's reads are told by its address, which holds the child's whole name.
+#[test]
+fn thread_backup_tells_a_child_thread_by_its_address() {
+    let m = Machine::new();
+    let transcript = m.claude().join("s.jsonl");
+    append(&transcript, "one\n");
+    m.read_by("dev", &host().unwrap(), &transcript, 0, b"one\n");
+    m.read_by("dev.pair", "elsewhere", &transcript, 0, b"one\n");
+    let o = m
+        .command(&["thread", "backup"])
+        .env("PATH", m.root.join("empty"))
+        .output()
+        .unwrap();
+    let said = format!("{}{}", stdout(&o), stderr(&o));
+    assert!(said.contains("repo.dev.pair read"), "{said}");
+}
