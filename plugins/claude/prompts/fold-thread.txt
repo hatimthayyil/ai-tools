@@ -1,0 +1,4 @@
+This thread has a pair, `{pair}`. In the handoff, say where the
+exchange with `{pair}` stands: what you sent that is not yet answered,
+each point of its critique you accepted, each you reject and why, and
+each that is still contested or unclear.

@@ -171,18 +171,36 @@ type Handoff = { request: string; direction: string; turnId?: string }
 let handoff: Handoff | undefined
 
 /**
- * Asks the session for its handoff, aimed at `direction`: the command leaves the model the
- * instructions, then `REQUEST`, with `Next:` and the direction after it, goes in as the user's
- * words once the command has returned and the session is idle. The fold follows when
- * `turn.complete` hears that turn end. Returns what the command answers.
+ * What `/fold` adds to its instructions in a thread with a pair, or in a pair: where the exchange
+ * with the other side stands, from `prompts/fold-thread.txt` or `fold-pair.txt`. Undefined with
+ * no pair, and when the lookup or the read fails: a fold never stops on it.
  */
-async function request($: EngineInterface, direction: string): Promise<CommandRunResult> {
+async function exchange($: EngineInterface): Promise<string | undefined> {
+  try {
+    const other = await otherSide($, false)
+    if ('failed' in other) return undefined
+    const side = isPair(other.thread) ? 'thread' : 'pair'
+    return filledIn(await $.fs.read(`${$.plugin.root}/prompts/fold-${side}.txt`), other)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Asks the session for its handoff, aimed at `direction`: the command leaves the model the
+ * instructions, with where the exchange with its pair stands when the session is attached to a
+ * thread that has one or is one, then `REQUEST`, with `Next:` and the direction after it, goes
+ * in as the user's words once the command has returned and the session is idle. The fold follows
+ * when `turn.complete` hears that turn end. Returns what the command answers.
+ */
+async function request($: EngineInterface, direction: string, isAttached: boolean): Promise<CommandRunResult> {
   let instructions: string
   try {
     instructions = await $.fs.read(`${$.plugin.root}/prompts/fold.txt`)
   } catch (err) {
     return { text: await handBack($, `Not folded: ${String(err)}`, direction) }
   }
+  const section = isAttached ? await exchange($) : undefined
   const asked: Handoff = { request: direction === '' ? REQUEST : `${REQUEST} Next: ${direction}`, direction }
   handoff = asked
   $.clock.after(0, async () => {
@@ -192,7 +210,8 @@ async function request($: EngineInterface, direction: string): Promise<CommandRu
     const said = `Not folded: the request for a handoff was refused (${refused}), so this session is as it was.`
     $.ui.log(await handBack($, said, direction))
   })
-  return { text: 'Writing a handoff. The fold follows it.', context: [instructions] }
+  const context = section === undefined ? instructions : `${instructions}\n${section}`
+  return { text: 'Writing a handoff. The fold follows it.', context: [context] }
 }
 
 /** Sends `text` to the session as the user's words, once it is idle. Returns why it was refused, else undefined. */
@@ -464,7 +483,10 @@ async function recall($: EngineInterface, direction: string): Promise<CommandRun
 }
 
 /** The other side of this session's thread, as `ai thread pair-name --running` prints it. */
-type Other = { thread: string; name: string; running: boolean }
+type Other = Side & { running: boolean }
+/** The other side of this session's thread, as `ai thread pair-name` prints it: its thread, and its sessions' name. */
+type Side = { thread: string; name: string }
+type Failed = { failed: string }
 
 /** Whether `thread` is a pair, `<thread>.pair`, so the side running `/pair` briefs it. */
 const isPair = (thread: string) => thread.endsWith('.pair')
@@ -472,10 +494,23 @@ const isPair = (thread: string) => thread.endsWith('.pair')
 /** What the other side reads: a brief, sent to a pair, else a critique, sent to its thread. */
 const message = (to: { thread: string }) => (isPair(to.thread) ? 'brief' : 'critique')
 
-/** The other side of this session's thread, or what `ai` said: no thread, no pair. */
-async function otherSide($: EngineInterface): Promise<Other | { failed: string }> {
-  const ran = await thread($, ['pair-name', '--running', ...(await session($))])
+/**
+ * The other side of this session's thread, or what `ai` said: no thread, no pair. With
+ * `running` false, `ai` is not asked whether a session of it runs, which takes it a
+ * `claude agents` run: its thread is read from its name, `<project>.<thread>`, the project's
+ * folder name holding no dot.
+ */
+async function otherSide($: EngineInterface): Promise<Other | Failed>
+async function otherSide($: EngineInterface, running: false): Promise<Side | Failed>
+async function otherSide($: EngineInterface, running = true): Promise<Side | Failed> {
+  const ran = await thread($, ['pair-name', ...(running ? ['--running'] : []), ...(await session($))])
   if (ran.exitCode !== 0) return { failed: outcome(ran) }
+  const unread = { failed: `ai thread pair-name printed what the plugin cannot read: ${ran.stdout.trim()}` }
+  if (!running) {
+    const name = ran.stdout.trim()
+    const dot = name.indexOf('.')
+    return dot > 0 && dot < name.length - 1 ? { thread: name.slice(dot + 1), name } : unread
+  }
   try {
     const other: unknown = JSON.parse(ran.stdout)
     if (
@@ -493,8 +528,12 @@ async function otherSide($: EngineInterface): Promise<Other | { failed: string }
   } catch {
     // Answered below.
   }
-  return { failed: `ai thread pair-name printed what the plugin cannot read: ${ran.stdout.trim()}` }
+  return unread
 }
+
+/** `template` with the other side's thread for its `{pair}` and `{thread}`. */
+const filledIn = (template: string, other: { thread: string }) =>
+  template.replaceAll('{pair}', () => other.thread).replaceAll('{thread}', () => other.thread)
 
 /**
  * Asks the session for its message to the other side of its thread, aimed at `direction`: a
@@ -519,7 +558,7 @@ async function pair($: EngineInterface, direction: string): Promise<CommandRunRe
   } catch (err) {
     return { text: `Not sent: ${String(err)}` }
   }
-  const instructions = template.replaceAll('{pair}', () => other.thread).replaceAll('{thread}', () => other.thread)
+  const instructions = filledIn(template, other)
   const asking = `Write your ${kind} for ${other.thread}.`
   const request = direction === '' ? asking : `${asking} Direction: ${direction}`
   await $.state.set(pairing, { request, to: other.name, thread: other.thread })
@@ -654,7 +693,7 @@ export const register: Register = on => {
     const direction = e.args.trim()
     if (folding) return { text: await handBack($, 'Not folded: a fold is under way.', direction) }
     const built = await build($, next.signal)
-    return 'failed' in built ? { text: await handBack($, built.failed, direction) } : request($, direction)
+    return 'failed' in built ? { text: await handBack($, built.failed, direction) } : request($, direction, built.isAttached)
   })
 
   on('turn.complete', async ($, e, next) => {

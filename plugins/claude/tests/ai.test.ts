@@ -33,6 +33,8 @@ const OWN: PromptOrigin = { kind: 'plugin', name: 'ai', asUser: true }
 const PAIR_PROMPTS: Record<string, string> = {
   'pair-brief.txt': 'Brief `{pair}`; `{pair}` checks.\n',
   'pair-critique.txt': 'Critique for `{thread}`; `{thread}` checks.\n',
+  'fold-thread.txt': 'The exchange with `{pair}`; `{pair}` answers.\n',
+  'fold-pair.txt': 'The exchange with `{thread}`; `{thread}` works.\n',
 }
 /** The session the engine says this is: `engine` starts at `SESSION`, and a `/clear` that `clearing` answers moves on. */
 const current = { id: SESSION }
@@ -41,7 +43,12 @@ type Answer = [exitCode: number, stdout: string, stderr: string]
 type World = ReturnType<typeof engine>
 
 const sub = (args: readonly string[]) => (args[0] === 'thread' ? args[1] : args[0])
-const views = (args: readonly string[]): Answer => [0, sub(args) === 'view' ? WOKE : VIEW, '']
+/** What `ai thread pair-name` says of thread dev, which has no pair. */
+const NO_PAIR: Answer = [1, '', 'Thread dev has no pair. Create it: ai thread new dev.pair\n']
+const views = (args: readonly string[]): Answer =>
+  sub(args) === 'pair-name' ? NO_PAIR : [0, sub(args) === 'view' ? WOKE : VIEW, '']
+/** How `/fold` looks up the other side of the session `args` name: without `--running`. */
+const lookup = (args: readonly string[]) => ['ai', 'thread', 'pair-name', ...args]
 
 function run($: Engine, command: string, args: string) {
   return $.command.run({
@@ -285,13 +292,13 @@ test('/fold builds the view once the transcript is flushed, leaves the model the
   const asked = await ran
   expect(asked.text).toBe(ASKING)
   expect(asked.context).toEqual([INSTRUCTIONS])
-  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
+  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS], lookup(ALL_ARGS)])
   expect(world.reads).toHaveLength(1)
   expect(world.reads[0]).toMatch(/\/prompts\/fold\.txt$/)
   expect(world.submits).toEqual([{ text: REQUEST, context: undefined, origin: OWN }])
   await $.turn.start({ text: REQUEST, turnId: HANDOFF_TURN })
   await world.clock.advance(FLUSH_MS)
-  expect(world.calls).toHaveLength(1)
+  expect(world.calls).toHaveLength(2)
   expect(world.logs).toEqual([])
 })
 
@@ -304,7 +311,7 @@ test('/fold, once the handoff is written, builds the view again once the transcr
   await $.turn.start({ text: REQUEST, turnId: HANDOFF_TURN })
   const ended = complete($, WROTE)
   await world.clock.advance(FLUSH_MS - 1)
-  expect(world.calls).toHaveLength(1)
+  expect(world.calls).toHaveLength(2)
   await world.clock.advance(1)
   expect((await ended).text).toBe(HANDOFF)
   expect(world.logs).toEqual(['Folding.'])
@@ -314,15 +321,16 @@ test('/fold, once the handoff is written, builds the view again once the transcr
   ])
   await world.clock.advance(0)
   expect(cleared.order).toEqual([
-    ['/clear', 3],
-    ['append user', 3],
+    ['/clear', 4],
+    ['append user', 4],
   ])
   expect(cleared.rows).toEqual([WOKE])
-  expect(world.calls).toHaveLength(3)
+  expect(world.calls).toHaveLength(4)
   expect((await fold($)).text).toBe('Not folded: a fold is under way.')
   await world.clock.advance(FLUSH_MS)
   expect(world.calls).toEqual([
     ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    lookup(ALL_ARGS),
     ['ai', 'thread', 'compact-session', ...ALL_ARGS],
     ['ai', 'view', '--whole', ...ALL_ARGS],
     ['ai', 'thread', 'carry-session', '--from', SESSION, '--harness', 'claude', '--session', NEXT],
@@ -346,7 +354,7 @@ test('/fold attaches the new session by its transcript once its start names it, 
   await $.session.end({ reason: 'clear', sessionId: SESSION, resume: { id: SESSION } })
   await world.clock.advance(FLUSH_MS)
   const args = ['--harness', 'claude', '--session', NEXT, '--transcript', '/t/s2.jsonl']
-  expect(world.calls.slice(3)).toEqual([
+  expect(world.calls.slice(4)).toEqual([
     ['ai', 'thread', 'end-session', ...SESSION_ARGS],
     ['ai', 'thread', 'carry-session', '--from', SESSION, ...args],
   ])
@@ -358,6 +366,7 @@ test('/fold in an attached session needs no session start: ai finds the transcri
   expect(await carriedOn($, world)).toBe('Folding.')
   expect(world.calls).toEqual([
     ['ai', 'thread', 'compact-session', ...SESSION_ARGS],
+    lookup(SESSION_ARGS),
     ['ai', 'thread', 'compact-session', ...SESSION_ARGS],
     ['ai', 'view', '--whole', ...SESSION_ARGS],
     ['ai', 'thread', 'carry-session', '--from', SESSION, '--harness', 'claude', '--session', NEXT],
@@ -381,9 +390,11 @@ test('/fold says what failed, and what the session holds: the clear, the view or
   expect(cleared.rows).toEqual([])
   expect(world.calls.map(argv => sub(argv.slice(1)))).toEqual([
     'compact-session',
+    'pair-name',
     'compact-session',
     'view',
     'compact-session',
+    'pair-name',
     'compact-session',
     'view',
   ])
@@ -661,7 +672,7 @@ test('a handoff turn that is stopped, refused, fails or writes nothing folds not
     'Not folded: the handoff turn failed, so this session is as it was.',
     'Not folded: the handoff turn ended with no answer, so this session is as it was.',
   ])
-  expect(world.calls).toEqual(Array(4).fill(['ai', 'thread', 'compact-session', ...ALL_ARGS]))
+  expect(world.calls).toEqual(Array(4).fill([['ai', 'thread', 'compact-session', ...ALL_ARGS], lookup(ALL_ARGS)]).flat())
   expect(world.logs).toEqual([])
   expect(await carriedOn($, world)).toBe('Folding.')
 })
@@ -707,7 +718,7 @@ test('a turn other than the handoff’s folds nothing', async ($, on) => {
   await $.turn.start({ text: REQUEST, turnId: 'a1', agentId: 'a1' })
   await $.turn.complete({ turnId: 'a1', agentId: 'a1', durationMs: 1, isAborted: false, answer: 'Done.', reason: 'answer' })
   await world.clock.advance(FLUSH_MS)
-  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
+  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS], lookup(ALL_ARGS)])
   expect(world.logs).toEqual([])
 })
 
@@ -1486,6 +1497,88 @@ test('the pair guard lets the model send where there is no pair, and refuses whe
     reason: "ai: the pair guard could not tell this thread's pair, so it refuses what the model sends. Cannot open the store: locked",
   })
   expect(sent).toHaveLength(2)
+})
+
+test('/fold in a thread with a pair asks where the exchange with the pair stands, without asking whether the pair runs', async ($, on) => {
+  const world = engine(on, pairs(PAIR, false))
+  await start($, 'resume')
+  const asked = await ask($, world)
+  expect(asked.text).toBe(ASKING)
+  expect(asked.context).toEqual([`${INSTRUCTIONS}\nThe exchange with \`dev.pair\`; \`dev.pair\` answers.\n`])
+  expect(world.reads).toHaveLength(2)
+  expect(world.reads[1]).toMatch(/\/prompts\/fold-thread\.txt$/)
+  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS], lookup(ALL_ARGS)])
+  await world.clock.advance(0)
+  expect(world.submits).toEqual([{ text: REQUEST, context: undefined, origin: OWN }])
+  expect(world.logs).toEqual([])
+})
+
+test('/fold in a thread with a pair asks where the exchange stands even when ai cannot tell whether the pair runs', async ($, on) => {
+  const world = engine(on, args =>
+    args.includes('--running')
+      ? [1, '', "Cannot tell whether thread dev.pair's sessions are running: claude agents failed.\n"]
+      : pairs(PAIR)(args),
+  )
+  await start($, 'resume')
+  const asked = await ask($, world)
+  expect(asked.context).toEqual([`${INSTRUCTIONS}\nThe exchange with \`dev.pair\`; \`dev.pair\` answers.\n`])
+  expect(world.calls.filter(argv => argv.includes('--running'))).toEqual([])
+  expect(world.logs).toEqual([])
+})
+
+test('/fold in a pair asks where the exchange with its thread stands', async ($, on) => {
+  const world = engine(on, pairs(PAIRED))
+  await start($, 'resume')
+  const asked = await ask($, world)
+  expect(asked.text).toBe(ASKING)
+  expect(asked.context).toEqual([`${INSTRUCTIONS}\nThe exchange with \`dev\`; \`dev\` works.\n`])
+  expect(world.reads[1]).toMatch(/\/prompts\/fold-pair\.txt$/)
+  expect(world.logs).toEqual([])
+})
+
+test('/fold in a thread with no pair, or in a session with no thread, leaves the instructions as they were', async ($, on) => {
+  let attached = true
+  const world = engine(on, args => (attached ? views(args) : unattached(args)))
+  await start($, 'resume')
+  const asked = await ask($, world)
+  expect(asked.context).toEqual([INSTRUCTIONS])
+  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS], lookup(ALL_ARGS)])
+  attached = false
+  const alone = await ask($, world)
+  expect(alone.text).toBe(ASKING)
+  expect(alone.context).toEqual([INSTRUCTIONS])
+  // ai says there is no thread, so there is no pair to look up.
+  expect(world.calls.slice(2)).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
+  expect(world.reads).toHaveLength(2)
+  expect(world.logs).toEqual([])
+})
+
+test('/fold whose pair lookup fails leaves the instructions as they were, says nothing of it, and folds', async ($, on) => {
+  const failures: (() => Answer)[] = [
+    () => [1, '', 'Cannot open the store: locked\n'],
+    () => [0, 'nodot\n', ''],
+    () => {
+      // The kit skips a hook that throws, so the run finds no implementation and rejects, as for no ai.
+      throw new Error('ai: not found')
+    },
+  ]
+  let failing = failures[0]!
+  const world = engine(on, args => (sub(args) === 'pair-name' ? failing() : carried(args)))
+  const cleared = clearing(on, world)
+  await start($, 'resume')
+  for (const [i, fails] of failures.entries()) {
+    failing = fails
+    cleared.clear.starts = `n${i}`
+    const asked = await ask($, world)
+    expect(asked.text).toBe(ASKING)
+    expect(asked.context).toEqual([INSTRUCTIONS])
+    await handOff($, world)
+    await world.clock.advance(0)
+    await world.clock.advance(FLUSH_MS)
+  }
+  expect(world.calls.filter(argv => argv[2] === 'pair-name')).toHaveLength(3)
+  const carriedOn = "Folded into a new session. Attached to dev. It holds your memory's view and the thread's."
+  expect(world.logs).toEqual(Array(3).fill(['Folding.', carriedOn]).flat())
 })
 
 test('a pair guard that fails refuses', async ($, on) => {
