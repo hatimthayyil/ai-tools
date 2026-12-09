@@ -226,6 +226,25 @@ enum Command {
         #[arg(help = "the thread", add = ArgValueCandidates::new(complete::threads))]
         name: String,
     },
+    #[command(
+        hide = true,
+        about = "plumbing: print the name of the Claude Code sessions of the thread's other side: a thread's pair, <thread>.pair, or a pair's thread.",
+        after_help = "With --running, one line of JSON: {\"thread\": <the other side>, \"name\": <its sessions' name>, \"running\": <whether one of its sessions runs on this machine>}. Exits 3, printing nothing, when no thread is named and the session is attached to none."
+    )]
+    PairName {
+        #[arg(
+            help = "the thread [default: the one this session is attached to]",
+            add = ArgValueCandidates::new(complete::threads)
+        )]
+        name: Option<String>,
+        #[arg(
+            long,
+            help = "print JSON that also says whether a session of the other side runs"
+        )]
+        running: bool,
+        #[command(flatten)]
+        session: Session,
+    },
 }
 
 /// What `build` writes, and how.
@@ -534,7 +553,8 @@ impl Cli {
             | Command::Grep { .. }
             | Command::Build(_)
             | Command::SyncSession { .. }
-            | Command::SessionName { .. } => {
+            | Command::SessionName { .. }
+            | Command::PairName { .. } => {
                 tell_failed(homes);
                 return command.dispatch(homes, cwd, out, terminal);
             }
@@ -603,6 +623,11 @@ impl Command {
             }
             Command::CompactSession { session } => compact_session(homes, cwd, out, session),
             Command::SessionName { name } => session_name(homes, cwd, out, &name),
+            Command::PairName {
+                name,
+                running,
+                session,
+            } => pair_name(homes, cwd, out, name, running, session),
         }
     }
 }
@@ -1145,9 +1170,14 @@ fn running(
         .collect())
 }
 
-/// An error naming each of `sessions` of thread `name` that runs on this machine.
-fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> Result<()> {
-    let running: Vec<String> = store
+/// Those of `sessions` of thread `name` in `store` that run on this machine, as [`running`]
+/// finds them; else an error saying it cannot tell.
+fn running_in(
+    store: &Store,
+    name: &str,
+    sessions: &[(String, String)],
+) -> Result<Vec<(String, Option<String>)>> {
+    store
         .thread(name)
         .and_then(|t| running(&t, sessions))
         .map_err(|e| {
@@ -1155,7 +1185,12 @@ fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> R
                 "Cannot tell whether thread {name}'s sessions are running: {}.",
                 error::line(&e)
             )
-        })?
+        })
+}
+
+/// An error naming each of `sessions` of thread `name` that runs on this machine.
+fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> Result<()> {
+    let running: Vec<String> = running_in(store, name, sessions)?
         .into_iter()
         .map(|(s, title)| match title {
             Some(title) => format!("{} {s} ({title})", claude::HARNESS),
@@ -1266,6 +1301,55 @@ fn session_name(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> R
     let store = Store::open_in(homes, cwd)?;
     store.existing(name)?;
     writeln!(out, "{}", title(&store, name)?)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Prints the name of the Claude Code sessions of the other side of thread `name`, else of the
+/// one session `s` is attached to: its pair's, or, for a pair, its thread's. With `running`, one
+/// line of JSON that also says whether one of that side's attached sessions runs on this
+/// machine, as [`refuse_running`] tells. [`NOT_ATTACHED`] when no thread is named and the
+/// session is attached to none.
+fn pair_name(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    name: Option<String>,
+    running: bool,
+    s: Session,
+) -> Result<ExitCode> {
+    let (store, name) = match name {
+        Some(name) => (Store::open_in(homes, cwd)?, name),
+        None => {
+            let attached = match (s.current(), Store::find_in(homes, cwd)?) {
+                (Some(c), Some(store)) => store
+                    .attached(&c.harness, &c.session)?
+                    .map(|(t, _)| (store, t.name().to_string())),
+                _ => None,
+            };
+            match attached {
+                Some(found) => found,
+                None => return not_attached(),
+            }
+        }
+    };
+    store.existing(&name)?;
+    let other = match (paired(&name), pair(&name)) {
+        (Some(thread), _) => thread.to_string(),
+        (None, Some(p)) if store.thread(&p)?.exists()? => p,
+        (None, Some(p)) => bail!("Thread {name} has no pair. Create it: ai thread new {p}"),
+        (None, None) => {
+            bail!("Thread {name} has no pair: it is a child thread, and not a pair itself.")
+        }
+    };
+    let address = title(&store, &other)?;
+    if !running {
+        writeln!(out, "{address}")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let t = store.existing(&other)?;
+    let live = !running_in(&store, &other, &attached(&t)?)?.is_empty();
+    let report = serde_json::json!({"thread": other, "name": address, "running": live});
+    writeln!(out, "{report}")?;
     Ok(ExitCode::SUCCESS)
 }
 
