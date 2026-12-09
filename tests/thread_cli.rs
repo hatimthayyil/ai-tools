@@ -639,6 +639,7 @@ fn plumbing_is_hidden_from_help() {
         "end-session",
         "carry-session",
         "session-name",
+        "pair-name",
         "nap",
         "claude",
     ] {
@@ -5372,6 +5373,92 @@ fn a_pair_without_a_description_is_listed_as_its_parent_s() {
     .unwrap();
     let own = stdout(&s.ai(&["list"]));
     assert_eq!(own, list.replace("pair of coding", "Checks coding."));
+}
+
+/// `pair-name` prints the name of the other side's sessions: a thread's pair's, a pair's
+/// thread's; with `--running`, JSON that also says whether one of them runs. A thread with no
+/// pair, or a child that is no pair, fails, saying why; an unattached session, unnamed, exits 3.
+#[test]
+fn pair_name_names_the_other_side_s_sessions() {
+    let s = Sandbox::new();
+    for name in ["coding", "coding.x"] {
+        assert_eq!(code(&s.ai(&["new", name])), 0, "{name}");
+    }
+    fails(
+        s.ai(&["pair-name", "coding"]),
+        "Thread coding has no pair. Create it: ai thread new coding.pair\n",
+    );
+    fails(
+        s.ai(&["pair-name", "coding.x"]),
+        "Thread coding.x has no pair: it is a child thread, and not a pair itself.\n",
+    );
+    fails(
+        s.ai(&["pair-name", "nope"]),
+        "No thread nope in this project. Create it: ai thread new nope\n",
+    );
+    ok(
+        s.ai(&["new", "coding.pair"]),
+        "Created thread coding.pair. Start it: ai thread resume coding.pair\n",
+    );
+    ok(s.ai(&["pair-name", "coding"]), "repo.coding.pair\n");
+    ok(s.ai(&["pair-name", "coding.pair"]), "repo.coding\n");
+
+    unattached(s.ai(&["pair-name"]));
+    unattached(s.ai_in("s-1", &["pair-name"]));
+    unattached(s.ai_in("s-1", &["pair-name", "--running"]));
+    s.transcript("s-1", &talk(1, |k| format!("ask {k}")));
+    ok(
+        s.ai_in("s-1", &["attach", "coding"]),
+        "Attached to coding.\n",
+    );
+    s.transcript("s-2", &talk(1, |k| format!("check {k}")));
+    ok(
+        s.ai_in("s-2", &["attach", "coding.pair"]),
+        "Attached to coding.pair.\n",
+    );
+    ok(s.ai_in("s-1", &["pair-name"]), "repo.coding.pair\n");
+    ok(s.ai_in("s-2", &["pair-name"]), "repo.coding\n");
+    ok(s.ai(&["pair-name", "--session", "s-2"]), "repo.coding\n");
+    ok(
+        s.ai_in("s-2", &["pair-name", "coding"]),
+        "repo.coding.pair\n",
+    );
+
+    let agents = s.root.join("out/agents.json");
+    let pair = r#"{"thread":"coding.pair","name":"repo.coding.pair","running":false}"#;
+    ok(
+        s.ai_in("s-1", &["pair-name", "--running"]),
+        &format!("{pair}\n"),
+    );
+    fs::write(
+        &agents,
+        r#"[{"sessionId":"s-2","name":"repo.coding.pair"}]"#,
+    )
+    .unwrap();
+    ok(
+        s.ai_in("s-1", &["pair-name", "--running"]),
+        &format!("{}\n", pair.replace("false", "true")),
+    );
+    ok(
+        s.ai_in("s-1", &["pair-name", "--running", "coding.pair"]),
+        "{\"thread\":\"coding\",\"name\":\"repo.coding\",\"running\":false}\n",
+    );
+    fs::write(s.root.join("out/agents.fail"), "").unwrap();
+    fails(
+        s.ai_in("s-1", &["pair-name", "--running"]),
+        "Cannot tell whether thread coding.pair's sessions are running: claude agents --json \
+         failed: boom.\n",
+    );
+    fs::remove_file(s.root.join("out/agents.fail")).unwrap();
+    ok(
+        s.ai(&["detach", "--session", "s-2"]),
+        "Detached from coding.pair.\n",
+    );
+    // A session detached from the pair is not the pair's, though it runs.
+    ok(
+        s.ai_in("s-1", &["pair-name", "--running"]),
+        &format!("{pair}\n"),
+    );
 }
 
 #[test]
