@@ -832,7 +832,7 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             ),
             (
                 "[thread]\ndefault = \"lead@quran\"\n",
-                "thread.default: 'lead@quran' is not a thread name: letters, digits, '-' and '_'.",
+                "thread.default: 'lead@quran' is not a thread name: letters, digits, '-' and '_'; <thread>.<child> for a child thread.",
             ),
             (
                 "[thread]\nmodel = \"haiku\"\n",
@@ -908,7 +908,49 @@ fn a_bad_threads_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_wel
                 "[threads]\na = 3\n",
                 "threads.a: invalid type: integer `3`, expected a table",
             ),
+            (
+                "[threads.a]\n[threads.a.pair]\ndescription = \"Checks a.\"\n",
+                "threads.a.pair: a table inside thread a's. For child thread a.pair, quote its \
+                 name: [threads.\"a.pair\"]",
+            ),
+            (
+                "[threads.a]\npair.description = \"Checks a.\"\n",
+                "threads.a.pair: a table inside thread a's. For child thread a.pair, quote its \
+                 name: [threads.\"a.pair\"]",
+            ),
         ],
+    );
+}
+
+/// A child thread's table holds its whole name, `<thread>.<child>`, quoted as one key; it applies
+/// to the child alone, beside its parent's.
+#[test]
+fn a_child_threads_table_is_its_quoted_name() {
+    let t = Tree::new();
+    fs::write(
+        t.user(),
+        "[threads.coding]\ndescription = \"Writes the code.\"\n\n[threads.\"coding.pair\"]\ndescription = \"Checks coding.\"\nworktree = \"/w\"\n",
+    )
+    .unwrap();
+    let s = t.load();
+    assert_eq!(
+        s.thread("coding.pair").unwrap(),
+        Some(Thread {
+            instructions: vec![],
+            worktree: Some("/w".into()),
+            description: Some("Checks coding.".into()),
+        })
+    );
+    assert_eq!(
+        s.thread("coding").unwrap().unwrap().description.as_deref(),
+        Some("Writes the code.")
+    );
+    assert_eq!(
+        s.mentions("coding.pair").unwrap(),
+        [Mention {
+            path: t.user(),
+            line: 4
+        }]
     );
 }
 

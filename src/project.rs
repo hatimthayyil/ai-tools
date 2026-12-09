@@ -282,7 +282,7 @@ impl Claim {
 /// `projects/<name>` in `homes.repo`, for `whom`, a project that holds no folder yet and whose
 /// `ai.toml` is `file`; an error naming both projects if another holds the name.
 fn free(homes: &Homes, name: &str, whom: &str, file: &Path) -> Result<PathBuf> {
-    check_folder_name(name)?;
+    check_folder_name(name, file)?;
     let projects = homes.repo.join(PROJECTS);
     let named = projects.join(name);
     if let Some(other) = read_id(&named)? {
@@ -312,17 +312,27 @@ pub const OLD_STORE: &str = ".ai/local";
 /// The command that converts what ai 0.17 kept in [`OLD_STORE`] to the project's folder of `~/ai`.
 pub const CONVERTER: &str = "ai convert";
 
-/// `name` if it can name a project's folder: letters, digits, `.`, `-` and `_`, but not `.` or
-/// `..`.
-fn check_folder_name(name: &str) -> Result<()> {
-    let ok = !matches!(name, "" | "." | "..")
+/// `name` if it can name a project's folder: letters, digits, `-` and `_`. No dot, since a
+/// thread's address, `<project>.<thread>`, ends the project's name at its first dot. `file` is the
+/// project's `ai.toml`, where `[project] name` gives the project another name.
+fn check_folder_name(name: &str, file: &Path) -> Result<()> {
+    let ok = !name.is_empty()
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    if !ok {
+    if !ok || matches!(name, "." | "..") {
         bail!(
-            "The project name '{name}' cannot name a folder: use letters, digits, '.', '-' and \
-             '_'. Set [project] name in the project's {FILE}."
+            "The project name '{name}' cannot name a folder: use letters, digits, '-' and '_'. \
+             Set [project] name in the project's {FILE}."
+        );
+    }
+    if name.contains('.') {
+        bail!(
+            "The project name '{name}' holds a dot, which a thread's address keeps to end the \
+             project's name: <project>.<thread>. Set [project] name in {} to a name without one, \
+             such as name = \"{}\".",
+            pretty(file),
+            name.replace('.', "-")
         );
     }
     Ok(())

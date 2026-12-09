@@ -178,19 +178,47 @@ pub(super) enum LineOp {
     Clear,
 }
 
-/// `name` if it names a thread: letters, digits, `-` and `_`, starting with a letter or digit.
+/// `name` if it names a thread: letters, digits, `-` and `_`, starting with a letter or digit; or,
+/// for a child thread, `<thread>.<child>`, its parent's name, a dot, then a name of its own, each
+/// as a thread's. One level only: a child has no children. On disk a child is a thread like any
+/// other, beside its parent; the name alone ties it to the parent ([`parent`]).
 pub fn check_name(name: &str) -> Result<&str> {
-    let ok = name
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let one = |s: &str| {
+        s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let ok = match name.split_once('.') {
+        Some((parent, child)) => one(parent) && one(child),
+        None => one(name),
+    };
     if !ok {
-        bail!("'{name}' is not a thread name: letters, digits, '-' and '_'.");
+        bail!(
+            "'{name}' is not a thread name: letters, digits, '-' and '_'; <thread>.<child> for a \
+             child thread."
+        );
     }
     Ok(name)
+}
+
+/// The parent of thread `name`, when it is a child thread, `<thread>.<child>`.
+pub fn parent(name: &str) -> Option<&str> {
+    name.split_once('.').map(|(p, _)| p)
+}
+
+/// The child name of a thread's pair: the pair of thread `coding` is `coding.pair`.
+const PAIR: &str = "pair";
+
+/// The name of thread `name`'s pair, `<name>.pair`, the independent check on its work; `None`
+/// for a child thread, which has no children of its own.
+pub fn pair(name: &str) -> Option<String> {
+    parent(name).is_none().then(|| format!("{name}.{PAIR}"))
+}
+
+/// The thread whose pair thread `name` is, when it is one, `<thread>.pair`.
+pub fn paired(name: &str) -> Option<&str> {
+    name.split_once('.')
+        .and_then(|(p, child)| (child == PAIR).then_some(p))
 }
 
 /// `s` if it can be the id of a `what`, such as a harness or a session: letters, digits, `.`, `_` and
@@ -374,6 +402,44 @@ mod tests {
             serde_json::from_value::<Event>(detached).is_err(),
             "an event needs its time"
         );
+    }
+
+    #[test]
+    fn a_thread_name_is_one_name_or_a_parent_s_and_a_child_s() {
+        for (ok, parent_) in [
+            ("dev", None),
+            ("dev_2", None),
+            ("3-a", None),
+            ("coding.pair", Some("coding")),
+            ("a.b", Some("a")),
+            ("c-1.p_2", Some("c-1")),
+        ] {
+            assert_eq!(check_name(ok).unwrap(), ok);
+            assert_eq!(parent(ok), parent_, "{ok}");
+        }
+        for bad in [
+            "", ".", "-a", "_a", "a b", "ü", "a/b", "a.", ".a", "a..b", "a.b.c", "a.-b", "a._b",
+            "a.b c",
+        ] {
+            assert_eq!(
+                check_name(bad).unwrap_err().to_string(),
+                format!(
+                    "'{bad}' is not a thread name: letters, digits, '-' and '_'; \
+                     <thread>.<child> for a child thread."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_thread_s_pair_is_its_child_named_pair() {
+        assert_eq!(pair("coding").as_deref(), Some("coding.pair"));
+        assert_eq!(pair("coding.pair"), None, "a child has no children");
+        assert_eq!(pair("coding.x"), None);
+        assert_eq!(paired("coding.pair"), Some("coding"));
+        for not in ["coding", "coding.x", "pair", "coding.pairs"] {
+            assert_eq!(paired(not), None, "{not}");
+        }
     }
 
     #[test]

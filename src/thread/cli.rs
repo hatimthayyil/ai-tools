@@ -30,20 +30,20 @@ use crate::{
     progress::{About, Mode, Past, Progress},
     project::Project,
     repo,
-    settings::{self, Settings},
+    settings::{self, Settings, header},
     settings_file::{FILE, Homes},
     summariser::{self, Backend, WAIT},
     text::plural,
     thread::{
         claude, complete,
         id::Id,
-        record::{Binding, Key},
+        record::{Binding, Key, pair, paired},
         rollup::Rollup,
         source::{self, Version},
-        store::{Snapshot, Store, Thread, ThreadInfo, folder_id, split_address},
+        store::{Snapshot, Store, Thread, ThreadInfo, split_address},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
         table::{Counts, DEFAULT_THREAD, Table},
-        view::Branch,
+        view::{Branch, role},
         write::{self, Synced, When},
     },
 };
@@ -66,7 +66,9 @@ pub struct Cli {
 enum Command {
     #[command(about = "create an empty thread that sessions attach to.")]
     New {
-        #[arg(help = "the thread: letters, digits, '-' and '_'")]
+        #[arg(
+            help = "the thread: letters, digits, '-' and '_'; <thread>.<child> for a child thread"
+        )]
         name: String,
     },
     #[command(
@@ -76,7 +78,9 @@ enum Command {
     Rename {
         #[arg(help = "the thread", add = ArgValueCandidates::new(complete::threads))]
         old: String,
-        #[arg(help = "its new name: letters, digits, '-' and '_'")]
+        #[arg(
+            help = "its new name: letters, digits, '-' and '_'; <thread>.<child> for a child thread"
+        )]
         new: String,
     },
     #[command(
@@ -221,6 +225,25 @@ enum Command {
     SessionName {
         #[arg(help = "the thread", add = ArgValueCandidates::new(complete::threads))]
         name: String,
+    },
+    #[command(
+        hide = true,
+        about = "plumbing: print the name of the Claude Code sessions of the thread's other side: a thread's pair, <thread>.pair, or a pair's thread.",
+        after_help = "With --running, one line of JSON: {\"thread\": <the other side>, \"name\": <its sessions' name>, \"running\": <whether one of its sessions runs on this machine>}. Exits 3, printing nothing, when no thread is named and the session is attached to none."
+    )]
+    PairName {
+        #[arg(
+            help = "the thread [default: the one this session is attached to]",
+            add = ArgValueCandidates::new(complete::threads)
+        )]
+        name: Option<String>,
+        #[arg(
+            long,
+            help = "print JSON that also says whether a session of the other side runs"
+        )]
+        running: bool,
+        #[command(flatten)]
+        session: Session,
     },
 }
 
@@ -530,7 +553,8 @@ impl Cli {
             | Command::Grep { .. }
             | Command::Build(_)
             | Command::SyncSession { .. }
-            | Command::SessionName { .. } => {
+            | Command::SessionName { .. }
+            | Command::PairName { .. } => {
                 tell_failed(homes);
                 return command.dispatch(homes, cwd, out, terminal);
             }
@@ -599,6 +623,11 @@ impl Command {
             }
             Command::CompactSession { session } => compact_session(homes, cwd, out, session),
             Command::SessionName { name } => session_name(homes, cwd, out, &name),
+            Command::PairName {
+                name,
+                running,
+                session,
+            } => pair_name(homes, cwd, out, name, running, session),
         }
     }
 }
@@ -704,8 +733,7 @@ fn rows(
                 },
                 settings
                     .and_then(|s| description(s, &t.name))
-                    .unwrap_or_default()
-                    .into(),
+                    .unwrap_or_default(),
             ]
         })
         .collect()
@@ -773,15 +801,28 @@ fn read_branch(s: &Snapshot, c: Option<&Current>, counts: Counts) -> Result<Opti
     }
 }
 
-/// The view of the branch `c` reads in snapshot `s`, by `counts`, as its [`Branch::entries`];
-/// `None` while that branch holds no item.
+/// The view of the branch `c` reads in snapshot `s` of thread `t` in `store`, by `counts`, as its
+/// [`Branch::entries`], with what it says of the thread's part beside its pair ([`role`]).
+/// `None` while that branch holds no item, unless the view has a role to tell: a new pair, and
+/// a new thread whose pair is made, have theirs from their first session.
 fn view_in(
+    store: &Store,
     t: &Thread,
     s: &Snapshot,
     c: Option<&Current>,
     counts: Counts,
 ) -> Result<Option<Vec<String>>> {
-    Ok(read_branch(s, c, counts)?.map(|b| b.entries(t.name())))
+    let has_pair = match pair(t.name()) {
+        Some(p) => store.thread(&p)?.exists()?,
+        None => false,
+    };
+    let role = role(t.name(), has_pair);
+    let branch = match (read_branch(s, c, counts)?, &role) {
+        (Some(b), _) => b,
+        (None, Some(_)) => Branch::load(s, None, counts)?,
+        (None, None) => return Ok(None),
+    };
+    Ok(Some(branch.entries(t.name(), role.as_deref())))
 }
 
 /// The thread's latest snapshot, once the lines the view of `branch` (read in it) needs are
@@ -924,7 +965,11 @@ fn rename(
     mentions(
         &store,
         old,
-        &format!("[threads.{old}] no longer applies here: {new} reads [threads.{new}]."),
+        &format!(
+            "{} no longer applies here: {new} reads {}.",
+            header(old),
+            header(new)
+        ),
         true,
     );
     Ok(ExitCode::SUCCESS)
@@ -955,7 +1000,7 @@ fn remove(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<
     mentions(
         &store,
         name,
-        &format!("[threads.{name}] applies to no thread now."),
+        &format!("{} applies to no thread now.", header(name)),
         true,
     );
     removed.delete()?;
@@ -993,26 +1038,27 @@ fn move_thread(
     mentions(
         &from,
         old,
-        &format!("[threads.{old}] no longer applies to {is}."),
+        &format!("{} no longer applies to {is}.", header(old)),
         renamed,
     );
     mentions(
         &target,
         new,
-        &format!("[threads.{new}] applies to {is} now."),
+        &format!("{} applies to {is} now.", header(new)),
         renamed,
     );
     let unread = [
         (
             &from,
             format!(
-                "a [threads.{old}] table there no longer applies to {is}, and a [thread] default \
-                 there may name {old}"
+                "a {} table there no longer applies to {is}, and a [thread] default \
+                 there may name {old}",
+                header(old)
             ),
         ),
         (
             &target,
-            format!("a [threads.{new}] table there applies to {is} now"),
+            format!("a {} table there applies to {is} now", header(new)),
         ),
     ];
     for (store, say) in unread {
@@ -1054,24 +1100,11 @@ fn project_store(homes: &Homes, cwd: &Path, folder: &str) -> Result<Store> {
     }
 }
 
-/// The store and the thread's name `to` names for thread `old`: the project whose folder is
-/// named `to`, where the thread keeps its name, else `<project>.<new name>`, split at its last
-/// dot. An error when both readings name a project.
+/// The store and the thread's name `to` names for thread `old`: `<project>`, where the thread
+/// keeps its name, or `<project>.<new name>`, split at its first dot, since a project's name holds
+/// none.
 fn target<'a>(homes: &Homes, cwd: &Path, to: &'a str, old: &'a str) -> Result<(Store, &'a str)> {
-    let whole = folder_id(homes, to)?.is_some();
-    let split = match to.rsplit_once('.') {
-        Some((p, n)) if folder_id(homes, p)?.is_some() => Some((p, n)),
-        _ => None,
-    };
-    let (folder, name) = match (whole, split) {
-        (true, Some((p, n))) => bail!(
-            "{to} names two places: project {to}, and project {p} with the new name {n}. For \
-             project {to}, name the thread too: {to}.{old}"
-        ),
-        (true, None) => (to, old),
-        (false, Some(split)) => split,
-        (false, None) => (to.rsplit_once('.').map_or(to, |(p, _)| p), old),
-    };
+    let (folder, name) = to.split_once('.').unwrap_or((to, old));
     Ok((project_store(homes, cwd, folder)?, name))
 }
 
@@ -1137,9 +1170,14 @@ fn running(
         .collect())
 }
 
-/// An error naming each of `sessions` of thread `name` that runs on this machine.
-fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> Result<()> {
-    let running: Vec<String> = store
+/// Those of `sessions` of thread `name` in `store` that run on this machine, as [`running`]
+/// finds them; else an error saying it cannot tell.
+fn running_in(
+    store: &Store,
+    name: &str,
+    sessions: &[(String, String)],
+) -> Result<Vec<(String, Option<String>)>> {
+    store
         .thread(name)
         .and_then(|t| running(&t, sessions))
         .map_err(|e| {
@@ -1147,7 +1185,12 @@ fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> R
                 "Cannot tell whether thread {name}'s sessions are running: {}.",
                 error::line(&e)
             )
-        })?
+        })
+}
+
+/// An error naming each of `sessions` of thread `name` that runs on this machine.
+fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> Result<()> {
+    let running: Vec<String> = running_in(store, name, sessions)?
         .into_iter()
         .map(|(s, title)| match title {
             Some(title) => format!("{} {s} ({title})", claude::HARNESS),
@@ -1258,6 +1301,55 @@ fn session_name(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> R
     let store = Store::open_in(homes, cwd)?;
     store.existing(name)?;
     writeln!(out, "{}", title(&store, name)?)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Prints the name of the Claude Code sessions of the other side of thread `name`, else of the
+/// one session `s` is attached to: its pair's, or, for a pair, its thread's. With `running`, one
+/// line of JSON that also says whether one of that side's attached sessions runs on this
+/// machine, as [`refuse_running`] tells. [`NOT_ATTACHED`] when no thread is named and the
+/// session is attached to none.
+fn pair_name(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    name: Option<String>,
+    running: bool,
+    s: Session,
+) -> Result<ExitCode> {
+    let (store, name) = match name {
+        Some(name) => (Store::open_in(homes, cwd)?, name),
+        None => {
+            let attached = match (s.current(), Store::find_in(homes, cwd)?) {
+                (Some(c), Some(store)) => store
+                    .attached(&c.harness, &c.session)?
+                    .map(|(t, _)| (store, t.name().to_string())),
+                _ => None,
+            };
+            match attached {
+                Some(found) => found,
+                None => return not_attached(),
+            }
+        }
+    };
+    store.existing(&name)?;
+    let other = match (paired(&name), pair(&name)) {
+        (Some(thread), _) => thread.to_string(),
+        (None, Some(p)) if store.thread(&p)?.exists()? => p,
+        (None, Some(p)) => bail!("Thread {name} has no pair. Create it: ai thread new {p}"),
+        (None, None) => {
+            bail!("Thread {name} has no pair: it is a child thread, and not a pair itself.")
+        }
+    };
+    let address = title(&store, &other)?;
+    if !running {
+        writeln!(out, "{address}")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let t = store.existing(&other)?;
+    let live = !running_in(&store, &other, &attached(&t)?)?.is_empty();
+    let report = serde_json::json!({"thread": other, "name": address, "running": live});
+    writeln!(out, "{report}")?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1677,15 +1769,15 @@ fn synced_session(
 }
 
 /// Sync, the lines the view needs built however long they take, then the view; nothing for a
-/// session whose branch holds no item yet. An error, and no view, if a line it needs is not
-/// written.
+/// session whose branch holds no item yet, unless the view has a role to tell ([`view_in`]). An
+/// error, and no view, if a line it needs is not written.
 fn compact_session(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     let Some((store, t, c)) = synced(homes, cwd, s)? else {
         return not_attached();
     };
     let counts = counts(&store)?;
     let snap = ready(&store, &t, |s| read_branch(s, Some(&c), counts))?;
-    if let Some(view) = view_in(&t, &snap, Some(&c), counts)? {
+    if let Some(view) = view_in(&store, &t, &snap, Some(&c), counts)? {
         write!(out, "{}", view.concat())?;
     }
     Ok(ExitCode::SUCCESS)
@@ -1705,8 +1797,8 @@ pub struct ThreadView {
 /// The thread view `ai view` prints after the memory: [`pick`]'s thread in `homes`, of the
 /// session's branch when it is attached there, else of the newest. Unnamed, a session reads only
 /// the thread it is attached to, and outside a project with threads there is none. `None` too
-/// while the branch holds no item. It writes nothing to the thread: a turn of the session not
-/// synced yet is not in it.
+/// while the branch holds no item, unless the view has a role to tell ([`view_in`]). It writes
+/// nothing to the thread: a turn of the session not synced yet is not in it.
 pub fn thread_view(
     homes: &Homes,
     cwd: &Path,
@@ -1727,7 +1819,7 @@ pub fn thread_view(
         }
     }
     let (store, t, c) = pick(homes, cwd, name, c, "ai view <name>")?;
-    let Some(entries) = view_in(&t, &t.snapshot()?, c.as_ref(), counts(&store)?)? else {
+    let Some(entries) = view_in(&store, &t, &t.snapshot()?, c.as_ref(), counts(&store)?)? else {
         return Ok(None);
     };
     let all = store.list()?;
@@ -1759,7 +1851,7 @@ fn listing(
                 t.name.clone(),
                 t.newest.as_ref().map_or("-".into(), |h| when(&h.ts)),
                 plural(t.turns as u64, "turn"),
-                description(settings, &t.name).unwrap_or_default().into(),
+                description(settings, &t.name).unwrap_or_default(),
             ]
         })
         .collect();
@@ -1774,12 +1866,13 @@ fn listing(
     text
 }
 
-/// Thread `name`'s description in `settings`, the project's `[threads.<name>]` tables.
-fn description<'a>(
-    settings: &'a BTreeMap<String, settings::Thread>,
-    name: &str,
-) -> Option<&'a str> {
-    settings.get(name).and_then(|t| t.description.as_deref())
+/// Thread `name`'s description in `settings`, the project's `[threads.<name>]` tables; a pair
+/// with none of its own is `pair of <thread>`.
+fn description(settings: &BTreeMap<String, settings::Thread>, name: &str) -> Option<String> {
+    settings
+        .get(name)
+        .and_then(|t| t.description.clone())
+        .or_else(|| paired(name).map(|t| format!("pair of {t}")))
 }
 
 /// The thread's view: of the session's branch when the session is attached to it, else of its
@@ -1795,7 +1888,14 @@ fn view(
     terminal: bool,
 ) -> Result<ExitCode> {
     let (store, t, session) = pick(homes, cwd, name, s.current(), "ai thread view <name>")?;
-    let Some(entries) = view_in(&t, &t.snapshot()?, session.as_ref(), counts(&store)?)? else {
+    let Some(entries) = view_in(
+        &store,
+        &t,
+        &t.snapshot()?,
+        session.as_ref(),
+        counts(&store)?,
+    )?
+    else {
         writeln!(out, "Thread {} holds nothing yet.", t.name())?;
         return Ok(ExitCode::SUCCESS);
     };

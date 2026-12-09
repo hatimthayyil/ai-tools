@@ -27,7 +27,7 @@ pub use cli::{
 };
 pub use id::Id;
 pub use model::{Item, Kind, Marker, Place, SourceId, Tree, Turn, turns};
-pub use record::{Agent, Binding, Head, Key, Line, LineKind, check_name};
+pub use record::{Agent, Binding, Head, Key, Line, LineKind, check_name, pair, paired, parent};
 pub use rollup::{Branch, Part, Rollup, Source};
 pub use source::{Version, restore};
 pub use store::{

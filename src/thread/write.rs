@@ -21,7 +21,7 @@ use crate::{
     settings_file::Homes,
     store::Table,
     thread::{
-        record::{Event, Key, Line, LineOp, State, Track, check_id},
+        record::{Event, Key, Line, LineOp, State, Track, check_id, parent},
         source,
         store::{
             ATTACHMENTS, Added, FORMAT, ITEMS, LINES, SESSIONS, SOURCES, SUBAGENTS, Snapshot,
@@ -458,10 +458,12 @@ fn append<T: Serialize>(t: &Thread, file: &str, rows: &[T]) -> Result<()> {
     jsonl::append(&t.dir().join(file), rows)
 }
 
-/// Creates thread `thread`, empty; an error if it exists. The store's first write claims the
-/// project's folder ([`Claim`]) and makes the store's format file there. A summariser's log left
-/// on this machine under the name, a former thread's, first moves aside, so the new thread starts
-/// a log of its own.
+/// Creates thread `thread`, empty; an error if it exists, or if it is a child thread whose parent
+/// the store has not ([`orphan`]). The store's first write claims the project's folder
+/// ([`Claim`]) and makes the store's format file there. A summariser's log left on this machine
+/// under the name, a former thread's, first moves aside, so the new thread starts a log of its
+/// own. The thread is made under `~/ai`'s commit lock, which every rename and removal of a
+/// thread holds, so its parent is still there when it is.
 #[derive(Clone, Debug)]
 pub struct Create {
     pub thread: String,
@@ -472,12 +474,15 @@ impl Create {
     pub fn apply(self, s: &Store) -> Result<Thread> {
         let name = &self.thread;
         let t = s.thread(name)?;
+        orphan(s, name)?;
         ensure(s)?;
         let threads = s.dir().join(THREADS);
         fs::create_dir_all(&threads).at(&threads)?;
         if !t.exists()? {
             retire_log(&t)?;
         }
+        let _commits = repo::lock(&s.homes().repo)?;
+        orphan(s, name)?;
         match fs::create_dir(t.dir()) {
             Ok(()) => Ok(t),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -486,6 +491,34 @@ impl Create {
             Err(e) => Err(e).at(t.dir()),
         }
     }
+}
+
+/// Refuses `name` in `s` while it names a child thread, `<thread>.<child>`, whose parent `s` has
+/// not: a child belongs to its parent, so it is made, or renamed, moved or restored to its name,
+/// only beside it.
+fn orphan(s: &Store, name: &str) -> Result<()> {
+    match parent(name) {
+        Some(p) if !s.thread(p)?.exists()? => bail!(
+            "Thread {name} would be a child of thread {p}, which this project does not have. \
+             Create {p} first: ai thread new {p}"
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses to `doing` thread `name` of `s` while it has child threads, which would be left
+/// without it; the refusal names them. Its children are never carried along.
+fn refuse_parent(s: &Store, name: &str, doing: &str) -> Result<()> {
+    let children = s.children(name)?;
+    let (threads, them) = match children.len() {
+        0 => return Ok(()),
+        1 => ("thread", "it, or rename it to a name of its own,"),
+        _ => ("threads", "them, or rename each to a name of its own,"),
+    };
+    bail!(
+        "Cannot {doing}: its child {threads} {} would be left without it. Remove {them} first.",
+        children.join(", ")
+    )
 }
 
 /// Claims the project's folder and makes the store's format file there, before the store's first
@@ -499,7 +532,10 @@ fn ensure(s: &Store) -> Result<()> {
 }
 
 /// Renames thread `old` to `new`, a name no thread has: it moves to `threads/<new>`, and its
-/// sessions stay attached, since a thread holds its sessions' attachments.
+/// sessions stay attached, since a thread holds its sessions' attachments. A thread with child
+/// threads is refused ([`refuse_parent`]), and so is a child's name whose parent the store has not
+/// ([`orphan`]), or would not have once `old` is renamed; both are checked again under the commit
+/// lock.
 ///
 /// Both threads are [still](Store::still) meanwhile. The move is one rename that never replaces,
 /// under `~/ai`'s commit lock, so a crash leaves the thread whole under one name. This machine's
@@ -526,8 +562,16 @@ impl Rename {
         if to.exists()? {
             bail!(taken);
         }
+        let belongs = || {
+            refuse_parent(s, old, &format!("rename thread {old}"))?;
+            if parent(new) == Some(old) {
+                bail!("Thread {old} cannot become a child of itself: {new}.");
+            }
+            orphan(s, new)
+        };
+        belongs()?;
         let _still = s.still(&from, Some(&to), None, waiting)?;
-        relocate(s.homes(), (&from, old), (&to, new), &taken, || Ok(()))?;
+        relocate(s.homes(), (&from, old), (&to, new), &taken, belongs)?;
         Ok(to)
     }
 }
@@ -535,7 +579,9 @@ impl Rename {
 /// Moves thread `old` of the project of one store to thread `new` of another's, a name no
 /// thread there has: its directory moves as it is to the other project's `threads/<new>`, and
 /// its sessions stay attached, since a thread holds its sessions' attachments. No record is
-/// rewritten and no session detached.
+/// rewritten and no session detached. A thread with child threads is refused
+/// ([`refuse_parent`]), and so is a child's name whose parent the other project has not; both are
+/// checked again under the commit lock.
 ///
 /// Both threads are [still](Store::still) meanwhile, with the locks of `old`'s sessions taken in
 /// both projects. A session attached to a thread of the other project too stops the move, since
@@ -580,6 +626,18 @@ impl Move {
         if target.exists()? {
             bail!(taken);
         }
+        let belongs = || {
+            refuse_parent(from, old, &format!("move {was}"))?;
+            match parent(new) {
+                Some(p) if !to.thread(p)?.exists()? => bail!(
+                    "Thread {is} would be a child of thread {}, which does not exist. Create it \
+                     first: ai thread new {p}, run in that project.",
+                    to.address(p)?
+                ),
+                _ => Ok(()),
+            }
+        };
+        belongs()?;
         let still = from.still(&source, Some(&target), Some(to), waiting)?;
         for (harness, session) in &still.attached {
             if let Some(owner) = to.owners(harness, session)?.first() {
@@ -603,6 +661,7 @@ impl Move {
             (&target, &is),
             &taken,
             || {
+                belongs()?;
                 for s in [from, to] {
                     let rel = s
                         .dir()
@@ -646,7 +705,9 @@ fn relocate(
     Ok(())
 }
 
-/// Removes thread `thread`: it leaves the store and `~/ai`'s history keeps it.
+/// Removes thread `thread`: it leaves the store and `~/ai`'s history keeps it. A thread with
+/// child threads is refused ([`refuse_parent`]), before anything is done and again under the
+/// commit lock.
 ///
 /// The thread is [still](Store::still) meanwhile. The project's folder is committed first
 /// ([`When::Now`]): that commit holds every turn the thread has. A file under the thread that git
@@ -672,6 +733,8 @@ impl Remove {
     ) -> Result<Removed> {
         let name = &self.thread;
         let t = s.existing(name)?;
+        let belongs = || refuse_parent(s, name, &format!("remove thread {name}"));
+        belongs()?;
         let still = s.still(&t, None, None, waiting)?;
         refuse(&still.attached)?;
         let path = s.path_in_repo(&t);
@@ -688,6 +751,7 @@ impl Remove {
         }
         .apply(s)?;
         let _commits = repo::lock(&s.homes().repo)?;
+        belongs()?;
         let commit = repo::head_holding(&s.homes().repo, &path)?;
         let copy = tempfile::Builder::new()
             .prefix("ai-remove-")
@@ -736,7 +800,8 @@ impl Removed {
 /// Restores thread `thread` as commit `commit` of `~/ai` holds it, the id [`Remove`] gave; an
 /// error if a thread has the name, so one made since is never replaced. A session the thread held
 /// attached that another thread holds attached now is detached from the restored one, and named
-/// in [`Restored::detached`].
+/// in [`Restored::detached`]. A child thread whose parent the store has not is refused
+/// ([`orphan`]), before anything is done and again under the commit lock.
 ///
 /// The thread is written in `~/ai`'s git directory, then moved into place in one rename that
 /// never replaces, under the commit lock, with the locks of its attached sessions held.
@@ -760,6 +825,7 @@ impl Restore {
         if t.exists()? {
             return Err(taken());
         }
+        orphan(s, name)?;
         ensure(s)?;
         let threads = s.dir().join(THREADS);
         fs::create_dir_all(&threads).at(&threads)?;
@@ -789,6 +855,7 @@ impl Restore {
         }
         retire_log(&t)?;
         let _commits = repo::lock(&s.homes().repo)?;
+        orphan(s, name)?;
         match file::rename_new(staged.dir(), t.dir()) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(taken()),
             r => r.at(t.dir())?,

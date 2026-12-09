@@ -24,7 +24,8 @@ use crate::{
 /// `[threads.<name>]`: what a thread runs with. A relative `instructions` is from the folder of the
 /// file that sets it, or for the private settings from the project's [`home`](project::home), where
 /// their [link](crate::settings_file::LOCAL) sits; a relative `worktree` is from the home, so every
-/// checkout of the project names the same directory.
+/// checkout of the project names the same directory. A child thread's table quotes its name,
+/// `[threads."coding.pair"]` ([`header`]).
 #[derive(Clone, Debug, PartialEq, Eq, schematic::Config)]
 #[serde(expecting = "a table")]
 pub struct Thread {
@@ -137,6 +138,7 @@ impl Settings {
     /// Every `[threads.<name>]` table, by thread name, as [`Settings::thread`] reads each.
     pub fn threads(&self) -> Result<BTreeMap<String, Thread>> {
         let (sources, home) = self.sources()?;
+        sources.iter().try_for_each(unquoted_child)?;
         let threads = layer::<File>(sources, |s, own| {
             for t in own.threads.iter_mut().flat_map(BTreeMap::values_mut) {
                 for p in t.instructions.iter_mut().flatten() {
@@ -250,6 +252,47 @@ impl Settings {
         .collect::<Result<Vec<_>>>()?;
         Ok((sources, home))
     }
+}
+
+/// Thread `name`'s table as a file writes its header: `[threads.<name>]`, the name quoted when it
+/// holds a dot, as a child thread's does: `[threads."coding.pair"]`.
+pub fn header(name: &str) -> String {
+    match name.contains('.') {
+        true => format!("[threads.\"{name}\"]"),
+        false => format!("[threads.{name}]"),
+    }
+}
+
+/// The keys of a thread's table, [`Thread`]'s fields.
+const THREAD_KEYS: [&str; 3] = ["instructions", "worktree", "description"];
+
+/// Refuses a table inside a thread's table of `s`, under a key a thread's table has not, at its
+/// line: what `[threads.coding.pair]` makes, which TOML reads as table `pair` in thread `coding`'s,
+/// where child thread `coding.pair`'s table needs its name quoted ([`header`]). A file this
+/// cannot read is left to the reading that follows, which tells its mistake.
+fn unquoted_child(s: &Source) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Tables {
+        #[serde(default)]
+        threads: BTreeMap<String, BTreeMap<Spanned<String>, toml::Value>>,
+    }
+    let Ok(tables) = toml::from_str::<Tables>(s.text()) else {
+        return Ok(());
+    };
+    for (parent, keys) in tables.threads {
+        for (key, value) in keys {
+            if value.is_table() && !THREAD_KEYS.contains(&key.get_ref().as_str()) {
+                let name = format!("{parent}.{}", key.get_ref());
+                let message = format!(
+                    "threads.{name}: a table inside thread {parent}'s. For child thread {name}, \
+                     quote its name: {}",
+                    header(&name)
+                );
+                return Err(Located::new(s.path(), s.text(), Some(key.span()), &message).into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What [`Settings::layered`] reads.

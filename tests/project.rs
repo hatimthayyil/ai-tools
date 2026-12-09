@@ -186,6 +186,39 @@ fn a_project_is_found_from_below_and_named_by_its_directory() {
     );
 }
 
+/// A project's name holds no dot, since a thread's address ends the project's name at its first:
+/// a directory named with one needs `[project] name`, which can't hold one either. Nothing is
+/// written until the name is good.
+#[test]
+fn a_project_name_with_a_dot_is_refused_until_project_name_sets_another() {
+    let s = Sandbox::new();
+    let dir = s.root.join("my.app");
+    fs::create_dir(&dir).unwrap();
+    let toml = dir.join("ai.toml");
+    let refused = |name: &str, new: &str| {
+        format!(
+            "The project name '{name}' holds a dot, which a thread's address keeps to end the \
+             project's name: <project>.<thread>. Set [project] name in {} to a name without \
+             one, such as name = \"{new}\".\n",
+            toml.display()
+        )
+    };
+    assert_eq!(fails(&s.ai(&dir, &["init"])), refused("my.app", "my-app"));
+    assert!(!toml.exists(), "nothing is written");
+    assert!(!s.homes().repo.exists());
+
+    fs::write(&toml, "[project]\nname = \"v1.2\"\n").unwrap();
+    assert_eq!(fails(&s.ai(&dir, &["init"])), refused("v1.2", "v1-2"));
+    assert_eq!(
+        fs::read_to_string(&toml).unwrap(),
+        "[project]\nname = \"v1.2\"\n"
+    );
+
+    fs::write(&toml, "[project]\nname = \"my-app\"\n").unwrap();
+    ok(&s.ai(&dir, &["init"]));
+    assert!(s.homes().repo.join("projects/my-app/id").is_file());
+}
+
 /// A bad `[project]` key or value is told at its line, with the key's path.
 #[test]
 fn a_bad_project_setting_is_shown_at_its_line() {
