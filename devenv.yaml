@@ -11,6 +11,7 @@ inputs:
       nixpkgs:
         follows: nixpkgs
 imports:
+  - dev/envs/quint
   - dev/envs/rust
 secretspec:
   enable: true
