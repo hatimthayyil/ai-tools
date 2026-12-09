@@ -1,0 +1,6 @@
+Write your critique for `{thread}`. Your reply to this message is sent
+to `{thread}` as you write it, so write only the critique. Under
+separate headings say what you checked and found sound, what you
+contest (each with its evidence: a file and line, or a check
+`{thread}` can run again), what is unclear, and what you did not
+check. If you found nothing wrong, say so.

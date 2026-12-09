@@ -5,6 +5,8 @@ import type {
   PromptOrigin,
   SessionCompactInput,
   SessionMessage,
+  SessionSendInput,
+  SessionSendResult,
   TurnCompleteReason,
 } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
@@ -27,6 +29,11 @@ const ASKING = 'Writing a handoff. The fold follows it.'
 const HANDOFF = 'Where things stand: KIWI-9.'
 const HANDOFF_TURN = 'h1'
 const OWN: PromptOrigin = { kind: 'plugin', name: 'ai', asUser: true }
+/** The `/pair` instructions, by file, standing for the plugin's own. */
+const PAIR_PROMPTS: Record<string, string> = {
+  'pair-brief.txt': 'Brief `{pair}`; `{pair}` checks.\n',
+  'pair-critique.txt': 'Critique for `{thread}`; `{thread}` checks.\n',
+}
 /** The session the engine says this is: `engine` starts at `SESSION`, and a `/clear` that `clearing` answers moves on. */
 const current = { id: SESSION }
 
@@ -78,7 +85,8 @@ function engine(on: On, answer: (args: readonly string[]) => Answer) {
     reads.push(e.path)
     // The kit skips a hook that throws, so the read finds no implementation and rejects.
     if (reading.fails) throw new Error('unreadable')
-    return { value: e.path.endsWith('/prompts/fold.txt') ? INSTRUCTIONS : RECALL }
+    const prompt = e.path.split('/prompts/')[1]
+    return { value: prompt === 'fold.txt' ? INSTRUCTIONS : (PAIR_PROMPTS[prompt ?? ''] ?? RECALL) }
   })
   on('prompt.submit', async (_$, e) => {
     submits.push({ text: e.text, context: e.context, origin: e.origin })
@@ -574,7 +582,7 @@ test('a session starts with automatic compaction off', async ($, on) => {
   const unset = coming(on)
   expect(await come($)).toEqual({ cwd: CWD })
   expect(unset.sets).toEqual([OFF])
-  expect(unset.commands).toEqual(['fold', 'ai', 'recall', 'reply'])
+  expect(unset.commands).toEqual(['fold', 'ai', 'recall', 'pair', 'reply'])
   expect(world.logs).toEqual([])
 })
 
@@ -591,7 +599,7 @@ test('a session whose settings turn automatic compaction on keeps it', async ($,
   const kept = coming(on, true)
   expect(await come($)).toEqual({ cwd: CWD })
   expect(kept.sets).toEqual([])
-  expect(kept.commands).toEqual(['fold', 'ai', 'recall', 'reply'])
+  expect(kept.commands).toEqual(['fold', 'ai', 'recall', 'pair', 'reply'])
   expect(world.logs).toEqual([])
 })
 
@@ -600,7 +608,7 @@ test('a session the engine keeps automatic compaction on in says why, and starts
   const held = coming(on, undefined, () => ({ value: { deny: 'your organization manages this variable' } }))
   expect(await come($)).toEqual({ cwd: CWD })
   expect(held.sets).toEqual([OFF])
-  expect(held.commands).toEqual(['fold', 'ai', 'recall', 'reply'])
+  expect(held.commands).toEqual(['fold', 'ai', 'recall', 'pair', 'reply'])
   expect(world.logs).toEqual(['Automatic compaction stays on: your organization manages this variable'])
 })
 
@@ -608,7 +616,7 @@ test('a refused switch for automatic compaction says why, and the session starts
   const world = engine(on, views)
   const refused = coming(on, undefined, () => ({ deny: 'not from a plugin' }))
   expect(await come($)).toEqual({ cwd: CWD })
-  expect(refused.commands).toEqual(['fold', 'ai', 'recall', 'reply'])
+  expect(refused.commands).toEqual(['fold', 'ai', 'recall', 'pair', 'reply'])
   expect(world.logs.length).toBe(1)
   expect(world.logs[0]).toMatch(/^Automatic compaction stays on: .*not from a plugin/)
 })
@@ -618,7 +626,7 @@ test('a session whose settings cannot be read keeps automatic compaction on, say
   const unread = coming(on, { fails: true })
   expect(await come($)).toEqual({ cwd: CWD })
   expect(unread.sets).toEqual([])
-  expect(unread.commands).toEqual(['fold', 'ai', 'recall', 'reply'])
+  expect(unread.commands).toEqual(['fold', 'ai', 'recall', 'pair', 'reply'])
   expect(world.logs.length).toBe(1)
   expect(world.logs[0]).toMatch(/^Automatic compaction stays on: ./)
 })
@@ -1286,4 +1294,207 @@ test('a session syncs and commits as it ends, and only a real failure is shown',
     ['ai', 'thread', 'end-session', ...ALL_ARGS],
   ])
   expect(world.logs).toEqual(['ai thread end-session failed: Cannot commit .ai: locked'])
+})
+
+/** The other side of thread dev, its pair: what `ai thread pair-name` prints for it. */
+const PAIR = { thread: 'dev.pair', name: 'repo.dev.pair' }
+/** The other side of pair dev.pair, its thread. */
+const PAIRED = { thread: 'dev', name: 'repo.dev' }
+const PAIR_TURN = 'p1'
+const MODEL: SessionSendInput['origin'] = { kind: 'model' }
+
+/** `ai thread pair-name` answering with `other`, its session running unless `running` is false. */
+const pairs =
+  (other: { thread: string; name: string }, running = true) =>
+  (args: readonly string[]): Answer =>
+    sub(args) !== 'pair-name'
+      ? views(args)
+      : args.includes('--running')
+        ? [0, `${JSON.stringify({ ...other, running })}\n`, '']
+        : [0, `${other.name}\n`, '']
+
+/** The sessions the plugin sends to, each send answered with `answer`. */
+function sending(on: On, answer: { result: SessionSendResult } = { result: { isDelivered: true } }) {
+  const sent: { to: string; text: string; origin: SessionSendInput['origin'] }[] = []
+  on('session.send', async (_$, e) => {
+    sent.push({ to: e.to, text: e.text, origin: e.origin })
+    return answer.result
+  })
+  return sent
+}
+
+const pairCommand = ($: Engine, args = '') => run($, 'pair', args)
+
+/** A typed `/pair` with `args`, its request going in, its turn starting, then ending as `end` says. */
+async function paired($: Engine, world: World, request: string, end: Ended, args = '') {
+  const ran = await pairCommand($, args)
+  await world.clock.advance(0)
+  await $.turn.start({ text: request, turnId: PAIR_TURN })
+  const { reason, answer } = end
+  const ended = { turnId: PAIR_TURN, durationMs: 1, isAborted: reason === 'aborted', answer }
+  await (reason === 'refusal'
+    ? $.turn.complete({ ...ended, reason, refusal: { category: null, explanation: null } })
+    : $.turn.complete({ ...ended, reason }))
+  return ran
+}
+
+const modelSends = ($: Engine, to: string) => $.session.send({ to, text: 'Look at this.', origin: MODEL })
+
+test('/pair in a session with no thread, or a thread with no pair, shows what ai says and asks for nothing', async ($, on) => {
+  let answer: Answer = [UNATTACHED, '', '']
+  const world = engine(on, () => answer)
+  const sent = sending(on)
+  expect((await pairCommand($)).text).toBe('This session is not attached to a thread. Attach it with /ai attach <name>.')
+  answer = [1, '', 'Thread dev has no pair. Create it: ai thread new dev.pair\n']
+  expect((await pairCommand($, 'the fix')).text).toBe('Thread dev has no pair. Create it: ai thread new dev.pair')
+  answer = [1, '', 'Thread gone does not exist.\n']
+  expect((await pairCommand($)).text).toBe('Thread gone does not exist.')
+  await world.clock.advance(0)
+  expect(world.calls).toEqual(Array(3).fill(['ai', 'thread', 'pair-name', '--running', ...SESSION_ARGS]))
+  expect(world.reads).toEqual([])
+  expect(world.submits).toEqual([])
+  expect(sent).toEqual([])
+})
+
+test('/pair while the other side has no session running says so, names the command that starts one, and asks for nothing', async ($, on) => {
+  const world = engine(on, pairs(PAIR, false))
+  const sent = sending(on)
+  await start($, 'resume')
+  expect((await pairCommand($, 'the fix')).text).toBe(
+    'Not sent: thread dev.pair has no session running to send it to. Start one: ai thread resume dev.pair',
+  )
+  await world.clock.advance(0)
+  expect(world.calls).toEqual([['ai', 'thread', 'pair-name', '--running', ...ALL_ARGS]])
+  expect(world.submits).toEqual([])
+  expect(sent).toEqual([])
+})
+
+test('/pair in a thread leaves the model the instructions for a brief, asks for it in your words, and sends the answer to the pair as the turn ends', async ($, on) => {
+  const world = engine(on, pairs(PAIR))
+  const sent = sending(on)
+  const request = 'Write your brief for dev.pair. Direction: the fix, $& and all'
+  const ran = await paired($, world, request, { reason: 'answer', answer: 'What I did.' }, ' the fix, $& and all ')
+  expect(ran.text).toBe('Writing the brief for dev.pair. It goes to repo.dev.pair when the turn ends.')
+  expect(ran.context).toEqual(['Brief `dev.pair`; `dev.pair` checks.\n'])
+  expect(world.reads).toHaveLength(1)
+  expect(world.reads[0]).toMatch(/\/prompts\/pair-brief\.txt$/)
+  expect(world.submits).toEqual([{ text: request, context: undefined, origin: OWN }])
+  expect(sent).toEqual([{ to: 'repo.dev.pair', text: 'What I did.', origin: { kind: 'plugin', name: 'ai' } }])
+  expect(world.logs).toEqual(['The brief is queued at repo.dev.pair, the session of thread dev.pair.'])
+  // The guard asks ai nothing of the plugin's own send.
+  expect(world.calls).toEqual([['ai', 'thread', 'pair-name', '--running', ...SESSION_ARGS]])
+})
+
+test('/pair in a pair asks for its critique, and sends the answer to its thread as the turn ends', async ($, on) => {
+  const world = engine(on, pairs(PAIRED))
+  const sent = sending(on)
+  const ran = await paired($, world, 'Write your critique for dev.', { reason: 'answer', answer: 'What I found.' })
+  expect(ran.text).toBe('Writing the critique for dev. It goes to repo.dev when the turn ends.')
+  expect(ran.context).toEqual(['Critique for `dev`; `dev` checks.\n'])
+  expect(world.reads[0]).toMatch(/\/prompts\/pair-critique\.txt$/)
+  expect(world.submits).toEqual([{ text: 'Write your critique for dev.', context: undefined, origin: OWN }])
+  expect(sent).toEqual([{ to: 'repo.dev', text: 'What I found.', origin: { kind: 'plugin', name: 'ai' } }])
+  expect(world.logs).toEqual(['The critique is queued at repo.dev, the session of thread dev.'])
+})
+
+test('a /pair send that is refused says why, and that the brief stands and /pair can be run again', async ($, on) => {
+  const world = engine(on, pairs(PAIR))
+  const answer = { result: { isDelivered: false, reason: 'the recipient is gone' } as SessionSendResult }
+  const sent = sending(on, answer)
+  await paired($, world, 'Write your brief for dev.pair.', { reason: 'answer', answer: 'What I did.' })
+  expect(sent).toHaveLength(1)
+  expect(world.logs).toEqual([
+    "Not sent to repo.dev.pair: the recipient is gone. The brief stands in this thread's record; /pair can be run again.",
+  ])
+})
+
+test('a /pair turn that is stopped, refused, fails or writes nothing sends nothing and says why; other turns send nothing', async ($, on) => {
+  const world = engine(on, pairs(PAIR))
+  const sent = sending(on)
+  const request = 'Write your brief for dev.pair.'
+  const ends: Ended[] = [
+    { reason: 'aborted', answer: '' },
+    { reason: 'refusal', answer: '' },
+    { reason: 'error', answer: '' },
+    { reason: 'answer', answer: ' \n' },
+  ]
+  for (const end of ends) await paired($, world, request, end)
+  expect(world.logs).toEqual([
+    'Not sent to repo.dev.pair: the turn was stopped.',
+    'Not sent to repo.dev.pair: the model refused to write it.',
+    'Not sent to repo.dev.pair: the turn failed.',
+    'Not sent to repo.dev.pair: the turn ended with no answer.',
+  ])
+  await pairCommand($)
+  await world.clock.advance(0)
+  await $.turn.start({ text: 'Something else.', turnId: 't0' })
+  await $.turn.complete({ turnId: 't0', durationMs: 1, isAborted: false, answer: 'Done.', reason: 'answer' })
+  await $.turn.start({ text: request, turnId: 'a1', agentId: 'a1' })
+  await $.turn.complete({ turnId: 'a1', agentId: 'a1', durationMs: 1, isAborted: false, answer: 'Done.', reason: 'answer' })
+  expect(sent).toEqual([])
+  expect(world.logs).toHaveLength(4)
+})
+
+test('a refused request for a /pair message says why, and its turn sends nothing', async ($, on) => {
+  const world = engine(on, pairs(PAIR))
+  const sent = sending(on)
+  world.submitting.drop = 'a Stop stands'
+  await paired($, world, 'Write your brief for dev.pair.', { reason: 'answer', answer: 'What I did.' })
+  expect(world.logs).toEqual(['Not sent: the request for the brief was refused (a Stop stands).'])
+  expect(sent).toEqual([])
+})
+
+test('/pair that cannot read its instructions says why and asks for nothing', async ($, on) => {
+  const world = engine(on, pairs(PAIR))
+  world.reading.fails = true
+  expect((await pairCommand($)).text).toMatch(/^Not sent: /)
+  await world.clock.advance(0)
+  expect(world.submits).toEqual([])
+})
+
+test('the model may not message the other side of its pair itself; anyone else, and the plugin, may', async ($, on) => {
+  const world = engine(on, pairs(PAIR))
+  const sent = sending(on)
+  const refused = await modelSends($, 'repo.dev.pair')
+  expect(refused.isDelivered).toBe(false)
+  expect(refused.reason).toBe(
+    "Messages to repo.dev.pair, the other side of this thread's pair, go through /pair, which the user runs: your answer in that turn is what is sent. Tell the user what you want to send instead.",
+  )
+  expect((await $.session.send({ to: 'repo.dev.pair', text: 'x', origin: MODEL, agentId: 'a1' })).isDelivered).toBe(false)
+  expect((await modelSends($, 'repo.other')).isDelivered).toBe(true)
+  expect((await $.session.send({ to: 'repo.dev.pair', text: 'x', origin: { kind: 'plugin', name: 'ai' } })).isDelivered).toBe(
+    true,
+  )
+  expect(sent.map(s => [s.to, s.origin.kind])).toEqual([
+    ['repo.other', 'model'],
+    ['repo.dev.pair', 'plugin'],
+  ])
+  expect(world.calls).toEqual(Array(3).fill(['ai', 'thread', 'pair-name', ...SESSION_ARGS]))
+})
+
+test('the pair guard lets the model send where there is no pair, and refuses when it cannot tell', async ($, on) => {
+  let answer: Answer = [UNATTACHED, '', '']
+  engine(on, () => answer)
+  const sent = sending(on)
+  expect((await modelSends($, 'repo.dev.pair')).isDelivered).toBe(true)
+  answer = [1, '', 'Thread dev has no pair. Create it: ai thread new dev.pair\n']
+  expect((await modelSends($, 'repo.dev.pair')).isDelivered).toBe(true)
+  answer = [1, '', 'Cannot open the store: locked\n']
+  const locked = await modelSends($, 'repo.other')
+  expect(locked).toEqual({
+    isDelivered: false,
+    reason: "ai: the pair guard could not tell this thread's pair, so it refuses what the model sends. Cannot open the store: locked",
+  })
+  expect(sent).toHaveLength(2)
+})
+
+test('a pair guard that fails refuses', async ($, on) => {
+  engine(on, pairs(PAIR))
+  const sent = sending(on)
+  // With no session id to give, the engine's answer fails, and the guard with it.
+  const id = Object.getOwnPropertyDescriptor(current, 'id')!
+  Object.defineProperty(current, 'id', { get: () => { throw new Error('no session') }, configurable: true })
+  const failed = await modelSends($, 'repo.other').finally(() => Object.defineProperty(current, 'id', id))
+  expect(failed).toEqual({ isDelivered: false, reason: 'ai: the pair guard failed, so it refuses.' })
+  expect(sent).toEqual([])
 })
