@@ -1150,20 +1150,15 @@ impl Snapshot {
 
     /// The rows that add the items of `t` this thread lacks, for session `b`, and record its
     /// files: a root hangs on `b.graft`, `b.tip` moves to its newest entry. Entries are known by
-    /// harness and entry id. The caller holds the thread's writer lock and read this snapshot
-    /// under it.
+    /// harness and entry id, and each tree takes its transcript's items in order ([`Append::take`]).
+    /// The caller holds the thread's writer lock and read this snapshot under it.
     pub(super) fn ingest(&self, b: &mut Track, t: &Transcript) -> Result<Ingest> {
         check_id(&b.harness, "harness")?;
         check_id(&b.session, "session")?;
         let (sources, unheld) = self.point(b, t)?;
         let mut main = Append::new(self.heads()?);
         let first = main.len();
-        for item in &t.items {
-            if main.seq(&item.id).is_none() {
-                let parent = item.parent.as_ref().and_then(|p| main.seq(p));
-                main.push(item, parent.or(b.graft));
-            }
-        }
+        main.take(&t.items, b.graft);
         if let Some(last) = t.items.last() {
             b.tip = main.seq(&last.id);
         }
@@ -1184,12 +1179,7 @@ impl Snapshot {
             let path = self.agent_path(&b.harness, &sub.agent)?;
             let what = format!("agent {} item", sub.agent);
             let mut items = Append::new(heads(&self.name, &what, &jsonl::read(&path)?)?);
-            for item in &sub.items {
-                if items.seq(&item.id).is_none() {
-                    let parent = item.parent.as_ref().and_then(|p| items.seq(p));
-                    items.push(item, parent);
-                }
-            }
+            items.take(&sub.items, None);
             n += items.rows.len() as u64;
             if !items.rows.is_empty() {
                 agent_items.push((path, items.rows));
@@ -1247,6 +1237,19 @@ impl Append {
 
     fn len(&self) -> u64 {
         self.held + self.rows.len() as u64
+    }
+
+    /// Adds the items of a transcript, `items`, that come after the last one the sequence holds,
+    /// each on its parent, else on `graft`. An item before one it holds is left out: an older
+    /// reader dropped it, and added now it would hang off the branch as the newest item.
+    fn take(&mut self, items: &[Item], graft: Option<u64>) {
+        let held = items.iter().rposition(|i| self.seq(&i.id).is_some());
+        for item in &items[held.map_or(0, |h| h + 1)..] {
+            if self.seq(&item.id).is_none() {
+                let parent = item.parent.as_ref().and_then(|p| self.seq(p));
+                self.push(item, parent.or(graft));
+            }
+        }
     }
 
     /// The number of the item from `id`'s entry, if the sequence holds it.
