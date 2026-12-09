@@ -206,6 +206,21 @@ pub fn parent(name: &str) -> Option<&str> {
     name.split_once('.').map(|(p, _)| p)
 }
 
+/// The child name of a thread's pair: the pair of thread `coding` is `coding.pair`.
+const PAIR: &str = "pair";
+
+/// The name of thread `name`'s pair, `<name>.pair`, the independent check on its work; `None`
+/// for a child thread, which has no children of its own.
+pub fn pair(name: &str) -> Option<String> {
+    parent(name).is_none().then(|| format!("{name}.{PAIR}"))
+}
+
+/// The thread whose pair thread `name` is, when it is one, `<thread>.pair`.
+pub fn paired(name: &str) -> Option<&str> {
+    name.split_once('.')
+        .and_then(|(p, child)| (child == PAIR).then_some(p))
+}
+
 /// `s` if it can be the id of a `what`, such as a harness or a session: letters, digits, `.`, `_` and
 /// `-`, not starting with `.`.
 pub fn check_id<'s>(s: &'s str, what: &str) -> Result<&'s str> {
@@ -413,6 +428,17 @@ mod tests {
                      <thread>.<child> for a child thread."
                 )
             );
+        }
+    }
+
+    #[test]
+    fn a_thread_s_pair_is_its_child_named_pair() {
+        assert_eq!(pair("coding").as_deref(), Some("coding.pair"));
+        assert_eq!(pair("coding.pair"), None, "a child has no children");
+        assert_eq!(pair("coding.x"), None);
+        assert_eq!(paired("coding.pair"), Some("coding"));
+        for not in ["coding", "coding.x", "pair", "coding.pairs"] {
+            assert_eq!(paired(not), None, "{not}");
         }
     }
 
