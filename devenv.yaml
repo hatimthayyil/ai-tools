@@ -1,5 +1,8 @@
 # yaml-language-server: $schema=https://devenv.sh/devenv.schema.json
 inputs:
+  dev:
+    url: github:hatimthayyil/dev
+    flake: false
   nixpkgs:
     url: github:cachix/devenv-nixpkgs/rolling
   rust-overlay:
@@ -7,5 +10,7 @@ inputs:
     inputs:
       nixpkgs:
         follows: nixpkgs
+imports:
+  - dev/envs/rust
 secretspec:
   enable: true
