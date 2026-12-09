@@ -1,5 +1,12 @@
-import type { CommandRunResult, EngineInterface, Register, TurnCompleteReason } from 'claude-code'
-import type { AiRecall } from '../types'
+import type {
+  CommandRunResult,
+  EngineInterface,
+  Register,
+  SessionSendResult,
+  TurnCompleteInput,
+  TurnCompleteReason,
+} from 'claude-code'
+import type { AiPair, AiRecall } from '../types'
 
 const NOT_ATTACHED = 3
 const LONG_MS = 600_000
@@ -23,9 +30,18 @@ const RELAY =
 const REFUSED =
   'A recall only reads: Read, Grep, Glob, and one read-only ai, git or but command per Bash call, with no pipes, redirections or substitutions (quote patterns in single quotes).'
 
+/** Why a `/pair` turn that ended for `reason` sent nothing. */
+const UNSENT: Record<TurnCompleteReason, string> = {
+  answer: 'the turn ended with no answer',
+  aborted: 'the turn was stopped',
+  refusal: 'the model refused to write it',
+  error: 'the turn failed',
+}
+
 const transcript = { plugin: 'ai', key: 'transcript' } as const
 const prepared = { plugin: 'ai', key: 'compaction' } as const
 const recalls = { plugin: 'ai', key: 'recall' } as const
+const pairing = { plugin: 'ai', key: 'pair' } as const
 
 /** The tools a recall fork may call besides Bash. */
 const READERS = new Set(['Read', 'Grep', 'Glob'])
@@ -447,6 +463,108 @@ async function recall($: EngineInterface, direction: string): Promise<CommandRun
   return { text: 'Recalling. The brief follows when the fork ends.', context: [RELAY] }
 }
 
+/** The other side of this session's thread, as `ai thread pair-name --running` prints it. */
+type Other = { thread: string; name: string; running: boolean }
+
+/** Whether `thread` is a pair, `<thread>.pair`, so the side running `/pair` briefs it. */
+const isPair = (thread: string) => thread.endsWith('.pair')
+
+/** What the other side reads: a brief, sent to a pair, else a critique, sent to its thread. */
+const message = (to: { thread: string }) => (isPair(to.thread) ? 'brief' : 'critique')
+
+/** The other side of this session's thread, or what `ai` said: no thread, no pair. */
+async function otherSide($: EngineInterface): Promise<Other | { failed: string }> {
+  const ran = await thread($, ['pair-name', '--running', ...(await session($))])
+  if (ran.exitCode !== 0) return { failed: outcome(ran) }
+  try {
+    const other: unknown = JSON.parse(ran.stdout)
+    if (
+      typeof other === 'object' &&
+      other !== null &&
+      'thread' in other &&
+      typeof other.thread === 'string' &&
+      'name' in other &&
+      typeof other.name === 'string' &&
+      'running' in other &&
+      typeof other.running === 'boolean'
+    ) {
+      return { thread: other.thread, name: other.name, running: other.running }
+    }
+  } catch {
+    // Answered below.
+  }
+  return { failed: `ai thread pair-name printed what the plugin cannot read: ${ran.stdout.trim()}` }
+}
+
+/**
+ * Asks the session for its message to the other side of its thread, aimed at `direction`: a
+ * brief for its pair, or, in a pair, its critique for its thread. The command leaves the model
+ * the instructions, then a request naming the other side, with `Direction:` and the direction
+ * after it, goes in as the user's words once the command has returned. `turn.complete` sends
+ * the answer to that turn. Nothing is asked when the session has no pair, or the other side no
+ * session running.
+ */
+async function pair($: EngineInterface, direction: string): Promise<CommandRunResult> {
+  const other = await otherSide($)
+  if ('failed' in other) return { text: other.failed }
+  if (!other.running) {
+    return {
+      text: `Not sent: thread ${other.thread} has no session running to send it to. Start one: ai thread resume ${other.thread}`,
+    }
+  }
+  const kind = message(other)
+  let template: string
+  try {
+    template = await $.fs.read(`${$.plugin.root}/prompts/pair-${kind}.txt`)
+  } catch (err) {
+    return { text: `Not sent: ${String(err)}` }
+  }
+  const instructions = template.replaceAll('{pair}', () => other.thread).replaceAll('{thread}', () => other.thread)
+  const asking = `Write your ${kind} for ${other.thread}.`
+  const request = direction === '' ? asking : `${asking} Direction: ${direction}`
+  await $.state.set(pairing, { request, to: other.name, thread: other.thread })
+  $.clock.after(0, async () => {
+    const refused = await send($, request)
+    if (refused === undefined) return
+    const asked = (await $.state.get(pairing)).value
+    if (asked?.request === request && asked.turnId === undefined) await $.state.set(pairing, null)
+    $.ui.log(`Not sent: the request for the ${kind} was refused (${refused}).`)
+  })
+  return {
+    text: `Writing the ${kind} for ${other.thread}. It goes to ${other.name} when the turn ends.`,
+    context: [instructions],
+  }
+}
+
+/** Sends `text`, the answer to `asked`, to the other side's session; says where it went, or why not. */
+async function deliver($: EngineInterface, asked: NonNullable<AiPair>, text: string): Promise<string> {
+  const kind = message(asked)
+  let sent: SessionSendResult
+  try {
+    sent = await $.session.send({ to: asked.to, text })
+  } catch (err) {
+    sent = { isDelivered: false, reason: String(err) }
+  }
+  if (sent.isDelivered) return `The ${kind} is queued at ${asked.to}, the session of thread ${asked.thread}.`
+  return `Not sent to ${asked.to}: ${sent.reason}. The ${kind} stands in this thread's record; /pair can be run again.`
+}
+
+/** Sends the answer to the turn `/pair` asked for, once `e`, the main conversation's turn, is it. */
+async function paired($: EngineInterface, e: TurnCompleteInput): Promise<void> {
+  const asked = (await $.state.get(pairing)).value
+  if (asked?.turnId === undefined || e.turnId !== asked.turnId) return
+  await $.state.set(pairing, null)
+  if (e.reason !== 'answer' || e.answer.trim() === '') {
+    $.ui.log(`Not sent to ${asked.to}: ${UNSENT[e.reason]}.`)
+    return
+  }
+  $.ui.log(await deliver($, asked, e.answer))
+}
+
+/** Why the model may not message `to`, the other side of its thread, itself. */
+const viaPair = (to: string) =>
+  `Messages to ${to}, the other side of this thread's pair, go through /pair, which the user runs: your answer in that turn is what is sent. Tell the user what you want to send instead.`
+
 /**
  * Turns Claude Code's automatic compaction off for this session, unless the settings hold
  * `autoCompactEnabled: true`; says why when the engine keeps it on.
@@ -481,6 +599,12 @@ export const register: Register = on => {
       description:
         'ai: a read-only fork briefs you on your message from your memory, the thread and the repository',
       argumentHint: '<message>',
+    })
+    await $.command.register({
+      name: 'pair',
+      description:
+        "ai: have Claude write a brief for this thread's pair, or in a pair its critique for its thread, aimed at your direction when you give one, and send it to the other side's session when the turn ends",
+      argumentHint: '[direction]',
     })
     await $.command.register({
       name: 'reply',
@@ -535,6 +659,7 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const ended = await next(e)
+    if (e.agentId === undefined) await paired($, e)
     const asked = handoff
     if (e.agentId !== undefined || asked?.turnId === undefined || e.turnId !== asked.turnId) return ended
     handoff = undefined
@@ -569,9 +694,31 @@ export const register: Register = on => {
     return direction === '' ? { text: RECALL_USAGE } : recall($, direction)
   })
 
+  on('command.run', { command: 'pair' }, async ($, e) => pair($, e.args.trim()))
+
+  on('session.send', async ($, e, next) => {
+    if (e.origin.kind !== 'model') return next(e)
+    const named = await thread($, ['pair-name', ...(await session($))])
+    if (named.exitCode === 0) {
+      const other = named.stdout.trim()
+      return e.to.trim() === other ? { isDelivered: false, reason: viaPair(other) } : next(e)
+    }
+    if (named.exitCode === NOT_ATTACHED || named.stderr.includes('has no pair')) return next(e)
+    return {
+      isDelivered: false,
+      reason: `ai: the pair guard could not tell this thread's pair, so it refuses what the model sends. ${outcome(named)}`,
+    }
+  }).catch(($, e, next) =>
+    next.called ? next(e) : { isDelivered: false, reason: 'ai: the pair guard failed, so it refuses.' },
+  )
+
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       if (handoff !== undefined && handoff.turnId === undefined && e.text === handoff.request) handoff.turnId = e.turnId
+      const asked = (await $.state.get(pairing)).value
+      if (asked && asked.turnId === undefined && e.text === asked.request) {
+        await $.state.set(pairing, { ...asked, turnId: e.turnId })
+      }
       return next(e)
     }
     const state = await recalled($)
