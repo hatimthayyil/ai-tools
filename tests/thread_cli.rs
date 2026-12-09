@@ -5260,6 +5260,120 @@ fn a_child_thread_is_restored_only_beside_its_parent() {
     assert_eq!(turn_ends(&s, "coding.pair").len(), 2);
 }
 
+/// A thread's view before its turns, and its turns.
+fn head_and_turns(view: &str) -> (&str, &str) {
+    view.split_once("\n## Turns\n").unwrap_or((view, ""))
+}
+
+/// A pair's view tells it its part, from its first session, however the session came to the
+/// thread; its parent's view tells it of its pair while the pair is there. No other thread's
+/// view, a child's included, says anything of a pair.
+#[test]
+fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
+    let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    let (pair, paired) = (
+        "This thread is the pair of thread",
+        "This thread has a pair",
+    );
+    ok(
+        s.ai(&["new", "coding"]),
+        "Created thread coding. Start it: ai thread resume coding\n",
+    );
+    s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
+    ok(
+        s.ai_in("s-1", &["attach", "coding"]),
+        "Attached to coding.\n",
+    );
+    ok(
+        s.ai(&["new", "coding.x"]),
+        "Created thread coding.x. Start it: ai thread resume coding.x\n",
+    );
+    let alone = stdout(&s.ai_in("s-1", &["view"]));
+    assert!(!alone.contains(paired), "no pair yet: {alone}");
+    ok(
+        s.ai(&["view", "coding.x"]),
+        "Thread coding.x holds nothing yet.\n",
+    );
+
+    ok(
+        s.ai(&["new", "coding.pair"]),
+        "Created thread coding.pair. Start it: ai thread resume coding.pair\n",
+    );
+    let parent = stdout(&s.ai_in("s-1", &["view"]));
+    let (head, turns) = head_and_turns(&parent);
+    assert_eq!(
+        turns,
+        head_and_turns(&alone).1,
+        "the turns are as they were"
+    );
+    insta::assert_snapshot!("parent_view_head", head);
+    let whole = stdout(&s.top(Some("s-1"), &["view", "--whole"]));
+    assert!(whole.contains(&format!("{head}\n## Turns\n")), "{whole}");
+    ok(
+        s.ai(&["view", "coding.x"]),
+        "Thread coding.x holds nothing yet.\n",
+    );
+
+    let empty = stdout(&s.ai(&["view", "coding.pair"]));
+    assert!(
+        empty.ends_with("\nThe thread holds nothing yet.\n"),
+        "{empty}"
+    );
+    insta::assert_snapshot!("pair_view_empty", empty);
+    ok(s.ai(&["resume", "coding.pair"]), "");
+    let id = s.argv()[1].clone();
+    ok(s.ai(&["compact-session", "--session", &id]), &empty);
+    let whole = stdout(&s.top(Some(&id), &["view", "--whole"]));
+    assert!(whole.contains(&format!("\n{empty}")), "{whole}");
+
+    s.transcript("s-2", &talk(1, |k| format!("check {k}")));
+    ok(
+        s.ai_in("s-2", &["attach", "coding.pair"]),
+        "Attached to coding.pair.\n",
+    );
+    let checked = stdout(&s.ai_in("s-2", &["view"]));
+    let (head, turns) = head_and_turns(&checked);
+    assert_eq!(
+        head,
+        empty.replace("\nThe thread holds nothing yet.\n", ""),
+        "{checked}"
+    );
+    assert!(turns.contains("|user: check 0"), "{checked}");
+    assert!(!head.contains(paired) && !parent.contains(pair));
+}
+
+/// A pair with no description of its own is listed as its parent's pair.
+#[test]
+fn a_pair_without_a_description_is_listed_as_its_parent_s() {
+    let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    for name in ["coding", "coding.pair", "coding.x"] {
+        assert_eq!(code(&s.ai(&["new", name])), 0, "{name}");
+    }
+    s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
+    ok(
+        s.ai_in("s-1", &["attach", "coding"]),
+        "Attached to coding.\n",
+    );
+    let list = stdout(&s.ai(&["list"]));
+    insta::assert_snapshot!("pair_listed", list);
+    let view = stdout(&s.top(Some("s-1"), &["view", "--whole"]));
+    let (_, rest) = view.split_once("\n# Threads\n").expect(&view);
+    let (threads, _) = rest.split_once("\n# Thread `coding`\n").expect(rest);
+    insta::assert_snapshot!("pair_in_threads", format!("# Threads\n{threads}"));
+
+    let toml = s.repo().join("ai.toml");
+    let project = fs::read_to_string(&toml).unwrap();
+    fs::write(
+        &toml,
+        format!("{project}\n[threads.\"coding.pair\"]\ndescription = \"Checks coding.\"\n"),
+    )
+    .unwrap();
+    let own = stdout(&s.ai(&["list"]));
+    assert_eq!(own, list.replace("pair of coding", "Checks coding."));
+}
+
 #[test]
 fn rename_waits_for_a_running_summariser() {
     let s = Sandbox::new();

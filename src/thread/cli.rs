@@ -37,13 +37,13 @@ use crate::{
     thread::{
         claude, complete,
         id::Id,
-        record::{Binding, Key},
+        record::{Binding, Key, pair, paired},
         rollup::Rollup,
         source::{self, Version},
         store::{Snapshot, Store, Thread, ThreadInfo, split_address},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
         table::{Counts, DEFAULT_THREAD, Table},
-        view::Branch,
+        view::{Branch, role},
         write::{self, Synced, When},
     },
 };
@@ -708,8 +708,7 @@ fn rows(
                 },
                 settings
                     .and_then(|s| description(s, &t.name))
-                    .unwrap_or_default()
-                    .into(),
+                    .unwrap_or_default(),
             ]
         })
         .collect()
@@ -777,15 +776,28 @@ fn read_branch(s: &Snapshot, c: Option<&Current>, counts: Counts) -> Result<Opti
     }
 }
 
-/// The view of the branch `c` reads in snapshot `s`, by `counts`, as its [`Branch::entries`];
-/// `None` while that branch holds no item.
+/// The view of the branch `c` reads in snapshot `s` of thread `t` in `store`, by `counts`, as its
+/// [`Branch::entries`], with what it says of the thread's part beside its pair ([`role`]).
+/// `None` while that branch holds no item, unless the view has a role to tell: a new pair, and
+/// a new thread whose pair is made, have theirs from their first session.
 fn view_in(
+    store: &Store,
     t: &Thread,
     s: &Snapshot,
     c: Option<&Current>,
     counts: Counts,
 ) -> Result<Option<Vec<String>>> {
-    Ok(read_branch(s, c, counts)?.map(|b| b.entries(t.name())))
+    let has_pair = match pair(t.name()) {
+        Some(p) => store.thread(&p)?.exists()?,
+        None => false,
+    };
+    let role = role(t.name(), has_pair);
+    let branch = match (read_branch(s, c, counts)?, &role) {
+        (Some(b), _) => b,
+        (None, Some(_)) => Branch::load(s, None, counts)?,
+        (None, None) => return Ok(None),
+    };
+    Ok(Some(branch.entries(t.name(), role.as_deref())))
 }
 
 /// The thread's latest snapshot, once the lines the view of `branch` (read in it) needs are
@@ -1673,15 +1685,15 @@ fn synced_session(
 }
 
 /// Sync, the lines the view needs built however long they take, then the view; nothing for a
-/// session whose branch holds no item yet. An error, and no view, if a line it needs is not
-/// written.
+/// session whose branch holds no item yet, unless the view has a role to tell ([`view_in`]). An
+/// error, and no view, if a line it needs is not written.
 fn compact_session(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     let Some((store, t, c)) = synced(homes, cwd, s)? else {
         return not_attached();
     };
     let counts = counts(&store)?;
     let snap = ready(&store, &t, |s| read_branch(s, Some(&c), counts))?;
-    if let Some(view) = view_in(&t, &snap, Some(&c), counts)? {
+    if let Some(view) = view_in(&store, &t, &snap, Some(&c), counts)? {
         write!(out, "{}", view.concat())?;
     }
     Ok(ExitCode::SUCCESS)
@@ -1701,8 +1713,8 @@ pub struct ThreadView {
 /// The thread view `ai view` prints after the memory: [`pick`]'s thread in `homes`, of the
 /// session's branch when it is attached there, else of the newest. Unnamed, a session reads only
 /// the thread it is attached to, and outside a project with threads there is none. `None` too
-/// while the branch holds no item. It writes nothing to the thread: a turn of the session not
-/// synced yet is not in it.
+/// while the branch holds no item, unless the view has a role to tell ([`view_in`]). It writes
+/// nothing to the thread: a turn of the session not synced yet is not in it.
 pub fn thread_view(
     homes: &Homes,
     cwd: &Path,
@@ -1723,7 +1735,7 @@ pub fn thread_view(
         }
     }
     let (store, t, c) = pick(homes, cwd, name, c, "ai view <name>")?;
-    let Some(entries) = view_in(&t, &t.snapshot()?, c.as_ref(), counts(&store)?)? else {
+    let Some(entries) = view_in(&store, &t, &t.snapshot()?, c.as_ref(), counts(&store)?)? else {
         return Ok(None);
     };
     let all = store.list()?;
@@ -1755,7 +1767,7 @@ fn listing(
                 t.name.clone(),
                 t.newest.as_ref().map_or("-".into(), |h| when(&h.ts)),
                 plural(t.turns as u64, "turn"),
-                description(settings, &t.name).unwrap_or_default().into(),
+                description(settings, &t.name).unwrap_or_default(),
             ]
         })
         .collect();
@@ -1770,12 +1782,13 @@ fn listing(
     text
 }
 
-/// Thread `name`'s description in `settings`, the project's `[threads.<name>]` tables.
-fn description<'a>(
-    settings: &'a BTreeMap<String, settings::Thread>,
-    name: &str,
-) -> Option<&'a str> {
-    settings.get(name).and_then(|t| t.description.as_deref())
+/// Thread `name`'s description in `settings`, the project's `[threads.<name>]` tables; a pair
+/// with none of its own is `pair of <thread>`.
+fn description(settings: &BTreeMap<String, settings::Thread>, name: &str) -> Option<String> {
+    settings
+        .get(name)
+        .and_then(|t| t.description.clone())
+        .or_else(|| paired(name).map(|t| format!("pair of {t}")))
 }
 
 /// The thread's view: of the session's branch when the session is attached to it, else of its
@@ -1791,7 +1804,14 @@ fn view(
     terminal: bool,
 ) -> Result<ExitCode> {
     let (store, t, session) = pick(homes, cwd, name, s.current(), "ai thread view <name>")?;
-    let Some(entries) = view_in(&t, &t.snapshot()?, session.as_ref(), counts(&store)?)? else {
+    let Some(entries) = view_in(
+        &store,
+        &t,
+        &t.snapshot()?,
+        session.as_ref(),
+        counts(&store)?,
+    )?
+    else {
         writeln!(out, "Thread {} holds nothing yet.", t.name())?;
         return Ok(ExitCode::SUCCESS);
     };

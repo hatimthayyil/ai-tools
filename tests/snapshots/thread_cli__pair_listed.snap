@@ -1,0 +1,8 @@
+---
+source: tests/thread_cli.rs
+expression: list
+---
+coding       2 turns  2026-10-14 10:00
+  claude  s-1  attached  2026-10-14 10:00
+coding.pair  0 turns  -                 pair of coding
+coding.x     0 turns  -
