@@ -13,20 +13,14 @@
   # https://devenv.sh/packages/
   # packages = [ pkgs.git ];
   packages = [
-    pkgs.bacon
     pkgs.cargo-insta
     pkgs.cargo-machete
-    pkgs.cargo-nextest
     pkgs.git-cliff
     pkgs.restic
   ];
 
   # https://devenv.sh/languages/
-  # languages.rust.enable = true;
-  languages.rust = {
-    enable = true;
-    channel = "stable";
-  };
+  # languages.rust comes from dev/envs/rust (devenv.yaml).
 
   # https://devenv.sh/processes/
   # processes.dev.exec = "${lib.getExe pkgs.watchexec} -n -- ls -la";
@@ -38,6 +32,19 @@
   # scripts.hello.exec = ''
   #   echo hello from $GREET
   # '';
+  scripts.crap = {
+    description = "Coverage of the tests, then CRAP scores; arguments go to cargo crap";
+    exec = ''
+      set -euo pipefail
+      cd "$DEVENV_ROOT"
+      out=/hatimthayyil/tmp/cargo-crap-report
+      export CARGO_TARGET_DIR=/hatimthayyil/tmp/ai-tools-cov
+      mkdir -p "$out"
+      cargo llvm-cov nextest --ignore-run-fail --lcov --output-path "$out/lcov.info"
+      cargo crap --lcov "$out/lcov.info" --exclude 'ai/**' --format markdown --output "$out/crap.md"
+      cargo crap --lcov "$out/lcov.info" --exclude 'ai/**' "$@"
+    '';
+  };
 
   # https://devenv.sh/basics/
   # enterShell = ''
