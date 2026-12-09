@@ -467,7 +467,7 @@ fn user(v: &Value) -> Vec<Kind> {
     if v["isCompactSummary"] == true {
         return vec![Kind::Marker(Marker::Summary)];
     }
-    if let Some(work) = work(v) {
+    if let Some(work) = work(&v["origin"], &v["message"]["content"]) {
         return vec![work];
     }
     if v["isMeta"] == true {
@@ -509,18 +509,18 @@ fn user(v: &Value) -> Vec<Kind> {
 }
 
 /// A message from another agent: a peer's report or hand-back (its body, from its name), a
-/// fork's report, or the coordinator's message to a subagent.
-fn work(v: &Value) -> Option<Kind> {
-    let origin = &v["origin"];
+/// fork's report, or the coordinator's message to a subagent. `content` is what the entry
+/// says: a user entry's message, or a queued message's prompt.
+fn work(origin: &Value, content: &Value) -> Option<Kind> {
     let from = match origin["kind"].as_str()? {
         "peer" => origin["name"].as_str().or(origin["from"].as_str())?,
         "coordinator" => "coordinator",
-        "task-notification" => return report(v["message"]["content"].as_str()?),
+        "task-notification" => return report(content.as_str()?),
         _ => return None,
     };
     let text = match origin["body"].as_str() {
         Some(body) => body.to_string(),
-        None => text(&v["message"]["content"]),
+        None => text(content),
     };
     Some(Kind::Work {
         from: from.into(),
@@ -543,12 +543,17 @@ fn as_user(origin: &Value) -> bool {
     origin["kind"] == "plugin" && origin["asUser"] == true
 }
 
-/// A message that arrived while the agent ran: one the user sent, or a fork's report.
+/// A message that arrived while the agent ran: one the user sent, another agent's message
+/// as it reads when the agent is idle, or a fork's report. The coordinator's message to a
+/// subagent has no `commandMode`.
 fn queued(a: &Value) -> Option<Kind> {
     if a["type"] != "queued_command" {
         return None;
     }
     let origin = &a["origin"];
+    if let Some(work) = work(origin, &a["prompt"]) {
+        return Some(work);
+    }
     match a["commandMode"].as_str()? {
         "prompt" if matches!(origin["kind"].as_str(), None | Some("human")) || as_user(origin) => {
             Some(Kind::User(text(&a["prompt"])))
@@ -965,6 +970,61 @@ mod tests {
     }
 
     #[test]
+    fn a_mid_run_message_from_another_agent_opens_a_turn() {
+        let items = load("interject-peer.jsonl");
+        assert_eq!(
+            shape(&items),
+            [
+                "u1<- user",
+                "a1<-u1 call",
+                "r1<-a1 result",
+                "q1<-r1 work",
+                "a2<-q1 text"
+            ],
+            "a peer's message queued mid-run is placed as a user's would be"
+        );
+        assert_eq!(
+            items[3].kind,
+            Kind::Work {
+                from: "project.review".into(),
+                text: "Also sort the entries by date.".into()
+            }
+        );
+        assert_eq!(
+            steps(items),
+            [
+                vec![vec!["u1"], vec!["a1", "r1"]],
+                vec![vec!["q1"], vec!["a2"]]
+            ]
+        );
+
+        // The coordinator's message queued for a subagent: no commandMode.
+        let at = r#""isSidechain":true,"timestamp":"2026-12-01T10:00:00.000Z","sessionId":"s-1""#;
+        let text = [
+            format!(
+                r#"{{"parentUuid":null,"uuid":"s1",{at},"type":"user","message":{{"role":"user","content":"Survey the logs."}}}}"#
+            ),
+            format!(
+                r#"{{"parentUuid":"s1","uuid":"sa1",{at},"type":"assistant","message":{{"role":"assistant","model":"m","content":[{{"type":"text","text":"Reading."}}]}}}}"#
+            ),
+            format!(
+                r#"{{"parentUuid":"sa1","uuid":"c1",{at},"type":"attachment","attachment":{{"type":"queued_command","prompt":"Only the last week.","source_uuid":"q-src-2","origin":{{"kind":"coordinator"}},"isMeta":true,"reminderId":"rm-2"}}}}"#
+            ),
+        ]
+        .map(|l| l + "\n")
+        .concat();
+        let items = parse(SESSION, &text);
+        assert_eq!(shape(&items), ["s1<- user", "sa1<-s1 text", "c1<-sa1 work"]);
+        assert_eq!(
+            items[2].kind,
+            Kind::Work {
+                from: "coordinator".into(),
+                text: "Only the last week.".into()
+            }
+        );
+    }
+
+    #[test]
     fn a_growing_file_only_adds_items() {
         for name in [
             "plain.jsonl",
@@ -974,6 +1034,7 @@ mod tests {
             "compact.jsonl",
             "interject.jsonl",
             "interject-inline.jsonl",
+            "interject-peer.jsonl",
             "subagent.jsonl",
             "report.jsonl",
         ] {
