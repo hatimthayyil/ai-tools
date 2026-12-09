@@ -7,7 +7,7 @@ create an empty thread that sessions attach to.
 Usage: ai thread new <NAME>
 
 Arguments:
-  <NAME>  the thread: letters, digits, '-' and '_'
+  <NAME>  the thread: letters, digits, '-' and '_'; <thread>.<child> for a child thread
 
 Options:
   -h, --help  Print help

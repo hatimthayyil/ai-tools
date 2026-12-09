@@ -24,7 +24,7 @@ use crate::{
         model::{Item, Kind, SourceId, Subagent, Tree},
         record::{
             Agent, Binding, Event, Head, Key, Line, LineOp, Pointer, Row, State, Tag, Track,
-            check_id, check_name,
+            check_id, check_name, parent,
         },
         source::{self, Version},
     },
@@ -238,9 +238,10 @@ fn folders(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
 }
 
 /// The project's folder and the thread's name in `address`, `<project>.<thread>` as
-/// [`Store::address`] makes it: split at its last dot, since a thread's name holds none.
+/// [`Store::address`] makes it: split at its first dot, since a project's name holds none, and a
+/// child thread's name, `<thread>.<child>`, does.
 pub fn split_address(address: &str) -> Result<(&str, &str)> {
-    let Some((project, name)) = address.rsplit_once('.') else {
+    let Some((project, name)) = address.split_once('.') else {
         bail!("'{address}' is not a thread's address: <project>.<thread>.");
     };
     if !folder_name(project) {
@@ -486,9 +487,10 @@ impl Store {
     }
 
     /// Thread `name`'s address, `<project>.<name>`: the name of the project's folder in `~/ai`,
-    /// which every checkout and clone shares, a dot, then the thread's name. A thread's name holds
-    /// no dot, so an address splits at its last dot. An error if the folder's name holds a
-    /// character an address can't.
+    /// which every checkout and clone shares, a dot, then the thread's name. A project's name
+    /// holds no dot, so an address splits at its first: `p.coding.pair` is child thread
+    /// `coding.pair` of project `p`. An error if the folder's name holds a character an address
+    /// can't.
     pub fn address(&self, name: &str) -> Result<String> {
         check_name(name)?;
         let folder = &self.root;
@@ -582,6 +584,17 @@ impl Store {
         }
         names.sort();
         names.iter().map(|n| self.thread(n)).collect()
+    }
+
+    /// The names of thread `name`'s child threads, `<name>.<child>`, in order; none for a child,
+    /// which has none.
+    pub fn children(&self, name: &str) -> Result<Vec<String>> {
+        Ok(self
+            .threads()?
+            .into_iter()
+            .filter(|t| parent(&t.name) == Some(name))
+            .map(|t| t.name)
+            .collect())
     }
 
     /// Every thread with its newest item, tips, turns and sessions; newest first.
@@ -1488,23 +1501,36 @@ mod tests {
     }
 
     #[test]
-    fn an_address_splits_at_its_last_dot() {
+    fn an_address_splits_at_its_first_dot() {
         assert_eq!(split_address("proofs.main").unwrap(), ("proofs", "main"));
         assert_eq!(split_address("a-b_c.dev_2").unwrap(), ("a-b_c", "dev_2"));
+        assert_eq!(
+            split_address("p.coding.pair").unwrap(),
+            ("p", "coding.pair")
+        );
         assert_eq!(
             err(split_address("main")),
             "'main' is not a thread's address: <project>.<thread>."
         );
-        for bad in [".main", "a b.main", "...main", "a.b.main"] {
+        for bad in [".main", "a b.main", "..main"] {
             assert!(
                 err(split_address(bad)).starts_with(&format!("'{bad}' is not a thread's address")),
                 "{bad}"
             );
         }
-        assert_eq!(
-            err(split_address("proofs.")),
-            "'' is not a thread name: letters, digits, '-' and '_'."
-        );
+        for (bad, name) in [
+            ("proofs.", ""),
+            ("a.b.c.d", "b.c.d"),
+            ("p.coding.", "coding."),
+        ] {
+            assert_eq!(
+                err(split_address(bad)),
+                format!(
+                    "'{name}' is not a thread name: letters, digits, '-' and '_'; \
+                     <thread>.<child> for a child thread."
+                )
+            );
+        }
     }
 
     #[test]
@@ -1546,7 +1572,7 @@ mod tests {
         );
         assert_eq!(
             err(rename("dev", "a b").apply(&s, quiet)),
-            "'a b' is not a thread name: letters, digits, '-' and '_'."
+            "'a b' is not a thread name: letters, digits, '-' and '_'; <thread>.<child> for a child thread."
         );
         assert_eq!(names(&s), ["dev", "two"]);
     }
@@ -2164,7 +2190,7 @@ mod tests {
         );
         assert_eq!(
             err(mv("dev", "a b").apply(&s, &to, quiet, no)),
-            "'a b' is not a thread name: letters, digits, '-' and '_'."
+            "'a b' is not a thread name: letters, digits, '-' and '_'; <thread>.<child> for a child thread."
         );
         let same = named(dir.path(), &a);
         assert_eq!(

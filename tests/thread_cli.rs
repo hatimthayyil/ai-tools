@@ -2596,7 +2596,7 @@ fn a_session_is_named_by_its_threads_address() {
         ["--name=repo.dev", "--name", "mine"],
         "the user's --name comes last, so Claude Code keeps it"
     );
-    let o = s.ai(&["session-name", "a.b"]);
+    let o = s.ai(&["session-name", "a.b.c"]);
     assert_eq!(code(&o), 1);
     assert!(
         stderr(&o).contains("is not a thread name"),
@@ -2687,6 +2687,13 @@ fn a_project_folder_with_a_dot_is_refused_until_renamed() {
     fails(
         s.cmd(&other)
             .args(["move", "other.main", "re.po"])
+            .output()
+            .unwrap(),
+        refused,
+    );
+    fails(
+        s.cmd(&other)
+            .args(["move", "re.po.dev", "other"])
             .output()
             .unwrap(),
         refused,
@@ -4540,7 +4547,7 @@ fn rename_refuses_a_missing_thread_a_taken_name_and_a_bad_one() {
     );
     fails(
         s.ai(&["rename", "dev", "a/b"]),
-        "'a/b' is not a thread name: letters, digits, '-' and '_'.\n",
+        "'a/b' is not a thread name: letters, digits, '-' and '_'; <thread>.<child> for a child thread.\n",
     );
     let o = s.outside(&["rename", "dev", "x"]);
     assert_eq!(code(&o), 1);
@@ -4938,7 +4945,7 @@ fn move_refuses_with_its_reason_and_changes_nothing() {
         ),
         (
             ["repo.dev", "other.a b"],
-            "'a b' is not a thread name: letters, digits, '-' and '_'.\n".into(),
+            "'a b' is not a thread name: letters, digits, '-' and '_'; <thread>.<child> for a child thread.\n".into(),
         ),
     ] {
         fails(s.ai(&[&["move"][..], &args].concat()), &err);
@@ -5043,6 +5050,214 @@ fn move_names_the_settings_that_no_longer_apply_to_the_thread_and_those_that_now
          [threads.lead] table there applies to repo.lead now.\n",
         "the user's own table applies to a thread of that name in every project"
     );
+}
+
+/// A child thread, `<thread>.<child>`, is made only beside its parent, as a folder of its own
+/// beside the parent's; it is read, listed, resumed, viewed and named by that whole name, and its
+/// address splits at the first dot.
+#[test]
+fn a_child_thread_is_made_beside_its_parent_and_goes_by_its_whole_name() {
+    let s = Sandbox::new();
+    let ai = s.homes().repo;
+    fails(
+        s.ai(&["new", "coding.pair"]),
+        "Thread coding.pair would be a child of thread coding, which this project does not have. \
+         Create coding first: ai thread new coding\n",
+    );
+    assert!(!ai.join("projects/repo/threads/coding.pair").exists());
+    for name in ["coding", "coding.pair"] {
+        ok(
+            s.ai(&["new", name]),
+            &format!("Created thread {name}. Start it: ai thread resume {name}\n"),
+        );
+    }
+    let child = "'coding.pair.x' is not a thread name: letters, digits, '-' and '_'; \
+                 <thread>.<child> for a child thread.\n";
+    fails(s.ai(&["new", "coding.pair.x"]), child);
+    assert!(ai.join("projects/repo/threads/coding").is_dir());
+    assert!(ai.join("projects/repo/threads/coding.pair").is_dir());
+    ok(s.ai(&["session-name", "coding.pair"]), "repo.coding.pair\n");
+
+    s.transcript("s-1", &ran_in(&talk(2, |k| format!("ask {k}")), &s.repo()));
+    ok(
+        s.ai_in("s-1", &["attach", "coding.pair"]),
+        "Attached to coding.pair.\n",
+    );
+    assert_eq!(turn_ends(&s, "coding.pair").len(), 2);
+    let zoom = stdout(&s.ai(&["zoom", "-t", "coding.pair", "1.0"]));
+    assert!(zoom.contains("ask 1"), "{zoom}");
+    ok(s.ai_in("s-1", &["zoom", "1.0"]), &zoom);
+
+    let toml = s.repo().join("ai.toml");
+    let project = fs::read_to_string(&toml).unwrap();
+    fs::write(
+        &toml,
+        format!(
+            "{project}\n[thread]\ndefault = \"coding.pair\"\n\n[threads.\"coding.pair\"]\ndescription = \"Checks coding.\"\n"
+        ),
+    )
+    .unwrap();
+    let list = stdout(&s.ai(&["list"]));
+    assert!(
+        list.starts_with("coding.pair  2 turns  2026-10-14 10:00  Checks coding.\n")
+            && list.contains("coding       0 turns  -\n"),
+        "{list}"
+    );
+    ok(s.ai(&["resume"]), "");
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.coding.pair"]);
+
+    fs::write(
+        &toml,
+        format!("{project}\n[threads.coding.pair]\ndescription = \"Checks coding.\"\n"),
+    )
+    .unwrap();
+    let line = project.lines().count() + 2;
+    fails(
+        s.ai(&["resume", "coding.pair"]),
+        &format!(
+            "{}:{line}: threads.coding.pair: a table inside thread coding's. For child thread \
+             coding.pair, quote its name: [threads.\"coding.pair\"]\n",
+            toml.display()
+        ),
+    );
+}
+
+/// A thread with child threads is not renamed, moved or removed while they are there, and a name
+/// whose parent is not there is never given: by a rename, a move or a restore. Each refusal
+/// changes nothing.
+#[test]
+fn a_child_thread_belongs_to_its_parent() {
+    let s = Sandbox::new();
+    let other = s.other();
+    for name in ["coding", "coding.pair", "solo", "review"] {
+        ok(
+            s.ai(&["new", name]),
+            &format!("Created thread {name}. Start it: ai thread resume {name}\n"),
+        );
+    }
+    let ai = s.homes().repo;
+    let before = git(&ai, &["log", "--format=%H"]);
+    let one = |doing: &str| {
+        format!(
+            "Cannot {doing}: its child thread coding.pair would be left without it. Remove it, \
+             or rename it to a name of its own, first.\n"
+        )
+    };
+    fails(
+        s.ai(&["rename", "coding", "dev"]),
+        &one("rename thread coding"),
+    );
+    fails(
+        s.ai(&["rename", "coding", "coding.x"]),
+        &one("rename thread coding"),
+    );
+    fails(s.ai(&["remove", "coding"]), &one("remove thread coding"));
+    fails(
+        s.outside(&["move", "repo.coding", "other"]),
+        &one("move repo.coding"),
+    );
+    fails(
+        s.ai(&["rename", "solo", "solo.x"]),
+        "Thread solo cannot become a child of itself: solo.x.\n",
+    );
+    fails(
+        s.ai(&["rename", "review", "nope.review"]),
+        "Thread nope.review would be a child of thread nope, which this project does not have. \
+         Create nope first: ai thread new nope\n",
+    );
+    fails(
+        s.outside(&["move", "repo.coding.pair", "other"]),
+        "Thread other.coding.pair would be a child of thread other.coding, which does not exist. \
+         Create it first: ai thread new coding, run in that project.\n",
+    );
+    fails(
+        s.outside(&["move", "repo.review", "other.nope.review"]),
+        "Thread other.nope.review would be a child of thread other.nope, which does not exist. \
+         Create it first: ai thread new nope, run in that project.\n",
+    );
+    assert_eq!(git(&ai, &["log", "--format=%H"]), before);
+    for name in ["coding", "coding.pair", "solo", "review"] {
+        assert!(s.store().thread(name).unwrap().exists().unwrap(), "{name}");
+    }
+
+    ok(
+        s.ai(&["rename", "review", "coding.check"]),
+        "Renamed thread review to coding.check.\n",
+    );
+    fails(
+        s.ai(&["remove", "coding"]),
+        "Cannot remove thread coding: its child threads coding.check, coding.pair would be left \
+         without it. Remove them, or rename each to a name of its own, first.\n",
+    );
+    ok(
+        s.ai(&["rename", "coding.check", "check"]),
+        "Renamed thread coding.check to check.\n",
+    );
+
+    ok(
+        s.cmd(&other).args(["new", "coding"]).output().unwrap(),
+        "Created thread coding. Start it: ai thread resume coding\n",
+    );
+    let o = s.outside(&["move", "repo.check", "other.coding.check"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "Moved thread repo.check to other.coding.check.\n"
+    );
+    assert!(ai.join("projects/other/threads/coding.check").is_dir());
+
+    ok(
+        s.ai(&["remove", "coding.pair"]),
+        "Removed thread coding.pair, which held nothing. Make it again: ai thread new \
+         coding.pair\n",
+    );
+    ok(
+        s.ai(&["remove", "coding"]),
+        "Removed thread coding, which held nothing. Make it again: ai thread new coding\n",
+    );
+    fails(
+        s.ai(&["new", "coding.pair"]),
+        "Thread coding.pair would be a child of thread coding, which this project does not have. \
+         Create coding first: ai thread new coding\n",
+    );
+}
+
+/// A removed child thread is restored only beside its parent.
+#[test]
+fn a_child_thread_is_restored_only_beside_its_parent() {
+    let s = Sandbox::new();
+    for name in ["coding", "coding.pair"] {
+        ok(
+            s.ai(&["new", name]),
+            &format!("Created thread {name}. Start it: ai thread resume {name}\n"),
+        );
+    }
+    s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
+    ok(
+        s.ai_in("s-1", &["attach", "coding.pair"]),
+        "Attached to coding.pair.\n",
+    );
+    ok(s.ai_in("s-1", &["detach"]), "Detached from coding.pair.\n");
+    let child = s.ai(&["remove", "coding.pair"]);
+    assert_eq!(code(&child), 0, "{}", stderr(&child));
+    s.transcript("s-2", &talk(1, |k| format!("ask {k}")));
+    ok(
+        s.ai_in("s-2", &["attach", "coding"]),
+        "Attached to coding.\n",
+    );
+    ok(s.ai_in("s-2", &["detach"]), "Detached from coding.\n");
+    let parent = s.ai(&["remove", "coding"]);
+    assert_eq!(code(&parent), 0, "{}", stderr(&parent));
+
+    fails(
+        restore(&s, &child),
+        "Thread coding.pair would be a child of thread coding, which this project does not have. \
+         Create coding first: ai thread new coding\n",
+    );
+    assert!(!s.store().thread("coding.pair").unwrap().exists().unwrap());
+    ok(restore(&s, &parent), "Restored thread coding.\n");
+    ok(restore(&s, &child), "Restored thread coding.pair.\n");
+    assert_eq!(turn_ends(&s, "coding.pair").len(), 2);
 }
 
 #[test]
