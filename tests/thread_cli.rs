@@ -2605,13 +2605,15 @@ fn a_session_is_named_by_its_threads_address() {
     );
 
     let dotted = s.root.join("quran.thayyil.net");
+    fs::create_dir(&dotted).unwrap();
+    fs::write(dotted.join("ai.toml"), "[project]\nname = \"quran\"\n").unwrap();
     s.init(&dotted);
     let at = |args: &[&str]| s.cmd(&dotted).args(args).output().unwrap();
     ok(
         at(&["new", "dev"]),
         "Created thread dev. Start it: ai thread resume dev\n",
     );
-    ok(at(&["session-name", "dev"]), "quran.thayyil.net.dev\n");
+    ok(at(&["session-name", "dev"]), "quran.dev\n");
 
     let long = "l".repeat(196);
     ok(
@@ -2643,10 +2645,82 @@ fn a_session_is_named_by_its_threads_address() {
     fails(
         s.ai(&["session-name", "dev"]),
         "The project's folder ~/ai/projects/re po has a name a thread's address can't begin \
-         with: use letters, digits, '.', '-' and '_'. Rename the folder; ai finds it by its id.\n",
+         with: use letters, digits, '-' and '_'. Rename the folder; ai finds it by its id.\n",
     );
     fs::rename(&odd, s.homes().repo.join("projects/renamed")).unwrap();
     ok(s.ai(&["session-name", "dev"]), "renamed.dev\n");
+}
+
+/// A project's folder an earlier ai named with a dot: every command that reads its threads, from
+/// a checkout, by an address or across `~/ai`, refuses it and says how to rename it, and once
+/// renamed as it says, the threads are read again.
+#[test]
+fn a_project_folder_with_a_dot_is_refused_until_renamed() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let other = s.other();
+    let ai = s.homes().repo;
+    let dotted = ai.join("projects/re.po");
+    fs::rename(ai.join("projects/repo"), &dotted).unwrap();
+    git(&ai, &["add", "--all"]);
+    git(
+        &ai,
+        &["commit", "-q", "--no-verify", "-m", "an earlier ai's name"],
+    );
+    let refused = "The project's folder ~/ai/projects/re.po has a dot in its name, which a \
+                   thread's address, <project>.<thread>, keeps to end the project's name. Rename \
+                   it in one commit, by hand: git -C ~/ai mv projects/re.po projects/re-po && git \
+                   -C ~/ai commit --no-verify -m 'Rename project re.po to re-po'. ai finds the \
+                   folder by its id. Then run `ai init` in each checkout of the project, which \
+                   links its private settings there again.\n";
+    fails(s.ai(&["list"]), refused);
+    fails(s.ai(&["new", "two"]), refused);
+    fails(s.ai(&["session-name", "dev"]), refused);
+    fails(s.ai(&["backup"]), refused);
+    ok(
+        s.cmd(&other).args(["new", "main"]).output().unwrap(),
+        "Created thread main. Start it: ai thread resume main\n",
+    );
+    fails(
+        s.cmd(&other)
+            .args(["move", "other.main", "re.po"])
+            .output()
+            .unwrap(),
+        refused,
+    );
+    assert!(dotted.join("threads/dev").is_dir(), "nothing moved");
+    assert!(
+        ai.join("projects/other/threads/main").is_dir(),
+        "nothing moved"
+    );
+
+    git(&ai, &["mv", "projects/re.po", "projects/re-po"]);
+    git(
+        &ai,
+        &[
+            "commit",
+            "-q",
+            "--no-verify",
+            "-m",
+            "Rename project re.po to re-po",
+        ],
+    );
+    ok(s.ai(&["session-name", "dev"]), "re-po.dev\n");
+    assert_eq!(
+        fs::read_link(s.repo().join("ai.local.toml")).unwrap(),
+        ai.join("projects/repo/ai.toml"),
+        "the link still names the folder as it was first named"
+    );
+    assert_eq!(code(&s.top(None, &["init"])), 0);
+    assert_eq!(
+        fs::read_link(s.repo().join("ai.local.toml")).unwrap(),
+        ai.join("projects/re-po/ai.toml")
+    );
+    assert!(stdout(&s.ai(&["list"])).starts_with("dev  0 turns"));
+    assert_eq!(git(&ai, &["status", "--porcelain"]), "");
 }
 
 #[test]
@@ -4842,7 +4916,6 @@ fn move_refuses_with_its_reason_and_changes_nothing() {
     );
     s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    s.init(&s.root.join("other.x"));
     let ai = s.homes().repo;
     let before = git(&ai, &["log", "--format=%H"]);
 
@@ -4862,12 +4935,6 @@ fn move_refuses_with_its_reason_and_changes_nothing() {
         (
             ["dev", "other"],
             "'dev' is not a thread's address: <project>.<thread>.\n".into(),
-        ),
-        (
-            ["repo.dev", "other.x"],
-            "other.x names two places: project other.x, and project other with the new name x. \
-             For project other.x, name the thread too: other.x.dev\n"
-                .into(),
         ),
         (
             ["repo.dev", "other.a b"],

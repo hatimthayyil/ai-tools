@@ -40,7 +40,7 @@ use crate::{
         record::{Binding, Key},
         rollup::Rollup,
         source::{self, Version},
-        store::{Snapshot, Store, Thread, ThreadInfo, folder_id, split_address},
+        store::{Snapshot, Store, Thread, ThreadInfo, split_address},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
         table::{Counts, DEFAULT_THREAD, Table},
         view::Branch,
@@ -1054,24 +1054,11 @@ fn project_store(homes: &Homes, cwd: &Path, folder: &str) -> Result<Store> {
     }
 }
 
-/// The store and the thread's name `to` names for thread `old`: the project whose folder is
-/// named `to`, where the thread keeps its name, else `<project>.<new name>`, split at its last
-/// dot. An error when both readings name a project.
+/// The store and the thread's name `to` names for thread `old`: `<project>`, where the thread
+/// keeps its name, or `<project>.<new name>`, split at its first dot, since a project's name holds
+/// none.
 fn target<'a>(homes: &Homes, cwd: &Path, to: &'a str, old: &'a str) -> Result<(Store, &'a str)> {
-    let whole = folder_id(homes, to)?.is_some();
-    let split = match to.rsplit_once('.') {
-        Some((p, n)) if folder_id(homes, p)?.is_some() => Some((p, n)),
-        _ => None,
-    };
-    let (folder, name) = match (whole, split) {
-        (true, Some((p, n))) => bail!(
-            "{to} names two places: project {to}, and project {p} with the new name {n}. For \
-             project {to}, name the thread too: {to}.{old}"
-        ),
-        (true, None) => (to, old),
-        (false, Some(split)) => split,
-        (false, None) => (to.rsplit_once('.').map_or(to, |(p, _)| p), old),
-    };
+    let (folder, name) = to.split_once('.').unwrap_or((to, old));
     Ok((project_store(homes, cwd, folder)?, name))
 }
 
