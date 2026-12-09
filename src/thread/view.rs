@@ -12,7 +12,7 @@ use crate::{
     thread::{
         id::Id,
         model::{Item, Tree, Turn},
-        record::{Binding, Key},
+        record::{Binding, Key, pair, paired},
         render::{Cut, WHOLE, item_line, item_text, searched},
         rollup::{self, chunk_last},
         store::Snapshot,
@@ -44,6 +44,22 @@ const TURNS: &str = "Turns";
 
 /// The view's opening: what the thread is and how to read it; `{name}` is the thread.
 const INSTRUCTION: &str = include_str!("prompts/view.txt");
+
+/// What a pair thread's view says of its role; `{thread}` is the thread whose work it checks.
+const PAIR: &str = include_str!("prompts/pair.txt");
+
+/// What the view of a thread with a pair says of it; `{pair}` is the pair thread.
+const PAIRED: &str = include_str!("prompts/paired.txt");
+
+/// What thread `name`'s view says of its part beside its pair: a pair's role, else, when its
+/// pair thread exists (`has_pair`), its parent's; `None` for any other thread.
+pub fn role(name: &str, has_pair: bool) -> Option<String> {
+    match (paired(name), pair(name)) {
+        (Some(thread), _) => Some(PAIR.replace("{thread}", thread)),
+        (None, Some(p)) if has_pair => Some(PAIRED.replace("{pair}", &p)),
+        _ => None,
+    }
+}
 
 /// How much of a turn the view shows, least first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -182,13 +198,17 @@ impl Branch {
         Ok(branch)
     }
 
-    /// The view, in the pieces a page may end between: the instruction, then every turn once,
-    /// oldest first, in the entries of [`Branch::levels`], each whole.
-    pub fn entries(&self, thread: &str) -> Vec<String> {
+    /// The view, in the pieces a page may end between: the instruction and the thread's `role`
+    /// ([`role`]), then every turn once, oldest first, in the entries of [`Branch::levels`],
+    /// each whole.
+    pub fn entries(&self, thread: &str, role: Option<&str>) -> Vec<String> {
         let mut head = format!(
             "# Thread `{thread}`\n\n{}",
             INSTRUCTION.replace("{name}", thread)
         );
+        if let Some(role) = role {
+            head += &format!("\n{role}");
+        }
         if self.xs.is_empty() {
             head += "\nThe thread holds nothing yet.\n";
         }
@@ -1002,7 +1022,7 @@ mod tests {
         assert_eq!(turn[1], "0.1+5|ran it");
         assert_eq!(turn[2], "0.6|ai: m6");
         assert_eq!(
-            section_lines(&b.entries("dev").concat(), TURNS)[..4],
+            section_lines(&b.entries("dev", None).concat(), TURNS)[..4],
             [
                 "0",
                 &format!(".0|user: {}", text(0)),
@@ -1083,7 +1103,7 @@ mod tests {
             branch(chain(&spec, big), &as_refs(&lines)),
             branch(chain(&spec, big), &[]),
         ] {
-            let v = b.entries("dev").concat();
+            let v = b.entries("dev", None).concat();
             let recent: usize = (2997..3000).map(|e| chars(&b.recent_turn(e))).sum();
             let most = b.counts.fold() * 600 + recent + chars(&b.newest(3000)) + 4_000;
             assert!(v.chars().count() <= most, "{}", v.chars().count());
@@ -1100,14 +1120,14 @@ mod tests {
             assert!(list.last().unwrap().starts_with(".0|user: "));
             check(&b);
         }
-        let empty = branch(Vec::new(), &[]).entries("dev").concat();
+        let empty = branch(Vec::new(), &[]).entries("dev", None).concat();
         assert!(empty.ends_with("The thread holds nothing yet.\n"));
     }
 
     #[test]
     fn each_entry_is_a_whole_turn_or_fold_line() {
         let b = branch(chain(&"ucrte".repeat(30), short), &[]);
-        let entries = b.entries("dev");
+        let entries = b.entries("dev", None);
         assert!(entries[0].starts_with("# Thread `dev`\n"));
         assert!(
             entries[0].ends_with("\n## Turns\n"),
@@ -1134,7 +1154,7 @@ mod tests {
                 Counts::default(),
             );
             b.attached = attached;
-            b.entries("dev").concat()
+            b.entries("dev", None).concat()
         };
         let at = "written by test session s at 1970-01-01 00:00.";
         assert!(view(4, false).contains(&format!(
@@ -1144,7 +1164,7 @@ mod tests {
         assert!(view(3, true).contains("follows your session's, which ends at 1.1, "));
         assert!(
             !branch(chain("ututu", short), &[])
-                .entries("dev")
+                .entries("dev", None)
                 .concat()
                 .contains("branches.")
         );

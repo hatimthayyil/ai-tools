@@ -1,0 +1,14 @@
+---
+source: tests/thread_cli.rs
+expression: "format!(\"# Threads\\n{threads}\")"
+---
+# Threads
+
+The following are the threads in this project. Threads are separate
+conversations the user holds with you in parallel. You are in `coding`,
+the line marked `*`. Each line is
+`name  last-active  turns  description`.
+
+* coding       2026-10-14 10:00  2 turns
+  coding.pair  -                 0 turns  pair of coding
+  coding.x     -                 0 turns

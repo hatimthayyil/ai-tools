@@ -176,6 +176,29 @@ fn completion_of_move_offers_projects_then_their_threads() {
 }
 
 #[test]
+fn completion_offers_a_child_thread_beside_its_parent() {
+    let p = Project::new();
+    ok(&common::ai(&p.root)
+        .current_dir(p.dir())
+        .args(["thread", "new", "dev.pair"])
+        .output()
+        .unwrap());
+    p.describe("[threads.\"dev.pair\"]\ndescription = \"Checks dev.\"\n");
+    assert_eq!(
+        p.offered(&["thread", "view", "d"]),
+        ["dev\tOwns the source.", "dev.pair\tChecks dev."]
+    );
+    assert_eq!(
+        p.offered(&["thread", "zoom", "-t", "dev."]),
+        ["dev.pair\tChecks dev."]
+    );
+    assert_eq!(
+        p.offered(&["thread", "move", "proj.dev"]),
+        ["proj.dev", "proj.dev.pair"]
+    );
+}
+
+#[test]
 fn completion_outside_a_project_prints_nothing() {
     let p = Project::new();
     let elsewhere = p.root.join("elsewhere");

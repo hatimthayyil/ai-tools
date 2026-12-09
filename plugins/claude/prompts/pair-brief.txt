@@ -1,0 +1,7 @@
+Write a brief for your pair, `{pair}`. Your reply to this message is
+sent to `{pair}` as you write it, so write only the brief. Say what you
+did and where (commits, files, commands). Give each claim with how you
+verified it, and say plainly what you did not verify, including what
+you took from a subagent's report. Then your rationale, the risks you
+see, the alternatives you set aside, and what the user decided. Ask
+for nothing and argue for nothing: `{pair}` checks the work itself.

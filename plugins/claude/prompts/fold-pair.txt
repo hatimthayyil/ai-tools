@@ -1,0 +1,6 @@
+This thread is the pair of `{thread}`. In the handoff, say where the
+exchange stands: the brief you are checking, what you checked and how,
+so that the check can be run again, what you contest with its
+evidence, what is unclear, and what you have not yet sent. Carry the
+evidence and the open points. Leave out your general impression of
+`{thread}`'s work: the next session should look at the work afresh.
