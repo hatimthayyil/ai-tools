@@ -13,7 +13,7 @@ use ai_tools::{
     settings_file::Homes,
     summariser::Who,
     thread::{
-        Item, Key, Kind, Line, LineKind, Place, Rollup, Snapshot, Store, Tree, claude, read,
+        Item, Key, Kind, Line, LineKind, Rollup, Snapshot, Store, Tree, claude, read,
         write::{Commit, PutLines, Synced, When},
     },
 };
@@ -1493,12 +1493,11 @@ fn upgraded(later: &[String]) -> (Repo, Tree, Snapshot) {
     (r, before.tree().unwrap(), after)
 }
 
-/// What the sync does as it stands: the message comes back as an item of its own off the tool
-/// result it followed, a branch of one item. The session's branch, its turns and the lines over
-/// them stay as they were. With nothing newer, that item is the thread's newest: a view from
-/// outside the session follows it, and a new session grafts onto it.
+/// A message the old reader dropped stays out: the record goes on as it was, with one tip, the
+/// session's, where a new session grafts. Only what the transcript holds after the record is
+/// added.
 #[test]
-fn a_message_the_old_reader_dropped_comes_back_as_a_branch_of_its_own() {
+fn a_message_the_old_reader_dropped_stays_out() {
     let at = r#""timestamp":"2026-12-01T10:01:00.000Z","sessionId":"6f7a8b9c-0d1e-4f2a-8b3c-5d6e7f8a9b0c""#;
     let later = [
         format!(
@@ -1509,41 +1508,193 @@ fn a_message_the_old_reader_dropped_comes_back_as_a_branch_of_its_own() {
         ),
     ]
     .map(|l| l + "\n");
-    // (lines after, items added, tips, the session's tip, the thread's newest)
-    for (later, added, tips, tip, newest) in [
-        (&[][..], &["q1<-r1"][..], [3, 4], 3, 4),
-        (
-            &later[..],
-            &["q1<-r1", "u2<-a2", "a3<-u2"][..],
-            [4, 6],
-            6,
-            6,
-        ),
+    for (later, added, tip) in [
+        (&[][..], &[][..], 3),
+        (&later[..], &["u2<-a2", "a3<-u2"][..], 5),
     ] {
-        let (_r, before, s) = upgraded(later);
+        let (r, before, s) = upgraded(later);
         let n = later.len();
-        assert_eq!(links(&s.items().unwrap())[4..], *added, "later {n}");
-        assert_eq!(s.tips().unwrap(), tips, "later {n}: two branches");
+        let items = s.items().unwrap();
+        assert_eq!(links(&items)[4..], *added, "later {n}");
+        assert!(!entries(&items).contains(&"q1".into()), "later {n}");
+        assert_eq!(s.tips().unwrap(), [tip], "later {n}: one branch");
         let session = s.binding("claude", "s-1").unwrap().unwrap();
-        assert_eq!(session.tip, Some(tip), "later {n}: the session's view");
-        assert_eq!(
-            s.tips().unwrap().last(),
-            Some(&newest),
-            "later {n}: the newest"
-        );
-        assert_eq!(
-            s.graft().unwrap(),
-            Some(newest),
-            "later {n}: a new session's graft"
-        );
+        assert_eq!(session.tip, Some(tip), "later {n}: the session's tip");
         let tree = s.tree().unwrap();
         for i in 0..4 {
             assert_eq!(tree.place(i), before.place(i), "later {n}: item {i}'s turn");
         }
-        assert_eq!(tree.place(4), Place { turn: 1, item: 0 }, "later {n}");
         let (old, new) = (Rollup::new(&before), Rollup::new(&tree));
         for (k, src) in old.lines() {
             assert_eq!(new.source(*k), Some(src), "later {n}: line {k} stands");
+        }
+
+        let p = r.transcript("s-2", &relabel(&lines("plain.jsonl"), "n-"));
+        attach("dev", "claude", "s-2", Some(&p))
+            .apply(&r.store())
+            .unwrap();
+        let s = r.store().thread("dev").unwrap().snapshot().unwrap();
+        let next = s.binding("claude", "s-2").unwrap().unwrap();
+        assert_eq!(next.graft, Some(tip), "later {n}: a new session's graft");
+    }
+}
+
+/// A message queued mid-run that the record has not reached yet is added, in its place.
+#[test]
+fn a_message_queued_mid_run_is_added_when_the_record_reaches_it() {
+    let r = Repo::new();
+    let all = lines("interject-peer.jsonl");
+    let path = r.transcript("s-1", &all[..3]);
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&r.store())
+        .unwrap();
+    r.transcript("s-1", &all);
+    synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap();
+    let s = r.store().thread("dev").unwrap().snapshot().unwrap();
+    let items = s.items().unwrap();
+    assert_eq!(
+        links(&items),
+        ["u1<-", "a1<-u1", "r1<-a1", "q1<-r1", "a2<-q1"]
+    );
+    assert_eq!(
+        items[3].kind,
+        Kind::Work {
+            from: "project.review".into(),
+            text: "Also sort the entries by date.".into()
+        }
+    );
+    assert_eq!(s.tips().unwrap(), [4]);
+}
+
+/// Nothing the transcripts hold past what the thread read is left out: a fork whose copies run
+/// past what its parent's sync read, its parent synced after it, and a transcript cut and
+/// written on.
+#[test]
+fn a_sync_leaves_out_nothing_past_what_the_thread_holds() {
+    let r = Repo::new();
+    let store = r.store();
+    let all = lines("rewind.jsonl");
+    let p1 = r.transcript("s-1", &all[..3]);
+    attach("dev", "claude", "s-1", Some(&p1))
+        .apply(&store)
+        .unwrap();
+    let forked: Vec<String> = all
+        .iter()
+        .map(|l| l.replace("3c4d5e6f", "99999999"))
+        .collect();
+    let p2 = r.transcript("s-2", &forked);
+    attach("dev", "claude", "s-2", Some(&p2))
+        .apply(&store)
+        .unwrap();
+    r.transcript("s-1", &all[..8]);
+    synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap();
+    let items = store
+        .thread("dev")
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .items()
+        .unwrap();
+    assert_eq!(
+        entries(&items),
+        entries(&claude::read(&p2, "s-2").unwrap()),
+        "every entry of the fork, its copies included, once"
+    );
+
+    let r = Repo::new();
+    let all = lines("tools.jsonl");
+    let path = r.transcript("s-1", &all);
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&r.store())
+        .unwrap();
+    let more = relabel(&lines("plain.jsonl"), "n-");
+    let mut regrown = all[..4].to_vec();
+    regrown.extend(more.iter().cloned());
+    r.transcript("s-1", &regrown);
+    synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap();
+    let items = r
+        .store()
+        .thread("dev")
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .items()
+        .unwrap();
+    let parsed = claude::read(&path, "s-1").unwrap();
+    let fresh: Vec<String> = entries(&parsed)
+        .into_iter()
+        .filter(|e| e.starts_with("n-"))
+        .collect();
+    assert!(!fresh.is_empty());
+    assert_eq!(
+        entries(&items)[items.len() - fresh.len()..],
+        fresh,
+        "what a cut transcript holds after the cut is added"
+    );
+}
+
+/// The subagent fixture's transcript with the coordinator's message queued mid-run after its
+/// tool result, `cq1`, as Claude Code writes it: no `commandMode`. The reply after it hangs on it.
+fn subagent_queued() -> Vec<String> {
+    let dir = fixture("subagent/subagents");
+    let text = fs::read_to_string(dir.join("agent-a1b2c3d4e5f6a7b8c.jsonl")).unwrap();
+    let mut out: Vec<String> = text.split_inclusive('\n').map(String::from).collect();
+    let queued = r#"{"parentUuid":"sr1","isSidechain":true,"agentId":"a1b2c3d4e5f6a7b8c","attachment":{"type":"queued_command","prompt":"Only the last year.","source_uuid":"q-src-3","origin":{"kind":"coordinator"},"isMeta":true,"reminderId":"rm-3"},"type":"attachment","uuid":"cq1","timestamp":"2026-10-14T16:00:30.000Z","sessionId":"s-1"}"#;
+    out.insert(4, format!("{queued}\n"));
+    out[5] = out[5].replace(r#""parentUuid":"sr1""#, r#""parentUuid":"cq1""#);
+    out
+}
+
+/// Writes session s-1's subagent transcript, its meta file beside it.
+fn subagent_lines(r: &Repo, lines: &[String]) {
+    let dir = r.dir.path().join("s-1/subagents");
+    fs::create_dir_all(&dir).unwrap();
+    let meta = "agent-a1b2c3d4e5f6a7b8c.meta.json";
+    fs::copy(fixture("subagent/subagents").join(meta), dir.join(meta)).unwrap();
+    fs::write(dir.join("agent-a1b2c3d4e5f6a7b8c.jsonl"), lines.concat()).unwrap();
+}
+
+/// A subagent's record takes its transcript in order too: the coordinator's message an older
+/// reader dropped stays out, and one the record has not reached yet is added.
+#[test]
+fn a_subagent_takes_its_transcript_in_order() {
+    let all = subagent_queued();
+    let agent_links = |r: &Repo| {
+        let s = r.store().thread("dev").unwrap().snapshot().unwrap();
+        s.agent_items("claude", "a1b2c3d4e5f6a7b8c").unwrap()
+    };
+    for (old, want) in [
+        (
+            [&all[..4], &all[5..]].concat(),
+            &[
+                "s1<-", "sa1<-s1", "sr1<-sa1", "sa2<-sr1", "c1<-sa2", "sa3<-c1",
+            ][..],
+        ),
+        (
+            all[..4].to_vec(),
+            &[
+                "s1<-", "sa1<-s1", "sr1<-sa1", "cq1<-sr1", "sa2<-cq1", "c1<-sa2", "sa3<-c1",
+            ][..],
+        ),
+    ] {
+        let r = Repo::new();
+        subagent_lines(&r, &old);
+        let p = r.transcript("s-1", &lines("subagent.jsonl"));
+        attach("dev", "claude", "s-1", Some(&p))
+            .apply(&r.store())
+            .unwrap();
+        subagent_lines(&r, &all);
+        synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap();
+        let items = agent_links(&r);
+        assert_eq!(links(&items), want);
+        if let Some(q) = items.iter().find(|i| i.id.entry == "cq1") {
+            assert_eq!(
+                q.kind,
+                Kind::Work {
+                    from: "coordinator".into(),
+                    text: "Only the last year.".into()
+                }
+            );
         }
     }
 }
