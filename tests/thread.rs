@@ -13,7 +13,7 @@ use ai_tools::{
     settings_file::Homes,
     summariser::Who,
     thread::{
-        Item, Key, Kind, Line, LineKind, Store, Tree, claude, read,
+        Item, Key, Kind, Line, LineKind, Place, Rollup, Snapshot, Store, Tree, claude, read,
         write::{Commit, PutLines, Synced, When},
     },
 };
@@ -1464,4 +1464,86 @@ fn two_processes_syncing_one_thread_lose_nothing() {
         records.lines().count() <= 2 + 2 * steps,
         "a sync with nothing new writes nothing"
     );
+}
+
+/// A session `ai` recorded before it kept a peer's message queued mid-run, synced by the `ai`
+/// that keeps it: the record held every item but that message's (the fixture without its
+/// queued line), and the transcript is whole again, `later` lines after it. The thread before
+/// and after the sync. The file no longer begins with what the thread read, so the sync warns;
+/// on a real upgrade the file is unchanged or grew. Neither changes an item.
+fn upgraded(later: &[String]) -> (Repo, Tree, Snapshot) {
+    let all = lines("interject-peer.jsonl");
+    let r = Repo::new();
+    let mut old = all.clone();
+    old.remove(3);
+    let path = r.transcript("s-1", &old);
+    attach("dev", "claude", "s-1", Some(&path))
+        .apply(&r.store())
+        .unwrap();
+    let thread = r.store().thread("dev").unwrap();
+    let before = thread.snapshot().unwrap();
+    assert_eq!(
+        links(&before.items().unwrap()),
+        ["u1<-", "a1<-u1", "r1<-a1", "a2<-r1"],
+        "as the old reader recorded it"
+    );
+    r.transcript("s-1", &[all, later.to_vec()].concat());
+    synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap();
+    let after = thread.snapshot().unwrap();
+    (r, before.tree().unwrap(), after)
+}
+
+/// What the sync does as it stands: the message comes back as an item of its own off the tool
+/// result it followed, a branch of one item. The session's branch, its turns and the lines over
+/// them stay as they were. With nothing newer, that item is the thread's newest: a view from
+/// outside the session follows it, and a new session grafts onto it.
+#[test]
+fn a_message_the_old_reader_dropped_comes_back_as_a_branch_of_its_own() {
+    let at = r#""timestamp":"2026-12-01T10:01:00.000Z","sessionId":"6f7a8b9c-0d1e-4f2a-8b3c-5d6e7f8a9b0c""#;
+    let later = [
+        format!(
+            r#"{{"parentUuid":"a2","uuid":"u2",{at},"type":"user","origin":{{"kind":"human"}},"message":{{"role":"user","content":"Thanks."}}}}"#
+        ),
+        format!(
+            r#"{{"parentUuid":"u2","uuid":"a3",{at},"type":"assistant","message":{{"model":"m","role":"assistant","content":[{{"type":"text","text":"Done."}}],"stop_reason":"end_turn"}}}}"#
+        ),
+    ]
+    .map(|l| l + "\n");
+    // (lines after, items added, tips, the session's tip, the thread's newest)
+    for (later, added, tips, tip, newest) in [
+        (&[][..], &["q1<-r1"][..], [3, 4], 3, 4),
+        (
+            &later[..],
+            &["q1<-r1", "u2<-a2", "a3<-u2"][..],
+            [4, 6],
+            6,
+            6,
+        ),
+    ] {
+        let (_r, before, s) = upgraded(later);
+        let n = later.len();
+        assert_eq!(links(&s.items().unwrap())[4..], *added, "later {n}");
+        assert_eq!(s.tips().unwrap(), tips, "later {n}: two branches");
+        let session = s.binding("claude", "s-1").unwrap().unwrap();
+        assert_eq!(session.tip, Some(tip), "later {n}: the session's view");
+        assert_eq!(
+            s.tips().unwrap().last(),
+            Some(&newest),
+            "later {n}: the newest"
+        );
+        assert_eq!(
+            s.graft().unwrap(),
+            Some(newest),
+            "later {n}: a new session's graft"
+        );
+        let tree = s.tree().unwrap();
+        for i in 0..4 {
+            assert_eq!(tree.place(i), before.place(i), "later {n}: item {i}'s turn");
+        }
+        assert_eq!(tree.place(4), Place { turn: 1, item: 0 }, "later {n}");
+        let (old, new) = (Rollup::new(&before), Rollup::new(&tree));
+        for (k, src) in old.lines() {
+            assert_eq!(new.source(*k), Some(src), "later {n}: line {k} stands");
+        }
+    }
 }
