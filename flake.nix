@@ -4,6 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     crane.url = "github:ipetkov/crane";
+    dev.url = "github:hatimthayyil/dev";
   };
 
   outputs =
@@ -11,6 +12,7 @@
       self,
       nixpkgs,
       crane,
+      dev,
     }:
     let
       inherit (nixpkgs) lib;
@@ -45,6 +47,7 @@
               ./src
               ./tests
               ./tools/convert
+              (lib.fileset.maybeMissing ./spec)
             ];
           };
           common = {
@@ -150,6 +153,7 @@
                 pkgs.git
                 pkgs.cacert
                 pkgs.restic
+                dev.packages.${system}.quint
               ];
             }
           );
