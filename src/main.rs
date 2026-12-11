@@ -92,6 +92,8 @@ enum Command {
         about = "Back up every harness's transcripts with restic: a local repository, and a remote one if set."
     )]
     Backup(ai_tools::backup::Cli),
+    #[command(about = "Git through GitButler's but, in plain text for agents: ai git status.")]
+    Git(ai_tools::vcs::Cli),
     #[command(
         about = "Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's threads and settings."
     )]
@@ -134,6 +136,7 @@ fn main() -> ExitCode {
         Command::Init(cli) => cli.exec(),
         Command::Commit(cli) => cli.exec(),
         Command::Backup(cli) => cli.exec(),
+        Command::Git(cli) => cli.exec(),
         Command::Convert(cli) => cli.exec(),
         Command::Completions { shell } => completions(&shell),
         Command::Man { dir } => man(&dir),

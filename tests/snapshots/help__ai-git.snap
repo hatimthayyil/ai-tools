@@ -1,0 +1,14 @@
+---
+source: tests/help.rs
+expression: help
+---
+Git through GitButler's but, in plain text for agents: ai git status.
+
+Usage: ai git <COMMAND>
+
+Commands:
+  status  the workspace in plain text: uncommitted changes, stacks and the target.
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help

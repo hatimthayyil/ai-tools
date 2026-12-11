@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+the workspace in plain text: uncommitted changes, stacks and the target.
+
+Usage: ai git status
+
+Options:
+  -h, --help  Print help
+
+Reads but status --json. Commits show but's id, branches their full name and uncommitted files their
+path, as but's commands take them.
