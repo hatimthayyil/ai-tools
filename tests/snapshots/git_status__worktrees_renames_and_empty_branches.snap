@@ -1,0 +1,32 @@
+---
+source: tests/git_status.rs
+expression: "render(&status(fixture(\"worktree\")), &facts)"
+---
+Uncommitted changes:
+  modified base2.txt
+  renamed to moved.txt
+  added wt2.txt, in worktree feat-wt
+
+Branch feat/empty, no commits
+
+Branch feat/c:
+  uzpn c second
+  lsnp c first
+
+Branch feat/b:
+  rzvo b third
+  oxmy b second
+  vkov b first
+
+Branch feat/a2, stacked on feat/a1:
+  nyos a2 second
+  pkmk a2 first
+Branch feat/a1:
+  oomq a1 second
+  xlrl a1 first
+
+Worktree feat-wt at /home/u/.gitbutler-worktrees/repo/feat-wt:
+  Branch feat/wt:
+    mzns wt first
+
+Target origin/main, up to date.

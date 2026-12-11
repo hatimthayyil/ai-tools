@@ -1,0 +1,335 @@
+//! `ai git status`: the text it makes of what `but status --json` printed, recorded in scratch
+//! GitButler workspaces (`tests/fixtures/but`), with what git adds as each workspace's git had it;
+//! what it reads from git, in a repository made here with a stand-in `but`; and how it fails.
+//! No test runs the real `but`.
+
+use std::{
+    collections::HashMap,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use ai_tools::vcs::status::{Facts, Status, render};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+mod common;
+
+/// The recorded JSON `tests/fixtures/but/<name>.json`.
+fn fixture(name: &str) -> Value {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/but/{name}.json"));
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn status(json: Value) -> Status {
+    serde_json::from_value(json).unwrap()
+}
+
+/// Facts with the target `origin/main` and nothing more.
+fn target() -> Facts {
+    Facts {
+        target: "origin/main".to_string(),
+        ..Facts::default()
+    }
+}
+
+/// A stack a1 <- a2 and parallel stacks b and c, one modified file.
+#[test]
+fn stacks_and_parallel_branches() {
+    insta::assert_snapshot!(render(&status(fixture("stacks")), &target()));
+}
+
+/// integration/x holds a merge of feat/a1 and a commit of its own; feat/d is stacked on it. The
+/// merge prints as any commit does.
+#[test]
+fn a_merge_prints_like_any_other_commit() {
+    insta::assert_snapshot!(render(&status(fixture("integration")), &target()));
+}
+
+/// An update left conflict markers in a file that had uncommitted changes.
+#[test]
+fn a_conflicted_file_is_an_uncommitted_change() {
+    insta::assert_snapshot!(render(&status(fixture("conflicted")), &target()));
+}
+
+/// A linked worktree with a commit and an added file; a renamed file; an empty branch.
+#[test]
+fn worktrees_renames_and_empty_branches() {
+    let mut facts = target();
+    facts.worktrees = HashMap::from([(
+        "refs/heads/feat/wt".to_string(),
+        PathBuf::from("/home/u/.gitbutler-worktrees/repo/feat-wt"),
+    )]);
+    insta::assert_snapshot!(render(&status(fixture("worktree")), &facts));
+}
+
+/// `but` 0.23.5's CLI cannot assign a change to a stack, so this moves the recorded change into
+/// a stack's `assignedChanges`, where the GitButler app puts it.
+#[test]
+fn a_change_assigned_to_a_stack_names_it() {
+    let mut json = fixture("stacks");
+    let change = json["uncommittedChanges"].as_array_mut().unwrap().remove(0);
+    json["stacks"][2]["assignedChanges"] = json!([change]);
+    let text = render(&status(json), &target());
+    assert!(text.starts_with(
+        "Uncommitted changes:\n  modified base2.txt, assigned to the stack of feat/a2\n"
+    ));
+}
+
+#[test]
+fn nothing_uncommitted_and_a_target_up_to_date() {
+    let mut json = fixture("stacks");
+    json["uncommittedChanges"] = json!([]);
+    let text = render(&status(json), &target());
+    assert!(text.starts_with("No uncommitted changes.\n"), "{text}");
+    assert!(
+        text.ends_with("Target origin/main, up to date.\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_target_ahead_of_the_workspace_says_how_many_commits() {
+    for (behind, said) in [(1, "1 commit behind"), (2, "2 commits behind")] {
+        let mut json = fixture("stacks");
+        json["upstreamState"]["behind"] = json!(behind);
+        let text = render(&status(json), &target());
+        assert!(
+            text.ends_with(&format!("Target origin/main, {said}.\n")),
+            "{text}"
+        );
+    }
+}
+
+/// A field `ai` doesn't use is ignored, however `but` came to print it.
+#[test]
+fn a_field_ai_does_not_use_is_ignored() {
+    let mut json = fixture("stacks");
+    let want = render(&status(json.clone()), &target());
+    json["stacks"][0]["branches"][0]["mergeStatus"] = json!("clean");
+    json["newTopLevel"] = json!({"a": [1, 2]});
+    json["uncommittedChanges"][0]["hunks"] = json!(3);
+    assert_eq!(render(&status(json), &target()), want);
+}
+
+/// A kind of change `ai` doesn't know prints as `but` names it.
+#[test]
+fn a_kind_of_change_ai_does_not_know_prints_as_but_names_it() {
+    let mut json = fixture("stacks");
+    json["uncommittedChanges"][0]["changeType"] = json!("typeChanged");
+    let text = render(&status(json), &target());
+    assert!(
+        text.starts_with("Uncommitted changes:\n  typeChanged base2.txt\n"),
+        "{text}"
+    );
+}
+
+/// A git repository for `ai git status` to read, its commits made at fixed times so their ids
+/// are the same on every run, and a stand-in `but` that prints what it is given.
+struct Repo {
+    tmp: TempDir,
+}
+
+impl Repo {
+    fn new() -> Repo {
+        let r = Repo {
+            tmp: TempDir::new().unwrap(),
+        };
+        fs::create_dir_all(r.dir()).unwrap();
+        fs::create_dir_all(r.bin()).unwrap();
+        r.git(&["init", "-q", "-b", "main"]);
+        r
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.tmp.path().join("work")
+    }
+
+    fn bin(&self) -> PathBuf {
+        self.tmp.path().join("bin")
+    }
+
+    /// `git args` in the repository, which must succeed; what it printed, trimmed.
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(self.dir())
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@localhost")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@localhost")
+            .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", common::text(&out));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A commit of the file `name` on the current branch; its id.
+    fn commit(&self, name: &str, msg: &str) -> String {
+        fs::write(self.dir().join(name), msg).unwrap();
+        self.git(&["add", name]);
+        self.git(&["commit", "-q", "-m", msg]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// Marks the repository as GitButler does when it has a workspace targeting `origin/main`.
+    fn enrol(&self) {
+        self.git(&["config", "gitbutler.project.targetref", "refs/heads/main"]);
+        self.git(&["config", "branch.main.remote", "origin"]);
+        self.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    }
+
+    /// Puts a `but` on PATH that runs `script`.
+    fn but(&self, script: &str) {
+        let path = self.bin().join("but");
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Puts a `but` on PATH that prints `json`.
+    fn but_prints(&self, json: &Value) {
+        let file = self.tmp.path().join("status.json");
+        fs::write(&file, json.to_string()).unwrap();
+        self.but(&format!("cat '{}'", file.display()));
+    }
+
+    /// `ai git status` run in the repository, with the stand-in `but` first on PATH.
+    fn status(&self) -> Output {
+        common::ai(self.tmp.path())
+            .args(["git", "status"])
+            .current_dir(self.dir())
+            .env(
+                "PATH",
+                format!("{}:{}", self.bin().display(), common::path()),
+            )
+            .output()
+            .unwrap()
+    }
+}
+
+/// The target is named from git's config; no commit is read, so ids `but` gives that git lacks
+/// do no harm.
+#[test]
+fn the_target_is_named_from_git_config() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    r.but_prints(&fixture("stacks"));
+    let o = r.status();
+    assert!(
+        common::ok(&o).ends_with("\nTarget origin/main, up to date.\n"),
+        "{}",
+        common::text(&o)
+    );
+}
+
+#[test]
+fn outside_a_git_repository_it_fails() {
+    let r = Repo::new();
+    fs::remove_dir_all(r.dir().join(".git")).unwrap();
+    let o = r.status();
+    assert_eq!(common::code(&o), 1, "{}", common::text(&o));
+    assert!(
+        common::stderr(&o).contains("is in no git repository"),
+        "{}",
+        common::text(&o)
+    );
+}
+
+/// `but status` would set up a workspace; `ai git status` does not run it.
+#[test]
+fn a_repository_without_a_workspace_fails_before_but_runs() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    let ran = r.tmp.path().join("ran");
+    r.but(&format!("touch '{}'", ran.display()));
+    let o = r.status();
+    assert_eq!(common::code(&o), 1, "{}", common::text(&o));
+    let e = common::stderr(&o);
+    assert!(e.contains("has no GitButler workspace"), "{e}");
+    assert_eq!(e.lines().count(), 1, "{e}");
+    assert!(!ran.exists(), "but ran");
+}
+
+#[test]
+fn a_failing_but_fails_with_what_it_said() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    r.but("echo 'Error: the workspace is broken' >&2; echo 'Hint: fix it' >&2; exit 3");
+    let o = r.status();
+    assert_eq!(common::code(&o), 1, "{}", common::text(&o));
+    assert_eq!(
+        common::stderr(&o),
+        "but status --json failed (exit status: 3): Error: the workspace is broken Hint: fix \
+         it\n"
+    );
+    assert_eq!(common::stdout(&o), "");
+}
+
+#[test]
+fn without_but_it_fails() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    let o = common::ai(r.tmp.path())
+        .args(["git", "status"])
+        .current_dir(r.dir())
+        .env("PATH", r.bin())
+        .output()
+        .unwrap();
+    assert_eq!(common::code(&o), 1, "{}", common::text(&o));
+    assert_eq!(
+        common::stderr(&o),
+        "Cannot run but: there is no but program on PATH.\n"
+    );
+}
+
+/// A field `ai` uses that is missing fails with one line and prints nothing.
+#[test]
+fn json_missing_a_field_ai_uses_fails_and_prints_nothing() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    let mut json = fixture("stacks");
+    json["stacks"][0]["branches"][0]["commits"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("message");
+    r.but_prints(&json);
+    let o = r.status();
+    assert_eq!(common::code(&o), 1, "{}", common::text(&o));
+    let e = common::stderr(&o);
+    assert_eq!(e.lines().count(), 1, "{e}");
+    assert!(
+        e.contains("but status --json printed what ai cannot read"),
+        "{e}"
+    );
+    assert!(e.contains("missing field `message`"), "{e}");
+    assert_eq!(common::stdout(&o), "");
+}
+
+/// A field `ai` uses that has another type fails the same way.
+#[test]
+fn json_with_a_field_of_the_wrong_type_fails_and_prints_nothing() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    let mut json = fixture("stacks");
+    json["upstreamState"]["behind"] = json!("many");
+    r.but_prints(&json);
+    let o = r.status();
+    assert_eq!(common::code(&o), 1, "{}", common::text(&o));
+    let e = common::stderr(&o);
+    assert_eq!(e.lines().count(), 1, "{e}");
+    assert!(e.contains("invalid type"), "{e}");
+    assert_eq!(common::stdout(&o), "");
+}
