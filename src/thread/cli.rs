@@ -1136,8 +1136,10 @@ fn attached(thread: &Thread) -> Result<Vec<(String, String)>> {
 }
 
 /// Those of `sessions` of `thread` that run on this machine, each with its name in its harness
-/// if it has one. Only Claude Code sessions are checked: ai attaches no other harness's. Claude
-/// Code is asked under each configuration directory the thread's sessions were started under.
+/// if it has one. Only Claude Code sessions are checked: ai cannot tell which sessions of another
+/// harness run, so a Codex session, attached with the hidden `--harness codex`, is taken as not
+/// running. Claude Code is asked under each configuration directory the thread's sessions were
+/// started under.
 fn running(
     thread: &Thread,
     sessions: &[(String, String)],
