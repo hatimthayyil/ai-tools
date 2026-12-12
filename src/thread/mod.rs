@@ -2,7 +2,6 @@
 //! `~/ai`, with a tree of summaries over their turns.
 
 mod backup;
-pub mod claude;
 mod cli;
 pub mod complete;
 pub mod id;

@@ -1,12 +1,13 @@
 //! Claude Code: the variables it sets in the sessions it runs, its configuration folder, where
 //! in it it keeps a session's transcript and how to read one ([`read`]), the sessions it runs
-//! on this machine, and the names it keeps.
+//! on this machine, the names it keeps, and how it starts and resumes a session.
 
 pub(super) mod read;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{self, BufRead},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -15,7 +16,10 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
-use crate::command;
+use crate::{
+    command,
+    harness::{Launch, Start, Started},
+};
 
 /// The variable that names Claude Code's configuration folder.
 const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
@@ -38,7 +42,7 @@ pub(super) fn session(var: impl Fn(&str) -> Option<String>) -> Option<String> {
 
 /// Claude Code's configuration folder, read through `var`: `$CLAUDE_CONFIG_DIR`, else
 /// `~/.claude`.
-pub(crate) fn config_dir(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+pub(super) fn config_dir(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     var(CONFIG_DIR)
         .map(PathBuf::from)
@@ -64,7 +68,7 @@ fn project_dir(cwd: &Path) -> String {
 
 /// Where Claude Code writes the transcript of `session` under `config`, for a session started
 /// in `cwd`.
-pub(crate) fn transcript_path(config: &Path, session: &str, cwd: &Path) -> PathBuf {
+fn transcript_path(config: &Path, session: &str, cwd: &Path) -> PathBuf {
     config
         .join("projects")
         .join(project_dir(cwd))
@@ -178,6 +182,58 @@ fn parse_running(bytes: &[u8]) -> Result<BTreeMap<String, Option<String>>> {
             Some((id.to_string(), s["name"].as_str().map(String::from)))
         })
         .collect())
+}
+
+/// The directory the session of the transcript at `path` ran in: the `cwd` of its first entry
+/// that records one.
+pub(super) fn ran_in(path: &Path) -> Option<PathBuf> {
+    let f = fs::File::open(path).ok()?;
+    io::BufReader::new(f)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|l| {
+            let v: Value = serde_json::from_str(&l).ok()?;
+            v["cwd"]
+                .as_str()
+                .filter(|d| !d.is_empty())
+                .map(PathBuf::from)
+        })
+}
+
+/// A new session as `launch` says: its id, made here, the transcript Claude Code will write it
+/// to, and `claude --session-id <id>`.
+pub(super) fn start(launch: &Launch) -> Result<Start> {
+    let session = uuid::Uuid::new_v4().to_string();
+    let config = config_dir(|k| std::env::var(k).ok())
+        .context("No home directory: set CLAUDE_CONFIG_DIR.")?;
+    let transcript = transcript_path(&config, &session, launch.dir);
+    Ok(Start {
+        command: command(["--session-id", &session], launch),
+        session: Started {
+            session,
+            transcript,
+        },
+    })
+}
+
+/// `claude --resume <session>`, as `launch` says.
+pub(super) fn resume(session: &str, launch: &Launch) -> Command {
+    command(["--resume", session], launch)
+}
+
+/// `claude` in `launch`'s folder with `first`, the session's name, the thread's instructions as
+/// an added system prompt, then the launcher's arguments, last so that a `--name` among them
+/// wins.
+fn command(first: [&str; 2], launch: &Launch) -> Command {
+    let mut claude = Command::new("claude");
+    claude.args(first);
+    // One word, so that a name beginning with '-' is never read as an option.
+    claude.arg(format!("--name={}", launch.name));
+    if let Some(text) = launch.instructions {
+        claude.args(["--append-system-prompt", text]);
+    }
+    claude.args(launch.args).current_dir(launch.dir);
+    claude
 }
 
 /// The model of the last answer in `session`'s transcript, found through `var` from the
