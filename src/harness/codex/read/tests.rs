@@ -1362,27 +1362,44 @@ fn a_session_ran_in_the_folder_of_its_last_turn() {
     assert_eq!(e, format!("Cannot read {}.", path.display()));
 }
 
-/// Reads every rollout file under the tester's own Codex home, and prints how many read,
-/// how many the first record refused, and the first error of the rest. It tells when a
-/// Codex update wrote a record ai does not know. It prints no content of a session.
+/// Reads every rollout file of the Codex home that the variable `AI_TEST_CODEX_HOME` names, in
+/// its `sessions` and `archived_sessions` folders, and prints how many read, how many were
+/// refused as a session ai does not read, and how many failed. It tells when a Codex update
+/// wrote a record ai does not know. It reads no folder it is not given: without the variable,
+/// or in a home with no session, it fails and says so.
+///
+/// On a failure it prints the first error, which names the file's path, with the session's id
+/// in it, the line and the ordinal of a record, the version of Codex, and the tag, the field's
+/// name or the tool call's id the reader stopped at. No error holds the text of a message.
 #[test]
-#[ignore = "reads the tester's own Codex sessions"]
+#[ignore = "reads the Codex home that AI_TEST_CODEX_HOME names"]
 fn the_testers_own_sessions_read() {
-    let home = super::super::home(|k| std::env::var(k).ok()).expect("a Codex home");
+    const HOME: &str = "AI_TEST_CODEX_HOME";
+    let Some(home) = std::env::var_os(HOME).map(PathBuf::from) else {
+        panic!("Set {HOME} to the Codex home whose sessions this test reads, such as ~/.codex.");
+    };
+    let mut files = super::super::below(&home.join("sessions"), 3);
+    files.extend(super::super::below(&home.join("archived_sessions"), 0));
     let (mut read, mut refused, mut failed) = (0, 0, Vec::new());
-    for path in super::super::below(&home.join("sessions"), 3) {
+    for path in &files {
         let name = path.file_name().unwrap().to_str().unwrap();
         let Some(name) = super::super::Name::parse(name) else {
             continue;
         };
-        match items(name.session, &path) {
+        match Codex.items(name.session, path) {
             Ok(_) => read += 1,
             Err(e) if e.to_string().starts_with("Cannot read codex session") => refused += 1,
             Err(e) => failed.push(e.to_string()),
         }
     }
+    assert!(
+        read + refused + failed.len() > 0,
+        "{} holds no Codex session: no rollout file is in its sessions or archived_sessions \
+         folder. {HOME} names it.",
+        home.display()
+    );
     println!(
-        "{read} read, {refused} refused by their first record, {} failed",
+        "{read} read, {refused} refused as sessions ai does not read, {} failed",
         failed.len()
     );
     if let Some(first) = failed.first() {
