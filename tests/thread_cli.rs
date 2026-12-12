@@ -962,6 +962,118 @@ fn compact_session_fails_with_its_reason() {
     );
 }
 
+/// The id of the Codex session that the files of `tests/fixtures/codex` are of.
+const CODEX_SESSION: &str = "0199c0de-0001-7000-8000-00000000c0de";
+
+/// The text of a rollout file of [`CODEX_SESSION`] in `tests/fixtures/codex`.
+fn codex_fixture(name: &str) -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex");
+    fs::read_to_string(p.join(name)).unwrap()
+}
+
+impl Sandbox {
+    /// The sandbox's Codex home, which `ai` is told of only through [`Sandbox::ai_codex`].
+    fn codex_home(&self) -> PathBuf {
+        self.root.join("codex")
+    }
+
+    /// Writes `text` as the rollout file of [`CODEX_SESSION`], where Codex keeps a session
+    /// begun on 12 December 2026.
+    fn rollout(&self, text: &str) -> PathBuf {
+        let day = self.codex_home().join("sessions/2026/12/12");
+        fs::create_dir_all(&day).unwrap();
+        let p = day.join(format!("rollout-2026-12-12T10-00-00-{CODEX_SESSION}.jsonl"));
+        fs::write(&p, text).unwrap();
+        p
+    }
+
+    /// `ai thread args` for [`CODEX_SESSION`], run in the repository with `CODEX_HOME` set to
+    /// the sandbox's Codex home.
+    fn ai_codex(&self, args: &[&str]) -> Output {
+        self.cmd(&self.repo())
+            .env("CODEX_HOME", self.codex_home())
+            .args(args)
+            .args(["--harness", "codex", "--session", CODEX_SESSION])
+            .output()
+            .unwrap()
+    }
+}
+
+/// A file opened as Codex opens a lock file, and locked as it locks one.
+fn codex_lock(path: &Path) -> File {
+    let file = File::options().read(true).write(true).open(path).unwrap();
+    file.try_lock().unwrap();
+    file
+}
+
+#[test]
+fn remove_refuses_and_rename_tells_while_an_attached_codex_session_runs() {
+    let s = Sandbox::new();
+    s.rollout(&codex_fixture("plain.jsonl"));
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_codex(&["attach", "dev"]), "Attached to dev.\n");
+    let locks = s.codex_home().join("thread-writer-locks");
+    fs::create_dir_all(&locks).unwrap();
+    let coordination = locks.join(".coordination.lock");
+    let session = locks.join(format!("{CODEX_SESSION}.lock"));
+    fs::write(&coordination, "").unwrap();
+    fs::write(&session, "").unwrap();
+
+    // These runs are told of no Codex home: the session's is known from where its rollout
+    // file sits, kept when the session was attached.
+    let open = codex_lock(&session);
+    fails(
+        s.ai(&["remove", "dev"]),
+        &format!(
+            "Thread dev's session codex {CODEX_SESSION} is running. End it, then try again.\n"
+        ),
+    );
+    let o = s.ai(&["rename", "dev", "reviewer"]);
+    assert_eq!(
+        (code(&o), stdout(&o).as_str(), stderr(&o)),
+        (
+            0,
+            "Renamed thread dev to reviewer.\n",
+            format!(
+                "Session codex {CODEX_SESSION} runs without a name. Name it again there: \
+                 /rename repo.reviewer\n"
+            )
+        )
+    );
+
+    let asking = codex_lock(&coordination);
+    fails(
+        s.ai(&["remove", "reviewer"]),
+        &format!(
+            "Cannot tell whether thread reviewer's sessions are running: another process has \
+             held Codex's lock {} for 2s.\n",
+            coordination.display()
+        ),
+    );
+    drop(asking);
+    fails(
+        s.ai(&["remove", "reviewer"]),
+        &format!(
+            "Thread reviewer's session codex {CODEX_SESSION} is running. End it, then try \
+             again.\n"
+        ),
+    );
+
+    drop(open);
+    let o = s.ai(&["remove", "reviewer"]);
+    assert_eq!(
+        code(&o),
+        0,
+        "a lock file nobody holds says nothing: {}",
+        stderr(&o)
+    );
+    assert!(stdout(&o).starts_with("Removed thread reviewer. Restore it: "));
+    assert!(session.exists(), "and ai removes none");
+}
+
 /// What `ai reply` adds to the error of a reference that fails.
 const PART: &str = "To quote part of an answer, select it and run /reply.";
 

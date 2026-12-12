@@ -64,8 +64,8 @@ pub trait Harness: Sync {
     /// if the harness would cut it.
     fn session_name<'a>(&self, address: &'a str) -> Result<&'a str>;
 
-    /// Its sessions that run on this machine, by id, each with its name if it has one. The
-    /// harness is asked under ai's own environment, and under each of `configs`, the
+    /// Its sessions that run on this machine, by id, each with its name if the harness tells
+    /// one. The harness is asked under ai's own environment, and under each of `configs`, the
     /// configuration folders its sessions were started under.
     fn running(&self, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>>;
 
