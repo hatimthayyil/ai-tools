@@ -18,7 +18,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-use crate::thread::model::Transcript;
+use crate::thread::model::{Item, Transcript};
 
 /// A harness ai knows. Bindings, source records and the command line name it by
 /// [`Harness::name`].
@@ -89,6 +89,15 @@ impl Harness {
         match self {
             Harness::Claude => claude::read::read(session, path),
             Harness::Codex => codex::read(path),
+        }
+    }
+
+    /// The items of the session's own transcript file at `path`, and of no file that goes with
+    /// it; an error while there is no file.
+    pub fn items(self, session: &str, path: &Path) -> Result<Vec<Item>> {
+        match self {
+            Harness::Claude => claude::read::items(session, path),
+            Harness::Codex => bail!("ai thread cannot read codex sessions."),
         }
     }
 

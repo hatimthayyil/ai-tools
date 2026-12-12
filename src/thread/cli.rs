@@ -2148,7 +2148,14 @@ fn session_tree(cwd: &Path, c: &Current) -> Result<super::model::Tree> {
     let Some(path) = c.transcript(cwd) else {
         bail!("Cannot find the transcript of session {}.", c.session);
     };
-    let items = c.harness.read(&c.session, &path)?.items;
+    let unwritten = |e: &anyhow::Error| {
+        e.downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+    };
+    let items = match c.harness.items(&c.session, &path) {
+        Err(e) if unwritten(&e) => Vec::new(),
+        r => r?,
+    };
     Ok(super::model::Tree::new(items))
 }
 
