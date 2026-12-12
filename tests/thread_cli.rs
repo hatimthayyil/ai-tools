@@ -1142,6 +1142,59 @@ fn a_codex_session_attached_to_a_thread_is_synced_and_read() {
     assert!(list.starts_with("dev  2 turns  "), "{list}");
 }
 
+/// Codex leaves the file a session began in as it was, and the session goes on in a new file,
+/// named with a rollout id, in the folder of the day it was taken back.
+#[test]
+fn a_codex_session_taken_back_to_an_earlier_message_is_not_synced_from_its_old_file() {
+    let s = Sandbox::new();
+    let began = s.rollout(&codex_fixture("resume.jsonl"));
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_codex(&["attach", "dev"]), "Attached to dev.\n");
+    ok(s.ai_codex(&["sync-session"]), "");
+
+    let day = s.codex_home().join("sessions/2026/12/13");
+    fs::create_dir_all(&day).unwrap();
+    let on = day.join(format!(
+        "rollout-2026-12-13T09-00-00-{CODEX_SESSION}_0199c0de-0002-7000-8000-00000000c0de.jsonl"
+    ));
+    let first = json!({
+        "timestamp": "2026-12-13T09:00:00.000Z", "ordinal": 8, "type": "session_meta",
+        "payload": {
+            "id": CODEX_SESSION, "session_id": CODEX_SESSION, "cwd": "/work/app",
+            "cli_version": "0.177.3", "source": "cli", "history_mode": "paginated",
+            "history_base": {
+                "thread_id": CODEX_SESSION, "end_ordinal_exclusive": 8, "end_byte_offset": 2600,
+            },
+        },
+    });
+    fs::write(&on, format!("{first}\n")).unwrap();
+    let refused = format!(
+        "Cannot read codex session {CODEX_SESSION}: it was taken back to an earlier message and \
+         goes on in {}, and ai does not read such a session yet: {}.\n",
+        on.display(),
+        began.display()
+    );
+    // The sync is told of no transcript and no Codex home: it reads the path the thread
+    // keeps, the file the session began in.
+    let flags = ["--harness", "codex", "--session", CODEX_SESSION];
+    fails(s.ai(&[&["sync-session"][..], &flags].concat()), &refused);
+    fails(s.ai_codex(&["sync-session"]), &refused);
+    ok(
+        s.ai(&["zoom", "-t", "dev", "1"]),
+        "1.0|user: Now tag the release.\n1.1|ai: Tagging.\n1.2|ai: Tagged v1.2.0.\n",
+    );
+    let again = stderr(&s.ai_codex(&["attach", "dev"]));
+    assert!(
+        again.starts_with(&format!(
+            "Cannot read codex session {CODEX_SESSION}: it continues session {CODEX_SESSION} "
+        )),
+        "found by its name, the file it goes on in is refused by its first record: {again}"
+    );
+}
+
 /// What `ai reply` adds to the error of a reference that fails.
 const PART: &str = "To quote part of an answer, select it and run /reply.";
 
