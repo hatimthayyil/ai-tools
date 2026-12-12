@@ -5,7 +5,11 @@ use std::path::Path;
 
 use gix::bstr::ByteSlice;
 
-use crate::{harness::Harness, memory::record::Place, summariser::Who};
+use crate::{
+    harness::{self, Claude, Harness},
+    memory::record::Place,
+    summariser::Who,
+};
 
 /// The git repository at `cwd`: its identity, `HEAD` and branch.
 pub fn place(cwd: &Path) -> Place {
@@ -51,15 +55,15 @@ fn owner_name(url: &gix::bstr::BStr) -> Option<String> {
 pub fn who(var: impl Fn(&str) -> Option<String>) -> Who {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     let agent = var("AI_AGENT").or_else(|| {
-        Harness::ALL
+        harness::ALL
             .into_iter()
-            .find(|h| h.present(var))
+            .find(|h| h.present(&var))
             .map(|h| agent(h).to_string())
     });
-    let session = Harness::ALL
+    let session = harness::ALL
         .into_iter()
-        .find_map(|h| Some((h, h.session(var)?)));
-    let model = var("AI_MODEL").or_else(|| session.as_ref().and_then(|(h, id)| h.model(var, id)));
+        .find_map(|h| Some((h, h.session(&var)?)));
+    let model = var("AI_MODEL").or_else(|| session.as_ref().and_then(|(h, id)| h.model(&var, id)));
     Who {
         agent: agent.unwrap_or_default(),
         model: model.unwrap_or_default(),
@@ -70,11 +74,13 @@ pub fn who(var: impl Fn(&str) -> Option<String>) -> Who {
     }
 }
 
-/// The name a memory message gives the agent of harness `h`.
-fn agent(h: Harness) -> &'static str {
-    match h {
-        Harness::Claude => "claude-code",
-        Harness::Codex => "codex",
+/// The name a memory message gives the agent of harness `h`: `claude-code` for Claude Code, and
+/// any other harness's own name.
+fn agent(h: &dyn Harness) -> &'static str {
+    if h.name() == Claude.name() {
+        "claude-code"
+    } else {
+        h.name()
     }
 }
 

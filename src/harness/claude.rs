@@ -2,7 +2,7 @@
 //! in it it keeps a session's transcript and how to read one ([`read`]), the sessions it runs
 //! on this machine, the names it keeps, and how it starts and resumes a session.
 
-pub(super) mod read;
+mod read;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,8 +18,12 @@ use serde_json::Value;
 
 use crate::{
     command,
-    harness::{Launch, Start, Started},
+    harness::{Env, Harness, Launch, Start, Started, last_model},
+    thread::model::{Item, Transcript},
 };
+
+/// Claude Code, `claude`.
+pub struct Claude;
 
 /// The variable that names Claude Code's configuration folder.
 const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
@@ -30,32 +34,139 @@ const SESSION: &str = "CLAUDE_CODE_SESSION_ID";
 /// The variable Claude Code sets in every command it runs.
 const MARKER: &str = "CLAUDECODE";
 
-/// Whether `var` says this process runs under Claude Code.
-pub(super) fn present(var: impl Fn(&str) -> Option<String>) -> bool {
-    var(MARKER).is_some()
-}
+/// How long `claude agents --json` may take to list the sessions before the command that asked
+/// fails.
+const AGENTS_LIMIT: Duration = Duration::from_secs(60);
 
-/// The Claude Code session running this process, read through `var`.
-pub(super) fn session(var: impl Fn(&str) -> Option<String>) -> Option<String> {
-    var(SESSION)
+/// The most characters Claude Code keeps of a session's name, from `--name` or `/rename`.
+const NAME_MAX: usize = 200;
+
+impl Harness for Claude {
+    fn name(&self) -> &'static str {
+        "claude"
+    }
+
+    /// Claude Code sets `CLAUDECODE` in every command it runs; set to nothing, it says nothing.
+    fn present(&self, var: Env) -> bool {
+        var(MARKER).is_some_and(|v| !v.is_empty())
+    }
+
+    /// `CLAUDE_CODE_SESSION_ID`, unless it is set to nothing.
+    fn session(&self, var: Env) -> Option<String> {
+        var(SESSION).filter(|v| !v.is_empty())
+    }
+
+    /// The transcript of `session` under the configuration folder `var` names ([`config_dir`]):
+    /// in the project folder of `cwd`, else in whichever project folder holds it.
+    fn transcript(&self, var: Env, session: &str, cwd: &Path) -> Option<PathBuf> {
+        transcript(&config_dir(var)?, session, cwd)
+    }
+
+    /// The model of the last answer in `session`'s transcript, found through `var` from the
+    /// current folder.
+    fn model(&self, var: Env, session: &str) -> Option<String> {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let path = transcript(&config_dir(var)?, session, &cwd)?;
+        last_model(&path, r#""type":"assistant""#, "/message/model")
+    }
+
+    /// The configuration folder that keeps the session transcript `transcript`, which Claude
+    /// Code writes at `<folder>/projects/<project>/<session>.jsonl`; `None` for a path of another
+    /// shape.
+    fn config_of(&self, transcript: &Path) -> Option<PathBuf> {
+        let projects = transcript.parent()?.parent()?;
+        (projects.file_name()? == "projects")
+            .then(|| projects.parent().map(Path::to_path_buf))
+            .flatten()
+    }
+
+    /// The transcript at `path` with the files of its companion folder, the transcript's path
+    /// without its extension, and the subagents whose transcripts are there.
+    fn read(&self, session: &str, path: &Path) -> Result<Transcript> {
+        read::read(session, path)
+    }
+
+    fn items(&self, session: &str, path: &Path) -> Result<Vec<Item>> {
+        read::items(session, path)
+    }
+
+    /// A subagent's `<session>/subagents/agent-<agent>.meta.json`, which Claude Code rewrites as
+    /// the subagent's state changes; it only appends to every other file.
+    fn rewrites(&self, path: &Path) -> bool {
+        read::rewrites(path)
+    }
+
+    /// `address` as the name of a Claude Code session, the name other sessions send messages
+    /// to; an error if Claude Code would cut it.
+    fn session_name<'a>(&self, address: &'a str) -> Result<&'a str> {
+        let n = address.chars().count();
+        if n > NAME_MAX {
+            bail!(
+                "Claude Code cuts a session's name at {NAME_MAX} characters, and {address} has \
+                 {n}. Give the thread, or the project's folder, a shorter name."
+            );
+        }
+        Ok(address)
+    }
+
+    /// The sessions Claude Code runs on this machine, by session id, each with its name if it
+    /// has one: those `claude agents --json` lists, every live session and each background
+    /// session still working or blocked. Claude Code lists the sessions of one configuration
+    /// directory, so it is asked under ai's own environment, and under each of `configs` that
+    /// exists, the directories other sessions were started under.
+    fn running(&self, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>> {
+        let var = |k: &str| std::env::var(k).ok();
+        let usual = config_dir(|k| var(k).filter(|_| k != CONFIG_DIR));
+        let mut asked: BTreeSet<Option<PathBuf>> =
+            [var(CONFIG_DIR).filter(|v| !v.is_empty()).map(PathBuf::from)].into();
+        asked.extend(
+            configs
+                .iter()
+                .filter(|c| c.is_dir())
+                .map(|c| (Some(c) != usual.as_ref()).then(|| c.clone())),
+        );
+        let mut all = BTreeMap::new();
+        for config in asked {
+            all.extend(running_under(config.as_deref())?);
+        }
+        Ok(all)
+    }
+
+    /// The `cwd` of the transcript's first entry that records one. A transcript that cannot be
+    /// read records none.
+    fn ran_in(&self, path: &Path) -> Result<Option<PathBuf>> {
+        Ok(ran_in(path))
+    }
+
+    /// A new session as `launch` says: its id, made here, the transcript Claude Code will write
+    /// it to, and `claude --session-id <id>`.
+    fn start(&self, launch: &Launch) -> Result<Start> {
+        let session = uuid::Uuid::new_v4().to_string();
+        let config = config_dir(|k| std::env::var(k).ok())
+            .context("No home directory: set CLAUDE_CONFIG_DIR.")?;
+        let transcript = transcript_path(&config, &session, launch.dir);
+        Ok(Start {
+            command: command(["--session-id", &session], launch),
+            session: Started {
+                session,
+                transcript,
+            },
+        })
+    }
+
+    /// `claude --resume <session>`, as `launch` says.
+    fn resume(&self, session: &str, launch: &Launch) -> Result<Command> {
+        Ok(command(["--resume", session], launch))
+    }
 }
 
 /// Claude Code's configuration folder, read through `var`: `$CLAUDE_CONFIG_DIR`, else
 /// `~/.claude`.
-pub(super) fn config_dir(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+fn config_dir(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     var(CONFIG_DIR)
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(var("HOME")?).join(".claude")))
-}
-
-/// The configuration folder that keeps the session transcript `transcript`, which Claude Code
-/// writes at `<folder>/projects/<project>/<session>.jsonl`; `None` for a path of another shape.
-pub(super) fn config_of(transcript: &Path) -> Option<PathBuf> {
-    let projects = transcript.parent()?.parent()?;
-    (projects.file_name()? == "projects")
-        .then(|| projects.parent().map(Path::to_path_buf))
-        .flatten()
 }
 
 /// The name of the project folder that holds the sessions started in `cwd`.
@@ -77,7 +188,7 @@ fn transcript_path(config: &Path, session: &str, cwd: &Path) -> PathBuf {
 
 /// The transcript of `session` under `config`: in the project folder of `cwd`, the folder the
 /// session started in, else in whichever project folder holds it.
-pub(super) fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<PathBuf> {
+fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<PathBuf> {
     if session.is_empty()
         || !session
             .bytes()
@@ -95,51 +206,6 @@ pub(super) fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<Pat
         .flatten()
         .map(|e| e.path().join(&file))
         .find(|p| p.is_file())
-}
-
-/// How long `claude agents --json` may take to list the sessions before the command that asked
-/// fails.
-const AGENTS_LIMIT: Duration = Duration::from_secs(60);
-
-/// The most characters Claude Code keeps of a session's name, from `--name` or `/rename`.
-const NAME_MAX: usize = 200;
-
-/// `address` as the name of a Claude Code session, the name other sessions send messages to;
-/// an error if Claude Code would cut it.
-pub(super) fn session_name(address: &str) -> Result<&str> {
-    let n = address.chars().count();
-    if n > NAME_MAX {
-        bail!(
-            "Claude Code cuts a session's name at {NAME_MAX} characters, and {address} has {n}. \
-             Give the thread, or the project's folder, a shorter name."
-        );
-    }
-    Ok(address)
-}
-
-/// The sessions Claude Code runs on this machine, by session id, each with its name if it has
-/// one: those `claude agents --json` lists, every live session and each background session
-/// still working or blocked. Claude Code lists the sessions of one configuration directory, so
-/// it is asked under ai's own environment, and under each of `configs` that exists, the
-/// directories other sessions were started under.
-pub(super) fn running(
-    configs: impl IntoIterator<Item = PathBuf>,
-) -> Result<BTreeMap<String, Option<String>>> {
-    let var = |k: &str| std::env::var(k).ok();
-    let usual = config_dir(|k| var(k).filter(|_| k != CONFIG_DIR));
-    let mut asked: BTreeSet<Option<PathBuf>> =
-        [var(CONFIG_DIR).filter(|v| !v.is_empty()).map(PathBuf::from)].into();
-    asked.extend(
-        configs
-            .into_iter()
-            .filter(|c| c.is_dir())
-            .map(|c| (Some(&c) != usual.as_ref()).then_some(c)),
-    );
-    let mut all = BTreeMap::new();
-    for config in asked {
-        all.extend(running_under(config.as_deref())?);
-    }
-    Ok(all)
 }
 
 /// The sessions `claude agents --json` lists under the configuration directory `config`, the
@@ -171,7 +237,7 @@ fn listed(claude: &mut Command, limit: Duration) -> Result<BTreeMap<String, Opti
     parse_running(&o.stdout)
 }
 
-/// The sessions in `claude agents --json`'s output `bytes`, as [`running`] gives them.
+/// The sessions in `claude agents --json`'s output `bytes`, as [`Claude::running`] gives them.
 fn parse_running(bytes: &[u8]) -> Result<BTreeMap<String, Option<String>>> {
     let sessions: Vec<Value> = serde_json::from_slice(bytes)
         .map_err(|e| anyhow!("claude agents --json printed what ai cannot read: {e}"))?;
@@ -186,7 +252,7 @@ fn parse_running(bytes: &[u8]) -> Result<BTreeMap<String, Option<String>>> {
 
 /// The directory the session of the transcript at `path` ran in: the `cwd` of its first entry
 /// that records one.
-pub(super) fn ran_in(path: &Path) -> Option<PathBuf> {
+fn ran_in(path: &Path) -> Option<PathBuf> {
     let f = fs::File::open(path).ok()?;
     io::BufReader::new(f)
         .lines()
@@ -198,27 +264,6 @@ pub(super) fn ran_in(path: &Path) -> Option<PathBuf> {
                 .filter(|d| !d.is_empty())
                 .map(PathBuf::from)
         })
-}
-
-/// A new session as `launch` says: its id, made here, the transcript Claude Code will write it
-/// to, and `claude --session-id <id>`.
-pub(super) fn start(launch: &Launch) -> Result<Start> {
-    let session = uuid::Uuid::new_v4().to_string();
-    let config = config_dir(|k| std::env::var(k).ok())
-        .context("No home directory: set CLAUDE_CONFIG_DIR.")?;
-    let transcript = transcript_path(&config, &session, launch.dir);
-    Ok(Start {
-        command: command(["--session-id", &session], launch),
-        session: Started {
-            session,
-            transcript,
-        },
-    })
-}
-
-/// `claude --resume <session>`, as `launch` says.
-pub(super) fn resume(session: &str, launch: &Launch) -> Command {
-    command(["--resume", session], launch)
 }
 
 /// `claude` in `launch`'s folder with `first`, the session's name, the thread's instructions as
@@ -234,14 +279,6 @@ fn command(first: [&str; 2], launch: &Launch) -> Command {
     }
     claude.args(launch.args).current_dir(launch.dir);
     claude
-}
-
-/// The model of the last answer in `session`'s transcript, found through `var` from the
-/// current folder.
-pub(super) fn model(var: impl Fn(&str) -> Option<String>, session: &str) -> Option<String> {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let path = transcript(&config_dir(var)?, session, &cwd)?;
-    super::last_model(&path, r#""type":"assistant""#, "/message/model")
 }
 
 #[cfg(test)]
@@ -295,15 +332,15 @@ mod tests {
     #[test]
     fn a_session_name_is_its_address_up_to_the_characters_claude_code_keeps() {
         let fits = format!("p.{}", "a".repeat(NAME_MAX - 2));
-        assert_eq!(session_name(&fits).unwrap(), fits);
+        assert_eq!(Claude.session_name(&fits).unwrap(), fits);
         let wide = format!("p.{}", "é".repeat(NAME_MAX - 2));
         assert_eq!(
-            session_name(&wide).unwrap(),
+            Claude.session_name(&wide).unwrap(),
             wide,
             "characters count, not bytes"
         );
         let over = format!("{fits}a");
-        let e = session_name(&over).unwrap_err().to_string();
+        let e = Claude.session_name(&over).unwrap_err().to_string();
         assert!(
             e.contains("at 200 characters") && e.contains("has 201"),
             "{e}"
