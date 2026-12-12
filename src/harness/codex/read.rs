@@ -572,19 +572,11 @@ impl Rollout<'_> {
         if id != session {
             bail!("{path} belongs to codex session {id}, not {session}.");
         }
-        // A file without the field is of the mode Codex calls legacy: its records have no
-        // ordinal, so its items would have no id.
-        let mode = optional(at, tag, meta, "history_mode")?.unwrap_or("legacy");
-        if mode != "paginated" {
-            bail!(
-                "Cannot read codex session {session}: its history mode is '{mode}', and ai reads \
-                 only 'paginated' rollouts, whose lines are numbered: {path}."
-            );
-        }
         // The version that made the file. Codex resumes a session without writing it again,
         // so a file an older Codex started is refused whichever Codex wrote its later lines.
+        // It is checked before the history mode, so an old file is told as old.
         let version = text(at, tag, meta, "cli_version")?;
-        if version_of(version).is_none_or(|v| v < FLOOR) {
+        if !version_of(version).is_some_and(|v| v >= (FLOOR, true)) {
             bail!(
                 "Cannot read codex session {session}: Codex {version} started it, and ai reads \
                  Codex sessions started by {}.{}.{} or later, which label where each part of a \
@@ -595,6 +587,15 @@ impl Rollout<'_> {
             );
         }
         self.version = version.into();
+        // A file without the field is of the mode Codex calls legacy: its records have no
+        // ordinal, so its items would have no id.
+        let mode = optional(at, tag, meta, "history_mode")?.unwrap_or("legacy");
+        if mode != "paginated" {
+            bail!(
+                "Cannot read codex session {session}: its history mode is '{mode}', and ai reads \
+                 only 'paginated' rollouts, whose lines are numbered: {path}."
+            );
+        }
         // A subagent's file begins with a copy of its parent's records, numbered anew.
         let spawned = meta.get("source").and_then(|s| s.get("subagent"));
         let parent = optional(at, tag, meta, "parent_thread_id")?.or_else(|| {
@@ -1132,15 +1133,22 @@ fn event(at: &At, event: &Map<String, Value>) -> Result<Option<Kind>> {
     }
 }
 
-/// `version` as `major.minor.patch`, whatever follows the patch's digits; `None` unless it is
-/// three numbers.
-fn version_of(version: &str) -> Option<(u64, u64, u64)> {
+/// `version` as `major.minor.patch` and whether it is that release itself: `false` for a
+/// pre-release of it, such as `0.177.0-alpha.1`, which came before it, so that a pre-release
+/// orders below its release. Build metadata, after a `+`, says nothing. `None` unless it is
+/// three numbers, with nothing after them but a pre-release or build metadata.
+fn version_of(version: &str) -> Option<((u64, u64, u64), bool)> {
     let mut parts = version.splitn(3, '.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
     let patch = parts.next()?;
     let digits = patch.bytes().take_while(u8::is_ascii_digit).count();
-    Some((major, minor, patch[..digits].parse().ok()?))
+    let release = match patch[digits..].bytes().next() {
+        None | Some(b'+') => true,
+        Some(b'-') => false,
+        Some(_) => return None,
+    };
+    Some(((major, minor, patch[..digits].parse().ok()?), release))
 }
 
 #[cfg(test)]
