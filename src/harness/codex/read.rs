@@ -154,24 +154,76 @@ fn only(at: &At, record: &str, fields: &Map<String, Value>, known: &[&str]) -> R
     }
 }
 
-/// The text field `key` of a `record` record at `at`; `None` when it is absent or null.
+/// The field `key` of a `record` record at `at`, which Codex leaves out when it has no value;
+/// `None` when it is absent. Codex writes no null there, so one is an error.
+fn value<'v>(
+    at: &At,
+    record: &str,
+    fields: &'v Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'v Value>> {
+    match fields.get(key) {
+        Some(Value::Null) => bail!("{at}: the field '{key}' of a '{record}' record is null."),
+        value => Ok(value),
+    }
+}
+
+/// The field `key` of a `record` record at `at`, which Codex always writes.
+fn required<'v>(
+    at: &At,
+    record: &str,
+    fields: &'v Map<String, Value>,
+    key: &str,
+) -> Result<&'v Value> {
+    fields
+        .get(key)
+        .ok_or_else(|| anyhow!("{at}: a '{record}' record has no '{key}'."))
+}
+
+/// An error unless a `record` record at `at` has each of `keys`, fields Codex always writes
+/// and ai reads nothing from.
+fn has(at: &At, record: &str, fields: &Map<String, Value>, keys: &[&str]) -> Result<()> {
+    keys.iter()
+        .try_for_each(|key| required(at, record, fields, key).map(drop))
+}
+
+/// `value`, the field `key` of a `record` record at `at`, as text.
+fn as_text<'v>(at: &At, record: &str, key: &str, value: &'v Value) -> Result<&'v str> {
+    value
+        .as_str()
+        .ok_or_else(|| anyhow!("{at}: the field '{key}' of a '{record}' record is no text."))
+}
+
+/// The text field `key` of a `record` record at `at`, which Codex leaves out when it has no
+/// value; `None` when it is absent.
 fn optional<'v>(
     at: &At,
     record: &str,
     fields: &'v Map<String, Value>,
     key: &str,
 ) -> Result<Option<&'v str>> {
-    match fields.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s)),
-        Some(_) => bail!("{at}: the field '{key}' of a '{record}' record is no text."),
+    value(at, record, fields, key)?
+        .map(|v| as_text(at, record, key, v))
+        .transpose()
+}
+
+/// The text field `key` of a `record` record at `at`, which Codex always writes, as null when
+/// it has no value; `None` when it is null.
+fn nullable<'v>(
+    at: &At,
+    record: &str,
+    fields: &'v Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'v str>> {
+    match required(at, record, fields, key)? {
+        Value::Null => Ok(None),
+        value => as_text(at, record, key, value).map(Some),
     }
 }
 
 /// The text field `key` of a `record` record at `at`.
 fn text<'v>(at: &At, record: &str, fields: &'v Map<String, Value>, key: &str) -> Result<&'v str> {
-    optional(at, record, fields, key)?
-        .ok_or_else(|| anyhow!("{at}: a '{record}' record has no '{key}'."))
+    as_text(at, record, key, required(at, record, fields, key)?)
 }
 
 /// The list field `key` of a `record` record at `at`.
@@ -243,12 +295,11 @@ enum Delivery<'v> {
 impl<'v> Delivery<'v> {
     /// What `metadata`, that of the `response_item` record at `at`, says.
     fn read(at: &At, metadata: Option<&'v Value>) -> Result<Delivery<'v>> {
-        let field = |key: &str| metadata.and_then(|m| m.get(key)).filter(|v| !v.is_null());
-        let not_kept = field("delivered_assistant_message_incomplete");
-        match field("delivered_assistant_message") {
+        let not_kept = flag(at, metadata, "delivered_assistant_message_incomplete")?;
+        match metadata.and_then(|m| m.get("delivered_assistant_message")) {
             Some(Value::String(mark)) => Ok(Delivery::Marked(mark)),
             Some(_) => bail!("{at}: the 'delivered_assistant_message' of the record is no text."),
-            None if not_kept == Some(&Value::Bool(true)) => Ok(Delivery::NotKept),
+            None if not_kept => Ok(Delivery::NotKept),
             None => Ok(Delivery::None),
         }
     }
@@ -260,6 +311,16 @@ impl<'v> Delivery<'v> {
             "{at}: the metadata of a '{record}' record marks a message delivered to the user, in \
              a form ai does not know."
         )
+    }
+}
+
+/// Whether `metadata`, that of the `response_item` record at `at`, sets its flag `key`, which
+/// Codex leaves out when it is not set.
+fn flag(at: &At, metadata: Option<&Value>, key: &str) -> Result<bool> {
+    match metadata.and_then(|m| m.get(key)) {
+        None => Ok(false),
+        Some(Value::Bool(set)) => Ok(*set),
+        Some(_) => bail!("{at}: the '{key}' of the record is neither true nor false."),
     }
 }
 
@@ -388,8 +449,7 @@ impl Rollout<'_> {
             ),
             "response_item" => {
                 let metadata = record.get("metadata");
-                let summary =
-                    metadata.and_then(|m| m.get("compaction_output")) == Some(&Value::Bool(true));
+                let summary = flag(&at, metadata, "compaction_output")?;
                 let delivery = Delivery::read(&at, metadata)?;
                 self.response(&at, ordinal, payload, summary, delivery)?
             }
@@ -415,6 +475,7 @@ impl Rollout<'_> {
                     "resume_metadata",
                 ];
                 only(&at, tag, payload, &FIELDS)?;
+                has(&at, tag, payload, &["message"])?;
                 Some((Kind::Marker(Marker::Compaction), false))
             }
             // A message from one agent to another, in the form Codex 0.177 reads and no
@@ -432,6 +493,7 @@ impl Rollout<'_> {
                     "id_allocation",
                 ];
                 only(&at, tag, payload, &FIELDS)?;
+                has(&at, tag, payload, &["recipient", "trigger_turn"])?;
                 let said = text(&at, tag, payload, "content")?;
                 let sealed = optional(&at, tag, payload, "encrypted_content")?.is_some();
                 let work = Kind::Work {
@@ -521,7 +583,7 @@ impl Rollout<'_> {
         }
         // The version that made the file. Codex resumes a session without writing it again,
         // so a file an older Codex started is refused whichever Codex wrote its later lines.
-        let version = optional(at, tag, meta, "cli_version")?.unwrap_or_default();
+        let version = text(at, tag, meta, "cli_version")?;
         if version_of(version).is_none_or(|v| v < FLOOR) {
             bail!(
                 "Cannot read codex session {session}: Codex {version} started it, and ai reads \
@@ -541,7 +603,7 @@ impl Rollout<'_> {
                 .get("parent_thread_id")?
                 .as_str()
         });
-        let set = |key: &str| meta.get(key).is_some_and(|v| !v.is_null());
+        let set = |key: &str| meta.contains_key(key);
         if parent.is_some() || spawned.is_some() || set("subagent_history_start_ordinal") {
             let whose = match parent {
                 Some(parent) => format!("a subagent of session {parent}"),
@@ -598,6 +660,7 @@ impl Rollout<'_> {
                     "id_allocation",
                 ];
                 only(at, tag, item, &FIELDS)?;
+                has(at, tag, item, &["recipient"])?;
                 let parts = list(at, tag, item, "content")?
                     .iter()
                     .map(|p| part(at, tag, p, &["input_text", "encrypted_content"]))
@@ -664,14 +727,18 @@ impl Rollout<'_> {
                     "id_allocation",
                 ];
                 only(at, tag, item, &FIELDS)?;
-                let id = match optional(at, tag, item, "call_id")? {
+                has(at, tag, item, &["status"])?;
+                let id = match nullable(at, tag, item, "call_id")? {
                     Some(id) => id,
                     None => optional(at, tag, item, "id")?.ok_or_else(|| {
-                        anyhow!("{at}: a '{tag}' record has neither 'call_id' nor 'id'.")
+                        anyhow!("{at}: a '{tag}' record has neither a 'call_id' nor an 'id'.")
                     })?,
                 };
-                let action = item.get("action").cloned().unwrap_or_default();
-                self.call(id.into(), "local_shell".into(), action)
+                let action = required(at, tag, item, "action")?;
+                if !action.is_object() {
+                    bail!("{at}: the field 'action' of a '{tag}' record is no JSON object.");
+                }
+                self.call(id.into(), "local_shell".into(), action.clone())
             }
             "tool_search_call" => {
                 const FIELDS: [&str; 9] = [
@@ -686,12 +753,13 @@ impl Rollout<'_> {
                     "id_allocation",
                 ];
                 only(at, tag, item, &FIELDS)?;
-                let id = match optional(at, tag, item, "call_id")? {
+                has(at, tag, item, &["execution"])?;
+                let id = match nullable(at, tag, item, "call_id")? {
                     Some(id) => id.to_string(),
                     None => self.entry(ordinal),
                 };
                 self.searches.push(id.clone());
-                let arguments = item.get("arguments").cloned().unwrap_or_default();
+                let arguments = required(at, tag, item, "arguments")?.clone();
                 self.call(id, "tool_search".into(), arguments)
             }
             // The provider runs the search, so no record gives its result.
@@ -710,7 +778,8 @@ impl Rollout<'_> {
                     Some(id) => id.to_string(),
                     None => self.entry(ordinal),
                 };
-                let action = item.get("action").cloned().unwrap_or_default();
+                // A search has no action until the provider says what it does.
+                let action = value(at, tag, item, "action")?.cloned().unwrap_or_default();
                 self.call(id, "web_search".into(), action)
             }
             // The image itself, `result`, is not carried.
@@ -726,6 +795,7 @@ impl Rollout<'_> {
                     "id_allocation",
                 ];
                 only(at, tag, item, &FIELDS)?;
+                has(at, tag, item, &["result"])?;
                 let id = match optional(at, tag, item, "id")? {
                     Some(id) => id.to_string(),
                     None => self.entry(ordinal),
@@ -789,8 +859,9 @@ impl Rollout<'_> {
                     "id_allocation",
                 ];
                 only(at, tag, item, &FIELDS)?;
+                has(at, tag, item, &["status", "execution"])?;
                 let tools = Value::from(list(at, tag, item, "tools")?).to_string();
-                let id = match optional(at, tag, item, "call_id")? {
+                let id = match nullable(at, tag, item, "call_id")? {
                     Some(id) => id.to_string(),
                     // An output that names no call answers the newest search still open.
                     None => self.searches.last().cloned().ok_or_else(|| {
@@ -1005,6 +1076,7 @@ fn event(at: &At, event: &Map<String, Value>) -> Result<Option<Kind>> {
                 "duration_ms",
             ];
             only(at, tag, event, &FIELDS)?;
+            has(at, tag, event, &["turn_id"])?;
             match text(at, tag, event, "reason")? {
                 "interrupted" => Ok(Some(Kind::Marker(Marker::Interrupt))),
                 // Passed over: Codex ended the turn itself, for a task that replaced it, a

@@ -576,7 +576,9 @@ fn a_turn_the_user_stopped_is_marked_where_codex_says_so() {
     );
     assert_eq!(items[2].kind, Kind::Marker(Marker::Interrupt));
     assert_eq!(
-        refused(&[event(json!({"type": "turn_aborted", "reason": "bored"}))]),
+        refused(&[event(
+            json!({"type": "turn_aborted", "turn_id": null, "reason": "bored"})
+        )]),
         format!(
             "{PATH}, line 2 (ordinal 1): ai does not know the reason of a 'turn_aborted' \
              event 'bored'."
@@ -687,8 +689,8 @@ fn an_output_needs_the_call_it_answers() {
         refused(&[output("c9")]),
         format!("{at}: the output of tool call 'c9', which no record before it made.")
     );
-    let found = item(json!({"type": "tool_search_output", "status": "completed",
-                            "execution": "client", "tools": []}));
+    let found = item(json!({"type": "tool_search_output", "call_id": null,
+                            "status": "completed", "execution": "client", "tools": []}));
     assert_eq!(
         refused(std::slice::from_ref(&found)),
         format!("{at}: a 'tool_search_output' record answers no tool search before it.")
@@ -720,11 +722,110 @@ fn an_output_needs_the_call_it_answers() {
         refused(&[search("s1".into()), found.clone(), found]).contains("answers no tool search"),
         "an output answers one search"
     );
-    let unnamed = item(json!({"type": "local_shell_call", "status": "completed",
-                              "action": {"type": "exec", "command": ["ls"]}}));
+    let unnamed = item(
+        json!({"type": "local_shell_call", "call_id": null, "status": "completed",
+                              "action": {"type": "exec", "command": ["ls"]}}),
+    );
     assert_eq!(
         refused(&[unnamed]),
-        format!("{at}: a 'local_shell_call' record has neither 'call_id' nor 'id'.")
+        format!("{at}: a 'local_shell_call' record has neither a 'call_id' nor an 'id'.")
+    );
+}
+
+/// Codex writes some fields always, as null when they have no value, and leaves others out;
+/// it writes no null for one it leaves out.
+#[test]
+fn a_field_codex_always_writes_is_needed_and_takes_no_default() {
+    let at = format!("{PATH}, line 2 (ordinal 1)");
+    let why = |payload: Value| refused(&[item(payload)]);
+    let lacks = |record: &str, key: &str| format!("{at}: a '{record}' record has no '{key}'.");
+    let null = |record: &str, key: &str| {
+        format!("{at}: the field '{key}' of a '{record}' record is null.")
+    };
+    let shell = json!({"type": "local_shell_call", "call_id": "c1", "status": "completed",
+                       "action": {"type": "exec", "command": ["ls"]}});
+    let search = json!({"type": "tool_search_call", "call_id": null, "execution": "client",
+                        "arguments": {}});
+    let without = |record: &Value, key: &str| {
+        let mut record = record.clone();
+        record.as_object_mut().unwrap().remove(key);
+        record
+    };
+    let with = |record: &Value, key: &str, value: Value| {
+        let mut record = record.clone();
+        record[key] = value;
+        record
+    };
+    assert_eq!(made(&[item(shell.clone()), item(search.clone())]).len(), 2);
+    for key in ["action", "status", "call_id"] {
+        assert_eq!(why(without(&shell, key)), lacks("local_shell_call", key));
+    }
+    assert_eq!(
+        why(with(&shell, "action", Value::Null)),
+        format!("{at}: the field 'action' of a 'local_shell_call' record is no JSON object.")
+    );
+    for key in ["arguments", "execution", "call_id"] {
+        assert_eq!(why(without(&search, key)), lacks("tool_search_call", key));
+    }
+    assert_eq!(
+        made(&[item(with(&search, "arguments", Value::Null))]).len(),
+        1,
+        "a search's arguments are any JSON"
+    );
+
+    let unasked = json!({"type": "function_call_output", "name": "note", "output": "x"});
+    assert_eq!(made(&[item(unasked.clone())]), []);
+    assert_eq!(
+        why(with(&unasked, "call_id", Value::Null)),
+        null("function_call_output", "call_id"),
+        "an output that answers no call names none"
+    );
+    let said = json!({"type": "message", "role": "assistant", "content": []});
+    assert_eq!(
+        why(with(&said, "phase", Value::Null)),
+        null("message", "phase")
+    );
+    assert_eq!(
+        why(with(&said, "encrypted_content", Value::Null)),
+        null("message", "encrypted_content")
+    );
+    let searched = json!({"type": "web_search_call", "id": "ws_1"});
+    assert_eq!(made(&[item(searched.clone())]).len(), 1);
+    assert_eq!(
+        why(with(&searched, "action", Value::Null)),
+        null("web_search_call", "action")
+    );
+    let mail = json!({"type": "agent_message", "author": "/root/a", "recipient": "/root",
+                      "content": []});
+    assert_eq!(
+        why(without(&mail, "recipient")),
+        lacks("agent_message", "recipient")
+    );
+    assert_eq!(
+        refused(&[event(
+            json!({"type": "turn_aborted", "reason": "interrupted"})
+        )]),
+        lacks("turn_aborted", "turn_id")
+    );
+    assert_eq!(
+        refused(&[json!({"type": "compacted", "payload": {}})]),
+        lacks("compacted", "message")
+    );
+
+    let mut first = meta("0.177.3");
+    first["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("cli_version");
+    assert_eq!(
+        read_text(&numbered(&[first])).unwrap_err().to_string(),
+        format!("{PATH}, line 1 (ordinal 0): a 'session_meta' record has no 'cli_version'.")
+    );
+    let mut flagged = answer("A summary.", None);
+    flagged["metadata"] = json!({"compaction_output": "yes"});
+    assert_eq!(
+        refused(&[flagged]),
+        format!("{at}: the 'compaction_output' of the record is neither true nor false.")
     );
 }
 
@@ -919,10 +1020,13 @@ fn a_delivered_message_marked_in_a_form_codex_does_not_write_is_refused() {
         format!("{at}: the 'delivered_assistant_message' of the record is no text.")
     );
 
+    assert_eq!(
+        refused(&[marked(answer("Sent.", None), Value::Null)]),
+        format!("{at}: the 'delivered_assistant_message' of the record is no text.")
+    );
+
     let mut plain = answer("Sent.", None);
-    plain["metadata"] = json!({
-        "delivered_assistant_message": null, "delivered_assistant_message_incomplete": false,
-    });
+    plain["metadata"] = json!({"delivered_assistant_message_incomplete": false});
     assert_eq!(made(&[plain])[0].kind, Kind::Text("Sent.".into()));
 }
 
