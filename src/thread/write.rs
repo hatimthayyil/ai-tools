@@ -21,11 +21,12 @@ use crate::{
     settings_file::Homes,
     store::Table,
     thread::{
+        model::Transcript,
         record::{Event, Key, Line, LineOp, State, Track, check_id, parent},
         source,
         store::{
             ATTACHMENTS, Added, FORMAT, ITEMS, LINES, SESSIONS, SOURCES, SUBAGENTS, Snapshot,
-            Store, THREADS, Thread, Transcript,
+            Store, THREADS, Thread,
         },
         sync::{self, config_of},
     },

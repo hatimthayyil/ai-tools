@@ -26,14 +26,14 @@ pub use cli::{
     thread_view,
 };
 pub use id::Id;
-pub use model::{Item, Kind, Marker, Place, SourceId, Tree, Turn, turns};
+pub use model::{Item, Kind, Marker, Place, SourceId, Transcript, Tree, Turn, turns};
 pub use record::{Agent, Binding, Head, Key, Line, LineKind, check_name, pair, paired, parent};
 pub use rollup::{Branch, Part, Rollup, Source};
 pub use source::{Version, restore};
 pub use store::{
     ATTACHMENTS, Added, FORMAT, ITEMS, LINES, Mark, OLD_DIR, SESSIONS, SOURCES, SUBAGENT_ITEMS,
-    SUBAGENTS, Snapshot, Store, THREADS, Thread, ThreadInfo, Transcript, everywhere, local,
-    refuse_old, split_address,
+    SUBAGENTS, Snapshot, Store, THREADS, Thread, ThreadInfo, everywhere, local, refuse_old,
+    split_address,
 };
 pub use summarise::{
     Built, OnFail, Preview, PreviewLine, Rewrote, STREAK, build, plan, preview, rebuild, rewrite,
