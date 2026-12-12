@@ -116,6 +116,11 @@ impl Harness for Codex {
         Ok(address)
     }
 
+    /// None: ai starts no Codex session, so it gives none a name to keep.
+    fn renaming(&self, _address: &str) -> Option<String> {
+        None
+    }
+
     /// The sessions a Codex process has open for writing on this machine, working or idle,
     /// by session id: those whose lock is held ([`held`]) under the home folder ai's own
     /// environment names, and under each of `configs`, the home folders other sessions were
