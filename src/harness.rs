@@ -99,6 +99,28 @@ impl Harness {
         }
     }
 
+    /// `address` as the name of a session, the name other sessions send it messages by; an error
+    /// if the harness would cut it. Codex sets no session's name, and cuts none.
+    pub fn session_name(self, address: &str) -> Result<&str> {
+        match self {
+            Harness::Claude => claude::session_name(address),
+            Harness::Codex => Ok(address),
+        }
+    }
+
+    /// Its sessions that run on this machine, by id, each with its name if it has one. The
+    /// harness is asked under ai's own environment, and under each of `configs`, the
+    /// configuration folders its sessions were started under.
+    pub fn running(
+        self,
+        configs: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<BTreeMap<String, Option<String>>> {
+        match self {
+            Harness::Claude => claude::running(configs),
+            Harness::Codex => bail!("ai thread cannot tell which codex sessions run."),
+        }
+    }
+
     /// The configuration folder that holds the transcript at `transcript`, as the path names it;
     /// `None` when the path does not tell.
     pub fn config_of(self, transcript: &Path) -> Option<PathBuf> {

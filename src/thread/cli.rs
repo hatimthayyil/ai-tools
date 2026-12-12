@@ -940,11 +940,11 @@ fn rename(
                             Some(t) if t == address => {}
                             Some(t) => eprintln!(
                                 "Session {} {session} still runs as {t}. {named}",
-                                claude::HARNESS
+                                Harness::Claude
                             ),
                             None => eprintln!(
                                 "Session {} {session} runs without a name. {named}",
-                                claude::HARNESS
+                                Harness::Claude
                             ),
                         }
                     }
@@ -1147,7 +1147,7 @@ fn running(
 ) -> Result<Vec<(String, Option<String>)>> {
     let ours: Vec<&str> = sessions
         .iter()
-        .filter(|(h, _)| h == claude::HARNESS)
+        .filter(|(h, _)| h == Harness::Claude.name())
         .map(|(_, s)| s.as_str())
         .collect();
     if ours.is_empty() {
@@ -1157,9 +1157,9 @@ fn running(
         .snapshot()?
         .bindings()?
         .into_iter()
-        .filter(|b| b.harness == claude::HARNESS && ours.contains(&b.session.as_str()))
+        .filter(|b| b.harness == Harness::Claude.name() && ours.contains(&b.session.as_str()))
         .filter_map(|b| b.config);
-    let mut live = claude::running(configs)?;
+    let mut live = Harness::Claude.running(configs)?;
     Ok(ours
         .into_iter()
         .filter_map(|s| live.remove(s).map(|title| (s.to_string(), title)))
@@ -1189,8 +1189,8 @@ fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> R
     let running: Vec<String> = running_in(store, name, sessions)?
         .into_iter()
         .map(|(s, title)| match title {
-            Some(title) => format!("{} {s} ({title})", claude::HARNESS),
-            None => format!("{} {s}", claude::HARNESS),
+            Some(title) => format!("{} {s} ({title})", Harness::Claude),
+            None => format!("{} {s}", Harness::Claude),
         })
         .collect();
     match running.as_slice() {
@@ -1289,7 +1289,9 @@ fn claude_args(
 
 /// The name of thread `name`'s Claude Code sessions, its address: see [`Store::address`].
 fn title(store: &Store, name: &str) -> Result<String> {
-    Ok(claude::session_name(&store.address(name)?)?.to_string())
+    Ok(Harness::Claude
+        .session_name(&store.address(name)?)?
+        .to_string())
 }
 
 /// Prints the name of thread `name`'s Claude Code sessions.
