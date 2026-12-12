@@ -24,7 +24,7 @@ use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    harness::{Codex, Harness, capture_at},
+    harness::{Codex, Harness, capture_at, whole},
     thread::model::{Item, Kind, Marker, SourceId, Transcript},
 };
 
@@ -108,11 +108,6 @@ fn parse(session: &str, path: &Path, bytes: &[u8]) -> Result<Vec<Item>> {
         rollout.line(i + 1, &line[..line.len() - 1])?;
     }
     Ok(rollout.items)
-}
-
-/// `bytes` up to its last newline: a last line without one is still being written.
-fn whole(bytes: &[u8]) -> &[u8] {
-    &bytes[..memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1)]
 }
 
 /// Where a record is: its file, its line counted from 1, and its ordinal once that is read.

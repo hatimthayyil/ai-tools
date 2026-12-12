@@ -182,6 +182,11 @@ fn capture_at(
     Ok(())
 }
 
+/// `bytes` up to its last newline: a last line without one is still being written.
+fn whole(bytes: &[u8]) -> &[u8] {
+    &bytes[..memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1)]
+}
+
 /// How far back from a transcript's end [`last_model`] looks first.
 const TAIL: u64 = 64 << 10;
 
