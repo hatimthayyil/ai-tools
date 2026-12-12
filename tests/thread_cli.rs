@@ -940,10 +940,18 @@ fn compact_session_fails_with_its_reason() {
         s.ai(&[&["attach", "dev"][..], &flags].concat()),
         "Attached to dev.\n",
     );
-    fs::write(&path, "{}\n").unwrap();
+    let old = json!({
+        "timestamp": "2026-12-12T10:00:00.000Z", "ordinal": 0, "type": "session_meta",
+        "payload": {"id": "p-1", "cli_version": "0.150.0", "history_mode": "paginated"},
+    });
+    fs::write(&path, format!("{old}\n")).unwrap();
     fails(
         s.ai(&[&["compact-session"][..], &flags].concat()),
-        "ai thread cannot read codex sessions.\n",
+        &format!(
+            "Cannot read codex session p-1: Codex 0.150.0 started it, and ai reads Codex sessions \
+             started by 0.177.0 or later, which label where each part of a message came from: \
+             {p}.\n"
+        ),
     );
     let o = s.ai(&["attach", "dev", "--harness", "pi", "--session", "p-2"]);
     assert_eq!(code(&o), 2, "a harness ai does not know: {}", stderr(&o));
