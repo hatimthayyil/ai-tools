@@ -185,15 +185,19 @@ mod tests {
         write(
             &home
                 .path()
-                .join(".codex/sessions/2026/10/05/rollout-2026-10-05T17-24-56-t-1.jsonl"),
+                .join(".codex/sessions/2026/10/05/rollout-2026-10-05T17-24-56-0a1b2c3d-1111-4222-8333-444455556666.jsonl"),
             &[ctx("gpt-a"), ctx("gpt-b")],
         );
-        let w = with(&[("HOME", h), ("CODEX_THREAD_ID", "t-1")]);
+        let id = "0a1b2c3d-1111-4222-8333-444455556666";
+        let w = with(&[("HOME", h), ("CODEX_THREAD_ID", id)]);
         assert_eq!(
             (w.agent.as_str(), w.model.as_str(), w.session.as_str()),
-            ("codex", "gpt-b", "t-1")
+            ("codex", "gpt-b", id)
         );
-        assert_eq!(with(&[("HOME", h), ("CODEX_THREAD_ID", "t-2")]).model, "");
+        let other = "0a1b2c3d-1111-4222-8333-444455557777";
+        assert_eq!(with(&[("HOME", h), ("CODEX_THREAD_ID", other)]).model, "");
+        let part = with(&[("HOME", h), ("CODEX_THREAD_ID", "444455556666")]);
+        assert_eq!(part.model, "", "a part of an id finds no session");
     }
 
     #[test]
