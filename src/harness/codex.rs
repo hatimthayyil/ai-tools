@@ -1,7 +1,9 @@
-//! Codex: the variables it sets in the commands its sessions run, its home folder, and where in
-//! it it keeps a session's transcript, one rollout file per session under
-//! `sessions/YYYY/MM/DD/`, which `ai thread` cannot read. So ai finds a Codex session and the
-//! model it uses, and can neither read, start, resume nor ask about one.
+//! Codex: the variables it sets in the commands its sessions run, its home folder, where in it
+//! it keeps a session's transcript, one rollout file per session under `sessions/YYYY/MM/DD/`,
+//! and how to read one ([`read`]). ai can neither start nor resume a Codex session, nor tell
+//! which of them run or where one ran.
+
+mod read;
 
 use std::{
     collections::BTreeMap,
@@ -9,10 +11,10 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 use crate::{
-    harness::{Env, Harness, Launch, Start, capture_at, last_model},
+    harness::{Env, Harness, Launch, Start, last_model},
     thread::model::{Item, Transcript},
 };
 
@@ -68,27 +70,19 @@ impl Harness for Codex {
         config_of(transcript)
     }
 
-    /// The session's rollout file at `path`, which ai cannot read: empty while there is no file,
-    /// an error once there is.
-    fn read(&self, _session: &str, path: &Path) -> Result<Transcript> {
-        let parent = path
-            .parent()
-            .context("A transcript needs a parent directory.")?;
-        let mut files = BTreeMap::new();
-        capture_at(path, parent, &mut files, false)?;
-        if files.is_empty() {
-            return Ok(Transcript::default());
-        }
-        bail!("ai thread cannot read codex sessions.")
+    /// The session's rollout file at `path`, its one file: a Codex session has no file beside
+    /// it, and its subagents are sessions of their own. The file is read only if Codex 0.177.0
+    /// or later started it as the session's own: a subagent's file, a fork's, and the file a
+    /// session goes on in once it is taken back to an earlier message are refused.
+    fn read(&self, session: &str, path: &Path) -> Result<Transcript> {
+        read::read(session, path)
     }
 
-    /// An error: ai cannot read a rollout file.
-    fn items(&self, _session: &str, _path: &Path) -> Result<Vec<Item>> {
-        bail!("ai thread cannot read codex sessions.")
+    fn items(&self, session: &str, path: &Path) -> Result<Vec<Item>> {
+        read::items(session, path)
     }
 
-    /// No file: ai reads no Codex session, so no thread has read a file of one that Codex could
-    /// rewrite. Which of its files Codex rewrites is for its reader to say.
+    /// No file.
     fn rewrites(&self, _path: &Path) -> bool {
         false
     }

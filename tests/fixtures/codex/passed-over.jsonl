@@ -1,0 +1,22 @@
+{"timestamp":"2026-12-12T10:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"session_id":"0199c0de-0001-7000-8000-00000000c0de","id":"0199c0de-0001-7000-8000-00000000c0de","timestamp":"2026-12-12T10:00:00.000Z","cwd":"/work/app","originator":"codex-tui","cli_version":"0.177.3","source":"cli","thread_source":"user","model_provider":"openai","base_instructions":{"text":"You are Codex."},"history_mode":"paginated"}}
+{"timestamp":"2026-12-12T10:00:01.000Z","ordinal":1,"type":"turn_context","payload":{"turn_id":"turn-1","cwd":"/work/app","model":"gpt-test","approval_policy":"on-request","sandbox_policy":{"type":"workspace-write"},"effort":"medium","summary":"auto"}}
+{"timestamp":"2026-12-12T10:00:02.000Z","ordinal":2,"type":"world_state","payload":{"full":false,"state":{"cwd":"/work/app"}}}
+{"timestamp":"2026-12-12T10:00:03.000Z","ordinal":3,"type":"token_usage_record","payload":{"thread_id":"0199c0de-0001-7000-8000-00000000c0de","turn_id":"turn-1","model":"gpt-test","usage":{"input_tokens":10,"output_tokens":1}}}
+{"timestamp":"2026-12-12T10:00:04.000Z","ordinal":4,"type":"inter_agent_communication_metadata","payload":{"trigger_turn":false}}
+{"timestamp":"2026-12-12T10:00:05.000Z","ordinal":5,"type":"dynamic_tools_updated","payload":{"thread_id":"0199c0de-0001-7000-8000-00000000c0de","tools":[]}}
+{"timestamp":"2026-12-12T10:00:06.000Z","ordinal":6,"type":"retained_context","payload":{"type":"verified_answer","answer":"yes"}}
+{"timestamp":"2026-12-12T10:00:07.000Z","ordinal":7,"type":"security_risk_score","payload":{"scores":{"exfiltration":0.1},"call_id":"call_1"}}
+{"timestamp":"2026-12-12T10:00:08.000Z","ordinal":8,"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","started_at":1796983200,"model_context_window":272000,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-12T10:00:09.000Z","ordinal":9,"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"0199c0de-0001-7000-8000-00000000c0de","thread_settings":{"model":"gpt-test"}}}
+{"timestamp":"2026-12-12T10:00:10.000Z","ordinal":10,"type":"event_msg","payload":{"type":"thread_goal_updated","thread_id":"0199c0de-0001-7000-8000-00000000c0de","turn_id":"turn-1","goal":{"objective":"Ship the release."}}}
+{"timestamp":"2026-12-12T10:00:11.000Z","ordinal":11,"type":"event_msg","payload":{"type":"raw_response_completed","response_id":"resp_1","guardian":{"verdict":"allow"},"token_usage":null}}
+{"timestamp":"2026-12-12T10:00:12.000Z","ordinal":12,"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":null}}
+{"timestamp":"2026-12-12T10:00:13.000Z","ordinal":13,"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn-1","reason":"budget_limited"}}
+{"timestamp":"2026-12-12T10:00:14.000Z","ordinal":14,"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn-1","reason":"review_ended"}}
+{"timestamp":"2026-12-12T10:00:15.000Z","ordinal":15,"type":"response_item","payload":{"type":"additional_tools","role":"developer","tools":[]}}
+{"timestamp":"2026-12-12T10:00:16.000Z","ordinal":16,"type":"response_item","payload":{"type":"reasoning","summary":[],"encrypted_content":"gAAAAB"}}
+{"timestamp":"2026-12-12T10:00:17.000Z","ordinal":17,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"high"}}}
+{"timestamp":"2026-12-12T10:00:18.000Z","ordinal":18,"type":"response_item","payload":{"type":"compaction","encrypted_content":"gAAAAB"}}
+{"timestamp":"2026-12-12T10:00:19.000Z","ordinal":19,"type":"response_item","payload":{"type":"compaction_summary","encrypted_content":"gAAAAB"}}
+{"timestamp":"2026-12-12T10:00:20.000Z","ordinal":20,"type":"response_item","payload":{"type":"context_compaction","encrypted_content":"gAAAAB"}}
+{"timestamp":"2026-12-12T10:00:21.000Z","ordinal":21,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","last_agent_message":null,"completed_at":1796983260,"duration_ms":60000}}
