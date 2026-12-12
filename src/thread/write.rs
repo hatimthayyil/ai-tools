@@ -224,7 +224,10 @@ impl Attach {
         let transcript = given(transcript, recorded.as_deref());
         let path: Option<PathBuf> = transcript.map(source::real).or(recorded);
         let t = read(harness, session, path.as_deref())?;
-        let config = transcript.and_then(|p| config_of(harness, p));
+        let config = transcript
+            .map(|p| config_of(harness, p))
+            .transpose()?
+            .flatten();
         let _w = target.writer()?;
         let snap = target.snapshot()?;
         let mut b = match bound.clone() {
@@ -382,11 +385,13 @@ fn catch_up(
         .map(source::real)
         .or_else(|| old.transcript.clone());
     let t = read(harness, session, path.as_deref())?;
+    let config = transcript
+        .map(|p| config_of(harness, p))
+        .transpose()?
+        .flatten();
     let mut b = Track {
         transcript: path,
-        config: transcript
-            .and_then(|p| config_of(harness, p))
-            .or_else(|| old.config.clone()),
+        config: config.or_else(|| old.config.clone()),
         ..old.clone()
     };
     let _w = thread.writer()?;
@@ -1533,5 +1538,22 @@ mod tests {
             .apply(&store)
             .unwrap();
         assert_eq!(config("s-2"), Some(dir.path().join("other")));
+    }
+
+    #[test]
+    fn a_session_of_a_harness_ai_does_not_know_is_not_attached_with_a_transcript() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = init(dir.path(), &["dev"]);
+        let path = dir.path().join("work/projects/-repo/p-1.jsonl");
+        let e = attach("dev", "pi", "p-1", Some(&path))
+            .apply_with(&store, |_, _, _| Ok(Transcript::default()))
+            .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "'pi' is not a harness ai knows: claude or codex.",
+            "its configuration folder is unknown, even where its transcript reads"
+        );
+        let snap = store.thread("dev").unwrap().snapshot().unwrap();
+        assert_eq!(snap.binding("pi", "p-1").unwrap(), None);
     }
 }

@@ -38,5 +38,5 @@ pub use summarise::{
     Built, OnFail, Preview, PreviewLine, Rewrote, STREAK, build, plan, preview, rebuild, rewrite,
     summarise,
 };
-pub use sync::{config_of, read};
+pub use sync::read;
 pub use table::{Counts, Table, View};
