@@ -15,10 +15,10 @@ use crate::{
 };
 
 /// The configuration directory of the `harness` that keeps the session transcript `transcript`,
-/// the path as the harness gives it; `None` when the path doesn't tell, and for a harness ai
-/// does not know, whose folders it knows nothing of.
-pub fn config_of(harness: &str, transcript: &Path) -> Option<PathBuf> {
-    harness.parse::<Harness>().ok()?.config_of(transcript)
+/// the path as the harness gives it; `None` when the path doesn't tell. An error for a harness
+/// ai does not know.
+pub(super) fn config_of(harness: &str, transcript: &Path) -> Result<Option<PathBuf>> {
+    Ok(harness.parse::<Harness>()?.config_of(transcript))
 }
 
 /// The session's transcript at `path`, read by its harness's adapter ([`Harness::read`]);
