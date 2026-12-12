@@ -420,14 +420,26 @@ fn a_session_is_read_only_if_codex_0_177_or_later_started_it() {
     };
     for version in [
         "0.177.0",
+        "0.177.0+build.7",
         "0.177.3",
+        "0.177.1-alpha.1",
         "0.178.0-alpha.1",
         "1.0.0",
         "0.200.12+build",
     ] {
         assert_eq!(started(version), Ok(1), "{version}");
     }
-    for version in ["0.176.9", "0.165.0", "0.0.0", "nightly", "0.177", ""] {
+    for version in [
+        "0.176.9",
+        "0.165.0",
+        "0.0.0",
+        "0.177.0-alpha.1",
+        "0.177.0-rc.2+build.7",
+        "0.177.0rc2",
+        "nightly",
+        "0.177",
+        "",
+    ] {
         assert_eq!(
             started(version),
             Err(format!(
@@ -467,6 +479,14 @@ fn the_first_record_is_checked_before_any_other() {
     );
     assert_eq!(with(&|m| m["history_mode"] = "legacy".into()), legacy);
     assert_eq!(with(&|m| drop(m.remove("history_mode"))), legacy);
+    let old = with(&|m| {
+        m.remove("history_mode");
+        m["cli_version"] = "0.150.0".into();
+    });
+    assert!(
+        old.contains("Codex 0.150.0 started it"),
+        "an old file is told as old before its history mode is: {old}"
+    );
     let other = "0199c0de-0000-7000-8000-00000000aaaa";
     assert_eq!(
         with(&|m| m["id"] = other.into()),
