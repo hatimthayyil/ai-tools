@@ -83,8 +83,10 @@ impl Harness {
     }
 
     /// The session's transcript at `path` and the files that go with it, read into the neutral
-    /// model; empty while `path` names no file. A last line without its newline is still being
-    /// written, and is left for the next read.
+    /// model; empty while neither is there. While the transcript is not there and files that go
+    /// with it are, it holds those files and the subagents among them, and no item of the
+    /// session's own. A last line without its newline is still being written, and is left for the
+    /// next read.
     pub fn read(self, session: &str, path: &Path) -> Result<Transcript> {
         match self {
             Harness::Claude => claude::read::read(session, path),
