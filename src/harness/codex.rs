@@ -333,15 +333,18 @@ fn taken_back(session: &str, path: &Path) -> Result<()> {
 }
 
 /// The rollout file of `session` under the home folder `var` names ([`rollouts`]). Of several,
-/// the one made last, by its stamp and then its name: a session taken back to an earlier
-/// message goes on in a new file. `None` unless `session` is a UUID as Codex writes one.
+/// a file the session goes on in comes before the one it began in, whatever their stamps say:
+/// a stamp is the local time, which can run backwards. So a session taken back to an earlier
+/// message is found by a file the reader refuses, never by the one it left. Among files of one
+/// kind, the one made last, by its stamp and then its name. `None` unless `session` is a UUID
+/// as Codex writes one.
 fn rollout(var: impl Fn(&str) -> Option<String>, session: &str) -> Option<PathBuf> {
     if !is_uuid(session) {
         return None;
     }
     rollouts(&home(var)?, session)
         .into_iter()
-        .max_by(|a, b| (&a.stamp, &a.name).cmp(&(&b.stamp, &b.name)))
+        .max_by(|a, b| (a.goes_on, &a.stamp, &a.name).cmp(&(b.goes_on, &b.stamp, &b.name)))
         .map(|r| r.path)
 }
 
@@ -444,6 +447,30 @@ mod tests {
             format!("sessions/2026/12/12/rollout-2026-12-12T00-00-01-{SESSION}_{ROLLOUT}.jsonl");
         let (home, find) = home_with(&[&began, &on]);
         assert_eq!(find(SESSION), Some(home.path().join(&on)));
+
+        let day = "sessions/2026/12/12";
+        let began = format!("{day}/rollout-2026-12-12T02-30-00-{SESSION}.jsonl");
+        let same = format!("{day}/rollout-2026-12-12T02-30-00-{SESSION}_{ROLLOUT}.jsonl");
+        let (home, find) = home_with(&[&began, &same]);
+        assert_eq!(
+            find(SESSION),
+            Some(home.path().join(&same)),
+            "two files with the same stamp"
+        );
+        let before = format!("{day}/rollout-2026-12-12T02-10-00-{SESSION}_{ROLLOUT}.jsonl");
+        let (home, find) = home_with(&[&began, &before]);
+        assert_eq!(
+            find(SESSION),
+            Some(home.path().join(&before)),
+            "made after the clock was set back"
+        );
+        let later = format!("{day}/rollout-2026-12-12T02-20-00-{SESSION}_{OTHER}.jsonl");
+        let (home, find) = home_with(&[&began, &before, &later]);
+        assert_eq!(
+            find(SESSION),
+            Some(home.path().join(&later)),
+            "of the files it goes on in, the one made last"
+        );
     }
 
     /// The id of the session that the files of `tests/fixtures/codex` are of.
