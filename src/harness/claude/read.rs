@@ -48,6 +48,13 @@ pub(in crate::harness) fn read(session: &str, path: &Path) -> Result<Transcript>
     })
 }
 
+/// The items of the transcript at `path` alone, whatever sits beside it; an error while there is
+/// no file.
+pub(in crate::harness) fn items(session: &str, path: &Path) -> Result<Vec<Item>> {
+    let bytes = fs::read(path).with_context(|| format!("Cannot read {}.", path.display()))?;
+    Ok(parse_bytes(session, &bytes))
+}
+
 /// The files of the session whose transcript is at `path`, by their path in the transcript's
 /// directory: the transcript, and every file under its companion folder, the transcript's path
 /// without its extension.

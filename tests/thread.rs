@@ -9,6 +9,7 @@ use std::{
 use ai_tools::{
     backup::host,
     file::{human, pretty, sha256},
+    harness::Harness,
     project::Project,
     settings_file::Homes,
     summariser::Who,
@@ -266,7 +267,7 @@ fn attach_ingests_a_session_and_sync_adds_only_new_entries() {
     assert!(none.is_empty());
     assert_eq!(r.state("dev"), head, "no commit when nothing is new");
 
-    let want = read("claude", "s-1", Some(&path)).unwrap().items;
+    let want = Harness::Claude.items("s-1", &path).unwrap();
     let thread = store.thread("dev").unwrap();
     let s = thread.snapshot().unwrap();
     assert_eq!(s.len().unwrap(), more.end);
@@ -413,7 +414,7 @@ fn a_fork_adds_only_its_new_entries() {
     let t = store.thread("dev").unwrap();
     let s = t.snapshot().unwrap();
     let items = s.items().unwrap();
-    let parsed = read("claude", "s-2", Some(&p2)).unwrap().items;
+    let parsed = Harness::Claude.items("s-2", &p2).unwrap();
     assert_eq!(a.added.items, n..parsed.len() as u64);
     assert_eq!(
         entries(&items),
@@ -457,7 +458,7 @@ fn detach_and_reattach_catch_up() {
     assert_eq!((b.graft, b.transcript.as_deref()), (Some(3), Some(&*p)));
     assert_eq!(a.added.items.start, before);
     let items = s.items().unwrap();
-    let parsed = read("claude", "s-1", Some(&p)).unwrap().items;
+    let parsed = Harness::Claude.items("s-1", &p).unwrap();
     assert_eq!(entries(&items[4..]), entries(&parsed));
     assert_eq!(links(&items[5..]), links(&parsed[1..]));
 }
@@ -645,7 +646,7 @@ fn attaching_records_every_file_of_the_session_and_copies_none() {
     assert!(!r.store_dir().join("threads/dev/sources").exists());
     assert_eq!(
         snapshot.items().unwrap(),
-        read("claude", "s-1", Some(&path)).unwrap().items
+        Harness::Claude.items("s-1", &path).unwrap()
     );
 }
 
@@ -1272,7 +1273,7 @@ fn rows_keep_source_ids_exact() {
 
     assert_eq!(
         snapshot.items().unwrap(),
-        read("claude", "s-1", Some(&path)).unwrap().items
+        Harness::Claude.items("s-1", &path).unwrap()
     );
     let rows = text(&r.store_dir().join("threads/dev/items.jsonl"));
     let first: serde_json::Value = serde_json::from_str(rows.lines().next().unwrap()).unwrap();
@@ -1444,8 +1445,8 @@ fn two_processes_syncing_one_thread_lose_nothing() {
     let s = t.snapshot().unwrap();
     let items = s.items().unwrap();
     let (ia, ib) = (
-        read("claude", "s-a", Some(&pa)).unwrap().items,
-        read("claude", "s-b", Some(&pb)).unwrap().items,
+        Harness::Claude.items("s-a", &pa).unwrap(),
+        Harness::Claude.items("s-b", &pb).unwrap(),
     );
     let of = |session: &str| -> Vec<Item> {
         items
@@ -1597,7 +1598,7 @@ fn a_sync_leaves_out_nothing_past_what_the_thread_holds() {
         .unwrap();
     assert_eq!(
         entries(&items),
-        entries(&read("claude", "s-2", Some(&p2)).unwrap().items),
+        entries(&Harness::Claude.items("s-2", &p2).unwrap()),
         "every entry of the fork, its copies included, once"
     );
 
@@ -1620,7 +1621,7 @@ fn a_sync_leaves_out_nothing_past_what_the_thread_holds() {
         .unwrap()
         .items()
         .unwrap();
-    let parsed = read("claude", "s-1", Some(&path)).unwrap().items;
+    let parsed = Harness::Claude.items("s-1", &path).unwrap();
     let fresh: Vec<String> = entries(&parsed)
         .into_iter()
         .filter(|e| e.starts_with("n-"))

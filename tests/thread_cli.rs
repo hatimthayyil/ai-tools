@@ -1036,7 +1036,10 @@ fn reply_reads_a_transcript_not_written_yet_as_a_session_with_no_replies() {
     let dir = s.root.join("out");
     fails(
         reply(&dir, &[]),
-        &format!("A transcript must be a regular file: {}.\n", dir.display()),
+        &format!(
+            "Cannot read {}. Is a directory (os error 21)\n",
+            dir.display()
+        ),
     );
 }
 
