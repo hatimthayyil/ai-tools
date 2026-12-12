@@ -1006,8 +1006,9 @@ fn codex_lock(path: &Path) -> File {
     file
 }
 
+/// `rename` tells of the sessions ai names, and ai names no Codex session.
 #[test]
-fn remove_refuses_and_rename_tells_while_an_attached_codex_session_runs() {
+fn remove_refuses_while_an_attached_codex_session_runs_and_rename_says_nothing_of_it() {
     let s = Sandbox::new();
     s.rollout(&codex_fixture("plain.jsonl"));
     ok(
@@ -1031,17 +1032,9 @@ fn remove_refuses_and_rename_tells_while_an_attached_codex_session_runs() {
             "Thread dev's session codex {CODEX_SESSION} is running. End it, then try again.\n"
         ),
     );
-    let o = s.ai(&["rename", "dev", "reviewer"]);
-    assert_eq!(
-        (code(&o), stdout(&o).as_str(), stderr(&o)),
-        (
-            0,
-            "Renamed thread dev to reviewer.\n",
-            format!(
-                "Session codex {CODEX_SESSION} runs without a name. Name it again there: \
-                 /rename repo.reviewer\n"
-            )
-        )
+    ok(
+        s.ai(&["rename", "dev", "reviewer"]),
+        "Renamed thread dev to reviewer.\n",
     );
 
     let asking = codex_lock(&coordination);
@@ -1053,7 +1046,55 @@ fn remove_refuses_and_rename_tells_while_an_attached_codex_session_runs() {
             coordination.display()
         ),
     );
+    // A Claude Code session of the thread runs too. Codex cannot tell, as its lock is held:
+    // a rename still tells what Claude Code told, and a removal is refused.
+    s.transcript("s-1", &talk(1, |k| format!("ask {k}")));
+    ok(
+        s.ai_in("s-1", &["attach", "reviewer"]),
+        "Attached to reviewer.\n",
+    );
+    fs::write(
+        s.root.join("out/agents.json"),
+        r#"[{"sessionId":"s-1","name":"repo.reviewer"}]"#,
+    )
+    .unwrap();
+    let began = Instant::now();
+    let o = s.ai(&["rename", "reviewer", "dev"]);
+    assert_eq!(
+        (code(&o), stdout(&o).as_str(), stderr(&o).as_str()),
+        (
+            0,
+            "Renamed thread reviewer to dev.\n",
+            "Session claude s-1 still runs as repo.reviewer. Name it again there: /rename \
+             repo.dev\n"
+        )
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "Codex is not asked, so its lock is not waited for: {:?}",
+        began.elapsed()
+    );
+    fails(
+        s.ai(&["remove", "dev"]),
+        &format!(
+            "Cannot tell whether thread dev's sessions are running: another process has held \
+             Codex's lock {} for 2s.\n",
+            coordination.display()
+        ),
+    );
+    ok(
+        s.ai(&["rename", "dev", "reviewer"]),
+        "Renamed thread dev to reviewer.\n",
+    );
     drop(asking);
+    fails(
+        s.ai(&["remove", "reviewer"]),
+        &format!(
+            "Thread reviewer's sessions claude s-1 (repo.reviewer), codex {CODEX_SESSION} are \
+             running. End them, then try again.\n"
+        ),
+    );
+    fs::write(s.root.join("out/agents.json"), "[]").unwrap();
     fails(
         s.ai(&["remove", "reviewer"]),
         &format!(

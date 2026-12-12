@@ -64,6 +64,10 @@ pub trait Harness: Sync {
     /// if the harness would cut it.
     fn session_name<'a>(&self, address: &'a str) -> Result<&'a str>;
 
+    /// What the user types in a running session of the harness to name it `address`; `None`
+    /// for a harness whose sessions ai gives no name.
+    fn renaming(&self, address: &str) -> Option<String>;
+
     /// Its sessions that run on this machine, by id, each with its name if the harness tells
     /// one. The harness is asked under ai's own environment, and under each of `configs`, the
     /// configuration folders its sessions were started under.
