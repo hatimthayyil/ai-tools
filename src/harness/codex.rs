@@ -1,7 +1,7 @@
 //! Codex: the variables it sets in the commands its sessions run, its home folder, where in it
 //! it keeps a session's transcript, one rollout file per session under `sessions/YYYY/MM/DD/`,
 //! and how to read one ([`read`]). ai can neither start nor resume a Codex session, nor tell
-//! which of them run or where one ran.
+//! which of them run.
 
 mod read;
 
@@ -82,7 +82,11 @@ impl Harness for Codex {
         read::items(session, path)
     }
 
-    /// No file.
+    /// No file: Codex only appends to a rollout file. A compaction appends a record and takes
+    /// none away, and a session taken back to an earlier message goes on in a new file and
+    /// leaves this one as it was; Codex itself points into a rollout file by byte offset. The
+    /// one file it replaces, when asked to migrate, is of the legacy history mode, which ai
+    /// does not read.
     fn rewrites(&self, _path: &Path) -> bool {
         false
     }
@@ -97,9 +101,10 @@ impl Harness for Codex {
         bail!("ai thread cannot tell which codex sessions run.")
     }
 
-    /// An error: ai cannot read a rollout file, so it cannot tell.
-    fn ran_in(&self, _path: &Path) -> Result<Option<PathBuf>> {
-        bail!("ai thread cannot tell where codex sessions ran.")
+    /// The folder of the last turn the rollout file records, else the one the session began
+    /// in.
+    fn ran_in(&self, path: &Path) -> Result<Option<PathBuf>> {
+        read::ran_in(path)
     }
 
     /// An error: ai knows no way to start a Codex session.
@@ -290,6 +295,18 @@ mod tests {
         let archived = format!("archived_sessions/rollout-2026-12-12T10-00-00-{SESSION}.jsonl");
         let (home, find) = home_with(&[&archived]);
         assert_eq!(find(SESSION), Some(home.path().join(&archived)));
+    }
+
+    #[test]
+    fn codex_rewrites_no_file_of_a_session() {
+        let name = format!("rollout-2026-12-12T10-00-00-{SESSION}.jsonl");
+        for path in [
+            format!("/h/.codex/sessions/2026/12/12/{name}"),
+            format!("/h/.codex/archived_sessions/{name}"),
+            "/out/p-1.jsonl".into(),
+        ] {
+            assert!(!Codex.rewrites(Path::new(&path)), "{path}");
+        }
     }
 
     #[test]

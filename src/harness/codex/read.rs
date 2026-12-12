@@ -16,7 +16,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt, fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -60,6 +60,36 @@ pub(super) fn read(session: &str, path: &Path) -> Result<Transcript> {
 pub(super) fn items(session: &str, path: &Path) -> Result<Vec<Item>> {
     let bytes = fs::read(path).with_context(|| format!("Cannot read {}.", path.display()))?;
     parse(session, path, &bytes)
+}
+
+/// The folder the session of the rollout file at `path` last ran in: the `cwd` of the last
+/// `turn_context` record, as a session's folder can change from one turn to the next, else of
+/// the first `session_meta` record, where the session began. It is how Codex itself tells
+/// which folder a session belongs to. The file is not checked as [`parse`] checks it, so this
+/// reads the file of any Codex, and of a subagent or a fork; a line that is no record is
+/// skipped. `None` when no record names a folder.
+pub(super) fn ran_in(path: &Path) -> Result<Option<PathBuf>> {
+    const TURN: &str = r#""type":"turn_context""#;
+    const META: &str = r#""type":"session_meta""#;
+    let bytes = fs::read(path).with_context(|| format!("Cannot read {}.", path.display()))?;
+    let (mut began, mut last) = (None, None);
+    for line in whole(&bytes).split(|&b| b == b'\n') {
+        // Only a line that holds one of the two tags is parsed: the others can be large.
+        let find = |tag: &str| memchr::memmem::find(line, tag.as_bytes()).is_some();
+        if !find(TURN) && !find(META) {
+            continue;
+        }
+        let Ok(record) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let cwd = record["payload"]["cwd"].as_str().filter(|d| !d.is_empty());
+        match (record["type"].as_str(), cwd) {
+            (Some("turn_context"), Some(cwd)) => last = Some(cwd.into()),
+            (Some("session_meta"), Some(cwd)) if began.is_none() => began = Some(cwd.into()),
+            _ => {}
+        }
+    }
+    Ok(last.or(began))
 }
 
 /// The items of `bytes`, the rollout file of `session` at `path`, from its whole lines. A file
@@ -969,8 +999,6 @@ fn version_of(version: &str) -> Option<(u64, u64, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
     use crate::thread::model::{Tree, turns};
 
@@ -2040,6 +2068,48 @@ mod tests {
         );
         assert!(whole.agents.is_empty() && whole.rewritten.is_empty());
         assert_eq!(items(SESSION, &path).unwrap(), whole.items);
+    }
+
+    #[test]
+    fn a_session_ran_in_the_folder_of_its_last_turn() {
+        let in_folder = |name: &str| ran_in(&fixture(name)).unwrap();
+        assert_eq!(
+            in_folder("resume.jsonl"),
+            Some("/work/app/docs".into()),
+            "the last turn's folder, not the first turn's nor the one the session began in"
+        );
+        assert_eq!(
+            in_folder("interrupt.jsonl"),
+            Some("/work/app".into()),
+            "no turn names a folder, so the one the session began in"
+        );
+        assert_eq!(
+            in_folder("fork.jsonl"),
+            Some("/work/app".into()),
+            "a file ai does not read as a session tells its folder too"
+        );
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let context = |cwd: &str| json!({"type": "turn_context", "payload": {"cwd": cwd}});
+        let began = |cwd: &str| json!({"type": "session_meta", "payload": {"cwd": cwd}});
+        let quoted = prompt(r#"{"type":"turn_context","payload":{"cwd":"/quoted"}}"#);
+        let text = numbered(&[began("/child"), began("/parent"), quoted.clone()]);
+        fs::write(&path, &text).unwrap();
+        assert_eq!(
+            ran_in(&path).unwrap(),
+            Some("/child".into()),
+            "the first record's folder, not that of a copied one nor one a message quotes"
+        );
+        let turns = numbered(&[context("/one"), quoted, context(""), context("/two")]);
+        let torn = r#"{"type":"turn_context","payload":{"cwd":"/tor"#;
+        fs::write(&path, format!("{text}{turns}not json\n{torn}")).unwrap();
+        assert_eq!(ran_in(&path).unwrap(), Some("/two".into()));
+        fs::write(&path, numbered(&[event(json!({"type": "token_count"}))])).unwrap();
+        assert_eq!(ran_in(&path).unwrap(), None);
+        fs::remove_file(&path).unwrap();
+        let e = ran_in(&path).unwrap_err().to_string();
+        assert_eq!(e, format!("Cannot read {}.", path.display()));
     }
 
     /// Reads every rollout file under the tester's own Codex home, and prints how many read,
