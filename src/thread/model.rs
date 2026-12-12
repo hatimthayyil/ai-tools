@@ -1,7 +1,11 @@
 //! The harness-neutral model of a session: its items, the tree their parents make, its turns,
-//! and its subagents.
+//! its subagents, and the transcript a harness's adapter reads them into.
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    ops::Range,
+    path::PathBuf,
+};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -81,6 +85,19 @@ pub struct Subagent {
     /// The id of the Agent tool call that started it, in the parent's items.
     pub call: Option<String>,
     pub items: Vec<Item>,
+}
+
+/// A session as its harness's adapter reads it: its items, its subagents, and its files by
+/// their path in `dir`, the transcript's directory; `main` is the transcript's own.
+#[derive(Debug, Default)]
+pub struct Transcript {
+    pub items: Vec<Item>,
+    pub agents: Vec<Subagent>,
+    pub files: BTreeMap<PathBuf, Vec<u8>>,
+    /// Those of `files` the harness rewrites in place by design, rather than only appending to.
+    pub rewritten: BTreeSet<PathBuf>,
+    pub dir: PathBuf,
+    pub main: PathBuf,
 }
 
 /// Where an item sits on the branch from its root: its turn, numbered from 0, and its number

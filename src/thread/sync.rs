@@ -9,9 +9,10 @@ use crate::{
     claude_code,
     thread::{
         claude,
+        model::Transcript,
         record::Binding,
         source,
-        store::{Store, Thread, Transcript},
+        store::{Store, Thread},
     },
 };
 
