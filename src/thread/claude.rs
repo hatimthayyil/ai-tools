@@ -15,8 +15,8 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::{
-    claude_code::{CONFIG_DIR, config_dir},
     command,
+    harness::claude::{CONFIG_DIR, config_dir},
     thread::model::{Item, Kind, Marker, SourceId, Subagent},
 };
 

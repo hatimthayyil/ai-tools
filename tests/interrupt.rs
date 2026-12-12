@@ -11,8 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ai_tools::{claude_code, project::Project, settings_file::Homes};
-use common::text;
+use ai_tools::{project::Project, settings_file::Homes};
+use common::{claude_project_dir, text};
 use tempfile::TempDir;
 
 mod common;
@@ -163,7 +163,7 @@ impl Listing {
         assert!(out.status.success(), "{}", text(&out));
         let project = l
             .path("claude/projects")
-            .join(claude_code::project_dir(&l.repo()));
+            .join(claude_project_dir(&l.repo()));
         fs::create_dir_all(&project).unwrap();
         fs::write(
             project.join("s-1.jsonl"),
