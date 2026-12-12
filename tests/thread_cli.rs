@@ -16,7 +16,7 @@ use std::{
 };
 
 use ai_tools::{
-    backup, claude_code,
+    backup,
     file::human,
     memory::Site,
     project::Project,
@@ -27,7 +27,7 @@ use ai_tools::{
     view,
 };
 use clap::Parser;
-use common::{code, stderr, stdout};
+use common::{claude_project_dir, code, stderr, stdout};
 use jiff::Timestamp;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -92,7 +92,7 @@ impl Sandbox {
     fn project(&self, dir: &Path) -> PathBuf {
         self.root
             .join("claude/projects")
-            .join(claude_code::project_dir(dir))
+            .join(claude_project_dir(dir))
     }
 
     /// Writes the transcript of `session` as Claude Code would, for a session started in the
@@ -6062,7 +6062,7 @@ impl Trace<'_> {
         let root = self.sandbox.root.display().to_string();
         let text = text
             .replace(&root, "[ROOT]")
-            .replace(&claude_code::project_dir(&self.sandbox.root), "[ROOT]")
+            .replace(&claude_project_dir(&self.sandbox.root), "[ROOT]")
             .replace(
                 &format!("\"host\":\"{}\"", backup::host().unwrap()),
                 "\"host\":\"[HOST]\"",

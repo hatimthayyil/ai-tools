@@ -23,9 +23,10 @@ use dialoguer::Select;
 use jiff::Timestamp;
 
 use crate::{
-    backup, claude_code, error,
+    backup, error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
+    harness::{self, Harness},
     page,
     progress::{About, Mode, Past, Progress},
     project::Project,
@@ -421,9 +422,9 @@ impl Default for Session {
 
 impl Session {
     fn current(self) -> Option<Current> {
-        let session = self.session.or_else(|| match self.harness.as_str() {
-            claude::HARNESS => claude_code::session_id(|k| env::var(k).ok()),
-            _ => None,
+        let session = self.session.or_else(|| {
+            let h = self.harness.parse::<Harness>().ok()?;
+            h.session(|k| env::var(k).ok())
         })?;
         Some(Current {
             harness: self.harness,
@@ -436,21 +437,15 @@ impl Session {
 impl Current {
     /// Its transcript: as given, else found by its harness's adapter.
     fn transcript(&self, cwd: &Path) -> Option<PathBuf> {
-        self.transcript
-            .clone()
-            .or_else(|| match self.harness.as_str() {
-                claude::HARNESS => claude_code::transcript(&claude_config()?, &self.session, cwd),
-                _ => None,
-            })
+        self.transcript.clone().or_else(|| {
+            let h = self.harness.parse::<Harness>().ok()?;
+            h.transcript(|k| env::var(k).ok(), &self.session, cwd)
+        })
     }
 
     fn is(&self, b: &Binding) -> bool {
         b.harness == self.harness && b.session == self.session
     }
-}
-
-fn claude_config() -> Option<PathBuf> {
-    claude_code::config_dir(|k| env::var(k).ok())
 }
 
 /// Tells on stderr why the last commit of `~/ai` failed, while no commit has succeeded since:
@@ -1367,9 +1362,10 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let session = claude_code::uuid();
-    let config = claude_config().context("No home directory: set CLAUDE_CONFIG_DIR.")?;
-    let path = claude_code::transcript_path(&config, &session, &dir);
+    let session = uuid::Uuid::new_v4().to_string();
+    let config = harness::claude::config_dir(|k| env::var(k).ok())
+        .context("No home directory: set CLAUDE_CONFIG_DIR.")?;
+    let path = harness::claude::transcript_path(&config, &session, &dir);
     write::Attach {
         thread: name.into(),
         harness: claude::HARNESS.into(),

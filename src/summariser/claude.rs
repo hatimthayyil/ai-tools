@@ -19,7 +19,6 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::{
-    claude_code,
     command::{self, Group},
     file::{self, AtPath},
     git, page,
@@ -424,7 +423,7 @@ impl Backend for ClaudeCode {
     }
 
     fn open(&self, system: &str) -> Result<Box<dyn Conversation>> {
-        let id = claude_code::uuid();
+        let id = uuid::Uuid::new_v4().to_string();
         let cmd = self.command(&self.prompts.file(system)?, &id);
         let record = Record::create(&self.calls, &id, &cmd, system)?;
         let (tx, lines) = channel();

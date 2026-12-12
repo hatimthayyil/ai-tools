@@ -1,0 +1,179 @@
+//! The agent harnesses ai works with, Claude Code and Codex, and everything it knows of each:
+//! the variables a harness sets in the sessions it runs, and where it keeps their transcripts.
+
+pub(crate) mod claude;
+mod codex;
+
+use std::{
+    fmt,
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+
+use anyhow::bail;
+
+/// A harness ai knows. Bindings, source records and the command line name it by
+/// [`Harness::name`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Harness {
+    /// Claude Code, `claude`.
+    Claude,
+    /// OpenAI's Codex CLI, `codex`.
+    Codex,
+}
+
+impl Harness {
+    /// Every harness, in the order the environment is read when it names more than one.
+    pub const ALL: [Harness; 2] = [Harness::Claude, Harness::Codex];
+
+    /// Its name in the store and on the command line: `claude`, `codex`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Harness::Claude => "claude",
+            Harness::Codex => "codex",
+        }
+    }
+
+    /// Whether the environment, read through `var`, says this process runs under it.
+    pub fn present(self, var: impl Fn(&str) -> Option<String>) -> bool {
+        let var = |k: &str| var(k).filter(|v| !v.is_empty());
+        match self {
+            Harness::Claude => claude::present(var),
+            Harness::Codex => codex::present(var),
+        }
+    }
+
+    /// The id of its session that runs this process, read through `var`.
+    pub fn session(self, var: impl Fn(&str) -> Option<String>) -> Option<String> {
+        let var = |k: &str| var(k).filter(|v| !v.is_empty());
+        match self {
+            Harness::Claude => claude::session(var),
+            Harness::Codex => codex::session(var),
+        }
+    }
+
+    /// The transcript of `session` under the folder `var` names for the harness, one started in
+    /// `cwd` first; `None` when there is none.
+    pub fn transcript(
+        self,
+        var: impl Fn(&str) -> Option<String>,
+        session: &str,
+        cwd: &Path,
+    ) -> Option<PathBuf> {
+        match self {
+            Harness::Claude => claude::transcript(&claude::config_dir(var)?, session, cwd),
+            Harness::Codex => codex::transcript(var, session),
+        }
+    }
+
+    /// The model `session` last answered with, from its transcript; `None` when it cannot tell.
+    pub fn model(self, var: impl Fn(&str) -> Option<String>, session: &str) -> Option<String> {
+        match self {
+            Harness::Claude => claude::model(var, session),
+            Harness::Codex => codex::model(var, session),
+        }
+    }
+
+    /// The configuration folder that holds the transcript at `transcript`, as the path names it;
+    /// `None` when the path does not tell.
+    pub fn config_of(self, transcript: &Path) -> Option<PathBuf> {
+        match self {
+            Harness::Claude => claude::config_of(transcript),
+            Harness::Codex => None,
+        }
+    }
+}
+
+impl fmt::Display for Harness {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl FromStr for Harness {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> anyhow::Result<Harness> {
+        match Harness::ALL.into_iter().find(|h| h.name() == s) {
+            Some(h) => Ok(h),
+            None => bail!("'{s}' is not a harness ai knows: claude or codex."),
+        }
+    }
+}
+
+/// How far back from a transcript's end [`last_model`] looks first.
+const TAIL: u64 = 64 << 10;
+
+/// The model of the last line of the transcript at `path` that holds `needle`, at `pointer` in
+/// that line; lines without one are passed over. It reads the file from its end, further back
+/// each time it finds none.
+fn last_model(path: &Path, needle: &str, pointer: &str) -> Option<String> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut size = TAIL;
+    loop {
+        let start = len.saturating_sub(size);
+        f.seek(SeekFrom::Start(start)).ok()?;
+        let mut buf = Vec::new();
+        (&mut f).take(len - start).read_to_end(&mut buf).ok()?;
+        let floor = if start == 0 {
+            0
+        } else {
+            memchr::memchr(b'\n', &buf).map_or(buf.len(), |i| i + 1)
+        };
+        let mut end = buf.len();
+        while let Some(i) = memchr::memmem::rfind(&buf[floor..end], needle.as_bytes()) {
+            let i = floor + i;
+            let from = memchr::memrchr(b'\n', &buf[..i]).map_or(0, |p| p + 1);
+            let to = memchr::memchr(b'\n', &buf[i..]).map_or(buf.len(), |p| i + p);
+            let model = serde_json::from_slice::<serde_json::Value>(&buf[from..to])
+                .ok()
+                .and_then(|v| v.pointer(pointer)?.as_str().map(str::to_owned))
+                .filter(|m| !m.is_empty() && !m.starts_with('<'));
+            if model.is_some() {
+                return model;
+            }
+            end = from;
+        }
+        if start == 0 {
+            return None;
+        }
+        size *= 16;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_parse_back_into_their_harness() {
+        for h in Harness::ALL {
+            assert_eq!(h.name().parse::<Harness>().unwrap(), h);
+            assert_eq!(h.to_string(), h.name());
+        }
+        assert_eq!(
+            "pi".parse::<Harness>().unwrap_err().to_string(),
+            "'pi' is not a harness ai knows: claude or codex."
+        );
+    }
+
+    #[test]
+    fn tails_grow() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let mut lines = vec![r#"{"type":"assistant","message":{"model":"first"}}"#.to_string()];
+        let pad = format!(
+            r#"{{"type":"user","message":{{"content":"{}"}}}}"#,
+            "x".repeat(1000)
+        );
+        lines.extend(vec![pad; 2000]);
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(
+            last_model(&path, r#""type":"assistant""#, "/message/model").as_deref(),
+            Some("first")
+        );
+    }
+}

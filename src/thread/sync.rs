@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    claude_code,
+    harness::Harness,
     thread::{
         claude,
         model::Transcript,
@@ -19,10 +19,7 @@ use crate::{
 /// The configuration directory of the `harness` that keeps the session transcript `transcript`,
 /// the path as the harness gives it; `None` when the path doesn't tell.
 pub fn config_of(harness: &str, transcript: &Path) -> Option<PathBuf> {
-    match harness {
-        claude::HARNESS => claude_code::config_of(transcript),
-        _ => None,
-    }
+    harness.parse::<Harness>().ok()?.config_of(transcript)
 }
 
 /// The session's transcript at `path`, read by its harness's adapter; empty if it does not

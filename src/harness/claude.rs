@@ -1,49 +1,50 @@
-//! What `ai` knows about Claude Code as a harness, for every module that meets it: the form of a
-//! session id, the variable that names the session running `ai`, Claude Code's configuration
-//! directory, and where in it Claude Code keeps a session's transcript.
+//! Claude Code: the variables it sets in the sessions it runs, its configuration folder, and
+//! where in it it keeps a session's transcript.
 
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-/// The variable that names Claude Code's configuration directory.
-pub const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+/// The variable that names Claude Code's configuration folder.
+pub(crate) const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
 
 /// The variable Claude Code sets to the id of the session it runs a command in.
 const SESSION: &str = "CLAUDE_CODE_SESSION_ID";
 
-/// A new random (version 4) UUID, the form of a Claude Code session id.
-pub fn uuid() -> String {
-    uuid::Uuid::new_v4().to_string()
+/// The variable Claude Code sets in every command it runs.
+const MARKER: &str = "CLAUDECODE";
+
+/// Whether `var` says this process runs under Claude Code.
+pub(super) fn present(var: impl Fn(&str) -> Option<String>) -> bool {
+    var(MARKER).is_some()
 }
 
 /// The Claude Code session running this process, read through `var`.
-pub fn session_id(var: impl Fn(&str) -> Option<String>) -> Option<String> {
-    var(SESSION).filter(|s| !s.is_empty())
+pub(super) fn session(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    var(SESSION)
 }
 
-/// Claude Code's configuration directory, read through `var`: `$CLAUDE_CONFIG_DIR`, else
+/// Claude Code's configuration folder, read through `var`: `$CLAUDE_CONFIG_DIR`, else
 /// `~/.claude`.
-pub fn config_dir(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+pub(crate) fn config_dir(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     var(CONFIG_DIR)
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(var("HOME")?).join(".claude")))
 }
 
-/// The configuration directory that keeps the session transcript `transcript`, which Claude
-/// Code writes at `<directory>/projects/<project>/<session>.jsonl`; `None` for a path of
-/// another shape.
-pub fn config_of(transcript: &Path) -> Option<PathBuf> {
+/// The configuration folder that keeps the session transcript `transcript`, which Claude Code
+/// writes at `<folder>/projects/<project>/<session>.jsonl`; `None` for a path of another shape.
+pub(super) fn config_of(transcript: &Path) -> Option<PathBuf> {
     let projects = transcript.parent()?.parent()?;
     (projects.file_name()? == "projects")
         .then(|| projects.parent().map(Path::to_path_buf))
         .flatten()
 }
 
-/// The name of the project directory that holds the sessions started in `cwd`.
-pub fn project_dir(cwd: &Path) -> String {
+/// The name of the project folder that holds the sessions started in `cwd`.
+fn project_dir(cwd: &Path) -> String {
     cwd.to_string_lossy()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -52,16 +53,16 @@ pub fn project_dir(cwd: &Path) -> String {
 
 /// Where Claude Code writes the transcript of `session` under `config`, for a session started
 /// in `cwd`.
-pub fn transcript_path(config: &Path, session: &str, cwd: &Path) -> PathBuf {
+pub(crate) fn transcript_path(config: &Path, session: &str, cwd: &Path) -> PathBuf {
     config
         .join("projects")
         .join(project_dir(cwd))
         .join(format!("{session}.jsonl"))
 }
 
-/// The transcript of `session` under `config`: in the project directory of `cwd`, the
-/// directory the session started in, else in whichever project directory holds it.
-pub fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<PathBuf> {
+/// The transcript of `session` under `config`: in the project folder of `cwd`, the folder the
+/// session started in, else in whichever project folder holds it.
+pub(super) fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<PathBuf> {
     if session.is_empty()
         || !session
             .bytes()
@@ -81,23 +82,17 @@ pub fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The model of the last answer in `session`'s transcript, found through `var` from the
+/// current folder.
+pub(super) fn model(var: impl Fn(&str) -> Option<String>, session: &str) -> Option<String> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let path = transcript(&config_dir(var)?, session, &cwd)?;
+    super::last_model(&path, r#""type":"assistant""#, "/message/model")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn uuids_are_version_4() {
-        let u = uuid();
-        assert_eq!(u.len(), 36);
-        let parts: Vec<&str> = u.split('-').collect();
-        assert_eq!(
-            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
-            [8, 4, 4, 4, 12]
-        );
-        assert!(parts[2].starts_with('4'));
-        assert!("89ab".contains(&parts[3][..1]));
-        assert_ne!(uuid(), u);
-    }
 
     #[test]
     fn transcripts_are_found_by_session_and_start_dir() {
