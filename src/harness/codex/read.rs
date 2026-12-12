@@ -17,6 +17,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt, fs,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -109,7 +110,7 @@ fn parse(session: &str, path: &Path, bytes: &[u8]) -> Result<Vec<Item>> {
     let mut rollout = Rollout {
         session,
         path,
-        version: String::new(),
+        version: Rc::from(""),
         expected: 0,
         items: Vec::new(),
         calls: HashSet::new(),
@@ -121,12 +122,25 @@ fn parse(session: &str, path: &Path, bytes: &[u8]) -> Result<Vec<Item>> {
     Ok(rollout.items)
 }
 
-/// Where a record is: its file, its line counted from 1, and its ordinal once that is read.
-#[derive(Clone, Copy)]
+/// Where a record is: its file, its line counted from 1, its ordinal once that is read, and
+/// the version of Codex that started the session once the first record has told it.
 struct At<'a> {
     path: &'a Path,
     line: usize,
     ordinal: Option<u64>,
+    version: Rc<str>,
+}
+
+impl At<'_> {
+    /// What ends the error of something ai does not know, or cannot tell: the Codex that
+    /// started the session, after a space, as a newer Codex may be why. Nothing while the
+    /// first record has not told it.
+    fn started(&self) -> String {
+        match &*self.version {
+            "" => String::new(),
+            version => format!(" Codex {version} started this session."),
+        }
+    }
 }
 
 impl fmt::Display for At<'_> {
@@ -142,14 +156,27 @@ impl fmt::Display for At<'_> {
 /// The error of a record at `at` whose `what`, a tag ai reads the record by, is the `tag` it
 /// does not know.
 fn unknown(at: &At, what: &str, tag: &str) -> anyhow::Error {
-    anyhow!("{at}: ai does not know the {what} '{tag}'.")
+    anyhow!("{at}: ai does not know the {what} '{tag}'.{}", at.started())
 }
 
-/// An error unless every field of `fields`, those of a `record` record at `at`, is one of
-/// `known`: a field ai does not know could hold what the session said.
-fn only(at: &At, record: &str, fields: &Map<String, Value>, known: &[&str]) -> Result<()> {
-    match fields.keys().find(|k| !known.contains(&k.as_str())) {
-        Some(field) => bail!("{at}: ai does not know the field '{field}' of a '{record}' record."),
+/// The fields every response item that makes an item can have, beside its own: its type, its
+/// id and how Codex allotted it, and what Codex keeps of the request that made it.
+const ITEM: [&str; 4] = [
+    "type",
+    "id",
+    "internal_chat_message_metadata_passthrough",
+    "id_allocation",
+];
+
+/// An error unless every field of `fields`, those of a `record` record at `at`, is in one of
+/// the lists `known`: a field ai does not know could hold what the session said.
+fn only(at: &At, record: &str, fields: &Map<String, Value>, known: &[&[&str]]) -> Result<()> {
+    let known = |key: &str| known.iter().any(|list| list.contains(&key));
+    match fields.keys().find(|key| !known(key)) {
+        Some(field) => bail!(
+            "{at}: ai does not know the field '{field}' of a '{record}' record.{}",
+            at.started()
+        ),
         None => Ok(()),
     }
 }
@@ -252,7 +279,7 @@ fn part(at: &At, record: &str, part: &Value, types: &[&str]) -> Result<String> {
     Ok(match tag {
         tag if !types.contains(&tag) => return Err(other(tag)),
         "input_text" => {
-            only(at, &of, fields, &["type", "text"])?;
+            only(at, &of, fields, &[&["type", "text"]])?;
             text(at, &of, fields, "text")?.into()
         }
         "output_text" => {
@@ -260,20 +287,25 @@ fn part(at: &At, record: &str, part: &Value, types: &[&str]) -> Result<String> {
                 at,
                 &of,
                 fields,
-                &["type", "text", "annotations", "logprobs"],
+                &[&["type", "text", "annotations", "logprobs"]],
             )?;
             text(at, &of, fields, "text")?.into()
         }
         "input_image" => {
-            only(at, &of, fields, &["type", "image_url", "file_id", "detail"])?;
+            only(
+                at,
+                &of,
+                fields,
+                &[&["type", "image_url", "file_id", "detail"]],
+            )?;
             "[image]".into()
         }
         "input_audio" => {
-            only(at, &of, fields, &["type", "audio_url", "file_id"])?;
+            only(at, &of, fields, &[&["type", "audio_url", "file_id"]])?;
             "[audio]".into()
         }
         "encrypted_content" => {
-            only(at, &of, fields, &["type", "encrypted_content"])?;
+            only(at, &of, fields, &[&["type", "encrypted_content"]])?;
             ENCRYPTED.into()
         }
         tag => return Err(other(tag)),
@@ -377,8 +409,8 @@ fn sources(at: &At, message: &Map<String, Value>, parts: usize) -> Result<Vec<So
 struct Rollout<'a> {
     session: &'a str,
     path: &'a Path,
-    /// The version of Codex that started the session, from its first record.
-    version: String,
+    /// The version of Codex that started the session, from its first record; empty before.
+    version: Rc<str>,
     /// The ordinal the next record must have.
     expected: u64,
     items: Vec<Item>,
@@ -395,6 +427,7 @@ impl Rollout<'_> {
             path: self.path,
             line: n,
             ordinal: None,
+            version: self.version.clone(),
         };
         let value: Value = match serde_json::from_slice(line) {
             Ok(value) => value,
@@ -417,13 +450,19 @@ impl Rollout<'_> {
         };
         if n == 1 {
             self.gate(&at, tag, record)?;
+            at.version = self.version.clone();
         }
-        if let Some(field) = record.keys().find(|k| {
-            !matches!(k.as_str(), "timestamp" | "ordinal" | "type" | "payload")
-                && !(tag == "response_item" && *k == "metadata")
-        }) {
-            bail!("{at}: ai does not know the field '{field}' of a '{tag}' record.");
-        }
+        // Codex's metadata of a record sits beside the payload of a `response_item` alone.
+        let beside: &[&str] = match tag {
+            "response_item" => &["metadata"],
+            _ => &[],
+        };
+        only(
+            &at,
+            tag,
+            record,
+            &[&["timestamp", "ordinal", "type", "payload"], beside],
+        )?;
         let Some(ordinal) = at.ordinal else {
             bail!("{at}: the record has no ordinal.");
         };
@@ -454,57 +493,8 @@ impl Rollout<'_> {
                 self.response(&at, ordinal, payload, summary, delivery)?
             }
             "event_msg" => event(&at, payload)?.map(|kind| (kind, false)),
-            // Codex compacted its context here. The record's `replacement_history` is what
-            // the model sees from here on, copies of earlier messages and a summary only the
-            // provider can read: it is no line of the file, and makes no item. Every record
-            // before this one stays where it was.
-            "compacted" => {
-                const FIELDS: [&str; 13] = [
-                    "message",
-                    "replacement_history",
-                    "replacement_history_metadata",
-                    "guardian_history",
-                    "retained_context",
-                    "mcp_resource_origins",
-                    "window_number",
-                    "first_window_id",
-                    "previous_window_id",
-                    "window_id",
-                    "compaction_response_id",
-                    "latest_token_usage_record",
-                    "resume_metadata",
-                ];
-                only(&at, tag, payload, &FIELDS)?;
-                has(&at, tag, payload, &["message"])?;
-                Some((Kind::Marker(Marker::Compaction), false))
-            }
-            // A message from one agent to another, in the form Codex 0.177 reads and no
-            // longer writes; it writes `agent_message` response items.
-            "inter_agent_communication" => {
-                const FIELDS: [&str; 9] = [
-                    "id",
-                    "author",
-                    "recipient",
-                    "other_recipients",
-                    "content",
-                    "encrypted_content",
-                    "trigger_turn",
-                    "internal_chat_message_metadata_passthrough",
-                    "id_allocation",
-                ];
-                only(&at, tag, payload, &FIELDS)?;
-                has(&at, tag, payload, &["recipient", "trigger_turn"])?;
-                let said = text(&at, tag, payload, "content")?;
-                let sealed = optional(&at, tag, payload, "encrypted_content")?.is_some();
-                let work = Kind::Work {
-                    from: text_of(&at, tag, payload, "author")?,
-                    text: match said.is_empty() && sealed {
-                        true => ENCRYPTED.into(),
-                        false => said.into(),
-                    },
-                };
-                Some((work, false))
-            }
+            "compacted" => Some((compacted(&at, payload)?, false)),
+            "inter_agent_communication" => Some((communication(&at, payload)?, false)),
             // Passed over: a turn's settings, the model and the folder among them. They are
             // no conversation; `ran_in` and `model` read them on their own.
             "turn_context" => None,
@@ -651,16 +641,7 @@ impl Rollout<'_> {
         let kind = match tag {
             "message" => return self.message(at, item, summary, delivery),
             "agent_message" => {
-                const FIELDS: [&str; 7] = [
-                    "type",
-                    "id",
-                    "author",
-                    "recipient",
-                    "content",
-                    "internal_chat_message_metadata_passthrough",
-                    "id_allocation",
-                ];
-                only(at, tag, item, &FIELDS)?;
+                only(at, tag, item, &[&ITEM, &["author", "recipient", "content"]])?;
                 has(at, tag, item, &["recipient"])?;
                 let parts = list(at, tag, item, "content")?
                     .iter()
@@ -672,20 +653,23 @@ impl Rollout<'_> {
                 }
             }
             "function_call" => {
-                const FIELDS: [&str; 11] = [
-                    "type",
-                    "id",
-                    "status",
-                    "name",
-                    "namespace",
-                    "arguments",
-                    "call_id",
-                    "encrypted_content",
-                    "encrypted_function_args",
-                    "internal_chat_message_metadata_passthrough",
-                    "id_allocation",
-                ];
-                only(at, tag, item, &FIELDS)?;
+                only(
+                    at,
+                    tag,
+                    item,
+                    &[
+                        &ITEM,
+                        &[
+                            "status",
+                            "name",
+                            "namespace",
+                            "arguments",
+                            "call_id",
+                            "encrypted_content",
+                            "encrypted_function_args",
+                        ],
+                    ],
+                )?;
                 let arguments = text(at, tag, item, "arguments")?;
                 let input = serde_json::from_str(arguments)
                     .unwrap_or_else(|_| Value::String(arguments.into()));
@@ -696,19 +680,22 @@ impl Rollout<'_> {
                 )
             }
             "custom_tool_call" => {
-                const FIELDS: [&str; 10] = [
-                    "type",
-                    "id",
-                    "status",
-                    "call_id",
-                    "name",
-                    "namespace",
-                    "input",
-                    "encrypted_content",
-                    "internal_chat_message_metadata_passthrough",
-                    "id_allocation",
-                ];
-                only(at, tag, item, &FIELDS)?;
+                only(
+                    at,
+                    tag,
+                    item,
+                    &[
+                        &ITEM,
+                        &[
+                            "status",
+                            "call_id",
+                            "name",
+                            "namespace",
+                            "input",
+                            "encrypted_content",
+                        ],
+                    ],
+                )?;
                 let input = Value::String(text_of(at, tag, item, "input")?);
                 self.call(
                     text_of(at, tag, item, "call_id")?,
@@ -717,17 +704,12 @@ impl Rollout<'_> {
                 )
             }
             "local_shell_call" => {
-                const FIELDS: [&str; 8] = [
-                    "type",
-                    "id",
-                    "call_id",
-                    "status",
-                    "action",
-                    "encrypted_content",
-                    "internal_chat_message_metadata_passthrough",
-                    "id_allocation",
-                ];
-                only(at, tag, item, &FIELDS)?;
+                only(
+                    at,
+                    tag,
+                    item,
+                    &[&ITEM, &["call_id", "status", "action", "encrypted_content"]],
+                )?;
                 has(at, tag, item, &["status"])?;
                 let id = match nullable(at, tag, item, "call_id")? {
                     Some(id) => id,
@@ -742,18 +724,21 @@ impl Rollout<'_> {
                 self.call(id.into(), "local_shell".into(), action.clone())
             }
             "tool_search_call" => {
-                const FIELDS: [&str; 9] = [
-                    "type",
-                    "id",
-                    "call_id",
-                    "status",
-                    "execution",
-                    "arguments",
-                    "encrypted_content",
-                    "internal_chat_message_metadata_passthrough",
-                    "id_allocation",
-                ];
-                only(at, tag, item, &FIELDS)?;
+                only(
+                    at,
+                    tag,
+                    item,
+                    &[
+                        &ITEM,
+                        &[
+                            "call_id",
+                            "status",
+                            "execution",
+                            "arguments",
+                            "encrypted_content",
+                        ],
+                    ],
+                )?;
                 has(at, tag, item, &["execution"])?;
                 let id = match nullable(at, tag, item, "call_id")? {
                     Some(id) => id.to_string(),
@@ -765,16 +750,12 @@ impl Rollout<'_> {
             }
             // The provider runs the search, so no record gives its result.
             "web_search_call" => {
-                const FIELDS: [&str; 7] = [
-                    "type",
-                    "id",
-                    "status",
-                    "action",
-                    "encrypted_content",
-                    "internal_chat_message_metadata_passthrough",
-                    "id_allocation",
-                ];
-                only(at, tag, item, &FIELDS)?;
+                only(
+                    at,
+                    tag,
+                    item,
+                    &[&ITEM, &["status", "action", "encrypted_content"]],
+                )?;
                 let id = match optional(at, tag, item, "id")? {
                     Some(id) => id.to_string(),
                     None => self.entry(ordinal),
@@ -785,17 +766,15 @@ impl Rollout<'_> {
             }
             // The image itself, `result`, is not carried.
             "image_generation_call" => {
-                const FIELDS: [&str; 8] = [
-                    "type",
-                    "id",
-                    "status",
-                    "revised_prompt",
-                    "result",
-                    "encrypted_content",
-                    "internal_chat_message_metadata_passthrough",
-                    "id_allocation",
-                ];
-                only(at, tag, item, &FIELDS)?;
+                only(
+                    at,
+                    tag,
+                    item,
+                    &[
+                        &ITEM,
+                        &["status", "revised_prompt", "result", "encrypted_content"],
+                    ],
+                )?;
                 has(at, tag, item, &["result"])?;
                 let id = match optional(at, tag, item, "id")? {
                     Some(id) => id.to_string(),
@@ -808,17 +787,12 @@ impl Rollout<'_> {
                 self.call(id, "image_generation".into(), input)
             }
             "function_call_output" => {
-                const FIELDS: [&str; 8] = [
-                    "type",
-                    "id",
-                    "call_id",
-                    "name",
-                    "namespace",
-                    "output",
-                    "internal_chat_message_metadata_passthrough",
-                    "id_allocation",
-                ];
-                only(at, tag, item, &FIELDS)?;
+                only(
+                    at,
+                    tag,
+                    item,
+                    &[&ITEM, &["call_id", "name", "namespace", "output"]],
+                )?;
                 let said = output(at, tag, item)?;
                 match optional(at, tag, item, "call_id")? {
                     // Passed over with it: what the metadata says of a message this call
@@ -835,31 +809,17 @@ impl Rollout<'_> {
                 }
             }
             "custom_tool_call_output" => {
-                const FIELDS: [&str; 7] = [
-                    "type",
-                    "id",
-                    "call_id",
-                    "name",
-                    "output",
-                    "internal_chat_message_metadata_passthrough",
-                    "id_allocation",
-                ];
-                only(at, tag, item, &FIELDS)?;
+                only(at, tag, item, &[&ITEM, &["call_id", "name", "output"]])?;
                 let said = output(at, tag, item)?;
                 self.result(at, text(at, tag, item, "call_id")?, said)?
             }
             "tool_search_output" => {
-                const FIELDS: [&str; 8] = [
-                    "type",
-                    "id",
-                    "call_id",
-                    "status",
-                    "execution",
-                    "tools",
-                    "internal_chat_message_metadata_passthrough",
-                    "id_allocation",
-                ];
-                only(at, tag, item, &FIELDS)?;
+                only(
+                    at,
+                    tag,
+                    item,
+                    &[&ITEM, &["call_id", "status", "execution", "tools"]],
+                )?;
                 has(at, tag, item, &["status", "execution"])?;
                 let tools = Value::from(list(at, tag, item, "tools")?).to_string();
                 let id = match nullable(at, tag, item, "call_id")? {
@@ -900,19 +860,9 @@ impl Rollout<'_> {
         delivery: Delivery,
     ) -> Result<Option<(Kind, bool)>> {
         const TAG: &str = "message";
-        const FIELDS: [&str; 9] = [
-            "type",
-            "id",
-            "role",
-            "content",
-            "phase",
-            "status",
-            "encrypted_content",
-            "internal_chat_message_metadata_passthrough",
-            "id_allocation",
-        ];
+        const FIELDS: [&str; 5] = ["role", "content", "phase", "status", "encrypted_content"];
         const PARTS: [&str; 4] = ["input_text", "input_image", "input_audio", "output_text"];
-        only(at, TAG, message, &FIELDS)?;
+        only(at, TAG, message, &[&ITEM, &FIELDS])?;
         let parts = list(at, TAG, message, "content")?
             .iter()
             .map(|p| part(at, TAG, p, &PARTS))
@@ -953,7 +903,7 @@ impl Rollout<'_> {
                     return Ok(Some((Kind::Text(kept.into()), false)));
                 }
                 let mut said = parts.concat();
-                if said.trim().is_empty() {
+                if said.is_empty() {
                     if optional(at, TAG, message, "encrypted_content")?.is_none() {
                         return Ok(None);
                     }
@@ -981,9 +931,9 @@ impl Rollout<'_> {
                 if let Some(i) = sources.iter().position(|s| *s == Source::Unknown) {
                     bail!(
                         "{at}: part {} of a user message has no source label, so ai cannot tell \
-                         the user's words from injected text. Codex {} started this session.",
+                         the user's words from injected text.{}",
                         i + 1,
-                        self.version
+                        at.started()
                     );
                 }
                 let words: Vec<String> = parts
@@ -1016,6 +966,61 @@ impl Rollout<'_> {
             is_error: false,
         })
     }
+}
+
+/// The marker the `compacted` record `compacted` at `at` makes: Codex compacted its context
+/// here. The record's `replacement_history` is what the model sees from here on, copies of
+/// earlier messages and a summary only the provider can read: it is no line of the file, and
+/// makes no item. Every record before this one stays where it was.
+fn compacted(at: &At, compacted: &Map<String, Value>) -> Result<Kind> {
+    const TAG: &str = "compacted";
+    const FIELDS: [&str; 13] = [
+        "message",
+        "replacement_history",
+        "replacement_history_metadata",
+        "guardian_history",
+        "retained_context",
+        "mcp_resource_origins",
+        "window_number",
+        "first_window_id",
+        "previous_window_id",
+        "window_id",
+        "compaction_response_id",
+        "latest_token_usage_record",
+        "resume_metadata",
+    ];
+    only(at, TAG, compacted, &[&FIELDS])?;
+    has(at, TAG, compacted, &["message"])?;
+    Ok(Kind::Marker(Marker::Compaction))
+}
+
+/// The work the `inter_agent_communication` record `mail` at `at` makes: a message from one
+/// agent to another, in the form Codex 0.177 reads and no longer writes; it writes
+/// `agent_message` response items.
+fn communication(at: &At, mail: &Map<String, Value>) -> Result<Kind> {
+    const TAG: &str = "inter_agent_communication";
+    const FIELDS: [&str; 9] = [
+        "id",
+        "author",
+        "recipient",
+        "other_recipients",
+        "content",
+        "encrypted_content",
+        "trigger_turn",
+        "internal_chat_message_metadata_passthrough",
+        "id_allocation",
+    ];
+    only(at, TAG, mail, &[&FIELDS])?;
+    has(at, TAG, mail, &["recipient", "trigger_turn"])?;
+    let said = text(at, TAG, mail, "content")?;
+    let sealed = optional(at, TAG, mail, "encrypted_content")?.is_some();
+    Ok(Kind::Work {
+        from: text_of(at, TAG, mail, "author")?,
+        text: match said.is_empty() && sealed {
+            true => ENCRYPTED.into(),
+            false => said.into(),
+        },
+    })
 }
 
 /// The text field `key` of a `record` record at `at`, owned.
@@ -1076,7 +1081,7 @@ fn event(at: &At, event: &Map<String, Value>) -> Result<Option<Kind>> {
                 "completed_at",
                 "duration_ms",
             ];
-            only(at, tag, event, &FIELDS)?;
+            only(at, tag, event, &[&FIELDS])?;
             has(at, tag, event, &["turn_id"])?;
             match text(at, tag, event, "reason")? {
                 "interrupted" => Ok(Some(Kind::Marker(Marker::Interrupt))),
@@ -1111,9 +1116,14 @@ fn event(at: &At, event: &Map<String, Value>) -> Result<Option<Kind>> {
                 | "ImageGeneration"
                 | "Extension"
                 | "ContextCompaction" => Ok(None),
-                // Passed over: notes that a subagent started or finished, and that a review
-                // began or ended. Neither is said by the user or the assistant.
-                "SubAgentActivity" | "EnteredReviewMode" | "ExitedReviewMode" => Ok(None),
+                // Passed over: a note that a subagent started or finished, and one that a
+                // review began, with what it reviews. Neither is said by the user or the
+                // assistant.
+                "SubAgentActivity" | "EnteredReviewMode" => Ok(None),
+                // Passed over: a review ended, with its findings in `review_output`. Codex
+                // writes the same findings as an assistant `message` in the record after
+                // this one, which is read.
+                "ExitedReviewMode" => Ok(None),
                 other => Err(unknown(at, "turn item type", other)),
             }
         }

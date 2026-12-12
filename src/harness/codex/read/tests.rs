@@ -6,6 +6,9 @@ const SESSION: &str = "0199c0de-0001-7000-8000-00000000c0de";
 /// The path the rollout files built in these tests are read as.
 const PATH: &str = "/codex/rollout.jsonl";
 
+/// What ends the error of something ai does not know in a file [`rollout`] builds.
+const STARTED: &str = " Codex 0.177.3 started this session.";
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/codex")
@@ -192,7 +195,7 @@ fn a_record_ai_does_not_know_stops_the_read_and_is_named() {
     let unknown = |record: Value, what: &str| {
         assert_eq!(
             refused(&[record]),
-            format!("{at}: ai does not know the {what}.")
+            format!("{at}: ai does not know the {what}.{STARTED}")
         );
     };
     unknown(
@@ -301,7 +304,7 @@ fn only_a_part_codex_labels_as_the_users_is_their_words() {
     );
     assert_eq!(
         refused(&[labelled(json!({"type": "oracle"}))]),
-        format!("{PATH}, line 2 (ordinal 1): ai does not know the provenance 'oracle'.")
+        format!("{PATH}, line 2 (ordinal 1): ai does not know the provenance 'oracle'.{STARTED}")
     );
 }
 
@@ -527,6 +530,7 @@ fn the_assistants_turn_ends_at_its_final_answer() {
         answer("Half of it.", Some("partial_answer")),
         answer("No phase.", None),
         answer("", Some("final_answer")),
+        answer("\n", None),
         answer("Done.", Some("final_answer")),
         event(json!({"type": "task_complete", "turn_id": "t1", "last_agent_message": "Done."})),
         event(json!({"type": "turn_started", "turn_id": "t2"})),
@@ -534,8 +538,36 @@ fn the_assistants_turn_ends_at_its_final_answer() {
     ]);
     assert_eq!(
         shape(&items),
-        ["2 user", "3 text", "4 text", "5 text", "7 text!"],
-        "an answer of no text makes no item"
+        ["2 user", "3 text", "4 text", "5 text", "7 text", "8 text!"],
+        "an answer of no text makes no item, and one of blank text does"
+    );
+    assert_eq!(items[4].kind, Kind::Text("\n".into()));
+}
+
+#[test]
+fn the_models_reasoning_makes_no_item() {
+    let summed = item(json!({
+        "type": "reasoning", "id": "rs_1", "encrypted_content": "gAAAAB",
+        "summary": [{"type": "summary_text", "text": "Weighing two ways to do it."}],
+    }));
+    let sealed = item(json!({
+        "type": "reasoning", "id": "rs_2", "summary": [], "encrypted_content": "gAAAAB",
+    }));
+    let read = item(json!({
+        "type": "reasoning", "summary": [], "encrypted_content": null,
+        "content": [{"type": "reasoning_text", "text": "Step one."}],
+    }));
+    let items = made(&[
+        prompt("Go on."),
+        summed,
+        sealed,
+        read,
+        answer("Done.", None),
+    ]);
+    assert_eq!(
+        shape(&items),
+        ["1 user", "5 text"],
+        "with a summary or without"
     );
 }
 
@@ -601,7 +633,7 @@ fn a_turn_the_user_stopped_is_marked_where_codex_says_so() {
         )]),
         format!(
             "{PATH}, line 2 (ordinal 1): ai does not know the reason of a 'turn_aborted' \
-             event 'bored'."
+             event 'bored'.{STARTED}"
         )
     );
 }
@@ -894,6 +926,13 @@ fn a_subagents_file_and_a_forks_are_refused() {
     };
     assert!(with("source", json!({"subagent": "review"})).contains("it is a subagent's session"));
     assert!(with("subagent_history_start_ordinal", 4.into()).contains("a subagent's session"));
+    assert!(
+        with("parent_thread_id", parent.into())
+            .contains(&format!("it is a subagent of session {parent}, ")),
+        "a parent alone marks a subagent"
+    );
+    let spawned = json!({"subagent": {"thread_spawn": {"parent_thread_id": parent, "depth": 1}}});
+    assert!(with("source", spawned).contains(&format!("a subagent of session {parent}, ")));
     assert!(with("forked_from_id", parent.into()).contains("it continues session"));
     let base = json!({"thread_id": SESSION, "end_ordinal_exclusive": 9, "end_byte_offset": 9});
     assert!(
@@ -1057,19 +1096,21 @@ fn a_field_ai_does_not_know_stops_the_read_where_it_could_hold_words() {
     top["annotations"] = json!({});
     assert_eq!(
         refused(&[top]),
-        format!("{at}: ai does not know the field 'annotations' of a 'response_item' record.")
+        format!(
+            "{at}: ai does not know the field 'annotations' of a 'response_item' record.{STARTED}"
+        )
     );
     let mut meta_on_event = event(json!({"type": "token_count"}));
     meta_on_event["metadata"] = json!({});
     assert_eq!(
         refused(&[meta_on_event]),
-        format!("{at}: ai does not know the field 'metadata' of a 'event_msg' record.")
+        format!("{at}: ai does not know the field 'metadata' of a 'event_msg' record.{STARTED}")
     );
     let mut extra = prompt("Go on.");
     extra["payload"]["attachments"] = json!([]);
     assert_eq!(
         refused(&[extra]),
-        format!("{at}: ai does not know the field 'attachments' of a 'message' record.")
+        format!("{at}: ai does not know the field 'attachments' of a 'message' record.{STARTED}")
     );
     let mut part = prompt("Go on.");
     part["payload"]["content"][0]["hidden"] = "more".into();
@@ -1077,7 +1118,7 @@ fn a_field_ai_does_not_know_stops_the_read_where_it_could_hold_words() {
         refused(&[part]),
         format!(
             "{at}: ai does not know the field 'hidden' of a 'input_text' part of a 'message' \
-             record."
+             record.{STARTED}"
         )
     );
     let mut called = call("c1");
