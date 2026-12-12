@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::{
-    harness::{Harness, capture_at},
+    harness::{Claude, Harness, capture_at},
     thread::model::{Item, Kind, Marker, SourceId, Subagent, Transcript},
 };
 
@@ -21,7 +21,7 @@ const INTERRUPT: &str = "[Request interrupted by user";
 
 /// The session's transcript at `path` and its companion folder's files, read into items; empty
 /// while neither is there.
-pub(in crate::harness) fn read(session: &str, path: &Path) -> Result<Transcript> {
+pub(super) fn read(session: &str, path: &Path) -> Result<Transcript> {
     let files = capture(path)?;
     if files.is_empty() {
         return Ok(Transcript::default());
@@ -50,7 +50,7 @@ pub(in crate::harness) fn read(session: &str, path: &Path) -> Result<Transcript>
 
 /// The items of the transcript at `path` alone, whatever sits beside it; an error while there is
 /// no file.
-pub(in crate::harness) fn items(session: &str, path: &Path) -> Result<Vec<Item>> {
+pub(super) fn items(session: &str, path: &Path) -> Result<Vec<Item>> {
     let bytes = fs::read(path).with_context(|| format!("Cannot read {}.", path.display()))?;
     Ok(parse_bytes(session, &bytes))
 }
@@ -85,7 +85,7 @@ fn whole(bytes: &[u8]) -> &[u8] {
 /// Whether Claude Code rewrites the session file at `path`, relative to the transcript's
 /// directory or absolute, in place by design rather than only appending to it: a subagent's
 /// `<session>/subagents/agent-<agent>.meta.json`, rewritten as the subagent's state changes.
-pub(in crate::harness) fn rewrites(path: &Path) -> bool {
+pub(super) fn rewrites(path: &Path) -> bool {
     let in_subagents = path.parent().and_then(Path::file_name) == Some("subagents".as_ref());
     let meta = path
         .file_name()
@@ -306,7 +306,7 @@ impl Chain {
 
     fn id(&self, entry: String) -> SourceId {
         SourceId {
-            harness: Harness::Claude.name().into(),
+            harness: Claude.name().into(),
             session: self.session.clone(),
             entry,
         }

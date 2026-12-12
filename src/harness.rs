@@ -1,7 +1,7 @@
-//! The agent harnesses ai works with, Claude Code and Codex, and everything it knows of each:
-//! the variables a harness sets in the sessions it runs, where it keeps their transcripts and how
+//! The agent harnesses ai works with, Claude Code and Codex. [`Harness`] is everything ai asks of
+//! one: the variables it sets in the sessions it runs, where it keeps their transcripts and how
 //! to read them, which of its sessions run and what they are named, and how it starts and resumes
-//! a session.
+//! a session. Each harness answers in its own module.
 
 mod claude;
 mod codex;
@@ -13,159 +13,101 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::Command,
-    str::FromStr,
 };
 
 use anyhow::{Context, Result, bail};
 
+pub use self::claude::Claude;
+pub(crate) use self::codex::Codex;
 use crate::thread::model::{Item, Transcript};
 
 /// A harness ai knows. Bindings, source records and the command line name it by
-/// [`Harness::name`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Harness {
-    /// Claude Code, `claude`.
-    Claude,
-    /// OpenAI's Codex CLI, `codex`.
-    Codex,
-}
-
-impl Harness {
-    /// Every harness, in the order the environment is read when it names more than one.
-    pub const ALL: [Harness; 2] = [Harness::Claude, Harness::Codex];
-
-    /// Its name in the store and on the command line: `claude`, `codex`.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Harness::Claude => "claude",
-            Harness::Codex => "codex",
-        }
-    }
+/// [`Harness::name`], and [`named`] finds it by that name. Two are the same harness when their
+/// names are.
+pub trait Harness: Sync {
+    /// Its name in the store and on the command line.
+    fn name(&self) -> &'static str;
 
     /// Whether the environment, read through `var`, says this process runs under it.
-    pub fn present(self, var: impl Fn(&str) -> Option<String>) -> bool {
-        let var = |k: &str| var(k).filter(|v| !v.is_empty());
-        match self {
-            Harness::Claude => claude::present(var),
-            Harness::Codex => codex::present(var),
-        }
-    }
+    fn present(&self, var: Env) -> bool;
 
     /// The id of its session that runs this process, read through `var`.
-    pub fn session(self, var: impl Fn(&str) -> Option<String>) -> Option<String> {
-        let var = |k: &str| var(k).filter(|v| !v.is_empty());
-        match self {
-            Harness::Claude => claude::session(var),
-            Harness::Codex => codex::session(var),
-        }
-    }
+    fn session(&self, var: Env) -> Option<String>;
 
     /// The transcript of `session` under the folder `var` names for the harness, one started in
     /// `cwd` first; `None` when there is none.
-    pub fn transcript(
-        self,
-        var: impl Fn(&str) -> Option<String>,
-        session: &str,
-        cwd: &Path,
-    ) -> Option<PathBuf> {
-        match self {
-            Harness::Claude => claude::transcript(&claude::config_dir(var)?, session, cwd),
-            Harness::Codex => codex::transcript(var, session),
-        }
-    }
+    fn transcript(&self, var: Env, session: &str, cwd: &Path) -> Option<PathBuf>;
 
     /// The model `session` last answered with, from its transcript; `None` when it cannot tell.
-    pub fn model(self, var: impl Fn(&str) -> Option<String>, session: &str) -> Option<String> {
-        match self {
-            Harness::Claude => claude::model(var, session),
-            Harness::Codex => codex::model(var, session),
-        }
-    }
+    fn model(&self, var: Env, session: &str) -> Option<String>;
+
+    /// The configuration folder that holds the transcript at `transcript`, as the path names it;
+    /// `None` when the path does not tell.
+    fn config_of(&self, transcript: &Path) -> Option<PathBuf>;
 
     /// The session's transcript at `path` and the files that go with it, read into the neutral
     /// model; empty while neither is there. While the transcript is not there and files that go
     /// with it are, it holds those files and the subagents among them, and no item of the
     /// session's own. A last line without its newline is still being written, and is left for the
     /// next read.
-    pub fn read(self, session: &str, path: &Path) -> Result<Transcript> {
-        match self {
-            Harness::Claude => claude::read::read(session, path),
-            Harness::Codex => codex::read(path),
-        }
-    }
+    fn read(&self, session: &str, path: &Path) -> Result<Transcript>;
 
     /// The items of the session's own transcript file at `path`, and of no file that goes with
     /// it; an error while there is no file.
-    pub fn items(self, session: &str, path: &Path) -> Result<Vec<Item>> {
-        match self {
-            Harness::Claude => claude::read::items(session, path),
-            Harness::Codex => bail!("ai thread cannot read codex sessions."),
-        }
-    }
+    fn items(&self, session: &str, path: &Path) -> Result<Vec<Item>>;
 
     /// Whether the harness rewrites its session file at `path` in place by design, rather than
     /// only appending to it.
-    pub fn rewrites(self, path: &Path) -> bool {
-        match self {
-            Harness::Claude => claude::read::rewrites(path),
-            Harness::Codex => false,
-        }
-    }
+    fn rewrites(&self, path: &Path) -> bool;
 
     /// `address` as the name of a session, the name other sessions send it messages by; an error
-    /// if the harness would cut it. Codex sets no session's name, and cuts none.
-    pub fn session_name(self, address: &str) -> Result<&str> {
-        match self {
-            Harness::Claude => claude::session_name(address),
-            Harness::Codex => Ok(address),
-        }
-    }
+    /// if the harness would cut it.
+    fn session_name<'a>(&self, address: &'a str) -> Result<&'a str>;
 
     /// Its sessions that run on this machine, by id, each with its name if it has one. The
     /// harness is asked under ai's own environment, and under each of `configs`, the
     /// configuration folders its sessions were started under.
-    pub fn running(
-        self,
-        configs: impl IntoIterator<Item = PathBuf>,
-    ) -> Result<BTreeMap<String, Option<String>>> {
-        match self {
-            Harness::Claude => claude::running(configs),
-            Harness::Codex => bail!("ai thread cannot tell which codex sessions run."),
-        }
-    }
+    fn running(&self, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>>;
 
     /// The folder the session of the transcript at `path` ran in, as the transcript records it;
     /// `None` when it records none.
-    pub fn ran_in(self, path: &Path) -> Result<Option<PathBuf>> {
-        match self {
-            Harness::Claude => Ok(claude::ran_in(path)),
-            Harness::Codex => bail!("ai thread cannot tell where codex sessions ran."),
-        }
-    }
+    fn ran_in(&self, path: &Path) -> Result<Option<PathBuf>>;
 
     /// A new session as `launch` says, about to run.
-    pub fn start(self, launch: &Launch) -> Result<Start> {
-        match self {
-            Harness::Claude => claude::start(launch),
-            Harness::Codex => bail!("ai thread cannot start codex sessions."),
-        }
-    }
+    fn start(&self, launch: &Launch) -> Result<Start>;
 
     /// The command that runs `session` again, as `launch` says.
-    pub fn resume(self, session: &str, launch: &Launch) -> Result<Command> {
-        match self {
-            Harness::Claude => Ok(claude::resume(session, launch)),
-            Harness::Codex => bail!("ai thread cannot resume codex sessions."),
-        }
-    }
+    fn resume(&self, session: &str, launch: &Launch) -> Result<Command>;
+}
 
-    /// The configuration folder that holds the transcript at `transcript`, as the path names it;
-    /// `None` when the path does not tell.
-    pub fn config_of(self, transcript: &Path) -> Option<PathBuf> {
-        match self {
-            Harness::Claude => claude::config_of(transcript),
-            Harness::Codex => None,
-        }
+/// How a harness reads the environment: a variable's value by its name, `None` when it is unset.
+pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// Every harness, in the order the environment is read when it names more than one.
+pub(crate) const ALL: [&dyn Harness; 2] = [&Claude, &Codex];
+
+/// The harness of that `name`; an error that lists the name of every harness otherwise.
+pub fn named(name: &str) -> Result<&'static dyn Harness> {
+    match ALL.into_iter().find(|h| h.name() == name) {
+        Some(h) => Ok(h),
+        None => bail!(
+            "'{name}' is not a harness ai knows: {}.",
+            ALL.map(|h| h.name()).join(" or ")
+        ),
+    }
+}
+
+/// A harness prints as its name.
+impl fmt::Display for dyn Harness {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// As [`fmt::Display`]: the types of the command line that hold a harness derive it.
+impl fmt::Debug for dyn Harness {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 
@@ -191,23 +133,6 @@ pub struct Start {
 pub struct Started {
     pub session: String,
     pub transcript: PathBuf,
-}
-
-impl fmt::Display for Harness {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl FromStr for Harness {
-    type Err = anyhow::Error;
-
-    fn from_str(s: &str) -> Result<Harness> {
-        match Harness::ALL.into_iter().find(|h| h.name() == s) {
-            Some(h) => Ok(h),
-            None => bail!("'{s}' is not a harness ai knows: claude or codex."),
-        }
-    }
 }
 
 /// Reads the file at `path` into `files`, by its path in `parent`; a folder, when
@@ -303,13 +228,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_parse_back_into_their_harness() {
-        for h in Harness::ALL {
-            assert_eq!(h.name().parse::<Harness>().unwrap(), h);
+    fn named_finds_every_harness_by_its_name() {
+        for h in ALL {
+            assert_eq!(named(h.name()).unwrap().name(), h.name());
             assert_eq!(h.to_string(), h.name());
         }
         assert_eq!(
-            "pi".parse::<Harness>().unwrap_err().to_string(),
+            named("pi").unwrap_err().to_string(),
             "'pi' is not a harness ai knows: claude or codex."
         );
     }

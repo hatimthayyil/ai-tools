@@ -14,8 +14,7 @@ use ring::digest::{self, SHA256};
 use crate::{
     backup::read::{Backup, Want},
     file::{self, AtPath, hex, human, pretty},
-    harness::Harness,
-    jsonl,
+    harness, jsonl,
     settings_file::Homes,
     thread::record::Pointer,
 };
@@ -136,9 +135,7 @@ pub(super) fn hashes(bytes: &[u8], old: Option<&Want>) -> (bool, String) {
 /// appending to it: such a file holds what the thread read of it while it is there. An error
 /// naming the file for a harness ai does not know, whose files no thread reads.
 pub fn rewritten(v: &Version) -> Result<bool> {
-    let harness = v
-        .harness
-        .parse::<Harness>()
+    let harness = harness::named(&v.harness)
         .with_context(|| format!("The source record of {}", pretty(&v.read.path)))?;
     Ok(harness.rewrites(&v.read.path))
 }

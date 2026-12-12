@@ -298,13 +298,16 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::{harness::Harness, thread::model::Tree};
+    use crate::{
+        harness::{Claude, Harness},
+        thread::model::Tree,
+    };
 
     fn fixture(name: &str) -> Vec<Item> {
         let p = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/claude")
             .join(name);
-        Harness::Claude.items("s", &p).unwrap()
+        Claude.items("s", &p).unwrap()
     }
 
     /// The newest branch of the session transcript `name`, quoted as `r` picks.

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::{
-    harness::Harness,
+    harness,
     thread::{
         model::Transcript,
         record::Binding,
@@ -18,16 +18,16 @@ use crate::{
 /// the path as the harness gives it; `None` when the path doesn't tell. An error for a harness
 /// ai does not know.
 pub(super) fn config_of(harness: &str, transcript: &Path) -> Result<Option<PathBuf>> {
-    Ok(harness.parse::<Harness>()?.config_of(transcript))
+    Ok(harness::named(harness)?.config_of(transcript))
 }
 
-/// The session's transcript at `path`, read by its harness's adapter ([`Harness::read`]);
+/// The session's transcript at `path`, read by its harness's adapter ([`harness::Harness::read`]);
 /// empty while there is none. An error for a harness ai does not know.
 pub fn read(harness: &str, session: &str, path: Option<&Path>) -> Result<Transcript> {
     let Some(path) = path else {
         return Ok(Transcript::default());
     };
-    harness.parse::<Harness>()?.read(session, path)
+    harness::named(harness)?.read(session, path)
 }
 
 impl Store {
