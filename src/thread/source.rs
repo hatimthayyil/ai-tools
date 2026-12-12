@@ -134,9 +134,13 @@ pub(super) fn hashes(bytes: &[u8], old: Option<&Want>) -> (bool, String) {
 
 /// Whether the harness of `v`'s session rewrites its file in place by design rather than only
 /// appending to it: such a file holds what the thread read of it while it is there. An error
-/// for a harness ai does not know, whose files no thread reads.
+/// naming the file for a harness ai does not know, whose files no thread reads.
 pub fn rewritten(v: &Version) -> Result<bool> {
-    Ok(v.harness.parse::<Harness>()?.rewrites(&v.read.path))
+    let harness = v
+        .harness
+        .parse::<Harness>()
+        .with_context(|| format!("The source record of {}", pretty(&v.read.path)))?;
+    Ok(harness.rewrites(&v.read.path))
 }
 
 /// Whether the file of `v`, the newest version of it, on this machine holds what the thread
@@ -222,4 +226,39 @@ pub fn restore(
         }
     }
     Ok((aside, files.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+
+    use super::*;
+    use crate::error;
+
+    fn version(harness: &str, path: &str) -> Version {
+        Version {
+            harness: harness.into(),
+            session: "s-1".into(),
+            read: Want {
+                host: "here".into(),
+                path: path.into(),
+                len: 0,
+                sha256: String::new(),
+                at: Timestamp::UNIX_EPOCH,
+            },
+        }
+    }
+
+    #[test]
+    fn rewritten_names_the_file_of_a_record_whose_harness_ai_does_not_know() {
+        let meta = "/c/projects/-p/s-1/subagents/agent-a.meta.json";
+        assert!(rewritten(&version("claude", meta)).unwrap());
+        assert!(!rewritten(&version("claude", "/c/projects/-p/s-1.jsonl")).unwrap());
+        let e = rewritten(&version("pi", "/out/p-1.jsonl")).unwrap_err();
+        assert_eq!(
+            error::line(&e),
+            "The source record of /out/p-1.jsonl: 'pi' is not a harness ai knows: claude or \
+             codex."
+        );
+    }
 }
