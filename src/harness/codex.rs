@@ -89,12 +89,16 @@ impl Harness for Codex {
     /// The session's rollout file at `path`, its one file: a Codex session has no file beside
     /// it, and its subagents are sessions of their own. The file is read only if Codex 0.177.0
     /// or later started it as the session's own: a subagent's file, a fork's, and the file a
-    /// session goes on in once it is taken back to an earlier message are refused.
+    /// session goes on in once it is taken back to an earlier message are refused. So is the
+    /// file such a session began in ([`taken_back`]), whichever of its files `path` names.
     fn read(&self, session: &str, path: &Path) -> Result<Transcript> {
+        taken_back(session, path)?;
         read::read(session, path)
     }
 
+    /// Refused as [`Codex::read`] refuses.
     fn items(&self, session: &str, path: &Path) -> Result<Vec<Item>> {
+        taken_back(session, path)?;
         read::items(session, path)
     }
 
@@ -246,6 +250,8 @@ struct Name<'a> {
     stamp: &'a str,
     /// The session's id.
     session: &'a str,
+    /// Whether the name holds a rollout id: the file goes on from another of the session's.
+    goes_on: bool,
 }
 
 impl<'a> Name<'a> {
@@ -261,32 +267,82 @@ impl<'a> Name<'a> {
         });
         let (session, rollout) = rest.strip_prefix('-')?.split_at_checked(36)?;
         let whole = rollout.is_empty() || rollout.strip_prefix('_').is_some_and(is_uuid);
-        (stamped && is_uuid(session) && whole).then_some(Name { stamp, session })
+        (stamped && is_uuid(session) && whole).then_some(Name {
+            stamp,
+            session,
+            goes_on: !rollout.is_empty(),
+        })
     }
 }
 
-/// The rollout file of `session` under the home folder `var` names, in `sessions/YYYY/MM/DD/`
-/// or in `archived_sessions/`: the file whose name ([`Name`]) holds `session` as its whole
+/// A rollout file of a session: what its name says, and where it is.
+struct Rollout {
+    /// When the file was made, as its name says.
+    stamp: String,
+    /// Whether it goes on from another file of the session.
+    goes_on: bool,
+    name: String,
+    path: PathBuf,
+}
+
+/// The rollout files of `session` under the Codex home `home`, in `sessions/YYYY/MM/DD/` and
+/// in `archived_sessions/`: each file whose name ([`Name`]) holds `session` as its whole
 /// session id, so an id that is part of another's, or another file's rollout id, finds nothing.
-/// Of several, the one made last, by its stamp and then its name: a session taken back to an
-/// earlier message goes on in a new file. `None` unless `session` is a UUID as Codex writes one.
-fn rollout(var: impl Fn(&str) -> Option<String>, session: &str) -> Option<PathBuf> {
-    if !is_uuid(session) {
-        return None;
-    }
-    let home = home(var)?;
+fn rollouts(home: &Path, session: &str) -> Vec<Rollout> {
     let mut files = below(&home.join("sessions"), 3);
     files.extend(below(&home.join("archived_sessions"), 0));
     files
         .into_iter()
-        .filter(|p| p.is_file())
-        .filter_map(|p| {
-            let file = p.file_name()?.to_str()?.to_string();
-            let name = Name::parse(&file)?;
-            (name.session == session).then(|| (name.stamp.to_string(), file.clone(), p))
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.to_string();
+            let parsed = Name::parse(&name)?;
+            let (stamp, goes_on) = (parsed.stamp.to_string(), parsed.goes_on);
+            (parsed.session == session && path.is_file()).then_some(Rollout {
+                stamp,
+                goes_on,
+                name,
+                path,
+            })
         })
-        .max()
-        .map(|(_, _, p)| p)
+        .collect()
+}
+
+/// An error if `session`, whose rollout file is at `path`, was taken back to an earlier
+/// message: it then goes on in a new file under the same Codex home, named with a rollout id
+/// and in the folder of the day it was made, and the file it began in keeps the turns taken
+/// back and gets no more. Read on from that file, the session would show those turns as said,
+/// and stop growing. The home is the one `path` sits in ([`config_of`]); a path in no Codex
+/// home tells of no other file, so only the file there is judged, by its first record.
+fn taken_back(session: &str, path: &Path) -> Result<()> {
+    let Some(home) = config_of(path) else {
+        return Ok(());
+    };
+    let on = rollouts(&home, session)
+        .into_iter()
+        .filter(|r| r.goes_on && r.path != path)
+        .max_by(|a, b| (&a.stamp, &a.name).cmp(&(&b.stamp, &b.name)));
+    match on {
+        Some(on) => bail!(
+            "Cannot read codex session {session}: it was taken back to an earlier message and \
+             goes on in {}, and ai does not read such a session yet: {}.",
+            on.path.display(),
+            path.display()
+        ),
+        None => Ok(()),
+    }
+}
+
+/// The rollout file of `session` under the home folder `var` names ([`rollouts`]). Of several,
+/// the one made last, by its stamp and then its name: a session taken back to an earlier
+/// message goes on in a new file. `None` unless `session` is a UUID as Codex writes one.
+fn rollout(var: impl Fn(&str) -> Option<String>, session: &str) -> Option<PathBuf> {
+    if !is_uuid(session) {
+        return None;
+    }
+    rollouts(&home(var)?, session)
+        .into_iter()
+        .max_by(|a, b| (&a.stamp, &a.name).cmp(&(&b.stamp, &b.name)))
+        .map(|r| r.path)
 }
 
 /// The paths `depth` folders below `dir`; none while `dir` is no folder.
@@ -388,6 +444,61 @@ mod tests {
             format!("sessions/2026/12/12/rollout-2026-12-12T00-00-01-{SESSION}_{ROLLOUT}.jsonl");
         let (home, find) = home_with(&[&began, &on]);
         assert_eq!(find(SESSION), Some(home.path().join(&on)));
+    }
+
+    /// The id of the session that the files of `tests/fixtures/codex` are of.
+    const FIXTURE: &str = "0199c0de-0001-7000-8000-00000000c0de";
+
+    #[test]
+    fn a_session_taken_back_to_an_earlier_message_is_refused_from_the_file_it_began_in() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex");
+        let text = fs::read(fixture.join("plain.jsonl")).unwrap();
+        let began = format!("sessions/2026/12/12/rollout-2026-12-12T10-00-00-{FIXTURE}.jsonl");
+        let other =
+            format!("sessions/2026/12/12/rollout-2026-12-12T11-00-00-{OTHER}_{ROLLOUT}.jsonl");
+        let (home, _) = home_with(&[&began, &other]);
+        let path = home.path().join(&began);
+        fs::write(&path, &text).unwrap();
+        assert_eq!(Codex.read(FIXTURE, &path).unwrap().items.len(), 2);
+        assert_eq!(
+            Codex.items(FIXTURE, &path).unwrap().len(),
+            2,
+            "another session's file that goes on says nothing of this one"
+        );
+
+        for on in [
+            format!("sessions/2026/12/12/rollout-2026-12-12T10-30-00-{FIXTURE}_{ROLLOUT}.jsonl"),
+            format!("sessions/2027/01/02/rollout-2027-01-02T08-00-00-{FIXTURE}_{ROLLOUT}.jsonl"),
+            format!("archived_sessions/rollout-2026-12-12T10-30-00-{FIXTURE}_{ROLLOUT}.jsonl"),
+        ] {
+            let on = home.path().join(on);
+            fs::create_dir_all(on.parent().unwrap()).unwrap();
+            fs::write(&on, "").unwrap();
+            let why = format!(
+                "Cannot read codex session {FIXTURE}: it was taken back to an earlier message \
+                 and goes on in {}, and ai does not read such a session yet: {}.",
+                on.display(),
+                path.display()
+            );
+            assert_eq!(Codex.read(FIXTURE, &path).unwrap_err().to_string(), why);
+            assert_eq!(Codex.items(FIXTURE, &path).unwrap_err().to_string(), why);
+            fs::remove_file(&on).unwrap();
+        }
+        assert_eq!(Codex.read(FIXTURE, &path).unwrap().items.len(), 2);
+
+        let stray = home
+            .path()
+            .join(format!("rollout-2026-12-12T10-00-00-{FIXTURE}.jsonl"));
+        let beside = home.path().join(format!(
+            "rollout-2026-12-12T10-30-00-{FIXTURE}_{ROLLOUT}.jsonl"
+        ));
+        fs::write(&stray, &text).unwrap();
+        fs::write(&beside, "").unwrap();
+        assert_eq!(
+            Codex.read(FIXTURE, &stray).unwrap().items.len(),
+            2,
+            "a path in no Codex home tells of no other file"
+        );
     }
 
     #[test]
