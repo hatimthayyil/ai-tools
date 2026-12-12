@@ -1,17 +1,21 @@
 //! Codex: the variables it sets in the commands its sessions run, its home folder, where in it
 //! it keeps a session's transcript, one rollout file per session under `sessions/YYYY/MM/DD/`,
-//! and how to read one ([`read`]). ai can neither start nor resume a Codex session, nor tell
-//! which of them run.
+//! how to read one ([`read`]), and which of its sessions run on this machine. ai can neither start
+//! nor resume a Codex session.
 
 mod read;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions, TryLockError},
+    io,
     path::{Path, PathBuf},
     process::Command,
+    thread,
+    time::{Duration, Instant},
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::{
     harness::{Env, Harness, Launch, Start, last_model},
@@ -31,6 +35,18 @@ const MARKERS: [&str; 3] = [
 /// The variable Codex sets to the id of the session a command runs in. Hook commands do not
 /// get it.
 const SESSION: &str = "CODEX_THREAD_ID";
+
+/// The folder of a Codex home that holds a lock file for each session a Codex process has
+/// open for writing, `<session>.lock`, and [`COORDINATION`].
+const LOCKS: &str = "thread-writer-locks";
+
+/// The lock file, in [`LOCKS`], that a Codex process holds while it opens and locks a
+/// session's lock file.
+const COORDINATION: &str = ".coordination.lock";
+
+/// How long ai waits for [`COORDINATION`] before it says it cannot tell which sessions run.
+/// Codex holds the lock only while it takes a session's.
+const COORDINATION_LIMIT: Duration = Duration::from_secs(2);
 
 impl Harness for Codex {
     fn name(&self) -> &'static str {
@@ -96,9 +112,20 @@ impl Harness for Codex {
         Ok(address)
     }
 
-    /// An error: ai knows no way to ask Codex which of its sessions run.
-    fn running(&self, _configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>> {
-        bail!("ai thread cannot tell which codex sessions run.")
+    /// The sessions a Codex process has open for writing on this machine, working or idle,
+    /// by session id: those whose lock is held ([`held`]) under the home folder ai's own
+    /// environment names, and under each of `configs`, the home folders other sessions were
+    /// started under. None has a name here: Codex keeps the names its sessions are given in
+    /// its own index, which ai does not read.
+    fn running(&self, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>> {
+        let own = home(|k| std::env::var(k).ok());
+        let homes: BTreeSet<&PathBuf> = own.iter().chain(configs).collect();
+        let mut all = BTreeMap::new();
+        for home in homes {
+            let sessions = held(home, COORDINATION_LIMIT)?;
+            all.extend(sessions.into_iter().map(|session| (session, None)));
+        }
+        Ok(all)
     }
 
     /// The folder of the last turn the rollout file records, else the one the session began
@@ -124,6 +151,81 @@ fn home(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     var("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(var("HOME")?).join(".codex")))
+}
+
+/// The sessions a Codex process has open for writing under the home folder `home`: those
+/// whose lock file in [`LOCKS`] is locked. A lock file that is there says nothing, as Codex
+/// can leave one behind when it ends. None while the home has no lock folder; an error if
+/// Codex's coordination lock stays held for `limit`.
+///
+/// It asks as Codex itself asks whether a session is idle: it takes the coordination lock
+/// exclusively, tries each session's lock without waiting, lets a lock it got go at once, and
+/// then lets go of the coordination lock. A Codex that opens a session holds the coordination
+/// lock while it opens and locks the session's file, so while ai holds it no Codex is between
+/// the two: a Codex that comes then waits for ai, where one that met ai's try on a session's
+/// lock without it would refuse to open the session. The locks are `flock` locks, as Codex's
+/// are. ai makes and removes no file.
+fn held(home: &Path, limit: Duration) -> Result<BTreeSet<String>> {
+    let dir = home.join(LOCKS);
+    let Some(coordination) = coordinate(&dir, limit)? else {
+        return Ok(BTreeSet::new());
+    };
+    let cannot = |path: &Path| format!("cannot tell whether {} is locked", path.display());
+    let mut held = BTreeSet::new();
+    for entry in fs::read_dir(&dir).with_context(|| cannot(&dir))? {
+        let path = entry.with_context(|| cannot(&dir))?.path();
+        let name = path.file_name().and_then(|n| n.to_str());
+        let Some(session) = name
+            .and_then(|n| n.strip_suffix(".lock"))
+            .filter(|s| is_uuid(s))
+        else {
+            continue;
+        };
+        let lock = match OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(lock) => lock,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| cannot(&path)),
+        };
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                held.insert(session.to_string());
+            }
+            Err(TryLockError::Error(e)) => return Err(e).with_context(|| cannot(&path)),
+        }
+    }
+    drop(coordination);
+    Ok(held)
+}
+
+/// Codex's coordination lock in its lock folder `dir`, held exclusively until the file is
+/// dropped: asked for every 50 ms, an error once `limit` has passed. `None` while there is no
+/// such file, as in a home where no Codex has opened a session. Its errors, like those of
+/// [`held`], are worded to follow "Cannot tell whether … are running:", as those of Claude
+/// Code's `running` are.
+fn coordinate(dir: &Path, limit: Duration) -> Result<Option<File>> {
+    let path = dir.join(COORDINATION);
+    let file = match OpenOptions::new().read(true).write(true).open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("cannot open {}", path.display())),
+    };
+    let deadline = Instant::now() + limit;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(50).min(limit));
+            }
+            Err(TryLockError::WouldBlock) => bail!(
+                "another process has held Codex's lock {} for {limit:?}",
+                path.display()
+            ),
+            Err(TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("cannot lock {}", path.display()));
+            }
+        }
+    }
 }
 
 /// Whether `s` is a UUID as Codex writes a session's id: lowercase hexadecimal digits in groups
@@ -189,7 +291,7 @@ fn rollout(var: impl Fn(&str) -> Option<String>, session: &str) -> Option<PathBu
 
 /// The paths `depth` folders below `dir`; none while `dir` is no folder.
 fn below(dir: &Path, depth: usize) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let paths = rd.flatten().map(|e| e.path());
@@ -225,8 +327,6 @@ fn config_of(transcript: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     const SESSION: &str = "0a1b2c3d-1111-4222-8333-a8b04c6a3013";
@@ -295,6 +395,127 @@ mod tests {
         let archived = format!("archived_sessions/rollout-2026-12-12T10-00-00-{SESSION}.jsonl");
         let (home, find) = home_with(&[&archived]);
         assert_eq!(find(SESSION), Some(home.path().join(&archived)));
+    }
+
+    /// The lock folder of a Codex home in a temporary folder, with its coordination lock file
+    /// and an empty lock file for each of `sessions`.
+    fn locks(sessions: &[&str]) -> (tempfile::TempDir, PathBuf) {
+        let home = tempfile::TempDir::new().unwrap();
+        let dir = home.path().join(LOCKS);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(COORDINATION), "").unwrap();
+        for session in sessions {
+            fs::write(dir.join(format!("{session}.lock")), "").unwrap();
+        }
+        (home, dir)
+    }
+
+    /// The file at `path`, locked as a Codex that has a session open for writing locks it.
+    fn locked(path: &Path) -> File {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        file.try_lock().unwrap();
+        file
+    }
+
+    #[test]
+    fn a_session_runs_while_its_lock_is_held() {
+        let limit = Duration::from_secs(5);
+        let (home, dir) = locks(&[SESSION, OTHER]);
+        fs::write(dir.join("notes.lock"), "").unwrap();
+        assert_eq!(held(home.path(), limit).unwrap(), BTreeSet::new());
+        let open = locked(&dir.join(format!("{SESSION}.lock")));
+        let stray = locked(&dir.join("notes.lock"));
+        assert_eq!(
+            held(home.path(), limit).unwrap(),
+            BTreeSet::from([SESSION.to_string()]),
+            "a lock file nobody holds says nothing, nor does one that is no session's"
+        );
+        assert_eq!(
+            held(home.path(), limit).unwrap().len(),
+            1,
+            "asking let go of every lock it took"
+        );
+        drop((open, stray));
+        assert_eq!(held(home.path(), limit).unwrap(), BTreeSet::new());
+        let mut left: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let mut all = vec![
+            COORDINATION.to_string(),
+            format!("{SESSION}.lock"),
+            format!("{OTHER}.lock"),
+            "notes.lock".to_string(),
+        ];
+        all.sort();
+        assert_eq!(left, all, "no file is removed");
+    }
+
+    #[test]
+    fn a_home_without_codexs_locks_runs_no_session() {
+        let home = tempfile::TempDir::new().unwrap();
+        let limit = Duration::from_secs(5);
+        assert_eq!(held(home.path(), limit).unwrap(), BTreeSet::new());
+        assert_eq!(
+            held(&home.path().join("gone"), limit).unwrap(),
+            BTreeSet::new()
+        );
+        let dir = home.path().join(LOCKS);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{SESSION}.lock")), "").unwrap();
+        let _open = locked(&dir.join(format!("{SESSION}.lock")));
+        assert_eq!(
+            held(home.path(), limit).unwrap(),
+            BTreeSet::new(),
+            "without the coordination lock no Codex has opened a session here"
+        );
+        assert!(!dir.join(COORDINATION).exists(), "ai makes no file");
+    }
+
+    #[test]
+    fn asking_which_sessions_run_holds_codexs_coordination_lock() {
+        let (home, dir) = locks(&[SESSION]);
+        let path = dir.join(COORDINATION);
+        let codex = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+
+        let asking = coordinate(&dir, Duration::from_secs(5)).unwrap().unwrap();
+        assert!(
+            matches!(codex.try_lock_shared(), Err(TryLockError::WouldBlock)),
+            "a Codex that opens a session waits while ai asks"
+        );
+        drop(asking);
+        codex.try_lock_shared().unwrap();
+        codex.unlock().unwrap();
+
+        codex.try_lock().unwrap();
+        let began = Instant::now();
+        let e = held(home.path(), Duration::from_millis(120)).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "another process has held Codex's lock {} for 120ms",
+                path.display()
+            )
+        );
+        let waited = began.elapsed();
+        assert!(
+            waited >= Duration::from_millis(120) && waited < Duration::from_secs(5),
+            "{waited:?}"
+        );
+        codex.unlock().unwrap();
+        assert_eq!(
+            held(home.path(), Duration::from_secs(5)).unwrap(),
+            BTreeSet::new()
+        );
     }
 
     #[test]
