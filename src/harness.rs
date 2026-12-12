@@ -1,8 +1,9 @@
 //! The agent harnesses ai works with, Claude Code and Codex, and everything it knows of each:
-//! the variables a harness sets in the sessions it runs, where it keeps their transcripts, and
-//! how to read them.
+//! the variables a harness sets in the sessions it runs, where it keeps their transcripts and how
+//! to read them, which of its sessions run and what they are named, and how it starts and resumes
+//! a session.
 
-pub(crate) mod claude;
+mod claude;
 mod codex;
 
 use std::{
@@ -11,6 +12,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    process::Command,
     str::FromStr,
 };
 
@@ -121,6 +123,31 @@ impl Harness {
         }
     }
 
+    /// The folder the session of the transcript at `path` ran in, as the transcript records it;
+    /// `None` when it records none.
+    pub fn ran_in(self, path: &Path) -> Result<Option<PathBuf>> {
+        match self {
+            Harness::Claude => Ok(claude::ran_in(path)),
+            Harness::Codex => bail!("ai thread cannot tell where codex sessions ran."),
+        }
+    }
+
+    /// A new session as `launch` says, about to run.
+    pub fn start(self, launch: &Launch) -> Result<Start> {
+        match self {
+            Harness::Claude => claude::start(launch),
+            Harness::Codex => bail!("ai thread cannot start codex sessions."),
+        }
+    }
+
+    /// The command that runs `session` again, as `launch` says.
+    pub fn resume(self, session: &str, launch: &Launch) -> Result<Command> {
+        match self {
+            Harness::Claude => Ok(claude::resume(session, launch)),
+            Harness::Codex => bail!("ai thread cannot resume codex sessions."),
+        }
+    }
+
     /// The configuration folder that holds the transcript at `transcript`, as the path names it;
     /// `None` when the path does not tell.
     pub fn config_of(self, transcript: &Path) -> Option<PathBuf> {
@@ -129,6 +156,30 @@ impl Harness {
             Harness::Codex => None,
         }
     }
+}
+
+/// How a thread's session runs, new or resumed.
+pub struct Launch<'a> {
+    /// The folder it runs in.
+    pub dir: &'a Path,
+    /// Its name, as [`Harness::session_name`] gave it.
+    pub name: &'a str,
+    /// The thread's instructions, added to the harness's own.
+    pub instructions: Option<&'a str>,
+    /// The user's arguments for the harness, last, so that theirs win.
+    pub args: &'a [String],
+}
+
+/// A session about to run: the command that runs it, and the session to attach before it does.
+pub struct Start {
+    pub command: Command,
+    pub session: Started,
+}
+
+/// A new session as its harness makes it known: its id, and the transcript it is written to.
+pub struct Started {
+    pub session: String,
+    pub transcript: PathBuf,
 }
 
 impl fmt::Display for Harness {

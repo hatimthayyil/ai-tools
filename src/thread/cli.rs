@@ -26,7 +26,7 @@ use crate::{
     backup, error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
-    harness::{self, Harness},
+    harness::{Harness, Launch},
     page,
     progress::{About, Mode, Past, Progress},
     project::Project,
@@ -36,7 +36,7 @@ use crate::{
     summariser::{self, Backend, WAIT},
     text::plural,
     thread::{
-        claude, complete,
+        complete,
         id::Id,
         record::{Binding, Key, pair, paired},
         rollup::Rollup,
@@ -291,7 +291,7 @@ struct Build {
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"), add = ArgValueCandidates::new(complete::threads))]
     name: Option<String>,
-    #[arg(long, default_value = claude::HARNESS, value_parser = [claude::HARNESS], help = "the harness to run it in")]
+    #[arg(long, default_value = Harness::Claude.name(), value_parser = [Harness::Claude.name()], help = "the harness to run it in")]
     harness: String,
     #[arg(
         long,
@@ -883,19 +883,16 @@ fn start_summariser(homes: &Homes, cwd: &Path, thread: &str) -> Result<()> {
     Ok(())
 }
 
-/// Commits the store as resuming thread `name`, then runs `claude args` in `dir`, in place of
+/// Commits the store as resuming thread `name`, then runs `command`, a harness's, in place of
 /// this process.
-fn exec_claude(store: &Store, name: &str, dir: &Path, args: &[String]) -> Result<ExitCode> {
+fn exec(store: &Store, name: &str, mut command: process::Command) -> Result<ExitCode> {
     write::Commit {
         msg: format!("ai thread resume {name}"),
         when: When::Now,
     }
     .apply(store)?;
-    let e = process::Command::new("claude")
-        .args(args)
-        .current_dir(dir)
-        .exec();
-    Err(e).context("Cannot start claude.")
+    let e = command.exec();
+    Err(e).with_context(|| format!("Cannot start {}.", command.get_program().display()))
 }
 
 /// Creates thread `name`.
@@ -1269,24 +1266,6 @@ fn worktree(store: &Store, cwd: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `claude`'s arguments: `first`, the session's name `title`, the thread's `instructions` as an
-/// added system prompt, then the launcher's `args`, last so that a `--name` among them wins.
-fn claude_args(
-    first: [&str; 2],
-    title: &str,
-    instructions: &Option<String>,
-    args: &[String],
-) -> Vec<String> {
-    let mut argv = first.map(String::from).to_vec();
-    // One word, so that a name beginning with '-' is never read as an option.
-    argv.push(format!("--name={title}"));
-    if let Some(text) = instructions {
-        argv.extend(["--append-system-prompt".into(), text.clone()]);
-    }
-    argv.extend(args.iter().cloned());
-    argv
-}
-
 /// The name of thread `name`'s Claude Code sessions, its address: see [`Store::address`].
 fn title(store: &Store, name: &str) -> Result<String> {
     Ok(Harness::Claude
@@ -1351,10 +1330,16 @@ fn pair_name(
     Ok(ExitCode::SUCCESS)
 }
 
-/// A new Claude Code session attached to thread `name` and named `title`, in its worktree with
-/// its instructions, bound with its future transcript, once the lines its view needs are
-/// written.
-fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -> Result<ExitCode> {
+/// A new session of `h` attached to thread `name` and named `title`, in its worktree with its
+/// instructions, bound with its transcript, once the lines its view needs are written.
+fn launch(
+    homes: &Homes,
+    cwd: &Path,
+    h: Harness,
+    name: &str,
+    title: &str,
+    args: &[String],
+) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
     let dir = worktree(&store, cwd, name)?;
@@ -1365,23 +1350,20 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let session = uuid::Uuid::new_v4().to_string();
-    let config = harness::claude::config_dir(|k| env::var(k).ok())
-        .context("No home directory: set CLAUDE_CONFIG_DIR.")?;
-    let path = harness::claude::transcript_path(&config, &session, &dir);
+    let start = h.start(&Launch {
+        dir: &dir,
+        name: title,
+        instructions: instructions.as_deref(),
+        args,
+    })?;
     write::Attach {
         thread: name.into(),
-        harness: claude::HARNESS.into(),
-        session: session.clone(),
-        transcript: Some(path),
+        harness: h.name().into(),
+        session: start.session.session,
+        transcript: Some(start.session.transcript),
     }
     .apply(&store)?;
-    exec_claude(
-        &store,
-        name,
-        &dir,
-        &claude_args(["--session-id", &session], title, &instructions, args),
-    )
+    exec(&store, name, start.command)
 }
 
 /// The thread's newest Claude Code session, resumed attached in the directory it ran in, with
@@ -1404,17 +1386,18 @@ fn resume(
 ) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
+    let h = Harness::Claude;
     let title = title(&store, name)?;
     let newest = t
         .snapshot()?
         .bindings()?
         .into_iter()
-        .filter(|b| b.harness == claude::HARNESS)
+        .filter(|b| b.harness == h.name())
         .filter(|b| b.tip.is_some() || b.transcript.as_deref().is_some_and(Path::is_file))
         .max_by_key(|b| (b.tip.or(b.graft), b.attached));
     let b = match &newest {
         Some(b) if !new => b,
-        _ => return launch(homes, cwd, name, &title, args),
+        _ => return launch(homes, cwd, h, name, &title, args),
     };
     let host = backup::host()?;
     let versions = t.snapshot()?.versions()?;
@@ -1452,7 +1435,7 @@ fn resume(
             "the transcript of session {} is gone, and the thread read nothing of it",
             b.session
         ),
-        (None, Some(p)) => match claude::session_dir(p) {
+        (None, Some(p)) => match h.ran_in(p)? {
             Some(ran) => {
                 let dir = if store.holds(&ran) {
                     ran.clone()
@@ -1462,7 +1445,7 @@ fn resume(
                 let instructions = instructions(&store, name)?;
                 write::Attach {
                     thread: name.into(),
-                    harness: claude::HARNESS.into(),
+                    harness: h.name().into(),
                     session: b.session.clone(),
                     transcript: Some(p.clone()),
                 }
@@ -1475,12 +1458,13 @@ fn resume(
                         file::pretty(&dir)
                     );
                 }
-                return exec_claude(
-                    &store,
-                    name,
-                    &dir,
-                    &claude_args(["--resume", &b.session], &title, &instructions, args),
-                );
+                let launch = Launch {
+                    dir: &dir,
+                    name: &title,
+                    instructions: instructions.as_deref(),
+                    args,
+                };
+                return exec(&store, name, h.resume(&b.session, &launch)?);
             }
             None => format!("the transcript of session {} names no directory", b.session),
         },
