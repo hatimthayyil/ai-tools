@@ -1,18 +1,22 @@
 //! The agent harnesses ai works with, Claude Code and Codex, and everything it knows of each:
-//! the variables a harness sets in the sessions it runs, and where it keeps their transcripts.
+//! the variables a harness sets in the sessions it runs, where it keeps their transcripts, and
+//! how to read them.
 
 pub(crate) mod claude;
 mod codex;
 
 use std::{
+    collections::BTreeMap,
     fmt,
-    fs::File,
-    io::{Read, Seek, SeekFrom},
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     str::FromStr,
 };
 
-use anyhow::bail;
+use anyhow::{Context, Result, bail};
+
+use crate::thread::model::Transcript;
 
 /// A harness ai knows. Bindings, source records and the command line name it by
 /// [`Harness::name`].
@@ -76,6 +80,25 @@ impl Harness {
         }
     }
 
+    /// The session's transcript at `path` and the files that go with it, read into the neutral
+    /// model; empty while `path` names no file. A last line without its newline is still being
+    /// written, and is left for the next read.
+    pub fn read(self, session: &str, path: &Path) -> Result<Transcript> {
+        match self {
+            Harness::Claude => claude::read::read(session, path),
+            Harness::Codex => codex::read(path),
+        }
+    }
+
+    /// Whether the harness rewrites its session file at `path` in place by design, rather than
+    /// only appending to it.
+    pub fn rewrites(self, path: &Path) -> bool {
+        match self {
+            Harness::Claude => claude::read::rewrites(path),
+            Harness::Codex => false,
+        }
+    }
+
     /// The configuration folder that holds the transcript at `transcript`, as the path names it;
     /// `None` when the path does not tell.
     pub fn config_of(self, transcript: &Path) -> Option<PathBuf> {
@@ -95,12 +118,59 @@ impl fmt::Display for Harness {
 impl FromStr for Harness {
     type Err = anyhow::Error;
 
-    fn from_str(s: &str) -> anyhow::Result<Harness> {
+    fn from_str(s: &str) -> Result<Harness> {
         match Harness::ALL.into_iter().find(|h| h.name() == s) {
             Some(h) => Ok(h),
             None => bail!("'{s}' is not a harness ai knows: claude or codex."),
         }
     }
+}
+
+/// Reads the file at `path` into `files`, by its path in `parent`; a folder, when
+/// `allow_directory`, with every file under it. Nothing at `path` adds nothing. A link, or a
+/// folder where it is not allowed, is an error: a session's files are its harness's own.
+fn capture_at(
+    path: &Path,
+    parent: &Path,
+    files: &mut BTreeMap<PathBuf, Vec<u8>>,
+    allow_directory: bool,
+) -> Result<()> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("Cannot inspect {}.", path.display()));
+        }
+    };
+    if meta.is_symlink() {
+        bail!(
+            "A session's file must be a regular file, not a symbolic link: {}.",
+            path.display()
+        );
+    }
+    if meta.is_dir() {
+        if !allow_directory {
+            bail!("A transcript must be a regular file: {}.", path.display());
+        }
+        for entry in
+            fs::read_dir(path).with_context(|| format!("Cannot read {}.", path.display()))?
+        {
+            capture_at(&entry?.path(), parent, files, true)?;
+        }
+    } else if meta.is_file() {
+        let relative = path.strip_prefix(parent)?.to_path_buf();
+        relative
+            .to_str()
+            .context("A source file name is not UTF-8.")?;
+        let bytes = fs::read(path).with_context(|| format!("Cannot read {}.", path.display()))?;
+        files.insert(relative, bytes);
+    } else {
+        bail!(
+            "A session's file must be a regular file: {}.",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 /// How far back from a transcript's end [`last_model`] looks first.

@@ -1,5 +1,7 @@
-//! Claude Code: the variables it sets in the sessions it runs, its configuration folder, and
-//! where in it it keeps a session's transcript.
+//! Claude Code: the variables it sets in the sessions it runs, its configuration folder, where
+//! in it it keeps a session's transcript, and how to read one ([`read`]).
+
+pub(super) mod read;
 
 use std::{
     fs,
