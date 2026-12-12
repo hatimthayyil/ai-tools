@@ -35,6 +35,17 @@ const FLOOR: (u64, u64, u64) = (0, 177, 0);
 /// What stands for content only the model's provider can read.
 const ENCRYPTED: &str = "[encrypted]";
 
+/// What stands for a message the assistant sent the user, of which Codex kept no text.
+const UNAVAILABLE: &str = "[unavailable]";
+
+/// What Codex's metadata says of an assistant message it wrote for a message the assistant
+/// sent the user from a script, when it kept the whole of it: the record's text is the message.
+const DELIVERED: &str = "codex:code-mode-delivery:v1:complete";
+
+/// What begins the metadata of such a message when Codex did not keep the whole of it: what
+/// it kept follows, and the record's own text is a note that the message is unavailable.
+const DELIVERED_IN_PART: &str = "codex:code-mode-delivery:v1:incomplete:";
+
 /// The session's rollout file at `path`, read into items; empty while there is no file. A
 /// session has the one file, so it has no subagents here, and none of its files is rewritten.
 pub(super) fn read(session: &str, path: &Path) -> Result<Transcript> {
@@ -217,6 +228,41 @@ fn part(at: &At, record: &str, part: &Value, types: &[&str]) -> Result<String> {
     })
 }
 
+/// What the metadata of a `response_item` record says of a message the assistant sent the user
+/// through a messaging tool, once the tool confirmed it sent.
+#[derive(Clone, Copy, PartialEq)]
+enum Delivery<'v> {
+    /// Nothing: the record is of no such message.
+    None,
+    /// `delivered_assistant_message`, the text Codex wrote there.
+    Marked(&'v str),
+    /// `delivered_assistant_message_incomplete`: Codex did not keep the message.
+    NotKept,
+}
+
+impl<'v> Delivery<'v> {
+    /// What `metadata`, that of the `response_item` record at `at`, says.
+    fn read(at: &At, metadata: Option<&'v Value>) -> Result<Delivery<'v>> {
+        let field = |key: &str| metadata.and_then(|m| m.get(key)).filter(|v| !v.is_null());
+        let not_kept = field("delivered_assistant_message_incomplete");
+        match field("delivered_assistant_message") {
+            Some(Value::String(mark)) => Ok(Delivery::Marked(mark)),
+            Some(_) => bail!("{at}: the 'delivered_assistant_message' of the record is no text."),
+            None if not_kept == Some(&Value::Bool(true)) => Ok(Delivery::NotKept),
+            None => Ok(Delivery::None),
+        }
+    }
+
+    /// The error of a `record` record at `at` whose metadata says this of it, in a form Codex
+    /// does not write. The metadata can hold the message, so the error does not print it.
+    fn unknown(at: &At, record: &str) -> anyhow::Error {
+        anyhow!(
+            "{at}: the metadata of a '{record}' record marks a message delivered to the user, in \
+             a form ai does not know."
+        )
+    }
+}
+
 /// Where Codex says one part of a message came from.
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
@@ -341,11 +387,11 @@ impl Rollout<'_> {
                  session's history holds."
             ),
             "response_item" => {
-                let summary = record
-                    .get("metadata")
-                    .and_then(|m| m.get("compaction_output"))
-                    == Some(&Value::Bool(true));
-                self.response(&at, ordinal, payload, summary)?
+                let metadata = record.get("metadata");
+                let summary =
+                    metadata.and_then(|m| m.get("compaction_output")) == Some(&Value::Bool(true));
+                let delivery = Delivery::read(&at, metadata)?;
+                self.response(&at, ordinal, payload, summary, delivery)?
             }
             "event_msg" => event(&at, payload)?.map(|kind| (kind, false)),
             // Codex compacted its context here. The record's `replacement_history` is what
@@ -524,17 +570,23 @@ impl Rollout<'_> {
 
     /// What the `response_item` record of `ordinal` at `at` makes, with whether it ends the
     /// assistant's turn. `summary` says the record's metadata marks it as a compaction's
-    /// output.
+    /// output, and `delivery` what it says of a message delivered to the user.
     fn response(
         &mut self,
         at: &At,
         ordinal: u64,
         item: &Map<String, Value>,
         summary: bool,
+        delivery: Delivery,
     ) -> Result<Option<(Kind, bool)>> {
         let tag = text(at, "response_item", item, "type")?;
+        // Codex marks a delivered message on an assistant message and on the output of the
+        // tool call that sent it, and on no other record.
+        if delivery != Delivery::None && !matches!(tag, "message" | "function_call_output") {
+            return Err(Delivery::unknown(at, tag));
+        }
         let kind = match tag {
-            "message" => return self.message(at, item, summary),
+            "message" => return self.message(at, item, summary, delivery),
             "agent_message" => {
                 const FIELDS: [&str; 7] = [
                     "type",
@@ -698,7 +750,13 @@ impl Rollout<'_> {
                 only(at, tag, item, &FIELDS)?;
                 let said = output(at, tag, item)?;
                 match optional(at, tag, item, "call_id")? {
+                    // Passed over with it: what the metadata says of a message this call
+                    // sent the user, its text or that Codex did not keep it. The text is the
+                    // call's own `text` argument, which the call's item holds.
                     Some(id) => self.result(at, id, said)?,
+                    None if delivery != Delivery::None => {
+                        return Err(Delivery::unknown(at, tag));
+                    }
                     // Passed over: context Codex hands the model in the form of a tool's
                     // output, under a `name` and no call: a hook's output it encrypted, a
                     // note on the token budget, an approved plan. No call asked for it.
@@ -760,12 +818,14 @@ impl Rollout<'_> {
 
     /// What the `message` response item `message` at `at` makes: the user's words, the
     /// assistant's words, the marker of a compaction's `summary`, or nothing for a message
-    /// Codex injected.
+    /// Codex injected. `delivery` is what the record's metadata says of a message delivered
+    /// to the user, which Codex says of an assistant message alone.
     fn message(
         &self,
         at: &At,
         message: &Map<String, Value>,
         summary: bool,
+        delivery: Delivery,
     ) -> Result<Option<(Kind, bool)>> {
         const TAG: &str = "message";
         const FIELDS: [&str; 9] = [
@@ -791,15 +851,34 @@ impl Rollout<'_> {
         {
             return Err(unknown(at, "phase", other));
         }
-        match text(at, TAG, message, "role")? {
+        let role = text(at, TAG, message, "role")?;
+        if delivery != Delivery::None && role != "assistant" {
+            return Err(Delivery::unknown(at, TAG));
+        }
+        match role {
             // The assistant's words, whatever labels they carry: Codex labels none of them.
-            // A message Codex delivered to the user through a tool is written as one of
-            // these too, and reads as one.
             "assistant" => {
                 // The summary a compaction made on this machine: the model's words, and not
                 // said to the user.
                 if summary {
                     return Ok(Some((Kind::Marker(Marker::Summary), false)));
+                }
+                // A message the assistant sent the user from a script, which Codex writes
+                // as an assistant message of its own once the send is confirmed. What it
+                // kept of a message it did not keep whole is in the metadata, cut short,
+                // and the record's text is then Codex's note that the message is
+                // unavailable, which the assistant never said.
+                let kept = match delivery {
+                    Delivery::None | Delivery::Marked(DELIVERED) => None,
+                    Delivery::Marked(mark) => match mark.strip_prefix(DELIVERED_IN_PART) {
+                        Some("") => Some(UNAVAILABLE),
+                        Some(kept) => Some(kept),
+                        None => return Err(Delivery::unknown(at, TAG)),
+                    },
+                    Delivery::NotKept => return Err(Delivery::unknown(at, TAG)),
+                };
+                if let Some(kept) = kept {
+                    return Ok(Some((Kind::Text(kept.into()), false)));
                 }
                 let mut said = parts.concat();
                 if said.trim().is_empty() {
