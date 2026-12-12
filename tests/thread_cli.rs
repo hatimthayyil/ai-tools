@@ -1074,6 +1074,74 @@ fn remove_refuses_and_rename_tells_while_an_attached_codex_session_runs() {
     assert!(session.exists(), "and ai removes none");
 }
 
+/// `resume.jsonl` holds two turns of one Codex session, which was resumed between them; its
+/// first eight lines are the first turn. Each turn has a message a hook injected before the
+/// prompt, which is no part of the conversation.
+#[test]
+fn a_codex_session_attached_to_a_thread_is_synced_and_read() {
+    let s = Sandbox::new();
+    let text = codex_fixture("resume.jsonl");
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let path = s.rollout(&lines[..8].concat());
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_codex(&["attach", "dev"]), "Attached to dev.\n");
+    let first = "0.0|user: Add a changelog entry.\n0.1|ai: Added it under Unreleased.\n";
+    ok(s.ai_codex(&["zoom", "0"]), first);
+    let list = stdout(&s.ai_codex(&["list"]));
+    assert!(list.starts_with("dev  1 turn  "), "{list}");
+    assert!(
+        list.contains(&format!("\n  codex  {CODEX_SESSION}  attached  ")),
+        "{list}"
+    );
+
+    // Codex resumes the session and writes on in the same file, half of a line at first.
+    let half = lines[8..12].concat() + &lines[12][..lines[12].len() / 2];
+    fs::write(&path, lines[..8].concat() + &half).unwrap();
+    ok(s.ai_codex(&["sync-session"]), "");
+    ok(
+        s.ai(&["zoom", "-t", "dev", "1"]),
+        "1.0|user: Now tag the release.\n",
+    );
+    fs::write(&path, &text).unwrap();
+    ok(s.ai_codex(&["sync-session"]), "");
+
+    // The thread holds the session's turns: these runs name no session and no Codex home.
+    let second = "1.0|user: Now tag the release.\n1.1|ai: Tagging.\n1.2|ai: Tagged v1.2.0.\n";
+    ok(s.ai(&["zoom", "-t", "dev", "0"]), first);
+    ok(s.ai(&["zoom", "-t", "dev", "1"]), second);
+    let view = stdout(&s.ai(&["view", "dev"]));
+    assert!(view.starts_with("# Thread `dev`\n"), "{view}");
+    assert_eq!(
+        section(&view, "Turns"),
+        [
+            "0.0|user: Add a changelog entry.",
+            "0.1|ai: Added it under Unreleased.",
+            "1.0|user: Now tag the release.",
+            "1.1|ai: Tagging.",
+            "1.2|ai: Tagged v1.2.0.",
+        ]
+    );
+    ok(
+        s.ai(&["grep", "-t", "dev", "-i", "tagged"]),
+        "1.2|ai: Tagged v1.2.0.\n1 match.\n",
+    );
+    ok(
+        s.ai(&["grep", "-t", "dev", "changelog"]),
+        "0.0|user: Add a changelog entry.\n1 match.\n",
+    );
+    let injected = s.ai(&["grep", "-t", "dev", "awake"]);
+    assert_eq!(
+        (code(&injected), stdout(&injected).as_str()),
+        (1, "No match.\n"),
+        "what a hook injected is not in the thread"
+    );
+    let list = stdout(&s.ai(&["list"]));
+    assert!(list.starts_with("dev  2 turns  "), "{list}");
+}
+
 /// What `ai reply` adds to the error of a reference that fails.
 const PART: &str = "To quote part of an answer, select it and run /reply.";
 
