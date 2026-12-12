@@ -57,7 +57,7 @@ fn states(
     for (i, v) in versions.iter().enumerate() {
         let here = v.read.host == host;
         let replaced = newest[&(v.read.host.as_str(), v.read.path.as_path())] != i;
-        if replaced && source::rewritten(v) {
+        if replaced && source::rewritten(v)? {
             states.push(None);
             continue;
         }
@@ -88,7 +88,7 @@ fn states(
         for i in live {
             let v = &versions[i];
             states[i] = Some(match sizes.get(&v.read.path) {
-                Some(&size) if size >= v.read.len || source::rewritten(v) => State::Held,
+                Some(&size) if size >= v.read.len || source::rewritten(v)? => State::Held,
                 _ => State::Pending,
             });
         }

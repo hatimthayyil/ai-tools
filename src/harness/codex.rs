@@ -1,8 +1,15 @@
 //! Codex: the variables it sets in the commands its sessions run, its home folder, and where in
 //! it it keeps a session's transcript, one rollout file per session under
-//! `sessions/YYYY/MM/DD/`.
+//! `sessions/YYYY/MM/DD/`, which `ai thread` cannot read.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail};
+
+use crate::thread::model::Transcript;
 
 /// The variables Codex sets in the commands its sessions run.
 const MARKERS: [&str; 3] = [
@@ -68,4 +75,18 @@ fn newest_first(dir: &Path, depth: usize) -> Vec<PathBuf> {
 pub(super) fn model(var: impl Fn(&str) -> Option<String>, session: &str) -> Option<String> {
     let path = transcript(var, session)?;
     super::last_model(&path, r#""type":"turn_context""#, "/payload/model")
+}
+
+/// The session's rollout file at `path`, which ai cannot read: empty while there is no file, an
+/// error once there is.
+pub(super) fn read(path: &Path) -> Result<Transcript> {
+    let parent = path
+        .parent()
+        .context("A transcript needs a parent directory.")?;
+    let mut files = BTreeMap::new();
+    super::capture_at(path, parent, &mut files, false)?;
+    if files.is_empty() {
+        return Ok(Transcript::default());
+    }
+    bail!("ai thread cannot read codex sessions.")
 }

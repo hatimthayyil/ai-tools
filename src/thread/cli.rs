@@ -1612,7 +1612,7 @@ fn unheld(sources: &[Version], b: &Binding, host: &str) -> Result<String> {
     }
     let mut n = 0;
     for v in newest.values() {
-        let held = match source::rewritten(v) {
+        let held = match source::rewritten(v)? {
             true => v.read.path.try_exists().at(&v.read.path)?,
             false => v.read.stands()?,
         };
@@ -2162,14 +2162,7 @@ fn session_tree(cwd: &Path, c: &Current) -> Result<super::model::Tree> {
     let Some(path) = c.transcript(cwd) else {
         bail!("Cannot find the transcript of session {}.", c.session);
     };
-    let unwritten = |e: &anyhow::Error| {
-        e.downcast_ref::<io::Error>()
-            .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
-    };
-    let items = match claude::read(&path, &c.session) {
-        Err(e) if unwritten(&e) => Vec::new(),
-        r => r?,
-    };
+    let items = c.harness.read(&c.session, &path)?.items;
     Ok(super::model::Tree::new(items))
 }
 
