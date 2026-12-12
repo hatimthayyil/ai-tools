@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::{
-    harness::{Claude, Harness, capture_at},
+    harness::{Claude, Harness, capture_at, whole},
     thread::model::{Item, Kind, Marker, SourceId, Subagent, Transcript},
 };
 
@@ -75,11 +75,6 @@ fn parse_bytes(session: &str, bytes: &[u8]) -> Vec<Item> {
     let mut chain = Chain::default();
     chain.read(session, bytes);
     chain.items
-}
-
-/// `bytes` up to its last newline: a last line without one is still being written.
-fn whole(bytes: &[u8]) -> &[u8] {
-    &bytes[..memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1)]
 }
 
 /// Whether Claude Code rewrites the session file at `path`, relative to the transcript's
