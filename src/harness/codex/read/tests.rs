@@ -835,6 +835,97 @@ fn an_answer_only_the_provider_can_read_is_told() {
     assert_eq!(items[1].kind, Kind::Text("[encrypted]".into()));
 }
 
+/// `delivered.jsonl` holds each form Codex writes of a message the assistant sent the user
+/// through a messaging tool: from a script, kept whole (ordinal 4), in part (6) and not at all
+/// (7); and by a call of the tool itself, its output marked with the text (9) and as not kept
+/// (11).
+#[test]
+fn a_message_the_assistant_sent_the_user_reads_as_what_it_sent() {
+    let items = load("delivered.jsonl");
+    assert_eq!(
+        shape(&items),
+        [
+            "2 user",
+            "3 call",
+            "4 text",
+            "5 result",
+            "6 text",
+            "7 text",
+            "8 call",
+            "9 result",
+            "10 call",
+            "11 result",
+            "12 text!",
+        ]
+    );
+    let said = |i: usize| match &items[i].kind {
+        Kind::Text(text) => text.as_str(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(said(2), "The summary: three files changed.");
+    assert_eq!(
+        said(4),
+        "The long report begins with the parser",
+        "what Codex kept, not its note that the message is unavailable"
+    );
+    assert_eq!(said(5), "[unavailable]", "Codex kept none of it");
+    assert_eq!(
+        items[6].kind,
+        Kind::ToolCall {
+            id: "call_2".into(),
+            name: "mcp__codex_apps.user_messaging_send_message".into(),
+            input: json!({"text": "Done: the tests pass."}),
+        },
+        "a message the tool was called with is in the call"
+    );
+}
+
+#[test]
+fn a_delivered_message_marked_in_a_form_codex_does_not_write_is_refused() {
+    let at = format!("{PATH}, line 2 (ordinal 1)");
+    let refused_as = |record: Value, tag: &str| {
+        assert_eq!(
+            refused(&[record]),
+            format!(
+                "{at}: the metadata of a '{tag}' record marks a message delivered to the user, \
+                 in a form ai does not know."
+            ),
+            "{tag}"
+        );
+    };
+    let marked = |mut record: Value, mark: Value| {
+        record["metadata"] = json!({"delivered_assistant_message": mark});
+        record
+    };
+    let secret = "The words of a message.";
+    refused_as(marked(answer("Sent.", None), secret.into()), "message");
+    refused_as(
+        marked(
+            answer("Sent.", None),
+            "codex:code-mode-delivery:v2:complete".into(),
+        ),
+        "message",
+    );
+    let mut flagged = answer("Sent.", None);
+    flagged["metadata"] = json!({"delivered_assistant_message_incomplete": true});
+    refused_as(flagged, "message");
+    let whole = "codex:code-mode-delivery:v1:complete";
+    refused_as(marked(prompt("Send it."), whole.into()), "message");
+    refused_as(marked(call("c1"), whole.into()), "function_call");
+    let unasked = item(json!({"type": "function_call_output", "name": "note", "output": "x"}));
+    refused_as(marked(unasked, secret.into()), "function_call_output");
+    assert_eq!(
+        refused(&[marked(answer("Sent.", None), 7.into())]),
+        format!("{at}: the 'delivered_assistant_message' of the record is no text.")
+    );
+
+    let mut plain = answer("Sent.", None);
+    plain["metadata"] = json!({
+        "delivered_assistant_message": null, "delivered_assistant_message_incomplete": false,
+    });
+    assert_eq!(made(&[plain])[0].kind, Kind::Text("Sent.".into()));
+}
+
 #[test]
 fn a_field_ai_does_not_know_stops_the_read_where_it_could_hold_words() {
     let at = format!("{PATH}, line 2 (ordinal 1)");
@@ -948,6 +1039,7 @@ fn a_file_cut_at_any_byte_reads_to_the_first_of_its_items() {
         "compaction.jsonl",
         "agents.jsonl",
         "passed-over.jsonl",
+        "delivered.jsonl",
     ] {
         let path = fixture(name);
         let bytes = fs::read(&path).unwrap();
