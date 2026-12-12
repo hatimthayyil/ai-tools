@@ -356,8 +356,8 @@ impl Commit {
 /// The harness session a command is for: its flags, else the harness's environment.
 #[derive(Args, Debug)]
 pub struct Session {
-    #[arg(long, hide = true, default_value = claude::HARNESS, help = "the harness running the session")]
-    harness: String,
+    #[arg(long, hide = true, default_value_t = Harness::Claude, help = "the harness running the session")]
+    harness: Harness,
     #[arg(
         long,
         hide = true,
@@ -405,7 +405,7 @@ struct Targets {
 /// A session a command names.
 #[derive(Clone)]
 struct Current {
-    harness: String,
+    harness: Harness,
     session: String,
     transcript: Option<PathBuf>,
 }
@@ -413,7 +413,7 @@ struct Current {
 impl Default for Session {
     fn default() -> Session {
         Session {
-            harness: claude::HARNESS.into(),
+            harness: Harness::Claude,
             session: None,
             transcript: None,
         }
@@ -422,10 +422,9 @@ impl Default for Session {
 
 impl Session {
     fn current(self) -> Option<Current> {
-        let session = self.session.or_else(|| {
-            let h = self.harness.parse::<Harness>().ok()?;
-            h.session(|k| env::var(k).ok())
-        })?;
+        let session = self
+            .session
+            .or_else(|| self.harness.session(|k| env::var(k).ok()))?;
         Some(Current {
             harness: self.harness,
             session,
@@ -438,13 +437,13 @@ impl Current {
     /// Its transcript: as given, else found by its harness's adapter.
     fn transcript(&self, cwd: &Path) -> Option<PathBuf> {
         self.transcript.clone().or_else(|| {
-            let h = self.harness.parse::<Harness>().ok()?;
-            h.transcript(|k| env::var(k).ok(), &self.session, cwd)
+            self.harness
+                .transcript(|k| env::var(k).ok(), &self.session, cwd)
         })
     }
 
     fn is(&self, b: &Binding) -> bool {
-        b.harness == self.harness && b.session == self.session
+        b.harness == self.harness.name() && b.session == self.session
     }
 }
 
@@ -643,7 +642,9 @@ fn pick(
 ) -> Result<(Store, Thread, Option<Current>)> {
     let store = Store::open_in(homes, cwd)?;
     let attached = match &c {
-        Some(c) => store.attached(&c.harness, &c.session)?.map(|(a, _)| a),
+        Some(c) => store
+            .attached(c.harness.name(), &c.session)?
+            .map(|(a, _)| a),
         None => None,
     };
     match (name, attached) {
@@ -785,7 +786,7 @@ fn counts(store: &Store) -> Result<Counts> {
 /// the thread's newest, its view by `counts`; `None` while it holds no item.
 fn read_branch(s: &Snapshot, c: Option<&Current>, counts: Counts) -> Result<Option<Branch>> {
     match c {
-        Some(c) => match s.binding(&c.harness, &c.session)? {
+        Some(c) => match s.binding(c.harness.name(), &c.session)? {
             Some(b) if b.tip.or(b.graft).is_some() => Ok(Some(Branch::session(s, &b, counts)?)),
             _ => Ok(None),
         },
@@ -1317,7 +1318,7 @@ fn pair_name(
         None => {
             let attached = match (s.current(), Store::find_in(homes, cwd)?) {
                 (Some(c), Some(store)) => store
-                    .attached(&c.harness, &c.session)?
+                    .attached(c.harness.name(), &c.session)?
                     .map(|(t, _)| (store, t.name().to_string())),
                 _ => None,
             };
@@ -1637,7 +1638,7 @@ fn attach(
     let a = write::Attach {
         thread: name.into(),
         transcript: c.transcript(cwd),
-        harness: c.harness,
+        harness: c.harness.name().into(),
         session: c.session,
     }
     .apply(&store)?;
@@ -1654,7 +1655,7 @@ fn detach(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<
     };
     let store = Store::open_in(homes, cwd)?;
     let threads = write::Detach {
-        harness: c.harness,
+        harness: c.harness.name().into(),
         session: c.session,
     }
     .apply(&store)?;
@@ -1673,7 +1674,7 @@ fn sync_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
         return not_attached();
     };
     let sync = write::Sync {
-        harness: c.harness,
+        harness: c.harness.name().into(),
         session: c.session,
         transcript: c.transcript,
     };
@@ -1718,7 +1719,7 @@ fn carry_session(
     };
     let carry = write::Carry {
         transcript: c.transcript(cwd),
-        harness: c.harness,
+        harness: c.harness.name().into(),
         from: from.into(),
         to: c.session,
     };
@@ -1752,7 +1753,7 @@ fn synced_session(
         return Ok(None);
     };
     let sync = write::Sync {
-        harness: c.harness.clone(),
+        harness: c.harness.name().into(),
         session: c.session.clone(),
         transcript: c.transcript.clone(),
     };
@@ -1760,7 +1761,7 @@ fn synced_session(
         return Ok(None);
     }
     Ok(store
-        .attached(&c.harness, &c.session)?
+        .attached(c.harness.name(), &c.session)?
         .map(|(t, _)| (store, t, c)))
 }
 
@@ -1807,7 +1808,7 @@ pub fn thread_view(
             return Ok(None);
         };
         let none = match &c {
-            Some(c) => store.attached(&c.harness, &c.session)?.is_none(),
+            Some(c) => store.attached(c.harness.name(), &c.session)?.is_none(),
             None => store.threads()?.is_empty(),
         };
         if none {
@@ -2116,7 +2117,7 @@ fn reply(
     let Some(c) = s.current() else {
         bail!("No Claude Code session: run this inside one.");
     };
-    if c.harness != claude::HARNESS {
+    if c.harness != Harness::Claude {
         bail!(
             "ai reply reads only Claude Code sessions, not {}.",
             c.harness
