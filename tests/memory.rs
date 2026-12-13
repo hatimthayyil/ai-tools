@@ -2371,3 +2371,41 @@ fn parallel_first_inits_open_one_memory() {
     let format = fs::read_to_string(site.root().join("format")).unwrap();
     assert_eq!(format, "4\n");
 }
+
+/// An init killed while it writes the record's format file, here by a limit of 0 bytes on the
+/// files it writes, leaves no format file half written, which no init could take up: the next
+/// init sets the memory up.
+#[test]
+fn an_init_killed_writing_the_format_file_leaves_a_memory_the_next_one_sets_up() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let homes = Homes::at(&root.join("home"));
+    fs::create_dir_all(&homes.home).unwrap();
+    repo::ensure(&homes.repo).unwrap();
+    let mut c = common::ai(&root);
+    c.args(["init"]);
+    // SAFETY: setrlimit is async-signal-safe, and the closure touches no other state.
+    unsafe {
+        c.pre_exec(|| {
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &none) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let killed = c.output().unwrap();
+    assert_eq!(killed.status.signal(), Some(libc::SIGXFSZ));
+
+    let o = common::ai(&root).args(["init"]).output().unwrap();
+    let said = common::text(&o);
+    assert!(o.status.success(), "{said}");
+    assert!(said.starts_with("Memory: created ~/ai/memory.\n"), "{said}");
+    common::committed(&homes.repo);
+    common::ended(&root);
+}
