@@ -1,0 +1,227 @@
+//! Claude Code's side of `ai thread hook claude`. The ai plugin runs it with the JSON of Claude
+//! Code's hook on stdin, as the plugin's handler got it, and reads the answer back. The plugin
+//! is ai's own, so the input and the answer are ai's to define; they keep Claude Code's names.
+//!
+//! The input, one JSON object, its other fields ignored:
+//!
+//! - `hook_event_name`: `SessionStart`, `Stop` (a turn's end), `SessionEnd`, or `Fold`, the
+//!   plugin's own event, which `/fold` sends for the thread's view;
+//! - `session_id`;
+//! - `transcript_path`, when the plugin knows it; ai finds it from the id otherwise;
+//! - `source`, for `SessionStart`: `startup`, `clear`, `resume` or `compact`;
+//! - `previous_session_id`, for `SessionStart`: the session this one goes on from, as after a
+//!   fold's `/clear`.
+//!
+//! The answer, nothing when it has nothing to say, else one JSON object:
+//!
+//! - `systemMessage`: what failed, for the user;
+//! - `hookSpecificOutput.hookEventName`: the input's;
+//! - `hookSpecificOutput.additionalContext`: the thread's view, for the model;
+//! - `hookSpecificOutput.thread`: ai's own: the thread the session is attached to after the
+//!   event, absent when it is attached to none.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::harness::{
+    claude::Claude,
+    hook::{Answer, Began, Event, Hook, Kind},
+};
+
+/// Claude Code's hook input, as far as ai reads it.
+#[derive(Deserialize)]
+struct Input {
+    hook_event_name: String,
+    session_id: String,
+    transcript_path: Option<String>,
+    source: Option<String>,
+    previous_session_id: Option<String>,
+}
+
+impl Hook for Claude {
+    fn event(&self, input: &[u8]) -> Result<Event> {
+        let i: Input = serde_json::from_slice(input)
+            .context("Cannot read the hook's input as Claude Code's hook JSON.")?;
+        let kind = match i.hook_event_name.as_str() {
+            "SessionStart" => {
+                let how = match i.source.as_deref() {
+                    Some("startup") => Began::New,
+                    Some("clear") => Began::Cleared,
+                    Some("resume") => Began::Resumed,
+                    Some("compact") => Began::Compacted,
+                    Some(other) => bail!("'{other}' is not a source of SessionStart ai knows."),
+                    None => bail!("The hook's SessionStart input has no source."),
+                };
+                let after = i.previous_session_id.filter(|s| !s.is_empty());
+                Kind::Start { how, after }
+            }
+            "Stop" => Kind::TurnEnd,
+            "SessionEnd" => Kind::End,
+            "Fold" => Kind::Fold,
+            other => bail!("'{other}' is not a hook event ai answers for Claude Code."),
+        };
+        if i.session_id.is_empty() {
+            bail!("The hook's input names no session: its session_id is empty.");
+        }
+        Ok(Event {
+            session: i.session_id,
+            transcript: i
+                .transcript_path
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from),
+            kind,
+        })
+    }
+
+    fn answer(&self, event: &Event, answer: &Answer) -> Result<String> {
+        let mut specific = Map::new();
+        if let Some(context) = &answer.context {
+            specific.insert("additionalContext".into(), json!(context));
+        }
+        if let Some(thread) = &answer.thread {
+            specific.insert("thread".into(), json!(thread));
+        }
+        let mut out = Map::new();
+        if let Some(failed) = &answer.failed {
+            out.insert("systemMessage".into(), json!(failed));
+        }
+        if !specific.is_empty() {
+            specific.insert("hookEventName".into(), json!(name(&event.kind)));
+            out.insert("hookSpecificOutput".into(), Value::Object(specific));
+        }
+        if out.is_empty() {
+            return Ok(String::new());
+        }
+        Ok(format!("{}\n", Value::Object(out)))
+    }
+}
+
+/// The name Claude Code's hooks, and the plugin's own `Fold`, give an event of `kind`.
+fn name(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Start { .. } => "SessionStart",
+        Kind::TurnEnd => "Stop",
+        Kind::End => "SessionEnd",
+        Kind::Fold => "Fold",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(input: &str) -> Result<Event> {
+        Claude.event(input.as_bytes())
+    }
+
+    #[test]
+    fn each_event_is_read_with_its_session_and_transcript() {
+        let start = event(
+            r#"{"hook_event_name":"SessionStart","session_id":"s-1","transcript_path":"/t/s-1.jsonl","source":"startup","cwd":"/r"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            start,
+            Event {
+                session: "s-1".into(),
+                transcript: Some("/t/s-1.jsonl".into()),
+                kind: Kind::Start {
+                    how: Began::New,
+                    after: None
+                },
+            }
+        );
+        for (source, how) in [
+            ("clear", Began::Cleared),
+            ("resume", Began::Resumed),
+            ("compact", Began::Compacted),
+        ] {
+            let input = format!(
+                r#"{{"hook_event_name":"SessionStart","session_id":"s-2","source":"{source}","previous_session_id":"s-1"}}"#
+            );
+            let after = Some("s-1".to_string());
+            assert_eq!(event(&input).unwrap().kind, Kind::Start { how, after });
+        }
+        for (name, kind) in [
+            ("Stop", Kind::TurnEnd),
+            ("SessionEnd", Kind::End),
+            ("Fold", Kind::Fold),
+        ] {
+            let input = format!(r#"{{"hook_event_name":"{name}","session_id":"s-1"}}"#);
+            let read = event(&input).unwrap();
+            assert_eq!((read.kind, read.transcript), (kind, None), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_input_that_is_not_an_event_ai_knows_is_an_error() {
+        for (input, err) in [
+            (
+                "",
+                "Cannot read the hook's input as Claude Code's hook JSON.",
+            ),
+            (
+                r#"{"session_id":"s-1"}"#,
+                "Cannot read the hook's input as Claude Code's hook JSON.",
+            ),
+            (
+                r#"{"hook_event_name":"Stop"}"#,
+                "Cannot read the hook's input as Claude Code's hook JSON.",
+            ),
+            (
+                r#"{"hook_event_name":"Stop","session_id":""}"#,
+                "The hook's input names no session: its session_id is empty.",
+            ),
+            (
+                r#"{"hook_event_name":"PreToolUse","session_id":"s-1"}"#,
+                "'PreToolUse' is not a hook event ai answers for Claude Code.",
+            ),
+            (
+                r#"{"hook_event_name":"SessionStart","session_id":"s-1"}"#,
+                "The hook's SessionStart input has no source.",
+            ),
+            (
+                r#"{"hook_event_name":"SessionStart","session_id":"s-1","source":"fork"}"#,
+                "'fork' is not a source of SessionStart ai knows.",
+            ),
+        ] {
+            assert_eq!(event(input).unwrap_err().to_string(), err, "{input}");
+        }
+    }
+
+    #[test]
+    fn the_answer_says_only_what_there_is_to_say() {
+        let fold = event(r#"{"hook_event_name":"Fold","session_id":"s-1"}"#).unwrap();
+        let answer = |a: Answer| {
+            let text = Claude.answer(&fold, &a).unwrap();
+            assert!(text.is_empty() || text.ends_with("}\n"), "{text:?}");
+            (!text.is_empty()).then(|| serde_json::from_str::<Value>(&text).unwrap())
+        };
+        assert_eq!(answer(Answer::none()), None);
+        assert_eq!(
+            answer(Answer::attached("dev".into())),
+            Some(json!({"hookSpecificOutput": {"hookEventName": "Fold", "thread": "dev"}}))
+        );
+        let viewed = Answer {
+            context: Some("<view>\n".into()),
+            ..Answer::attached("dev".into())
+        };
+        assert_eq!(
+            answer(viewed),
+            Some(json!({"hookSpecificOutput": {
+                "hookEventName": "Fold",
+                "additionalContext": "<view>\n",
+                "thread": "dev",
+            }}))
+        );
+        assert_eq!(
+            answer(Answer::failed(
+                "ai could not build the thread's view: locked.".into()
+            )),
+            Some(json!({"systemMessage": "ai could not build the thread's view: locked."}))
+        );
+    }
+}
