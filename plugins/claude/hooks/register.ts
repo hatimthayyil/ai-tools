@@ -60,9 +60,10 @@ const SPECIAL = /[\n\r;&|<>()$`\\*?[\]{}~#!]/
 
 type Ran = { exitCode: number; stdout: string; stderr: string }
 
-async function ai($: EngineInterface, args: string[], timeoutMs?: number): Promise<Ran> {
+/** Runs `ai args`, `stdin` written to it when given, killed past `timeoutMs` (30 s when absent). */
+async function ai($: EngineInterface, args: string[], timeoutMs?: number, stdin?: string): Promise<Ran> {
   try {
-    return await $.process.run(['ai', ...args], { timeoutMs })
+    return await $.process.run(['ai', ...args], { timeoutMs, stdin })
   } catch (err) {
     return { exitCode: -1, stdout: '', stderr: String(err) }
   }
@@ -95,32 +96,55 @@ type HookEvent = {
  */
 type Answer = { thread?: string; view?: string; failed?: string }
 
+const HOOK = ['thread', 'hook', 'claude']
+
+/** What `ai thread hook claude` reads on its stdin for `event`. */
+const input = (event: HookEvent) => `${JSON.stringify(event)}\n`
+
 /**
- * Sends `event` to `ai thread hook claude` on its stdin and reads its answer, a JSON object or
- * nothing. A run that fails, or answers what the plugin cannot read, answers why; a warning ai
- * wrote on stderr is logged. Spawned, so it has no time limit: `cancelled` ends it.
+ * Sends `event` to `ai thread hook claude` on its stdin and reads its answer, as `heard` does.
+ * The run is killed past `timeoutMs`, 30 s when absent, and the answer then says so.
  */
-async function hook($: EngineInterface, event: HookEvent, cancelled?: AbortSignal): Promise<Answer> {
+async function hook($: EngineInterface, event: HookEvent, timeoutMs?: number): Promise<Answer> {
+  return heard($, await ai($, HOOK, timeoutMs, input(event)))
+}
+
+/**
+ * As `hook`, for an event answered with the thread's view, which ai builds first, writing the
+ * lines it needs however long they take: spawned, so it runs with no time limit, and `cancelled`
+ * ends it.
+ */
+async function viewHook($: EngineInterface, event: HookEvent, cancelled?: AbortSignal): Promise<Answer> {
   const out = { stdout: '', stderr: '' }
-  const child = $.process.spawn({ argv: ['ai', 'thread', 'hook', 'claude'], input: `${JSON.stringify(event)}\n` })
+  const child = $.process.spawn({ argv: ['ai', ...HOOK], input: input(event) })
   const pieces: AsyncIterator<unknown> = child
   const stop = () => void pieces.return?.().catch(() => undefined)
   cancelled?.addEventListener('abort', stop, { once: true })
-  let code: number
+  let exitCode: number
   try {
     for await (const { stream, text } of child) out[stream] += text
     // A stream closed mid-read resolves `result` with undefined, not the rejection HookStream documents.
     if (cancelled?.aborted) return { failed: 'cancelled.' }
-    code = (await child.result).code ?? -1
+    exitCode = (await child.result).code ?? -1
   } catch (err) {
-    return { failed: `ai thread hook failed: ${String(err)}` }
+    exitCode = -1
+    out.stderr = String(err)
   } finally {
     cancelled?.removeEventListener('abort', stop)
   }
-  const said = out.stderr.trim()
-  if (code !== 0) return { failed: `ai thread hook failed: ${said || `ai exited with code ${code}.`}` }
+  return heard($, { exitCode, ...out })
+}
+
+/**
+ * What a run of `ai thread hook claude`, `ran`, answered: a JSON object, or nothing. A run that
+ * failed, or answered what the plugin cannot read, answers why; a warning ai wrote on stderr is
+ * logged.
+ */
+function heard($: EngineInterface, ran: Ran): Answer {
+  const said = ran.stderr.trim()
+  if (ran.exitCode !== 0) return { failed: `ai thread hook failed: ${said || `ai exited with code ${ran.exitCode}.`}` }
   if (said !== '') $.ui.log(said)
-  return answered(out.stdout)
+  return answered(ran.stdout)
 }
 
 /** The answer `ai thread hook claude` printed, `stdout`. */
@@ -163,7 +187,7 @@ async function session($: EngineInterface): Promise<string[]> {
   return sessionArgs(id, await transcriptOf($, id))
 }
 
-/** Sends `event`, a turn's end or the session's, logging what failed. */
+/** Sends `event`, a turn's end or the session's, with the 30 s limit, logging what failed. */
 async function sync($: EngineInterface, event: HookEvent): Promise<void> {
   const { failed } = await hook($, event)
   if (failed !== undefined) $.ui.log(failed)
@@ -302,8 +326,8 @@ async function begin($: EngineInterface, direction: string, unready?: string): P
 /**
  * Carries the thread of session `old` into a new session: `/clear`, then `view` as the new
  * session's first row, before a notification that waited can start a turn there, then, once
- * both transcripts are flushed, the new session attached where `old` is, and started on
- * `direction`. `/clear` keeps the session's name. Logs what happened: what failed, and what the
+ * both transcripts are flushed, the new session attached where `old` is, ai killed past
+ * `LONG_MS`, and started on `direction`. `/clear` keeps the session's name. Logs what happened: what failed, and what the
  * session holds.
  */
 async function carry($: EngineInterface, old: string, view: string, direction: string): Promise<void> {
@@ -331,7 +355,7 @@ async function carry($: EngineInterface, old: string, view: string, direction: s
     source: 'clear',
     previous_session_id: old,
   }
-  const carried = await hook($, start)
+  const carried = await hook($, start, LONG_MS)
   const holds =
     unseen === undefined
       ? "It holds your memory's view and the thread's."
@@ -360,7 +384,7 @@ async function build($: EngineInterface, cancelled: AbortSignal): Promise<Built 
   await $.clock.sleep(FLUSH_MS)
   const old = await $.session.id()
   const path = await transcriptOf($, old)
-  const ready = await hook($, eventOf('Fold', old, path), cancelled)
+  const ready = await viewHook($, eventOf('Fold', old, path), cancelled)
   if (cancelled.aborted) return { failed: 'Not folded: cancelled.' }
   if (ready.failed !== undefined) return { failed: `Not folded: ${ready.failed}` }
   const isAttached = ready.thread !== undefined
@@ -709,7 +733,7 @@ export const register: Register = on => {
     const started = await next(e)
     if (e.source !== 'startup') return started
     const event = eventOf('SessionStart', e.session_id, e.transcript_path)
-    const { view, failed } = await hook($, { ...event, source: e.source })
+    const { view, failed } = await viewHook($, { ...event, source: e.source })
     if (failed !== undefined) $.ui.log(failed)
     if (view === undefined || view === '') return started
     return { ...started, additionalContext: [...(started.additionalContext ?? []), view] }
