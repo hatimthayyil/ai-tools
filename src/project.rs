@@ -1,8 +1,7 @@
 use std::{
-    env, fs,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::ExitCode,
     str::FromStr,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -117,11 +116,6 @@ impl Project {
             id,
             name,
         }))
-    }
-
-    /// [`Project::init_in`] with the user's `~/ai`.
-    pub fn init(dir: &Path) -> Result<Project> {
-        Project::init_in(dir, &Homes::user()?)
     }
 
     /// The project at `dir`, minting an id into its `ai.toml` when it has none, the rest of the
@@ -448,17 +442,4 @@ fn check_id(id: &str) -> Result<()> {
         bail!("'{id}' is not a project's id, which starts with '{PREFIX}_'.");
     }
     Ok(())
-}
-
-/// `ai init`.
-#[derive(clap::Args)]
-pub struct Init {}
-
-impl Init {
-    /// Makes the current directory a project, printing its id.
-    pub fn exec(self) -> Result<ExitCode> {
-        let cwd = env::current_dir().context("Cannot read the current directory.")?;
-        writeln!(io::stdout(), "{}", Project::init(&cwd)?.id)?;
-        Ok(ExitCode::SUCCESS)
-    }
 }

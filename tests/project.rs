@@ -23,7 +23,19 @@ impl Sandbox {
         for d in ["home/.ai", "work"] {
             fs::create_dir_all(root.join(d)).unwrap();
         }
-        Sandbox { _tmp: tmp, root }
+        let s = Sandbox { _tmp: tmp, root };
+        s.git_init(&s.work());
+        s
+    }
+
+    /// Makes `dir` the top directory of a git checkout, where `ai init` makes a project.
+    fn git_init(&self, dir: &Path) {
+        let r = common::isolated("git", &self.root)
+            .current_dir(dir)
+            .args(["init", "-q"])
+            .output()
+            .unwrap();
+        ok(&r);
     }
 
     fn work(&self) -> PathBuf {
@@ -49,6 +61,13 @@ impl Sandbox {
     }
 }
 
+/// The project's id in the line `ai init` printed for its project step.
+fn id(out: &str) -> String {
+    let line = out.lines().find(|l| l.starts_with("Project: ")).unwrap();
+    let word = line.split(' ').find(|w| w.starts_with("project_")).unwrap();
+    word.trim_end_matches([',', '.']).to_string()
+}
+
 fn fails(o: &Output) -> String {
     assert!(
         !o.status.success(),
@@ -61,17 +80,88 @@ fn fails(o: &Output) -> String {
 #[test]
 fn init_mints_an_id_once() {
     let s = Sandbox::new();
-    let id = ok(&s.ai(&s.work(), &["init"]));
-    let id = id.trim_end();
+    let out = ok(&s.ai(&s.work(), &["init"]));
+    let id = id(&out);
     assert!(
         id.starts_with("project_") && id.len() == "project_".len() + 26,
         "{id}"
     );
+    assert!(
+        out.contains(&format!(
+            "\nProject: made {} the project work, {id}.\n",
+            s.work().display()
+        )),
+        "{out}"
+    );
     let toml = s.work().join("ai.toml");
     let written = fs::read_to_string(&toml).unwrap();
     assert_eq!(written, format!("[project]\nid = \"{id}\"\n"));
-    assert_eq!(ok(&s.ai(&s.work(), &["init"])).trim_end(), id);
+    let again = ok(&s.ai(&s.work(), &["init"]));
+    assert!(
+        again.contains(&format!(
+            "\nProject: work, {id}, at {}.\n",
+            s.work().display()
+        )),
+        "{again}"
+    );
     assert_eq!(fs::read_to_string(&toml).unwrap(), written, "unchanged");
+}
+
+/// The project step makes a project only of the top directory of a git checkout, or of one
+/// holding an `ai.toml`, and never of the user's home or a directory of ai's own; elsewhere it
+/// is skipped, saying why, and the memory is set up all the same.
+#[test]
+fn init_makes_a_project_only_where_one_can_be() {
+    let s = Sandbox::new();
+    let home = s.root.join("home");
+    let line = |dir: &Path| {
+        let out = ok(&s.ai(dir, &["init"]));
+        out.lines()
+            .find(|l| l.starts_with("Project: "))
+            .unwrap()
+            .to_string()
+    };
+    s.git_init(&home);
+    assert_eq!(
+        line(&home),
+        "Project: skipped, as this is your home directory."
+    );
+    assert!(s.homes().repo.join("memory").is_dir());
+    assert_eq!(
+        line(&s.user()),
+        "Project: skipped, as ~/.ai holds ai's own files."
+    );
+    assert_eq!(
+        line(&s.homes().repo),
+        "Project: skipped, as ~/ai holds ai's own files."
+    );
+    let plain = s.root.join("plain");
+    fs::create_dir(&plain).unwrap();
+    assert_eq!(
+        line(&plain),
+        format!(
+            "Project: skipped, as {} is not the top directory of a git checkout and holds no \
+             ai.toml. To make it a project, run git init or create an empty ai.toml in it, then \
+             ai init again.",
+            plain.display()
+        )
+    );
+    fs::write(plain.join("ai.toml"), "").unwrap();
+    assert!(line(&plain).starts_with("Project: made "));
+
+    let below = s.work().join("src");
+    fs::create_dir(&below).unwrap();
+    assert!(line(&s.work()).starts_with("Project: made "));
+    assert_eq!(
+        line(&below),
+        format!(
+            "Project: skipped, as {} is in the project work, at {}.",
+            below.display(),
+            s.work().display()
+        )
+    );
+    assert!(!below.join("ai.toml").exists());
+    assert!(!home.join("ai.toml").exists());
 }
 
 #[test]
@@ -141,7 +231,7 @@ fn init_refuses_a_local_file_of_its_own() {
         )
     );
     assert!(!s.work().join("ai.toml").exists(), "nothing is written");
-    assert!(!s.homes().repo.exists());
+    assert!(!s.homes().repo.join("projects").exists());
 }
 
 #[test]
@@ -151,10 +241,10 @@ fn init_keeps_what_the_file_already_says() {
     let before =
         "# settings\n[summariser]\nmodel = \"haiku\"   # cheap\n\n[project]\nname = \"widget\"\n";
     fs::write(&toml, before).unwrap();
-    let id = ok(&s.ai(&s.work(), &["init"]));
+    let id = id(&ok(&s.ai(&s.work(), &["init"])));
     assert_eq!(
         fs::read_to_string(&toml).unwrap(),
-        format!("{before}id = \"{}\"\n", id.trim_end())
+        format!("{before}id = \"{}\"\n", id)
     );
     let p = Project::find(&s.homes(), &s.work()).unwrap().unwrap();
     assert_eq!(
@@ -194,6 +284,7 @@ fn a_project_name_with_a_dot_is_refused_until_project_name_sets_another() {
     let s = Sandbox::new();
     let dir = s.root.join("my.app");
     fs::create_dir(&dir).unwrap();
+    s.git_init(&dir);
     let toml = dir.join("ai.toml");
     let refused = |name: &str, new: &str| {
         format!(
@@ -205,7 +296,7 @@ fn a_project_name_with_a_dot_is_refused_until_project_name_sets_another() {
     };
     assert_eq!(fails(&s.ai(&dir, &["init"])), refused("my.app", "my-app"));
     assert!(!toml.exists(), "nothing is written");
-    assert!(!s.homes().repo.exists());
+    assert!(!s.homes().repo.join("projects").exists());
 
     fs::write(&toml, "[project]\nname = \"v1.2\"\n").unwrap();
     assert_eq!(fails(&s.ai(&dir, &["init"])), refused("v1.2", "v1-2"));
@@ -278,9 +369,18 @@ fn the_users_own_file_is_never_a_project_file() {
         "Not in a project: no ai.toml here or above. Run `ai init` in the project's top \
          directory.\n"
     );
+    assert!(
+        ok(&s.ai(&s.user(), &["init"]))
+            .contains("\nProject: skipped, as ~/.ai holds ai's own files.\n")
+    );
     assert_eq!(
-        fails(&s.ai(&s.user(), &["init"])),
-        "~/.ai/ai.toml holds your own settings; a project's ai.toml sits in its top directory.\n"
+        Project::init_in(&s.user(), &s.homes())
+            .unwrap_err()
+            .to_string(),
+        format!(
+            "{} holds your own settings; a project's ai.toml sits in its top directory.",
+            ai_tools::file::pretty(&user)
+        )
     );
     fs::write(
         &user,
@@ -319,7 +419,7 @@ fn a_store_ai_0_17_kept_is_refused_by_the_commands_that_open_it_alone() {
             "{args:?}: {e}"
         );
     }
-    ok(&s.ai(&s.work(), &["memory", "init"]));
+    // The init set up the memory before its project step refused.
     let view = s.ai(&s.work(), &["memory", "view"]);
     ok(&view);
     let warned = String::from_utf8(view.stderr).unwrap();

@@ -39,4 +39,4 @@ pub use summarise::{
     summarise,
 };
 pub use sync::read;
-pub use table::{Counts, Table, View};
+pub use table::{Counts, Table, View, user_harness, write_user_harness};

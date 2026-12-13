@@ -7,7 +7,6 @@ Permanent memory for AI agents.
 Usage: ai memory [COMMAND]
 
 Commands:
-  init    create this memory; print the setup block.
   view    read your memory: print the view (the default).
   note    record one memory: one short line.
   build   build every summary that can be built now, with Claude Code.

@@ -26,8 +26,7 @@ use crate::{
         record::{Kind, Message, Node, Place, midnight},
         stats::{Stats, stats},
         store::{
-            Append, CompleteTree, CopyTree, DropTree, Init, ME, MarkStale, Site, Snapshot, Store,
-            UseTree,
+            Append, CompleteTree, CopyTree, DropTree, ME, MarkStale, Site, Snapshot, Store, UseTree,
         },
         usage::{self, Tally, Use},
         view::{Mem, PLACEHOLDER, VIEW},
@@ -37,7 +36,6 @@ use crate::{
     progress::{self, About, Level, Mode, Past, Progress},
     project::Project,
     settings::Settings,
-    settings_file,
     summariser::{self, CALLS, MakeBackend, Spend, Who},
     text::plural,
     tree::{Coord, LEVELS, ancestors, overlapping},
@@ -103,8 +101,6 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    #[command(about = "create this memory; print the setup block.")]
-    Init,
     #[command(about = "read your memory: print the view (the default).")]
     View {
         #[arg(
@@ -251,7 +247,6 @@ impl Command {
     /// Its name and arguments, as typed; a note's text is in the store.
     fn typed(&self) -> (&'static str, Vec<String>) {
         match self {
-            Command::Init => ("init", Vec::new()),
             Command::View { whole, tree, meta } => (
                 "view",
                 whole
@@ -379,9 +374,6 @@ impl Cli {
             tree: None,
             meta: Meta::default(),
         });
-        if let Command::Init = command {
-            return init(site, out, &(rt.config)()?);
-        }
         let s = Store::open(site)?;
         let cwd = std::env::current_dir().ok();
         let mut place = cwd.as_deref().map(prov::place).unwrap_or_default();
@@ -428,7 +420,7 @@ impl Command {
         who: &Who,
     ) -> Result<ExitCode> {
         match self {
-            Command::Init | Command::PromptHook => unreachable!(),
+            Command::PromptHook => unreachable!(),
             Command::View { whole, tree, meta } => {
                 view(s, out, rt, whole || rt.terminal, tree, &meta)
             }
@@ -476,29 +468,13 @@ fn check(text: &str, target: u64) -> Result<&str> {
     Ok(text)
 }
 
-fn init(site: &Site, out: &mut dyn Write, cfg: &Config) -> Result<ExitCode> {
-    let (s, fresh) = Init.apply(site)?;
-    let at = site;
-    if fresh {
-        writeln!(out, "Created {at}: your memory.")?;
-    } else {
-        let n = s.snapshot()?.log_len()?;
-        writeln!(out, "Found {at}: {}.", plural(n, "message"))?;
-    }
-    writeln!(
-        out,
-        "Sizes live under [memory] in ~/.ai/{}; the defaults are fine.\n",
-        settings_file::FILE
-    )?;
-    writeln!(
-        out,
-        "Paste this at the top of your agent's AGENTS.md (or CLAUDE.md), done:\n"
-    )?;
-    let block = TEMPLATE
+/// The memory's instructions for an agent, to paste into its `AGENTS.md` or `CLAUDE.md`: how
+/// to read the memory and what to note, with the note's length `cfg` sets. `ai init` prints
+/// them when it sets up the memory.
+pub fn instructions(cfg: &Config) -> String {
+    TEMPLATE
         .replace("{memo}", ME)
-        .replace("{chars}", &cfg.get(Knob::NoteChars).to_string());
-    writeln!(out, "{block}")?;
-    Ok(ExitCode::SUCCESS)
+        .replace("{chars}", &cfg.get(Knob::NoteChars).to_string())
 }
 
 /// The memory's view: whole when `whole`, else in parts read on with `ai page`.
