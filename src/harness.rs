@@ -109,13 +109,8 @@ pub trait Adapter {
     /// only appending to it.
     fn rewrites(&self, path: &Path) -> bool;
 
-    /// `address` as the name of a session, the name other sessions send it messages by; an error
-    /// if the harness would cut it.
-    fn session_name<'a>(&self, address: &'a str) -> Result<&'a str>;
-
-    /// What the user types in a running session of the harness to name it `address`; `None`
-    /// for a harness whose sessions ai gives no name.
-    fn renaming(&self, address: &str) -> Option<String>;
+    /// How ai names its sessions; `None` for a harness whose sessions ai gives no name.
+    fn naming(&self) -> Option<&dyn Naming>;
 
     /// Its sessions that run on this machine, by id, each with its name if the harness tells
     /// one. The harness is asked under ai's own environment, and under each of `configs`, the
@@ -136,12 +131,24 @@ pub trait Adapter {
 /// How a harness reads the environment: a variable's value by its name, `None` when it is unset.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+/// How ai names the sessions of a harness whose sessions it names. A session goes by its thread's
+/// address, the name other sessions send it messages by: one ai starts or resumes is given it
+/// ([`Launch::name`]), and one that runs keeps the name it has until the user names it again.
+pub trait Naming {
+    /// `address` as the name of a session; an error if the harness would cut it.
+    fn name<'a>(&self, address: &'a str) -> Result<&'a str>;
+
+    /// What the user types in a running session of the harness to name it `address`.
+    fn renaming(&self, address: &str) -> String;
+}
+
 /// How a thread's session runs, new or resumed.
 pub struct Launch<'a> {
     /// The folder it runs in.
     pub dir: &'a Path,
-    /// Its name, as [`Adapter::session_name`] gave it.
-    pub name: &'a str,
+    /// Its name, as [`Naming::name`] gave it; `None` for a harness whose sessions ai gives no
+    /// name.
+    pub name: Option<&'a str>,
     /// The thread's instructions, added to the harness's own.
     pub instructions: Option<&'a str>,
     /// The user's arguments for the harness, last, so that theirs win.
@@ -267,6 +274,13 @@ mod tests {
             "pi".parse::<Harness>().unwrap_err().to_string(),
             "'pi' is not a harness ai knows: claude or codex."
         );
+    }
+
+    #[test]
+    fn ai_names_the_sessions_of_claude_code_and_no_session_of_codex() {
+        let typed = |h: Harness| h.adapter().naming().map(|n| n.renaming("p.dev"));
+        assert_eq!(typed(Harness::Claude).as_deref(), Some("/rename p.dev"));
+        assert_eq!(typed(Harness::Codex), None);
     }
 
     #[test]

@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::{
     command,
-    harness::{Adapter, Env, Launch, Start, Started, last_model},
+    harness::{Adapter, Env, Launch, Naming, Start, Started, last_model},
     thread::model::{Item, Transcript},
 };
 
@@ -92,22 +92,9 @@ impl Adapter for Claude {
         read::rewrites(path)
     }
 
-    /// `address` as the name of a Claude Code session, the name other sessions send messages
-    /// to; an error if Claude Code would cut it.
-    fn session_name<'a>(&self, address: &'a str) -> Result<&'a str> {
-        let n = address.chars().count();
-        if n > NAME_MAX {
-            bail!(
-                "Claude Code cuts a session's name at {NAME_MAX} characters, and {address} has \
-                 {n}. Give the thread, or the project's folder, a shorter name."
-            );
-        }
-        Ok(address)
-    }
-
-    /// `/rename <address>`, Claude Code's command that names the session it is typed in.
-    fn renaming(&self, address: &str) -> Option<String> {
-        Some(format!("/rename {address}"))
+    /// Claude Code's own ([`Naming`]): ai names its sessions.
+    fn naming(&self) -> Option<&dyn Naming> {
+        Some(self)
     }
 
     /// The sessions Claude Code runs on this machine, by session id, each with its name if it
@@ -158,6 +145,26 @@ impl Adapter for Claude {
     /// `claude --resume <session>`, as `launch` says.
     fn resume(&self, session: &str, launch: &Launch) -> Result<Command> {
         Ok(command(["--resume", session], launch))
+    }
+}
+
+impl Naming for Claude {
+    /// `address` as the name of a Claude Code session, the name other sessions send messages
+    /// to; an error if Claude Code would cut it.
+    fn name<'a>(&self, address: &'a str) -> Result<&'a str> {
+        let n = address.chars().count();
+        if n > NAME_MAX {
+            bail!(
+                "Claude Code cuts a session's name at {NAME_MAX} characters, and {address} has \
+                 {n}. Give the thread, or the project's folder, a shorter name."
+            );
+        }
+        Ok(address)
+    }
+
+    /// `/rename <address>`, Claude Code's command that names the session it is typed in.
+    fn renaming(&self, address: &str) -> String {
+        format!("/rename {address}")
     }
 }
 
@@ -267,14 +274,16 @@ fn ran_in(path: &Path) -> Option<PathBuf> {
         })
 }
 
-/// `claude` in `launch`'s folder with `first`, the session's name, the thread's instructions as
-/// an added system prompt, then the launcher's arguments, last so that a `--name` among them
-/// wins.
+/// `claude` in `launch`'s folder with `first`, the session's name if it is given one, the
+/// thread's instructions as an added system prompt, then the launcher's arguments, last so that
+/// a `--name` among them wins.
 fn command(first: [&str; 2], launch: &Launch) -> Command {
     let mut claude = Command::new("claude");
     claude.args(first);
-    // One word, so that a name beginning with '-' is never read as an option.
-    claude.arg(format!("--name={}", launch.name));
+    if let Some(name) = launch.name {
+        // One word, so that a name beginning with '-' is never read as an option.
+        claude.arg(format!("--name={name}"));
+    }
     if let Some(text) = launch.instructions {
         claude.args(["--append-system-prompt", text]);
     }
@@ -333,19 +342,43 @@ mod tests {
     #[test]
     fn a_session_name_is_its_address_up_to_the_characters_claude_code_keeps() {
         let fits = format!("p.{}", "a".repeat(NAME_MAX - 2));
-        assert_eq!(Claude.session_name(&fits).unwrap(), fits);
+        assert_eq!(Claude.name(&fits).unwrap(), fits);
         let wide = format!("p.{}", "é".repeat(NAME_MAX - 2));
         assert_eq!(
-            Claude.session_name(&wide).unwrap(),
+            Claude.name(&wide).unwrap(),
             wide,
             "characters count, not bytes"
         );
         let over = format!("{fits}a");
-        let e = Claude.session_name(&over).unwrap_err().to_string();
+        let e = Claude.name(&over).unwrap_err().to_string();
         assert!(
             e.contains("at 200 characters") && e.contains("has 201"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn a_session_is_run_under_the_name_it_is_given_and_under_none_without() {
+        let args = |name: Option<&str>| -> Vec<String> {
+            let launch = Launch {
+                dir: Path::new("/r"),
+                name,
+                instructions: Some("Be brief."),
+                args: &["--model".to_string()],
+            };
+            let claude = command(["--resume", "s-1"], &launch);
+            assert_eq!(claude.get_current_dir(), Some(Path::new("/r")));
+            claude
+                .get_args()
+                .map(|a| a.to_str().unwrap().to_string())
+                .collect()
+        };
+        let rest = ["--append-system-prompt", "Be brief.", "--model"];
+        assert_eq!(
+            args(Some("-p.dev")),
+            [&["--resume", "s-1", "--name=-p.dev"][..], &rest[..]].concat()
+        );
+        assert_eq!(args(None), [&["--resume", "s-1"][..], &rest[..]].concat());
     }
 
     #[test]
