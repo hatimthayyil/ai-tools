@@ -927,16 +927,25 @@ fn exec(store: &Store, name: &str, mut command: process::Command) -> Result<Exit
     Err(e).with_context(|| format!("Cannot start {}.", command.get_program().display()))
 }
 
-/// Creates thread `name`.
+/// Creates thread `name`, and says the command that starts it: with `--harness` unless an
+/// `ai.toml` names a harness ai can start for its first session ([`Table::first_harness`]).
 fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
+    let store = Store::open_in(homes, cwd)?;
     write::Create {
         thread: name.into(),
     }
-    .apply(&Store::open_in(homes, cwd)?)?;
-    writeln!(
-        out,
-        "Created thread {name}. Start it: ai thread resume {name}"
-    )?;
+    .apply(&store)?;
+    let resume = format!("ai thread resume {name}");
+    let start = match Table::first_harness(&store.settings()) {
+        Ok(Some(h)) if h.adapter().launcher().is_some() => format!("Start it: {resume}"),
+        Ok(None) => format!(
+            "No ai.toml sets [thread] harness, the harness its first session starts in: choose \
+             one with `ai init`, or start it now: {}",
+            flags(Some(&resume), &runnable())
+        ),
+        _ => format!("Start it: {}", flags(Some(&resume), &runnable())),
+    };
+    writeln!(out, "Created thread {name}. {start}")?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1487,10 +1496,11 @@ fn launch(
 /// thread's address, in a harness whose sessions ai names.
 ///
 /// The harness is `harness`, else the newest session's, else, for a thread with none,
-/// [`Table::first_harness`]'s; with none of them it is refused, naming `ai init`. A newest session of a harness ai does not know is an error
-/// unless `harness` is given. So is a harness whose sessions ai can neither start nor resume,
-/// before anything is restored, built or attached: the error says where the harness came from,
-/// and the command that starts a session in one ai can run.
+/// [`Table::first_harness`]'s; with none of them it is refused, naming `ai init`. A newest
+/// session of a harness ai does not know is an error unless `harness` is given. So is a harness
+/// whose sessions ai can neither start nor resume, before anything is restored, built or
+/// attached: the error says where the harness came from, and the command that starts a session
+/// in one ai can run.
 ///
 /// The newest session is the one furthest along the thread, of any harness, by its newest
 /// item, else by the item it goes on from, and of two as far, the one attached last: a session
