@@ -1058,7 +1058,9 @@ fn remove_refuses_while_an_attached_codex_session_runs_and_rename_says_nothing_o
         r#"[{"sessionId":"s-1","name":"repo.reviewer"}]"#,
     )
     .unwrap();
-    let began = Instant::now();
+    // Codex's coordination lock is held, so a rename that asked Codex would wait for it and
+    // then say on stderr that it cannot tell. The exact stderr is how this test sees that it
+    // did not ask.
     let o = s.ai(&["rename", "reviewer", "dev"]);
     assert_eq!(
         (code(&o), stdout(&o).as_str(), stderr(&o).as_str()),
@@ -1068,11 +1070,6 @@ fn remove_refuses_while_an_attached_codex_session_runs_and_rename_says_nothing_o
             "Session claude s-1 still runs as repo.reviewer. Name it again there: /rename \
              repo.dev\n"
         )
-    );
-    assert!(
-        began.elapsed() < Duration::from_secs(2),
-        "Codex is not asked, so its lock is not waited for: {:?}",
-        began.elapsed()
     );
     fails(
         s.ai(&["remove", "dev"]),
