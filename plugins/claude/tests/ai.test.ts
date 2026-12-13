@@ -519,15 +519,60 @@ const CANCELLING: Plugin = {
   },
 }
 
-test('a /clear of your own carries nothing into the new session', async ($, on) => {
+/** What a `/clear` of your own logs once the new session is attached where the old one is. */
+const KEPT = 'Still attached to dev, with no view of it. To leave the thread: /ai detach.'
+/** The start of `NEXT` that a `/clear` of your own began, as Claude Code tells it. */
+const CLEARED = { source: 'clear' as const, session_id: NEXT, transcript_path: '/t/s2.jsonl' }
+
+test('a /clear of your own keeps the new session on the thread, with no view, once the transcripts are flushed', async ($, on) => {
   const world = engine(on, carried)
   const cleared = clearing(on, world)
   await start($, 'resume')
   await run($, 'clear', '')
-  const next = { source: 'clear' as const, session_id: NEXT, transcript_path: '/t/s2.jsonl' }
-  expect((await $.classic.SessionStart(next)).additionalContext).toEqual([PROJECT])
-  await world.clock.advance(FLUSH_MS)
+  expect((await $.classic.SessionStart(CLEARED)).additionalContext).toEqual([PROJECT])
+  await world.clock.advance(FLUSH_MS - 1)
+  expect(world.calls).toEqual([])
+  await world.clock.advance(1)
   expect(cleared.order).toEqual([['/clear', 0]])
+  expect(world.calls).toEqual([hooked(goingOn('/t/s2.jsonl'))])
+  expect(world.limits).toEqual([600_000])
+  expect(cleared.rows).toEqual([])
+  expect(world.submits).toEqual([])
+  expect(world.logs).toEqual([KEPT])
+})
+
+test('a /clear of your own in a session on no thread attaches nothing and says nothing', async ($, on) => {
+  const world = engine(on, unattached)
+  clearing(on, world)
+  await start($, 'resume')
+  await run($, 'clear', '')
+  expect((await $.classic.SessionStart(CLEARED)).additionalContext).toEqual([PROJECT])
+  await world.clock.advance(FLUSH_MS)
+  expect(world.calls).toEqual([hooked(goingOn('/t/s2.jsonl'))])
+  expect(world.logs).toEqual([])
+})
+
+test('a /clear of your own logs what failed beside the thread, and why it kept none', async ($, on) => {
+  const late = 'ai could not ask for the commit of ~/ai, so what it wrote for this event waits for the next commit: Cannot lock.'
+  const lost = 'ai could not attach this session where session s2 is: Cannot lock the threads.'
+  let answer = said({ systemMessage: late, hookSpecificOutput: { thread: 'dev' } })
+  const world = engine(on, () => answer)
+  clearing(on, world)
+  await start($, 'resume')
+  await $.classic.SessionStart(CLEARED)
+  await world.clock.advance(FLUSH_MS)
+  expect(world.logs).toEqual([KEPT, late])
+  answer = said({ systemMessage: lost })
+  await $.classic.SessionStart({ ...CLEARED, session_id: 's3' })
+  await world.clock.advance(FLUSH_MS)
+  expect(world.logs).toEqual([KEPT, late, lost])
+})
+
+test('a /clear of a session whose start the plugin never saw sends ai nothing', async ($, on) => {
+  const world = engine(on, carried)
+  clearing(on, world)
+  await $.classic.SessionStart(CLEARED)
+  await world.clock.advance(FLUSH_MS)
   expect(world.calls).toEqual([])
   expect(world.logs).toEqual([])
 })
