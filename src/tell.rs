@@ -28,18 +28,59 @@ pub fn tell(line: impl Into<String>) {
 
 /// Runs `f`, and returns what it returned with the lines it told on this thread instead of
 /// printing them: in the order told, each once. A gather that runs around this one gets none of
-/// them.
+/// them. If `f` panics, the lines gathered so far go to stderr as the panic unwinds, as they
+/// would have without the gather, and the gather around this one is collecting again.
 pub fn gather<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
-    let outer = GATHERED.replace(Some(Vec::new()));
+    let mut guard = Restore {
+        outer: Some(GATHERED.replace(Some(Vec::new()))),
+    };
     let r = f();
-    let told = GATHERED.replace(outer).unwrap_or_default();
-    let mut lines: Vec<String> = Vec::with_capacity(told.len());
-    for line in told {
-        if !lines.contains(&line) {
-            lines.push(line);
+    (r, once(guard.finish()))
+}
+
+/// Puts back the collector a [`gather`] replaced, when it ends: by [`Restore::finish`] on the
+/// way out, or, on a panic, by dropping, which also prints what the gather had gathered.
+struct Restore {
+    /// The collector to put back; `None` once it is.
+    outer: Option<Option<Vec<String>>>,
+}
+
+impl Restore {
+    /// Puts the collector back, and returns what this gather gathered.
+    fn finish(&mut self) -> Vec<String> {
+        let outer = self.outer.take().unwrap_or_default();
+        GATHERED.replace(outer).unwrap_or_default()
+    }
+}
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        if self.outer.is_some() {
+            let told = once(self.finish());
+            write_lines(&mut std::io::stderr(), &told);
         }
     }
-    (r, lines)
+}
+
+/// `lines` without a line already in them.
+fn once(lines: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::with_capacity(lines.len());
+    for line in lines {
+        if !kept.contains(&line) {
+            kept.push(line);
+        }
+    }
+    kept
+}
+
+/// Writes `lines` to `out`, one on each line. A failure to write is passed over: this runs while
+/// a panic unwinds, where a second panic would abort the process.
+fn write_lines(out: &mut impl std::io::Write, lines: &[String]) {
+    for line in lines {
+        if writeln!(out, "{line}").is_err() {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -68,5 +109,38 @@ mod tests {
         });
         assert_eq!(inner, ["inside"]);
         assert_eq!(outer, ["before", "after"]);
+    }
+
+    #[test]
+    fn a_gather_that_panics_leaves_the_gather_around_it_collecting() {
+        let (collected, outer) = gather(|| {
+            tell("before");
+            let panicked = std::panic::catch_unwind(|| {
+                gather(|| {
+                    tell("inside");
+                    panic!("the hook panicked");
+                })
+            });
+            tell("after");
+            panicked.is_err()
+        });
+        assert!(collected);
+        assert_eq!(outer, ["before", "after"]);
+        let ((), told) = gather(|| {});
+        assert_eq!(told, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_gather_that_panics_leaves_no_collector_on_the_thread() {
+        let panicked = std::panic::catch_unwind(|| gather(|| panic!("the hook panicked")));
+        assert!(panicked.is_err());
+        assert!(GATHERED.with_borrow(Option::is_none));
+    }
+
+    #[test]
+    fn lines_are_written_one_on_each_line() {
+        let mut out = Vec::new();
+        write_lines(&mut out, &["one".to_string(), "two".to_string()]);
+        assert_eq!(String::from_utf8(out).unwrap(), "one\ntwo\n");
     }
 }
