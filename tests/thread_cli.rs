@@ -534,7 +534,7 @@ fn plumbing_for_an_unattached_session_exits_3_silently() {
         unattached(s.ai_in("s-1", cmd));
         unattached(s.ai(cmd));
     }
-    unattached(s.outside(&["sync-session", "--session", "s-1"]));
+    unattached(s.outside(&["sync-session", "--harness", "claude", "--session", "s-1"]));
 }
 
 #[test]
@@ -625,7 +625,7 @@ fn on_a_terminal_a_picker_chooses_the_thread() {
 }
 
 #[test]
-fn plumbing_is_hidden_from_help() {
+fn plumbing_is_hidden_from_help_and_the_harness_flag_is_shown() {
     let s = Sandbox::new();
     let help = stdout(&s.ai(&["--help"]));
     for cmd in [
@@ -647,13 +647,15 @@ fn plumbing_is_hidden_from_help() {
     }
     for cmd in ["list", "view", "attach", "detach", "zoom", "grep", "build"] {
         let help = stdout(&s.ai(&[cmd, "--help"]));
-        for flag in ["--harness", "--session", "--transcript"] {
+        assert!(help.contains("--harness <HARNESS>"), "{cmd}: {help}");
+        for flag in ["--session", "--transcript"] {
             assert!(!help.contains(flag), "{cmd} {flag}: {help}");
         }
     }
     for cmd in ["view", "reply"] {
         let help = stdout(&s.top(None, &[cmd, "--help"]));
-        for flag in ["--harness", "--session", "--transcript"] {
+        assert!(help.contains("--harness <HARNESS>"), "ai {cmd}: {help}");
+        for flag in ["--session", "--transcript"] {
             assert!(!help.contains(flag), "ai {cmd} {flag}: {help}");
         }
     }
@@ -677,6 +679,8 @@ fn attach_sync_and_detach() {
     ok(
         s.ai(&[
             "sync-session",
+            "--harness",
+            "claude",
             "--session",
             "s-1",
             "--transcript",
@@ -706,13 +710,13 @@ fn attach_sync_and_detach() {
         let args = [cmd, "dev"];
         fails(
             s.ai(&args[..usize::from(cmd == "attach") + 1]),
-            "No session: run this inside a session, or pass --session.\n",
+            "No session: run this inside a session, or pass --harness and --session.\n",
         );
     }
     let o = s.ai_in("s-1", &["attach", "a/b"]);
     assert_eq!(code(&o), 1);
     assert!(stderr(&o).contains("is not a thread name"));
-    let o = s.outside(&["attach", "dev", "--session", "s-1"]);
+    let o = s.outside(&["attach", "dev", "--harness", "claude", "--session", "s-1"]);
     assert_eq!(code(&o), 1);
     assert!(stderr(&o).starts_with("Not in a project"));
 }
@@ -852,10 +856,18 @@ fn carry_session_attaches_a_session_where_the_one_before_it_ends() {
     );
     unattached(s.ai_in("s-3", &["carry-session", "--from", "s-8"]));
     assert!(s.store().attached("claude", "s-3").unwrap().is_none());
-    unattached(s.outside(&["carry-session", "--from", "s-1", "--session", "s-3"]));
+    unattached(s.outside(&[
+        "carry-session",
+        "--from",
+        "s-1",
+        "--harness",
+        "claude",
+        "--session",
+        "s-3",
+    ]));
     fails(
         s.ai(&["carry-session", "--from", "s-1"]),
-        "No session: run this inside a session, or pass --session.\n",
+        "No session: run this inside a session, or pass --harness and --session.\n",
     );
     fails(
         s.ai_in("s-1", &["carry-session", "--from", "s-1"]),
@@ -997,6 +1009,149 @@ impl Sandbox {
             .output()
             .unwrap()
     }
+}
+
+impl Sandbox {
+    /// `ai args` run in `dir` with `CODEX_HOME` set to the sandbox's Codex home, inside the
+    /// sessions `env` names.
+    fn named(&self, dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
+        let mut c = self.bin(dir);
+        c.env("CODEX_HOME", self.codex_home());
+        c.envs(env.iter().copied()).args(args).output().unwrap()
+    }
+}
+
+/// What a command says when the environment names a session of Claude Code and one of Codex.
+const BOTH: &str = "Both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set, as when one harness's session is started inside the other's, so ai cannot tell which session runs this command. Say which: --harness claude or --harness codex.\n";
+
+#[test]
+fn a_command_is_for_the_session_the_environment_names_of_either_harness() {
+    let s = Sandbox::new();
+    s.rollout(&codex_fixture("plain.jsonl"));
+    let codex = |args: &[&str]| {
+        let env = [("CODEX_THREAD_ID", CODEX_SESSION)];
+        s.named(&s.repo(), &env, &[&["thread"][..], args].concat())
+    };
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(codex(&["attach", "dev"]), "Attached to dev.\n");
+    let marked = |o: Output| {
+        let list = stdout(&o);
+        let row = format!("\n  codex  {CODEX_SESSION}  attached  ");
+        assert!(list.contains(&row), "{list}");
+        list.ends_with("  this session\n")
+    };
+    assert!(marked(codex(&["list"])), "the Codex session is this one");
+    assert!(
+        !marked(s.ai_in("s-1", &["list"])),
+        "a Claude Code one is not"
+    );
+    assert!(!marked(s.ai(&["list"])));
+    // With two threads in the project, the session's is the one it is attached to.
+    ok(
+        s.ai(&["new", "other"]),
+        "Created thread other. Start it: ai thread resume other\n",
+    );
+    let zoom = stdout(&s.ai(&["zoom", "-t", "dev", "0"]));
+    assert!(zoom.starts_with("0.0|user: "), "{zoom}");
+    ok(codex(&["zoom", "0"]), &zoom);
+    assert_eq!(code(&s.ai(&["zoom", "0"])), 1, "no session, no thread");
+    fails(
+        s.named(&s.repo(), &[("CODEX_THREAD_ID", CODEX_SESSION)], &["reply"]),
+        "ai reply reads only Claude Code sessions, not codex.\n",
+    );
+    // --harness names one harness, and the environment its session.
+    fails(
+        codex(&["detach", "--harness", "claude"]),
+        "No session: run this inside a session, or pass --harness and --session.\n",
+    );
+    ok(
+        codex(&["detach", "--harness", "codex"]),
+        "Detached from dev.\n",
+    );
+    // An id does not tell its harness.
+    let o = s.ai(&["attach", "dev", "--session", CODEX_SESSION]);
+    assert_eq!(code(&o), 2, "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("required arguments were not provided:\n  --harness <HARNESS>"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
+    let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
+    s.rollout(&codex_fixture("plain.jsonl"));
+    let env = [
+        ("CLAUDE_CODE_SESSION_ID", "s-1"),
+        ("CODEX_THREAD_ID", CODEX_SESSION),
+    ];
+    let both = |args: &[&str]| s.named(&s.repo(), &env, &[&["thread"][..], args].concat());
+    ok(
+        both(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    for cmd in [
+        &["attach", "dev"][..],
+        &["detach"],
+        &["list"],
+        &[],
+        &["view"],
+        &["view", "dev"],
+        &["zoom", "-t", "dev", "0"],
+        &["build"],
+        &["build", "-t", "dev", "0"],
+        &["sync-session"],
+        &["compact-session"],
+        &["end-session"],
+        &["carry-session", "--from", "s-0"],
+        &["pair-name"],
+    ] {
+        fails(both(cmd), BOTH);
+    }
+    fails_with(both(&["grep", "-t", "dev", "x"]), 2, BOTH);
+    for cmd in ["view", "reply"] {
+        fails(s.named(&s.repo(), &env, &[cmd]), BOTH);
+    }
+    let t = s.store().thread("dev").unwrap();
+    assert!(t.snapshot().unwrap().bindings().unwrap().is_empty());
+
+    // --harness says which.
+    ok(
+        both(&["attach", "dev", "--harness", "codex"]),
+        "Attached to dev.\n",
+    );
+    let mine = |harness: &str| {
+        let list = stdout(&both(&["list", "--harness", harness]));
+        assert!(list.contains(&format!("  {CODEX_SESSION}  attached  ")));
+        list.ends_with("  this session\n")
+    };
+    assert!(mine("codex") && !mine("claude"));
+    ok(
+        both(&["zoom", "0", "--harness", "claude"]),
+        &stdout(&s.ai(&["zoom", "-t", "dev", "0"])),
+    );
+    ok(
+        both(&["detach", "--harness", "codex"]),
+        "Detached from dev.\n",
+    );
+    ok(
+        both(&["attach", "dev", "--harness", "claude"]),
+        "Attached to dev.\n",
+    );
+
+    // A command that reads no session runs: a build of a named thread's lines, as the
+    // background summariser's is, and `ai view` outside a project.
+    let o = both(&["build", "-t", "dev", "--dry-run"]);
+    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{}", stdout(&o));
+    let o = s.named(&s.root.join("out"), &env, &["view", "--whole"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert!(stdout(&o).starts_with("# Memory\n"), "{}", stdout(&o));
 }
 
 /// A file opened as Codex opens a lock file, and locked as it locks one.
@@ -1252,7 +1407,16 @@ fn reply_quotes_answers_from_an_unattached_session_s_transcript_anywhere() {
     );
     ok(s.top(Some("s-1"), &["reply", "7"]), latest);
     let outside = |args: &[&str]| {
-        let flags = ["reply", "--session", "s-1", "--transcript", t, "--"];
+        let flags = [
+            "reply",
+            "--harness",
+            "claude",
+            "--session",
+            "s-1",
+            "--transcript",
+            t,
+            "--",
+        ];
         s.bin(&s.root.join("out"))
             .args(flags)
             .args(args)
@@ -1298,7 +1462,14 @@ fn reply_quotes_answers_from_an_unattached_session_s_transcript_anywhere() {
 fn reply_reads_a_transcript_not_written_yet_as_a_session_with_no_replies() {
     let s = Sandbox::new();
     let reply = |t: &Path, refs: &[&str]| {
-        let flags = ["reply", "--session", "s-1", "--transcript"];
+        let flags = [
+            "reply",
+            "--harness",
+            "claude",
+            "--session",
+            "s-1",
+            "--transcript",
+        ];
         let out = s.root.join("out");
         let mut o = s.bin(&out);
         o.args(flags).arg(t).arg("--").args(refs).output().unwrap()
@@ -1752,7 +1923,7 @@ fn view_prints_a_thread_in_parts_from_one_state() {
     for i in 0..6 {
         s.line("long-one", 3, ends[4 * i + 3], &text(i));
     }
-    let o = s.ai(&["compact-session", "--session", "s-2"]);
+    let o = s.ai(&["compact-session", "--harness", "claude", "--session", "s-2"]);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     let view = stdout(&o);
     assert!(
@@ -1951,7 +2122,7 @@ fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
     );
     assert_eq!(lines(&s), 0, "view writes no line");
 
-    let o = s.ai(&["compact-session", "--session", "s-1"]);
+    let o = s.ai(&["compact-session", "--harness", "claude", "--session", "s-1"]);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     assert_eq!(
         lines(&s),
@@ -2182,7 +2353,8 @@ fn ai_view_reads_the_thread_in_the_homes_it_is_given() {
     );
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
 
-    let cli = ViewCli::parse_from(["view", "--whole", "--session", "s-1"]).view;
+    let cli =
+        ViewCli::parse_from(["view", "--whole", "--harness", "claude", "--session", "s-1"]).view;
     let mut out = Vec::new();
     let exit = cli
         .run(&Site(s.homes()), &s.repo(), &mut out, false, Who::default)
@@ -2492,7 +2664,10 @@ fn resuming_a_new_thread_binds_a_new_session_and_starts_claude() {
         b.transcript
     );
     assert_eq!((b.graft, b.tip), (None, None));
-    ok(s.ai(&["compact-session", "--session", id]), "");
+    ok(
+        s.ai(&["compact-session", "--harness", "claude", "--session", id]),
+        "",
+    );
     ok(s.ai_in(id, &["view"]), "Thread dev holds nothing yet.\n");
 
     fs::create_dir_all(want.parent().unwrap()).unwrap();
@@ -2532,7 +2707,13 @@ fn resuming_a_new_thread_binds_a_new_session_and_starts_claude() {
         Some(3),
         "a new session hangs on the thread's newest item"
     );
-    let o = s.ai(&["compact-session", "--session", second]);
+    let o = s.ai(&[
+        "compact-session",
+        "--harness",
+        "claude",
+        "--session",
+        second,
+    ]);
     let seed = stdout(&o);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     assert!(seed.starts_with("# Thread `dev`"), "{seed}");
@@ -2676,7 +2857,14 @@ fn a_session_synced_with_a_transcript_path_that_names_no_file_still_resumes() {
     let absent = s.project(&s.repo().join("worktree")).join("s-1.jsonl");
     let o = s
         .cmd(&s.repo())
-        .args(["sync-session", "--session", "s-1", "--transcript"])
+        .args([
+            "sync-session",
+            "--harness",
+            "claude",
+            "--session",
+            "s-1",
+            "--transcript",
+        ])
         .arg(&absent)
         .output()
         .unwrap();
@@ -3734,7 +3922,10 @@ fn a_failed_line_stops_compaction_and_a_new_session() {
     let failed = "Cannot build the view of thread dev: 1 line failed.\n\
                   Failed 0: claude: overloaded\n\
                   Write them, then try again: ai thread build -t dev\n";
-    fails(s.ai(&["compact-session", "--session", "s-1"]), failed);
+    fails(
+        s.ai(&["compact-session", "--harness", "claude", "--session", "s-1"]),
+        failed,
+    );
     fails(
         s.ai(&["resume", "dev"]),
         "Cannot resume dev: the transcript of session s-1 names no directory.\n\
@@ -3790,7 +3981,7 @@ fn a_killed_compact_session_stops_its_calls_and_the_next_goes_on() {
     fs::write(&hang, "").unwrap();
     let compact = || {
         s.cmd(&s.repo())
-            .args(["compact-session", "--session", "s-1"])
+            .args(["compact-session", "--harness", "claude", "--session", "s-1"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -5610,7 +5801,10 @@ fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
     insta::assert_snapshot!("pair_view_empty", empty);
     ok(s.ai(&["resume", "coding.pair"]), "");
     let id = s.argv()[1].clone();
-    ok(s.ai(&["compact-session", "--session", &id]), &empty);
+    ok(
+        s.ai(&["compact-session", "--harness", "claude", "--session", &id]),
+        &empty,
+    );
     let whole = stdout(&s.top(Some(&id), &["view", "--whole"]));
     assert!(whole.contains(&format!("\n{empty}")), "{whole}");
 
@@ -5704,7 +5898,10 @@ fn pair_name_names_the_other_side_s_sessions() {
     );
     ok(s.ai_in("s-1", &["pair-name"]), "repo.coding.pair\n");
     ok(s.ai_in("s-2", &["pair-name"]), "repo.coding\n");
-    ok(s.ai(&["pair-name", "--session", "s-2"]), "repo.coding\n");
+    ok(
+        s.ai(&["pair-name", "--harness", "claude", "--session", "s-2"]),
+        "repo.coding\n",
+    );
     ok(
         s.ai_in("s-2", &["pair-name", "coding"]),
         "repo.coding.pair\n",
@@ -5737,7 +5934,7 @@ fn pair_name_names_the_other_side_s_sessions() {
     );
     fs::remove_file(s.root.join("out/agents.fail")).unwrap();
     ok(
-        s.ai(&["detach", "--session", "s-2"]),
+        s.ai(&["detach", "--harness", "claude", "--session", "s-2"]),
         "Detached from coding.pair.\n",
     );
     // A session detached from the pair is not the pair's, though it runs.

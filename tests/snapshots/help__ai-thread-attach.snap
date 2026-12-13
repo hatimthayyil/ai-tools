@@ -4,10 +4,12 @@ expression: help
 ---
 attach this session to a thread.
 
-Usage: ai thread attach <NAME>
+Usage: ai thread attach [OPTIONS] <NAME>
 
 Arguments:
   <NAME>  the thread
 
 Options:
-  -h, --help  Print help
+      --harness <HARNESS>  the harness this session runs in, claude or codex [default: the one whose
+                           session the environment names]
+  -h, --help               Print help
