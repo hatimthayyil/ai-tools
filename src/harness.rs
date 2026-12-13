@@ -77,7 +77,8 @@ impl FromStr for Harness {
 
 /// Everything ai asks of a harness. None of it has a default: a harness states every answer.
 /// An answer learns of the process ai runs in only from its arguments: the environment through an
-/// [`Env`], a folder as a path.
+/// [`Env`], a folder as a path. A program an answer runs, or returns the [`Command`] of, is the
+/// exception: it inherits the environment of ai itself, changed only where the answer says.
 pub trait Adapter {
     /// Whether the environment, read through `var`, says this process runs under it.
     fn present(&self, var: Env) -> bool;
