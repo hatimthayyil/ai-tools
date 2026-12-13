@@ -62,7 +62,9 @@ pub struct Answer {
     pub thread: Option<String>,
     /// Text for the model: the thread's view.
     pub context: Option<String>,
-    /// What failed, for the user, as one line.
+    /// What failed, for the user: a line, and for some failures, such as a view's build whose
+    /// lines failed, a line for each part that failed after it. The rest of the answer is what
+    /// ai did all the same: a commit ai could not ask for leaves the thread and the view.
     pub failed: Option<String>,
 }
 

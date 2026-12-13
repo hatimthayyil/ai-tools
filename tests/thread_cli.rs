@@ -1093,6 +1093,42 @@ fn a_fold_syncs_and_answers_with_the_view() {
 }
 
 #[test]
+fn a_commit_ai_cannot_ask_for_is_told_beside_what_the_event_did() {
+    let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
+    ok(
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    let queue = s.homes().repo.join(".git/ai-queue");
+    if queue.exists() {
+        fs::remove_dir_all(&queue).unwrap();
+    }
+    fs::write(&queue, "").unwrap();
+    let uncommitted = "ai could not ask for the commit of ~/ai, so what it wrote for this event \
+                       waits for the next commit: ";
+    let told = |o: Output, name: &str, viewed: bool| {
+        let a = answer(&o);
+        let specific = &a["hookSpecificOutput"];
+        assert_eq!(
+            (&specific["hookEventName"], &specific["thread"]),
+            (&json!(name), &json!("dev")),
+            "{a}"
+        );
+        assert_eq!(specific["additionalContext"].is_string(), viewed, "{a}");
+        let failed = a["systemMessage"].as_str().unwrap_or_default();
+        assert!(failed.starts_with(uncommitted), "{a}");
+    };
+    told(s.hook(started("s-1", "startup")), "SessionStart", true);
+    told(s.hook(event("Fold", "s-1")), "Fold", true);
+    told(s.hook(going_on("s-2", "s-1")), "SessionStart", false);
+    assert!(s.store().attached("claude", "s-2").unwrap().is_some());
+    told(s.hook(event("SessionEnd", "s-1")), "SessionEnd", false);
+}
+
+#[test]
 fn a_sync_fails_with_its_reason() {
     let s = Sandbox::new();
     let path = s.root.join("out/p-1.jsonl");
