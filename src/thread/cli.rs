@@ -292,7 +292,7 @@ struct Build {
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"), add = ArgValueCandidates::new(complete::threads))]
     name: Option<String>,
-    #[arg(long, help = resume_harness_help())]
+    #[arg(long, help = resume_harness_help(), add = ArgValueCandidates::new(complete::harnesses))]
     harness: Option<Harness>,
     #[arg(
         long,
@@ -367,7 +367,7 @@ impl Commit {
 /// ([`Session::current`]).
 #[derive(Args, Debug, Default)]
 pub struct Session {
-    #[arg(long, help = harness_help())]
+    #[arg(long, help = harness_help(), add = ArgValueCandidates::new(complete::harnesses))]
     harness: Option<Harness>,
     #[arg(
         long,
