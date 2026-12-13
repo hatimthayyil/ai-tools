@@ -1,7 +1,8 @@
 //! The agent harnesses ai works with, Claude Code and Codex. [`Harness`] is which one, and
 //! [`Adapter`] is everything ai asks of one: the variables it sets in the sessions it runs, where
 //! it keeps their transcripts and how to read them, which of its sessions run and what they are
-//! named, and how it starts and resumes a session. Each harness answers in its own module.
+//! named, and, through its [`Launcher`] if ai can run its sessions, how it starts and resumes
+//! one. Each harness answers in its own module.
 //! [`detect`] tells which harness's session runs this process, from what each reads of the
 //! environment.
 
@@ -130,12 +131,9 @@ pub trait Adapter {
     /// `None` when it records none.
     fn ran_in(&self, path: &Path) -> Result<Option<PathBuf>>;
 
-    /// A new session as `launch` says, about to run, its transcript under the folder `var` names
-    /// for the harness.
-    fn start(&self, var: Env, launch: &Launch) -> Result<Start>;
-
-    /// The command that runs `session` again, as `launch` says.
-    fn resume(&self, session: &str, launch: &Launch) -> Result<Command>;
+    /// How ai starts and resumes its sessions; `None` for a harness whose sessions ai can neither
+    /// start nor resume, so that a command refuses one before it changes anything.
+    fn launcher(&self) -> Option<&dyn Launcher>;
 }
 
 /// How a harness reads the environment: a variable's value by its name, `None` when it is unset.
@@ -193,6 +191,17 @@ pub trait Naming {
 
     /// What the user types in a running session of the harness to name it `address`.
     fn renaming(&self, address: &str) -> String;
+}
+
+/// How ai starts and resumes the sessions of a harness whose sessions it can run. Neither
+/// answer changes anything: the command it returns does, once it runs.
+pub trait Launcher {
+    /// A new session as `launch` says, about to run, its transcript under the folder `var` names
+    /// for the harness.
+    fn start(&self, var: Env, launch: &Launch) -> Result<Start>;
+
+    /// The command that runs `session` again, as `launch` says.
+    fn resume(&self, session: &str, launch: &Launch) -> Result<Command>;
 }
 
 /// How a thread's session runs, new or resumed.
@@ -363,6 +372,13 @@ mod tests {
         let typed = |h: Harness| h.adapter().naming().map(|n| n.renaming("p.dev"));
         assert_eq!(typed(Harness::Claude).as_deref(), Some("/rename p.dev"));
         assert_eq!(typed(Harness::Codex), None);
+    }
+
+    #[test]
+    fn ai_starts_and_resumes_sessions_of_claude_code_and_no_session_of_codex() {
+        let runs = |h: Harness| h.adapter().launcher().is_some();
+        assert!(runs(Harness::Claude));
+        assert!(!runs(Harness::Codex));
     }
 
     #[test]

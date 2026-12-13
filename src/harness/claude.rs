@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::{
     command,
-    harness::{Adapter, Env, Launch, Naming, Start, Started, last_model},
+    harness::{Adapter, Env, Launch, Launcher, Naming, Start, Started, last_model},
     thread::model::{Item, Transcript},
 };
 
@@ -126,6 +126,12 @@ impl Adapter for Claude {
         Ok(ran_in(path))
     }
 
+    fn launcher(&self) -> Option<&dyn Launcher> {
+        Some(self)
+    }
+}
+
+impl Launcher for Claude {
     /// A new session as `launch` says: its id, made here, the transcript Claude Code will write
     /// it to, under the configuration folder `var` names ([`config_dir`]), and
     /// `claude --session-id <id>`.
