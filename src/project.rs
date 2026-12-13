@@ -84,6 +84,30 @@ impl Project {
         }
     }
 
+    /// Refuses what [`Project::init_in`] would refuse in `dir` that its `ai.toml` and the names
+    /// `homes.repo` holds tell, and writes nothing: the user's own `ai.toml`, and for a project
+    /// with no id yet, a name with a dot or one another project holds. A caller that writes
+    /// before `init_in` checks this first.
+    pub fn check_init(dir: &Path, homes: &Homes) -> Result<()> {
+        let p = dir.join(FILE);
+        if settings_file::is_user(homes, &p) {
+            bail!(
+                "{} holds your own settings; a project's {FILE} sits in its top directory.",
+                pretty(&p)
+            );
+        }
+        let t = table(&p)?;
+        if t.id.is_none() {
+            free(
+                homes,
+                &name_of(dir, t.name),
+                &format!("the project at {}", pretty(dir)),
+                &p,
+            )?;
+        }
+        Ok(())
+    }
+
     /// [`Project::find`], else an error saying how to make one.
     pub fn require(homes: &Homes, dir: &Path) -> Result<Project> {
         if let Some(p) = Project::find(homes, dir)? {
@@ -118,17 +142,13 @@ impl Project {
         }))
     }
 
-    /// The project at `dir`, minting an id into its `ai.toml` when it has none, the rest of the
-    /// file kept as written; its [folder](Claim) in `homes.repo` claimed, its private
-    /// settings made there and linked from its `ai.local.toml`, that link in its `.gitignore`.
+    /// The project at `dir`, minting an id into its `ai.toml` when it has none, keeping the
+    /// file's other keys and its comments; its [folder](Claim) in `homes.repo` claimed, its
+    /// private settings made there and linked from its `ai.local.toml`, that link in its
+    /// `.gitignore`. Refuses first what [`Project::check_init`] refuses.
     pub fn init_in(dir: &Path, homes: &Homes) -> Result<Project> {
+        Project::check_init(dir, homes)?;
         let p = dir.join(FILE);
-        if settings_file::is_user(homes, &p) {
-            bail!(
-                "{} holds your own settings; a project's {FILE} sits in its top directory.",
-                pretty(&p)
-            );
-        }
         let found = Project::at(&p)?;
         let at = home(dir)?;
         if let Some(project) = &found {

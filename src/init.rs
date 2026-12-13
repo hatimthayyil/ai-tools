@@ -11,13 +11,13 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap_complete::ArgValueCandidates;
-use dialoguer::Select;
 
 use crate::{
     file::pretty,
     harness::Harness,
     memory::{self, Init, Site},
     project::Project,
+    prompt,
     settings::Settings,
     settings_file::{FILE, Homes},
     text::plural,
@@ -48,13 +48,12 @@ impl Cli {
         let file = pretty(&homes.settings());
         let ask = move |found: &[Harness]| -> Result<Option<Harness>> {
             let names: Vec<&str> = found.iter().map(|h| h.name()).collect();
-            let picked = Select::new()
-                .with_prompt(format!(
+            let picked = prompt::select(
+                &format!(
                     "Which harness does a thread's first session start in? It is written to {file}"
-                ))
-                .items(&names)
-                .default(0)
-                .interact_opt()?;
+                ),
+                &names,
+            )?;
             Ok(picked.map(|i| found[i]))
         };
         let terminal = io::stdin().is_terminal() && io::stderr().is_terminal();
@@ -66,9 +65,13 @@ impl Cli {
 }
 
 /// The steps, in `cwd` on `homes`; `flag` is `--harness`, `ask` asks for a harness where there
-/// is a terminal, and `on_path` tells whether a harness's program is on `PATH`. Every step runs
-/// before anything is written to `out`, so a closed `out` stops none; when a step fails, the
-/// lines of the steps before it are written before its error.
+/// is a terminal, and `on_path` tells whether a harness's program is on `PATH`.
+///
+/// What can be refused without a write is refused before the first step: a `flag` ai cannot
+/// start, settings that do not read, and what the project step would refuse. Each step's line
+/// is written to `out` as the step ends, and the memory's instructions straight after the
+/// memory's line, so a later step that fails, or a Ctrl-C at the question, loses neither. A
+/// write to `out` that fails stops no step: once all have run, its error is returned.
 fn run(
     homes: &Homes,
     cwd: &Path,
@@ -76,21 +79,6 @@ fn run(
     ask: Option<Ask>,
     on_path: &dyn Fn(Harness) -> bool,
     out: &mut dyn Write,
-) -> Result<()> {
-    let mut lines = String::new();
-    let r = steps(homes, cwd, flag, ask, on_path, &mut lines);
-    out.write_all(lines.as_bytes())?;
-    r
-}
-
-/// [`run`]'s steps, each adding its lines to `lines`.
-fn steps(
-    homes: &Homes,
-    cwd: &Path,
-    flag: Option<Harness>,
-    ask: Option<Ask>,
-    on_path: &dyn Fn(Harness) -> bool,
-    lines: &mut String,
 ) -> Result<()> {
     if let Some(h) = flag
         && h.adapter().launcher().is_none()
@@ -101,18 +89,47 @@ fn steps(
             choices()
         );
     }
+    let cfg = memory::Config::read(&Settings::find(homes, cwd))?;
+    let skipped = project_skipped(homes, cwd)?;
+    let mut out = Lines { out, failed: None };
     let (line, block) = memory_step(homes)?;
-    *lines += &format!("{line}\n");
-    *lines += &format!("{}\n", harness_step(homes, flag, ask, on_path)?);
-    *lines += &format!("{}\n", project_step(homes, cwd)?);
+    out.put(&format!("{line}\n"));
     if block {
-        let cfg = memory::Config::read(&Settings::find(homes, cwd))?;
-        *lines += &format!(
-            "\nPaste this at the top of your agent's AGENTS.md (or CLAUDE.md):\n\n{}\n",
+        out.put(&format!(
+            "\nPaste this at the top of your agent's AGENTS.md (or CLAUDE.md):\n\n{}\n\n",
             memory::instructions(&cfg)
-        );
+        ));
     }
-    Ok(())
+    out.put(&format!("{}\n", harness_step(homes, flag, ask, on_path)?));
+    let line = match skipped {
+        Some(line) => line,
+        None => project_step(homes, cwd)?,
+    };
+    out.put(&format!("{line}\n"));
+    match out.failed {
+        Some(e) => Err(e.into()),
+        None => Ok(()),
+    }
+}
+
+/// Where [`run`] writes its lines, holding the first error a write gave.
+struct Lines<'a> {
+    out: &'a mut dyn Write,
+    failed: Option<io::Error>,
+}
+
+impl Lines<'_> {
+    /// Writes `text` and flushes it, unless a write has failed already.
+    fn put(&mut self, text: &str) {
+        if self.failed.is_none()
+            && let Err(e) = self
+                .out
+                .write_all(text.as_bytes())
+                .and_then(|()| self.out.flush())
+        {
+            self.failed = Some(e);
+        }
+    }
 }
 
 /// Sets up the memory unless this machine has it: its line, and whether to print the memory's
@@ -166,6 +183,13 @@ fn harness_step(
     let chosen = match (flag, known, set.as_deref(), ask) {
         (Some(h), Some(k), _, _) if h == k => return Ok(format!("Harness: {h}, as {file} sets.")),
         (Some(h), ..) => h,
+        (None, Some(k), ..) if k.adapter().launcher().is_none() => {
+            return Ok(format!(
+                "Harness: {k}, as {file} sets, but ai cannot start {k} sessions yet, so a \
+                 thread's first session needs --harness. Choose one it can start with {}.",
+                choices()
+            ));
+        }
         (None, Some(k), ..) => return Ok(format!("Harness: {k}, as {file} sets.")),
         (None, None, Some(name), _) => {
             return Ok(format!(
@@ -176,8 +200,8 @@ fn harness_step(
         }
         (None, None, None, None) => {
             return Ok(format!(
-                "Harness: not chosen, as there is no terminal to ask on; until one is, a \
-                 thread's first session needs --harness. Choose one with {}.",
+                "Harness: not chosen, as there is no terminal to ask on; until one is \
+                 chosen, a thread's first session needs --harness. Choose one with {}.",
                 choices()
             ));
         }
@@ -227,32 +251,45 @@ fn on_path(h: Harness) -> bool {
     })
 }
 
-/// Makes `cwd` a project, or makes sure it is one, when it is the top directory of a git
-/// checkout or holds an `ai.toml`; never the user's home, nor a directory in `~/ai` or `~/.ai`.
-/// Its line.
-fn project_step(homes: &Homes, cwd: &Path) -> Result<String> {
+/// The line of the project step when it is skipped in `cwd`: in the user's home, in `~/ai` or
+/// `~/.ai`, and anywhere but the top directory of a git checkout or one holding an `ai.toml`.
+/// `None` when the step will make `cwd` a project, or make sure it is one, after refusing what
+/// that would refuse ([`Project::check_init`]). Nothing is written.
+fn project_skipped(homes: &Homes, cwd: &Path) -> Result<Option<String>> {
     let at = pretty(cwd);
     if same(cwd, &homes.home) {
-        return Ok("Project: skipped, as this is your home directory.".into());
+        return Ok(Some(
+            "Project: skipped, as this is your home directory.".into(),
+        ));
     }
     if within(cwd, &homes.repo) || within(cwd, &homes.machine) {
-        return Ok(format!("Project: skipped, as {at} holds ai's own files."));
+        return Ok(Some(format!(
+            "Project: skipped, as {at} holds ai's own files."
+        )));
     }
-    let toml = cwd.join(FILE);
-    if !toml.is_file() && !cwd.join(".git").exists() {
-        if let Ok(Some(p)) = Project::find(homes, cwd) {
-            return Ok(format!(
+    if !cwd.join(FILE).is_file() && !cwd.join(".git").exists() {
+        return Ok(Some(match Project::find(homes, cwd)? {
+            Some(p) => format!(
                 "Project: skipped, as {at} is in the project {}, at {}.",
                 p.name,
                 pretty(&p.dir)
-            ));
-        }
-        return Ok(format!(
-            "Project: skipped, as {at} is not the top directory of a git checkout and holds no \
-             {FILE}. To make it a project, run git init or create an empty {FILE} in it, then ai \
-             init again."
-        ));
+            ),
+            None => format!(
+                "Project: skipped, as {at} is not the top directory of a git checkout and holds \
+                 no {FILE}. To make it a project, run git init or create an empty {FILE} in it, \
+                 then ai init again."
+            ),
+        }));
     }
+    Project::check_init(cwd, homes)?;
+    Ok(None)
+}
+
+/// Makes `cwd` a project, or makes sure it is one, where [`project_skipped`] skips nothing. Its
+/// line.
+fn project_step(homes: &Homes, cwd: &Path) -> Result<String> {
+    let at = pretty(cwd);
+    let toml = cwd.join(FILE);
     let had = Project::at(&toml)?.is_some();
     let p = Project::init_in(cwd, homes)?;
     Ok(match had {
@@ -356,5 +393,41 @@ mod tests {
         let line = harness_step(&homes, Some(Harness::Claude), None, &|_| false).unwrap();
         assert!(line.ends_with(" in place of pi."), "{line}");
         assert_eq!(settings(&homes), "[thread]\nharness = \"claude\"\n");
+    }
+
+    /// A harness written in place of another keeps the comment beside the old one, and the file
+    /// keeps its permissions.
+    #[test]
+    fn the_harness_written_keeps_the_files_comments_and_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let text = "# mine\n[thread]\nharness = \"pi\"   # my pick\ndefault = \"dev\"\n";
+        let (_tmp, homes) = home(Some(text));
+        let mode = || fs::metadata(homes.settings()).unwrap().permissions().mode() & 0o7777;
+        fs::set_permissions(homes.settings(), fs::Permissions::from_mode(0o644)).unwrap();
+        harness_step(&homes, Some(Harness::Claude), None, &|_| true).unwrap();
+        assert_eq!(
+            settings(&homes),
+            "# mine\n[thread]\nharness = \"claude\"   # my pick\ndefault = \"dev\"\n"
+        );
+        assert_eq!(mode(), 0o644);
+    }
+
+    /// A harness the file sets that ai cannot start is kept, and the line says a thread's first
+    /// session needs `--harness` until one it can start is chosen.
+    #[test]
+    fn a_harness_the_file_sets_that_ai_cannot_start_is_kept_and_told_of() {
+        let (_tmp, homes) = home(Some("[thread]\nharness = \"codex\"\n"));
+        let asked = |_: &[Harness]| -> Result<Option<Harness>> { panic!("asked") };
+        let line = harness_step(&homes, None, Some(&asked), &|_| true).unwrap();
+        assert_eq!(
+            line,
+            format!(
+                "Harness: codex, as {} sets, but ai cannot start codex sessions yet, so a \
+                 thread's first session needs --harness. Choose one it can start with ai init \
+                 --harness claude.",
+                pretty(&homes.settings())
+            )
+        );
+        assert_eq!(settings(&homes), "[thread]\nharness = \"codex\"\n");
     }
 }

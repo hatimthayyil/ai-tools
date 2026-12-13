@@ -202,24 +202,25 @@ fn the_first_command_on_a_new_machine_makes_no_memory_and_init_makes_the_users_r
     let r = s.init();
     assert!(r.status.success(), "{}", stderr(&r));
     let out = stdout(&r);
-    let (steps, block) = out.split_once("\n\n").unwrap();
-    assert_eq!(
-        steps,
-        format!(
-            "Memory: created ~/ai/memory.\n\
-             Harness: not chosen, as there is no terminal to ask on; until one is, a thread's \
-             first session needs --harness. Choose one with ai init --harness claude.\n\
-             Project: skipped, as {} is not the top directory of a git checkout and holds no \
-             ai.toml. To make it a project, run git init or create an empty ai.toml in it, then \
-             ai init again.",
-            s.path().display()
-        )
-    );
+    let (memory, rest) = out.split_once("\n\n").unwrap();
+    assert_eq!(memory, "Memory: created ~/ai/memory.");
+    let (block, steps) = rest.rsplit_once("\n\n").unwrap();
     assert!(
         block.starts_with(
             "Paste this at the top of your agent's AGENTS.md (or CLAUDE.md):\n\n## Memory\n"
         ),
         "{block}"
+    );
+    assert_eq!(
+        steps,
+        format!(
+            "Harness: not chosen, as there is no terminal to ask on; until one is chosen, a \
+             thread's first session needs --harness. Choose one with ai init --harness claude.\n\
+             Project: skipped, as {} is not the top directory of a git checkout and holds no \
+             ai.toml. To make it a project, run git init or create an empty ai.toml in it, then \
+             ai init again.\n",
+            s.path().display()
+        )
     );
     assert!(
         !s.home().join(".ai/ai.toml").exists(),
@@ -239,6 +240,95 @@ fn the_first_command_on_a_new_machine_makes_no_memory_and_init_makes_the_users_r
         !stdout(&r).contains("## Memory"),
         "the block is printed once"
     );
+}
+
+/// The memory's instructions are printed straight after its line, before the steps after it
+/// run: a later step that fails loses neither, though the next init finds the memory and prints
+/// them no more.
+#[test]
+fn a_later_step_that_fails_still_prints_the_new_memorys_instructions() {
+    let s = Sandbox::new();
+    let work = s.path().join("work");
+    fs::create_dir(&work).unwrap();
+    s.git(&work, &["init", "-q"]);
+    fs::create_dir(work.join(".gitignore")).unwrap();
+    let r = s.bin(&work).arg("init").output().unwrap();
+    assert_eq!(r.status.code(), Some(1), "{}", stderr(&r));
+    assert!(
+        stderr(&r).contains(&work.join(".gitignore").display().to_string()),
+        "{}",
+        stderr(&r)
+    );
+    let out = stdout(&r);
+    assert!(
+        out.starts_with(
+            "Memory: created ~/ai/memory.\n\nPaste this at the top of your agent's AGENTS.md (or \
+             CLAUDE.md):\n\n## Memory\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.ends_with(
+            "\n\nHarness: not chosen, as there is no terminal to ask on; until one is chosen, a \
+             thread's first session needs --harness. Choose one with ai init --harness claude.\n"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("Project:"), "{out}");
+}
+
+/// A step's line is written as the step ends, and a write that fails stops no later step: its
+/// error is told once all have run.
+#[test]
+fn an_output_that_cannot_be_written_stops_no_step() {
+    let s = Sandbox::new();
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let r = s
+        .bin(s.path())
+        .args(["init", "--harness", "claude"])
+        .stdout(full)
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(1));
+    assert!(
+        stderr(&r).contains("No space left on device"),
+        "{}",
+        stderr(&r)
+    );
+    assert!(s.home().join("ai/memory/format").is_file());
+    assert_eq!(
+        fs::read_to_string(s.home().join(".ai/ai.toml")).unwrap(),
+        "[thread]\nharness = \"claude\"\n"
+    );
+}
+
+/// What can be refused before anything is written is: settings that do not read, and a project
+/// step that would refuse the directory's name, leave no memory made.
+#[test]
+fn init_refuses_before_any_step_what_it_can() {
+    let s = Sandbox::new();
+    s.user_toml("[thread\n");
+    let r = s.init();
+    assert_eq!(r.status.code(), Some(1));
+    assert_eq!(stdout(&r), "");
+    assert!(!s.home().join("ai").exists());
+
+    fs::remove_file(s.home().join(".ai/ai.toml")).unwrap();
+    let dotted = s.path().join("my.app");
+    fs::create_dir(&dotted).unwrap();
+    s.git(&dotted, &["init", "-q"]);
+    let r = s.bin(&dotted).arg("init").output().unwrap();
+    assert_eq!(r.status.code(), Some(1));
+    assert!(
+        stderr(&r).starts_with("The project name 'my.app' holds a dot"),
+        "{}",
+        stderr(&r)
+    );
+    assert_eq!(stdout(&r), "");
+    assert!(!s.home().join("ai").exists());
 }
 
 #[test]
