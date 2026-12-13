@@ -17,7 +17,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    harness::{Adapter, Env, Launcher, Naming, last_model},
+    harness::{Adapter, Env, Launcher, Naming, hook::Hook, last_model},
     thread::model::{Item, Transcript},
 };
 
@@ -138,6 +138,11 @@ impl Adapter for Codex {
 
     /// None: ai knows no way to start or resume a Codex session yet.
     fn launcher(&self) -> Option<&dyn Launcher> {
+        None
+    }
+
+    /// None: ai does not read Codex's hook input yet.
+    fn hook(&self) -> Option<&dyn Hook> {
         None
     }
 }

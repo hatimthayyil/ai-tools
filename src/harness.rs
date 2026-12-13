@@ -1,13 +1,15 @@
 //! The agent harnesses ai works with, Claude Code and Codex. [`Harness`] is which one, and
 //! [`Adapter`] is everything ai asks of one: the variables it sets in the sessions it runs, where
 //! it keeps their transcripts and how to read them, which of its sessions run and what they are
-//! named, and, through its [`Launcher`] if ai can run its sessions, how it starts and resumes
-//! one. Each harness answers in its own module.
+//! named, through its [`Launcher`] if ai can run its sessions, how it starts and resumes one,
+//! and through its [`Hook`] if ai answers its hooks, how their input is read and their answer
+//! written ([`hook`]). Each harness answers in its own module.
 //! [`detect`] tells which harness's session runs this process, from what each reads of the
 //! environment.
 
 mod claude;
 mod codex;
+pub mod hook;
 
 use std::{
     collections::BTreeMap,
@@ -21,7 +23,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-use self::{claude::Claude, codex::Codex};
+use self::{claude::Claude, codex::Codex, hook::Hook};
 use crate::thread::model::{Item, Transcript};
 
 /// A harness ai knows. Bindings, source records and the command line name it by
@@ -134,6 +136,10 @@ pub trait Adapter {
     /// How ai starts and resumes its sessions; `None` for a harness whose sessions ai can neither
     /// start nor resume, so that a command refuses one before it changes anything.
     fn launcher(&self) -> Option<&dyn Launcher>;
+
+    /// How `ai thread hook` reads its hooks' input and answers them; `None` for a harness whose
+    /// hooks ai does not answer.
+    fn hook(&self) -> Option<&dyn Hook>;
 }
 
 /// How a harness reads the environment: a variable's value by its name, `None` when it is unset.
@@ -379,6 +385,13 @@ mod tests {
         let runs = |h: Harness| h.adapter().launcher().is_some();
         assert!(runs(Harness::Claude));
         assert!(!runs(Harness::Codex));
+    }
+
+    #[test]
+    fn ai_answers_the_hooks_of_claude_code_and_no_hook_of_codex() {
+        let answers = |h: Harness| h.adapter().hook().is_some();
+        assert!(answers(Harness::Claude));
+        assert!(!answers(Harness::Codex));
     }
 
     #[test]
