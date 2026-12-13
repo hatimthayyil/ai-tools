@@ -122,8 +122,11 @@ pub fn user_harness(homes: &Homes) -> Result<Option<String>> {
     )
 }
 
-/// Writes `harness` as `[thread] harness` into the user's own `ai.toml` in `homes`, the rest of
-/// the file kept as written; makes the file if there is none. A link is written through.
+/// Writes `harness` as `[thread] harness` into the user's own `ai.toml` in `homes`, keeping the
+/// file's other keys and its comments, a comment beside the old value too, and the file's
+/// permissions; makes the file if there is none. The file is written anew through
+/// [`file::replace`], so its layout may change where TOML allows, as line ends of `\r\n`
+/// becoming `\n`. A link is written through; a link to no file is replaced by the file.
 pub fn write_user_harness(homes: &Homes, harness: Harness) -> Result<()> {
     let p = homes.settings();
     let p = fs::canonicalize(&p).unwrap_or(p);
@@ -133,11 +136,21 @@ pub fn write_user_harness(homes: &Homes, harness: Harness) -> Result<()> {
         Err(e) => return Err(e).at(&p),
     };
     let mut doc: DocumentMut = text.parse().map_err(|e| anyhow!("{}: {e}", pretty(&p)))?;
-    doc.entry("thread")
+    let thread = doc
+        .entry("thread")
         .or_insert(toml_edit::table())
         .as_table_like_mut()
-        .with_context(|| format!("{}: [thread] is not a table.", pretty(&p)))?
-        .insert("harness", toml_edit::value(harness.name()));
+        .with_context(|| format!("{}: [thread] is not a table.", pretty(&p)))?;
+    match thread.get_mut("harness").and_then(|i| i.as_value_mut()) {
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = harness.name().into();
+            *old.decor_mut() = decor;
+        }
+        None => {
+            thread.insert("harness", toml_edit::value(harness.name()));
+        }
+    }
     if let Some(dir) = p.parent() {
         fs::create_dir_all(dir).at(dir)?;
     }
