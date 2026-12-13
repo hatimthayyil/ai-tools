@@ -646,6 +646,9 @@ fn a_note_in_a_session_of_two_harnesses_is_saved_with_a_warning_and_no_agent() {
     let m = s.memories();
     assert_eq!(m[0].text, "noted in a session of both");
     assert_eq!(m[0].who, Who::default());
+    let used = &usage(&s)[0];
+    let told = ["cmd", "agent", "model", "session"].map(|k| &used[k]);
+    assert_eq!(told, ["note", "-", "-", "-"], "nor does its usage record");
 
     let r = both(&["zoom", "0"]);
     assert!(r.status.success(), "{}", stderr(&r));

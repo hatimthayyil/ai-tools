@@ -1161,12 +1161,16 @@ fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
     );
 
     // A command that reads no session runs: a build of a named thread's lines, as the
-    // background summariser's is, and `ai view` outside a project.
+    // background summariser's is, the name of a named thread's other side, and `ai view`
+    // outside a project.
     let o = both(&["build", "-t", "dev", "--dry-run"]);
     assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{}", stdout(&o));
-    let o = s.named(&s.root.join("out"), &env, &["view", "--whole"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
-    assert!(stdout(&o).starts_with("# Memory\n"), "{}", stdout(&o));
+    ok(both(&["build", "-t", "dev", "--background"]), "");
+    fails(
+        both(&["pair-name", "dev"]),
+        "Thread dev has no pair. Create it: ai thread new dev.pair\n",
+    );
+    memory(&s.root.join("out"));
 }
 
 /// A file opened as Codex opens a lock file, and locked as it locks one.
