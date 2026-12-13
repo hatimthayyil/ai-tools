@@ -141,6 +141,9 @@ function engine(on: On, answer: (args: Call) => Answer) {
   on('turn.start', async (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', async (_$, e) => ({ text: e.answer }))
   const calls: Call[] = []
+  /** Each `$.process.run`'s `timeoutMs`, in the order of the runs. */
+  const limits: (number | undefined)[] = []
+  const running = { fails: false }
   const spawns: Call[] = []
   const killed: Call[] = []
   const spawning = { hangs: false }
@@ -152,8 +155,12 @@ function engine(on: On, answer: (args: Call) => Answer) {
   on('classic.Stop', async () => ({}))
   on('session.end', async (_$, e) => ({ sessionId: e.sessionId }))
   on('process.run', async (_$, e) => {
-    calls.push(e.argv)
-    const [exitCode, stdout, stderr] = answer(e.argv.slice(1))
+    const argv: Call = e.init?.stdin === undefined ? e.argv : [...e.argv, JSON.parse(e.init.stdin) as Sent]
+    calls.push(argv)
+    limits.push(e.init?.timeoutMs)
+    // The kit skips a hook that throws, so the run finds no implementation and rejects, as a run past its limit does.
+    if (running.fails) throw new Error('timed out')
+    const [exitCode, stdout, stderr] = answer(argv.slice(1))
     return { value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('process.spawn', async function* (_$, e, next) {
@@ -197,6 +204,8 @@ function engine(on: On, answer: (args: Call) => Answer) {
   return {
     clock,
     calls,
+    limits,
+    running,
     spawns,
     killed,
     spawning,
@@ -1340,7 +1349,7 @@ test('an ai thread command that goes through shows what it warned of', async ($,
 
 test('a session syncs and commits as it ends, and only a real failure is shown', async ($, on) => {
   const END: Sent = { hook_event_name: 'SessionEnd', session_id: SESSION, transcript_path: TRANSCRIPT }
-  const failed = "ai could not copy this session's last entries into its thread: Cannot commit .ai: locked"
+  const failed = "ai could not copy this session's last entries into its thread: Cannot lock the threads."
   let answer = onDev(END)
   const world = engine(on, () => answer)
   await start($, 'resume')
@@ -1351,6 +1360,67 @@ test('a session syncs and commits as it ends, and only a real failure is shown',
   await $.session.end({ reason: 'other', sessionId: SESSION, resume: { id: SESSION } })
   expect(world.calls).toEqual(Array(3).fill(hooked(END)))
   expect(world.logs).toEqual([failed])
+})
+
+test('what ai thread hook warned of at a new start and in /fold is logged, each time, and both go on', async ($, on) => {
+  const gone = 'Thread dev: /t/s-1.jsonl is gone; this thread read 8B of it.'
+  const world = engine(on, args => {
+    const [code, stdout, stderr] = views(args)
+    return sentOf(args) === undefined ? [code, stdout, stderr] : [code, stdout, `${gone}\n`]
+  })
+  const cleared = clearing(on, world)
+  expect((await start($)).additionalContext).toEqual([PROJECT, VIEW])
+  expect(world.logs).toEqual([gone])
+  expect((await ask($, world)).text).toBe(ASKING)
+  await handOff($, world)
+  await world.clock.advance(0)
+  await world.clock.advance(FLUSH_MS)
+  expect(cleared.rows).toEqual([WOKE])
+  expect(world.logs).toEqual([
+    gone,
+    gone,
+    gone,
+    'Folding.',
+    gone,
+    "Folded into a new session. Attached to dev. It holds your memory's view and the thread's.",
+  ])
+})
+
+test('ai thread hook has 30 s at a turn end and the end, and ten minutes for a fold’s attach; only a view it builds has no limit', async ($, on) => {
+  const world = engine(on, carried)
+  clearing(on, world)
+  await start($, 'resume')
+  await stop($)
+  await world.clock.advance(FLUSH_MS)
+  expect(await carriedOn($, world)).toBe('Folding.')
+  await $.session.end({ reason: 'other', sessionId: SESSION, resume: { id: SESSION } })
+  const end: Sent = { hook_event_name: 'SessionEnd', session_id: SESSION, transcript_path: TRANSCRIPT }
+  expect(world.calls).toEqual([
+    hooked({ hook_event_name: 'Stop', session_id: SESSION, transcript_path: TRANSCRIPT }),
+    hooked(FOLD),
+    lookup(ALL_ARGS),
+    hooked(FOLD),
+    ['ai', 'view', '--whole', ...ALL_ARGS],
+    hooked(goingOn()),
+    hooked(end),
+  ])
+  expect(world.spawns).toEqual([hooked(FOLD), hooked(FOLD)])
+  expect(world.limits).toEqual([undefined, undefined, undefined, 600_000, undefined])
+})
+
+test('a fold’s attach that ai does not finish in time is logged, and the next /fold goes on', async ($, on) => {
+  const world = engine(on, carried)
+  clearing(on, world)
+  await start($, 'resume')
+  expect(await folded($, world)).toBe('Folding.')
+  world.running.fails = true
+  await world.clock.advance(FLUSH_MS)
+  expect(world.logs).toHaveLength(1)
+  expect(world.logs.pop()).toMatch(
+    /^Folded into a new session, which is attached to no thread: ai thread hook failed: .+ It holds your memory's view and the thread's\. Attach it with \/ai attach <name>\.$/s,
+  )
+  world.running.fails = false
+  expect((await ask($, world)).text).toBe(ASKING)
 })
 
 /** The other side of thread dev, its pair: what `ai thread pair-name` prints for it. */
