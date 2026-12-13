@@ -14,7 +14,8 @@ use std::{
 use ai_tools::{
     backup,
     file::{self, AtPath, pretty, sha256},
-    harness, jsonl,
+    harness::Harness,
+    jsonl,
     thread::{
         ATTACHMENTS, FORMAT, ITEMS, LINES, SESSIONS, SOURCES, SUBAGENT_ITEMS, SUBAGENTS, THREADS,
         check_name,
@@ -298,7 +299,11 @@ fn thread(src: &Path, dst: &Path, restore: bool, built: &mut Built) -> Result<u6
 /// ai knows nothing of its folders, so its session converts with none rather than stopping the
 /// conversion.
 pub(super) fn config_of(harness: &str, transcript: &Path) -> Option<PathBuf> {
-    harness::named(harness).ok()?.config_of(transcript)
+    harness
+        .parse::<Harness>()
+        .ok()?
+        .adapter()
+        .config_of(transcript)
 }
 
 /// Every copied file under a session's sources `dir`, by its path there: each a segmented file.

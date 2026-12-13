@@ -1,7 +1,7 @@
-//! The agent harnesses ai works with, Claude Code and Codex. [`Harness`] is everything ai asks of
-//! one: the variables it sets in the sessions it runs, where it keeps their transcripts and how
-//! to read them, which of its sessions run and what they are named, and how it starts and resumes
-//! a session. Each harness answers in its own module.
+//! The agent harnesses ai works with, Claude Code and Codex. [`Harness`] is which one, and
+//! [`Adapter`] is everything ai asks of one: the variables it sets in the sessions it runs, where
+//! it keeps their transcripts and how to read them, which of its sessions run and what they are
+//! named, and how it starts and resumes a session. Each harness answers in its own module.
 
 mod claude;
 mod codex;
@@ -13,21 +13,70 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::Command,
+    str::FromStr,
 };
 
 use anyhow::{Context, Result, bail};
 
-pub use self::claude::Claude;
-pub(crate) use self::codex::Codex;
+use self::{claude::Claude, codex::Codex};
 use crate::thread::model::{Item, Transcript};
 
 /// A harness ai knows. Bindings, source records and the command line name it by
-/// [`Harness::name`], and [`named`] finds it by that name. Two are the same harness when their
-/// names are.
-pub trait Harness: Sync {
-    /// Its name in the store and on the command line.
-    fn name(&self) -> &'static str;
+/// [`Harness::name`], and a name parses back into it. What ai asks of it, its
+/// [`Harness::adapter`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Harness {
+    /// Claude Code, `claude`.
+    Claude,
+    /// OpenAI's Codex CLI, `codex`.
+    Codex,
+}
 
+impl Harness {
+    /// Every harness, in the order the environment is read when it names more than one.
+    pub(crate) const ALL: [Harness; 2] = [Harness::Claude, Harness::Codex];
+
+    /// Its name in the store and on the command line.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Harness::Claude => "claude",
+            Harness::Codex => "codex",
+        }
+    }
+
+    /// What answers for it: the one place a harness is matched to its module.
+    pub fn adapter(self) -> &'static dyn Adapter {
+        match self {
+            Harness::Claude => &Claude,
+            Harness::Codex => &Codex,
+        }
+    }
+}
+
+/// A harness prints as its name.
+impl fmt::Display for Harness {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// The harness of that name; an error that lists the name of every harness otherwise.
+impl FromStr for Harness {
+    type Err = anyhow::Error;
+
+    fn from_str(name: &str) -> Result<Harness> {
+        match Harness::ALL.into_iter().find(|h| h.name() == name) {
+            Some(h) => Ok(h),
+            None => bail!(
+                "'{name}' is not a harness ai knows: {}.",
+                Harness::ALL.map(Harness::name).join(" or ")
+            ),
+        }
+    }
+}
+
+/// Everything ai asks of a harness. None of it has a default: a harness states every answer.
+pub trait Adapter {
     /// Whether the environment, read through `var`, says this process runs under it.
     fn present(&self, var: Env) -> bool;
 
@@ -87,39 +136,11 @@ pub trait Harness: Sync {
 /// How a harness reads the environment: a variable's value by its name, `None` when it is unset.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// Every harness, in the order the environment is read when it names more than one.
-pub(crate) const ALL: [&dyn Harness; 2] = [&Claude, &Codex];
-
-/// The harness of that `name`; an error that lists the name of every harness otherwise.
-pub fn named(name: &str) -> Result<&'static dyn Harness> {
-    match ALL.into_iter().find(|h| h.name() == name) {
-        Some(h) => Ok(h),
-        None => bail!(
-            "'{name}' is not a harness ai knows: {}.",
-            ALL.map(|h| h.name()).join(" or ")
-        ),
-    }
-}
-
-/// A harness prints as its name.
-impl fmt::Display for dyn Harness {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-/// As [`fmt::Display`]: the types of the command line that hold a harness derive it.
-impl fmt::Debug for dyn Harness {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        fmt::Display::fmt(self, f)
-    }
-}
-
 /// How a thread's session runs, new or resumed.
 pub struct Launch<'a> {
     /// The folder it runs in.
     pub dir: &'a Path,
-    /// Its name, as [`Harness::session_name`] gave it.
+    /// Its name, as [`Adapter::session_name`] gave it.
     pub name: &'a str,
     /// The thread's instructions, added to the harness's own.
     pub instructions: Option<&'a str>,
@@ -237,13 +258,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn named_finds_every_harness_by_its_name() {
-        for h in ALL {
-            assert_eq!(named(h.name()).unwrap().name(), h.name());
+    fn names_parse_back_into_their_harness() {
+        for h in Harness::ALL {
+            assert_eq!(h.name().parse::<Harness>().unwrap(), h);
             assert_eq!(h.to_string(), h.name());
         }
         assert_eq!(
-            named("pi").unwrap_err().to_string(),
+            "pi".parse::<Harness>().unwrap_err().to_string(),
             "'pi' is not a harness ai knows: claude or codex."
         );
     }

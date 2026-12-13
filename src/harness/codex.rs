@@ -18,12 +18,12 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    harness::{Env, Harness, Launch, Start, last_model},
+    harness::{Adapter, Env, Launch, Start, last_model},
     thread::model::{Item, Transcript},
 };
 
 /// OpenAI's Codex CLI, `codex`.
-pub struct Codex;
+pub(super) struct Codex;
 
 /// The variables Codex sets in the commands its sessions run.
 const MARKERS: [&str; 3] = [
@@ -48,11 +48,7 @@ const COORDINATION: &str = ".coordination.lock";
 /// Codex holds the lock only while it takes a session's.
 const COORDINATION_LIMIT: Duration = Duration::from_secs(2);
 
-impl Harness for Codex {
-    fn name(&self) -> &'static str {
-        "codex"
-    }
-
+impl Adapter for Codex {
     /// Codex sets one of [`MARKERS`] in the commands its sessions run; one set to nothing says
     /// nothing.
     fn present(&self, var: Env) -> bool {
