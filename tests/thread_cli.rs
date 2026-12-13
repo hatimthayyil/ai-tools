@@ -65,7 +65,7 @@ impl Sandbox {
         }
         fs::write(
             root.join("home/.ai/ai.toml"),
-            "[thread]\nsummarise-in-background = false\n\n[memory]\nsummarise-in-background = false\n",
+            "[thread]\nsummarise-in-background = false\nharness = \"claude\"\n\n[memory]\nsummarise-in-background = false\n",
         )
         .unwrap();
         let s = Sandbox { _tmp: tmp, root };
@@ -3188,7 +3188,7 @@ fn resume_without_a_name_resumes_the_default_thread() {
 
     fs::write(
         s.root.join("home/.ai/ai.toml"),
-        "[thread]\nsummarise-in-background = false\ndefault = \"lead\"\n",
+        "[thread]\nsummarise-in-background = false\nharness = \"claude\"\ndefault = \"lead\"\n",
     )
     .unwrap();
     fails(
@@ -3249,10 +3249,11 @@ const NO_CODEX_RESUME: &str = "Thread dev's newest session is a codex one. ai th
                                view: ai thread resume dev --harness claude\n";
 
 /// A thread with no session to continue starts in the harness `--harness` names, else the one
-/// `[thread] harness` names, the project's over the user's, else Claude Code. A session that
-/// was started and holds nothing yet is passed over, so the thread is still one with none.
+/// `[thread] harness` names, the project's over the user's; with neither it is refused, naming
+/// `ai init`. A session that was started and holds nothing yet is passed over, so the thread is
+/// still one with none.
 #[test]
-fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_claude() {
+fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_none() {
     let s = Sandbox::new();
     let quiet = "[thread]\nsummarise-in-background = false\n";
     let user = s.root.join("home/.ai/ai.toml");
@@ -3271,6 +3272,18 @@ fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_cl
         s.ai(&["new", "dev"]),
         "Created thread dev. Start it: ai thread resume dev\n",
     );
+
+    fs::write(&user, quiet).unwrap();
+    let unset = |new: &str| {
+        format!(
+            "Thread dev has no session to continue, and no ai.toml sets [thread] harness, the \
+             harness a thread's first session starts in. Choose one with `ai init`, or name one: \
+             ai thread resume dev{new} --harness claude\n"
+        )
+    };
+    refused(&["resume", "dev"], &unset(""));
+    refused(&["resume", "dev", "--new"], &unset(" --new"));
+    fs::write(&user, format!("{quiet}harness = \"claude\"\n")).unwrap();
 
     started(&["resume", "dev"]);
     let flag = "--harness names codex";
