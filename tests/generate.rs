@@ -178,6 +178,20 @@ fn completion_of_move_offers_projects_then_their_threads() {
 }
 
 #[test]
+fn completion_offers_every_harness_for_harness() {
+    let p = Project::new();
+    for words in [
+        &["thread", "resume", "dev", "--harness", ""][..],
+        &["resume", "--harness", ""],
+        &["thread", "attach", "--harness", ""],
+        &["view", "--harness", ""],
+    ] {
+        assert_eq!(p.offered(words), ["claude", "codex"], "{words:?}");
+    }
+    assert_eq!(p.offered(&["thread", "list", "--harness", "co"]), ["codex"]);
+}
+
+#[test]
 fn completion_offers_a_child_thread_beside_its_parent() {
     let p = Project::new();
     ok(&common::ai(&p.root)

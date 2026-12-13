@@ -1,4 +1,4 @@
-//! What Tab offers for a thread's name: clap_complete's engine calls these when the shell runs
+//! What Tab offers for a thread's name or a harness: clap_complete's engine calls these when the shell runs
 //! `ai` with `COMPLETE=<shell>` set. They only read: no lock, no write, no log, no prompt.
 //!
 //! Errors are never hidden elsewhere in `ai`. Here any error gives no candidates instead, since a
@@ -10,6 +10,7 @@ use anyhow::Result;
 use clap_complete::CompletionCandidate;
 
 use crate::{
+    harness::Harness,
     project::PROJECTS,
     settings_file::Homes,
     thread::store::{Store, folder_id},
@@ -32,6 +33,15 @@ pub fn threads() -> Vec<CompletionCandidate> {
             .collect())
     };
     here().unwrap_or_default()
+}
+
+/// Every harness ai knows, by the name `--harness` takes, in the order of [`Harness::ALL`]. A
+/// harness ai cannot run sessions of yet is offered too: `--harness` takes it, and the command
+/// says what to run instead.
+pub fn harnesses() -> Vec<CompletionCandidate> {
+    Harness::ALL
+        .map(|h| CompletionCandidate::new(h.name()))
+        .into()
 }
 
 /// What `ai thread move` reads as a project: the folders of `~/ai/projects` that a project's id
