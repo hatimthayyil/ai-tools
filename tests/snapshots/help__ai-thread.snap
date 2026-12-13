@@ -17,6 +17,7 @@ Commands:
   view     print a thread's view, from the summaries written so far (the default).
   attach   attach this session to a thread.
   detach   detach this session from its thread.
+  sync     copy this session's new entries into its thread, as the end of each turn does.
   zoom     open a line of the view, or any turn, item or range.
   grep     search a thread: messages, replies, tool calls and summary lines, newest first.
   build    write a thread's summary lines that are ready, or one line, stopping at the first that
