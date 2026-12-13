@@ -290,6 +290,12 @@ pub fn ensurable(dir: &Path) -> Result<()> {
     if exists(dir) {
         return Ok(());
     }
+    ensurable_missing(dir)
+}
+
+/// Whether `dir`, where [`exists`] has just found no git repository, may become one: an error
+/// for a directory holding files.
+fn ensurable_missing(dir: &Path) -> Result<()> {
     match fs::read_dir(dir).map(|mut entries| entries.next().is_some()) {
         Ok(true) => bail!(
             "{} holds files but is not a git repository. Make it one (git init {}) or move it \
@@ -936,6 +942,27 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         fs::write(dir.join(format!("n{seed}")), noise(n, seed)).unwrap();
         commit(dir, "ai", &format!("n{seed}")).unwrap();
+    }
+
+    /// Another process makes the repository after this one finds none and before this one lists
+    /// the directory: that `.git` is not someone's files.
+    #[test]
+    fn a_repository_made_since_the_check_is_ensurable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("ai");
+        create(&dir).unwrap();
+        ensurable_missing(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_directory_holding_files_but_no_repository_is_not_ensured() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("ai");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("x"), "").unwrap();
+        let e = ensure(&dir).unwrap_err().to_string();
+        assert!(e.contains("holds files but is not a git repository"), "{e}");
+        assert!(!exists(&dir));
     }
 
     #[test]
