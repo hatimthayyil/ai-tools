@@ -6,6 +6,7 @@ use std::{
 
 use ai_tools::{
     file::pretty,
+    harness::Harness,
     memory::{self, Knob},
     project::{Claim, Project},
     settings::{Mention, Settings, Thread},
@@ -755,6 +756,43 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
     );
 }
 
+/// `[thread] harness` names the harness of a thread's first session: the private file's over
+/// the project's over the user's, and Claude Code while none sets it. Whether ai knows a harness
+/// of that name is told when it is asked for one, at the file and line that set the name it
+/// reads: reading `[thread]` takes any name, so a name a later ai knows stops nothing else, and
+/// neither does one in a file beneath the one read.
+#[test]
+fn the_harness_of_a_first_session_is_the_latest_files_and_its_name_is_checked_when_asked() {
+    let t = Tree::new();
+    let first = |t: &Tree| thread::Table::first_harness(&t.load());
+    assert_eq!(first(&t).unwrap(), Harness::Claude);
+
+    fs::write(t.user(), "[thread]\nharness = \"codex\"\n").unwrap();
+    assert_eq!(first(&t).unwrap(), Harness::Codex);
+    let project = t.inner().join("ai.toml");
+    fs::write(&project, "[thread]\nharness = \"claude\"\n").unwrap();
+    assert_eq!(first(&t).unwrap(), Harness::Claude);
+    let private = t.private(&t.inner());
+    fs::write(&private, "[thread]\nharness = \"codex\"\n").unwrap();
+    assert_eq!(first(&t).unwrap(), Harness::Codex);
+
+    fs::write(&private, "[thread]\ndefault = \"dev\"\nharness = \"pi\"\n").unwrap();
+    assert_eq!(
+        shown(first(&t).unwrap_err()),
+        format!(
+            "{}:3: thread.harness: 'pi' is not a harness ai knows: claude or codex.",
+            pretty(&private)
+        )
+    );
+    let s = t.load();
+    assert_eq!(thread::Table::read(&s).unwrap().default_thread(), "dev");
+    assert_eq!(Counts::read(&s).unwrap(), Counts::default());
+
+    fs::write(t.user(), "[thread]\nharness = \"pi\"\n").unwrap();
+    fs::write(&private, "[thread]\nharness = \"codex\"\n").unwrap();
+    assert_eq!(first(&t).unwrap(), Harness::Codex);
+}
+
 /// Writes each `(text, says)` of `cases`, a bad key or value on the second line of `text`, into a
 /// file under one that holds `good`, and checks that `read` gives the lower file, the line and
 /// `says`.
@@ -823,7 +861,7 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
 fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
     shown_at_its_line(
         |s| thread::Table::read(s).map(drop),
-        "[thread]\nsummarise-in-background = true\ndefault = \"lead\"\n\n\
+        "[thread]\nsummarise-in-background = true\ndefault = \"lead\"\nharness = \"claude\"\n\n\
          [thread.view]\nentries = 20\nitemised = 2\nquoted = 4\none-line = 1\n",
         &[
             (
@@ -836,7 +874,11 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             ),
             (
                 "[thread]\nmodel = \"haiku\"\n",
-                "thread.model: unknown field `model`, expected one of `summarise-in-background`, `default`, `view`",
+                "thread.model: unknown field `model`, expected one of `summarise-in-background`, `default`, `harness`, `view`",
+            ),
+            (
+                "[thread]\nharness = 3\n",
+                "thread.harness: invalid type: integer `3`, expected a string",
             ),
             (
                 "[thread.view]\nlines = 3\n",
