@@ -62,6 +62,10 @@ impl Adapter for Codex {
         var(SESSION).filter(|v| !v.is_empty())
     }
 
+    fn session_var(&self) -> &'static str {
+        SESSION
+    }
+
     /// The rollout file of `session` under the home folder `var` names ([`home`]), as [`rollout`]
     /// finds it. Codex files a session by the day it began, not by the folder it runs in, so
     /// `cwd` tells nothing.
