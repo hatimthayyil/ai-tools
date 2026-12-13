@@ -371,7 +371,7 @@ mod tests {
         let over = format!("{fits}a");
         let e = Claude.name(&over).unwrap_err().to_string();
         assert!(
-            e.contains("at 200 characters") && e.contains("has 201"),
+            e.contains("at 200 characters") && e.contains(", 201 characters:"),
             "{e}"
         );
     }
