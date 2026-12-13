@@ -248,7 +248,11 @@ async function isWithheld($: EngineInterface): Promise<boolean> {
   return (await $.state.get(transcript)).value === undefined
 }
 
-/** Whether a fold is under way: from the end of its handoff's turn until the new session is attached. */
+/**
+ * Whether a fold is under way: from the end of its handoff's turn until the attach of the new
+ * session has been answered, in a session attached to a thread; until the view is built, before
+ * `/compact` runs, in one attached to none.
+ */
 let folding = false
 
 /**
