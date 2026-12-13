@@ -676,7 +676,7 @@ const message = (to: { thread: string }) => (isPair(to.thread) ? 'brief' : 'crit
  */
 async function otherSide($: EngineInterface): Promise<Other | Failed>
 async function otherSide($: EngineInterface, running: false): Promise<Side | Failed>
-async function otherSide($: EngineInterface, running = true): Promise<Side | Failed> {
+async function otherSide($: EngineInterface, running = true): Promise<Other | Side | Failed> {
   const ran = await thread($, ['pair-name', ...(running ? ['--running'] : []), ...(await session($))])
   if (ran.exitCode !== 0) return { failed: outcome(ran) }
   const unread = { failed: `ai thread pair-name printed what the plugin cannot read: ${ran.stdout.trim()}` }
