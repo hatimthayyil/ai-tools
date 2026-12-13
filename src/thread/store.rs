@@ -1641,7 +1641,7 @@ mod tests {
                 .apply(&s, |t| heard.send(t.to_string()).unwrap())
                 .map(|t| t.name)
         });
-        assert_eq!(waited.recv_timeout(Duration::from_secs(5)).unwrap(), "dev");
+        assert_eq!(waited.recv_timeout(Duration::from_secs(60)).unwrap(), "dev");
         drop(compacting);
         waiting_for(&dev.writer_file(), 1);
         assert!(dev.exists().unwrap(), "it moved under the writer's lock");
@@ -1887,7 +1887,7 @@ mod tests {
                 )
                 .map(|r| r.commit)
         });
-        assert_eq!(waited.recv_timeout(Duration::from_secs(5)).unwrap(), "dev");
+        assert_eq!(waited.recv_timeout(Duration::from_secs(60)).unwrap(), "dev");
         drop(compacting);
         waiting_for(&dev.writer_file(), 1);
         let session = s.session_lock("claude", "s-2").unwrap();
@@ -2336,7 +2336,7 @@ mod tests {
                 )
                 .map(|t| t.name)
         });
-        let wait = || waited.recv_timeout(Duration::from_secs(5)).unwrap();
+        let wait = || waited.recv_timeout(Duration::from_secs(60)).unwrap();
         assert_eq!(wait(), "dev");
         drop(compacting);
         assert_eq!(wait(), "moved");

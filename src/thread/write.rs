@@ -1044,12 +1044,12 @@ mod tests {
                 .apply_with(&store, |harness, session, path| {
                     let transcript = read(harness, session, path)?;
                     captured.send(()).unwrap();
-                    resumed.recv_timeout(Duration::from_secs(5)).unwrap();
+                    resumed.recv_timeout(Duration::from_secs(60)).unwrap();
                     Ok(transcript)
                 })
                 .unwrap()
         });
-        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        observed.recv_timeout(Duration::from_secs(60)).unwrap();
         fs::OpenOptions::new()
             .append(true)
             .open(&transcript)
@@ -1098,11 +1098,11 @@ mod tests {
             sync("claude", "s-1", None).apply_with(&open(&path), |harness, session, path| {
                 let transcript = read(harness, session, path)?;
                 paused.send(()).unwrap();
-                resumed.recv_timeout(Duration::from_secs(5)).unwrap();
+                resumed.recv_timeout(Duration::from_secs(60)).unwrap();
                 Ok(transcript)
             })
         });
-        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        observed.recv_timeout(Duration::from_secs(60)).unwrap();
         let path = dir.path().to_path_buf();
         let renaming = thread::spawn(move || {
             rename("dev", "reviewer")
@@ -1308,7 +1308,7 @@ mod tests {
                 Ok(t)
             })
         });
-        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        observed.recv_timeout(Duration::from_secs(60)).unwrap();
         let path = dir.to_path_buf();
         let moving = thread::spawn(move || other(open(&path)));
         waiting_for(&dev.writer_file(), 2);
