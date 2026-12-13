@@ -473,6 +473,31 @@ test('/fold says what failed, and what the session holds: the clear, the view or
   expect(world.compacts).toEqual([])
 })
 
+test('what ai says failed beside a thread, as a commit it could not ask for, is logged, and the start and the fold go on', async ($, on) => {
+  const uncommitted =
+    'ai could not ask for the commit of ~/ai, so what it wrote for this event waits for the next commit: Cannot start ai commit.'
+  const world = engine(on, args => {
+    const [code, stdout, stderr] = views(args)
+    if (sentOf(args) === undefined) return [code, stdout, stderr]
+    return said({ ...(JSON.parse(stdout) as object), systemMessage: uncommitted })
+  })
+  const cleared = clearing(on, world)
+  expect((await start($)).additionalContext).toEqual([PROJECT, VIEW])
+  expect((await ask($, world)).text).toBe(ASKING)
+  await handOff($, world)
+  await world.clock.advance(0)
+  await world.clock.advance(FLUSH_MS)
+  expect(cleared.rows).toEqual([WOKE])
+  expect(world.logs).toEqual([
+    uncommitted,
+    uncommitted,
+    uncommitted,
+    'Folding.',
+    "Folded into a new session. Attached to dev. It holds your memory's view and the thread's.",
+    uncommitted,
+  ])
+})
+
 /** A plugin above ai's that cancels a `/fold` 5 s in, as Esc does, and logs what ai's run beneath answered. */
 const CANCELLING: Plugin = {
   name: 'cancel',
