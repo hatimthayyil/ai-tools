@@ -10,7 +10,7 @@
 //! - `transcript_path`, when the plugin knows it; ai finds it from the id otherwise;
 //! - `source`, for `SessionStart`: `startup`, `clear`, `resume` or `compact`;
 //! - `previous_session_id`, for `SessionStart`: the session this one goes on from, as after a
-//!   fold's `/clear`.
+//!   `/clear`, a fold's or the user's own: the plugin tells it, as Claude Code does not.
 //!
 //! The answer, nothing when it has nothing to say, else one JSON object:
 //!
