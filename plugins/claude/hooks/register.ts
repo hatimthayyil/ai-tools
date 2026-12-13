@@ -1,6 +1,7 @@
 import type {
   CommandRunResult,
   EngineInterface,
+  PromptFillResult,
   Register,
   SessionSendResult,
   TurnCompleteInput,
@@ -461,11 +462,15 @@ async function fold(
   }
 }
 
-/** Why the prompt box took no text, by the engine's refusal; a hook's refusal carries none. */
-const UNFILLED = {
+/**
+ * Why the prompt box took no text, by the engine's refusal; a hook's refusal carries none. Typed
+ * by the engine's refusals, so one it adds fails the type check rather than reading "undefined".
+ */
+const UNFILLED: Record<NonNullable<PromptFillResult['refusal']>, string> = {
   dialog: 'a dialog holds the prompt box',
   no_composer: 'this session has no prompt box',
-} as const
+  unanswered: 'no app answered, so it may be in the prompt box all the same',
+}
 
 /**
  * `text` with `> ` before each line, `>` alone on an empty one, without the empty lines it
