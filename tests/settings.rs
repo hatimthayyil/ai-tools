@@ -757,7 +757,7 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
 }
 
 /// `[thread] harness` names the harness of a thread's first session: the private file's over
-/// the project's over the user's, and Claude Code while none sets it. Whether ai knows a harness
+/// the project's over the user's, and none while none sets it. Whether ai knows a harness
 /// of that name is told when it is asked for one, at the file and line that set the name it
 /// reads: reading `[thread]` takes any name, so a name a later ai knows stops nothing else, and
 /// neither does one in a file beneath the one read.
@@ -765,16 +765,16 @@ fn the_private_file_overrides_its_project_file_key_by_key() {
 fn the_harness_of_a_first_session_is_the_latest_files_and_its_name_is_checked_when_asked() {
     let t = Tree::new();
     let first = |t: &Tree| thread::Table::first_harness(&t.load());
-    assert_eq!(first(&t).unwrap(), Harness::Claude);
+    assert_eq!(first(&t).unwrap(), None);
 
     fs::write(t.user(), "[thread]\nharness = \"codex\"\n").unwrap();
-    assert_eq!(first(&t).unwrap(), Harness::Codex);
+    assert_eq!(first(&t).unwrap(), Some(Harness::Codex));
     let project = t.inner().join("ai.toml");
     fs::write(&project, "[thread]\nharness = \"claude\"\n").unwrap();
-    assert_eq!(first(&t).unwrap(), Harness::Claude);
+    assert_eq!(first(&t).unwrap(), Some(Harness::Claude));
     let private = t.private(&t.inner());
     fs::write(&private, "[thread]\nharness = \"codex\"\n").unwrap();
-    assert_eq!(first(&t).unwrap(), Harness::Codex);
+    assert_eq!(first(&t).unwrap(), Some(Harness::Codex));
 
     fs::write(&private, "[thread]\ndefault = \"dev\"\nharness = \"pi\"\n").unwrap();
     assert_eq!(
@@ -790,7 +790,7 @@ fn the_harness_of_a_first_session_is_the_latest_files_and_its_name_is_checked_wh
 
     fs::write(t.user(), "[thread]\nharness = \"pi\"\n").unwrap();
     fs::write(&private, "[thread]\nharness = \"codex\"\n").unwrap();
-    assert_eq!(first(&t).unwrap(), Harness::Codex);
+    assert_eq!(first(&t).unwrap(), Some(Harness::Codex));
 }
 
 /// Writes each `(text, says)` of `cases`, a bad key or value on the second line of `text`, into a

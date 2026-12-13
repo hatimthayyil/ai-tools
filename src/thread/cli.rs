@@ -47,7 +47,7 @@ use crate::{
         source::{self, Version},
         store::{Snapshot, Store, Thread, ThreadInfo, split_address},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
-        table::{Counts, DEFAULT_HARNESS, DEFAULT_THREAD, Table},
+        table::{Counts, DEFAULT_THREAD, Table},
         view::{Branch, role},
         write::{self, Synced, When},
     },
@@ -275,7 +275,7 @@ struct Build {
 #[derive(Args, Debug)]
 #[command(
     about = "continue the thread's newest session, in its harness; start one if it has none.",
-    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, the harness does not start. Either way it gets the thread's instructions, and in Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins.\n\nThe harness is the one --harness names, else that of the thread's newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the project's over your own. With --harness, a thread whose newest session is another harness's gets a new session in the harness named, which starts from the thread's view, and ai says so: an older session of that harness is not continued, as it holds none of the thread's turns since. --new starts a session in the harness the same order gives. ai cannot start or continue a Codex session yet, and says so when one is chosen."
+    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, the harness does not start. Either way it gets the thread's instructions, and in Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins.\n\nThe harness is the one --harness names, else that of the thread's newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the project's over your own, and is refused while none names one: ai init sets it in yours. With --harness, a thread whose newest session is another harness's gets a new session in the harness named, which starts from the thread's view, and ai says so: an older session of that harness is not continued, as it holds none of the thread's turns since. --new starts a session in the harness the same order gives. ai cannot start or continue a Codex session yet, and says so when one is chosen."
 )]
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"), add = ArgValueCandidates::new(complete::threads))]
@@ -297,7 +297,7 @@ pub struct Resume {
 /// What the help of `ai thread resume` says of `--harness`: the order [`resume`] chooses in.
 fn resume_harness_help() -> String {
     format!(
-        "the harness to continue or start in, {} [default: the thread's newest session's, else thread.harness in ai.toml, else {DEFAULT_HARNESS}]",
+        "the harness to continue or start in, {} [default: the thread's newest session's, else thread.harness in ai.toml, which ai init sets]",
         Harness::ALL.map(Harness::name).join(" or ")
     )
 }
@@ -1493,7 +1493,7 @@ fn launch(
 /// thread's address, in a harness whose sessions ai names.
 ///
 /// The harness is `harness`, else the newest session's, else, for a thread with none,
-/// [`Table::first_harness`]'s. A newest session of a harness ai does not know is an error
+/// [`Table::first_harness`]'s; with none of them it is refused, naming `ai init`. A newest session of a harness ai does not know is an error
 /// unless `harness` is given. So is a harness whose sessions ai can neither start nor resume,
 /// before anything is restored, built or attached: the error says where the harness came from,
 /// and the command that starts a session in one ai can run.
@@ -1531,7 +1531,21 @@ fn resume(
                 flags(Some(&command), &runnable())
             )
         })?,
-        (None, None) => Table::first_harness(&store.settings())?,
+        (None, None) => match Table::first_harness(&store.settings())? {
+            Some(h) => h,
+            None => {
+                let command = match new {
+                    true => format!("ai thread resume {name} --new"),
+                    false => format!("ai thread resume {name}"),
+                };
+                bail!(
+                    "Thread {name} has no session to continue, and no ai.toml sets [thread] \
+                     harness, the harness a thread's first session starts in. Choose one with \
+                     `ai init`, or name one: {}",
+                    flags(Some(&command), &runnable())
+                )
+            }
+        },
     };
     let continued = newest.as_ref().filter(|b| !new && b.harness == h.name());
     // Refused before anything is restored, built or attached, saying where `h` came from.
