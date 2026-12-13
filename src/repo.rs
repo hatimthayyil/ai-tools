@@ -317,9 +317,14 @@ fn ensurable_missing(dir: &Path) -> Result<()> {
 /// but no repository is refused ([`ensurable`]).
 pub fn ensure(dir: &Path) -> Result<()> {
     ensurable(dir)?;
-    create(dir)?;
+    make(dir)?;
     guard(dir)?;
     sync(dir)
+}
+
+/// Makes `dir` a git repository unless it is one, as [`ensure`] does before it configures it.
+fn make(dir: &Path) -> Result<()> {
+    create(dir)
 }
 
 /// Writes [`GUARD`] into the git config of the repository at `dir`, unless the config holds it
@@ -966,6 +971,19 @@ mod tests {
         let e = ensure(&dir).unwrap_err().to_string();
         assert!(e.contains("holds files but is not a git repository"), "{e}");
         assert!(!exists(&dir));
+    }
+
+    /// Another process's ensure makes the repository and then holds the lock of its config, as
+    /// it does while it configures it: an ensure meanwhile finds it configured, and waits on no
+    /// lock that could outlast git's wait.
+    #[test]
+    fn a_repository_another_ensure_made_is_ensured_while_its_config_is_locked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("ai");
+        make(&dir).unwrap();
+        let config = git_dir(&dir).join("config");
+        let _held = git::lock(&gix::open(&dir).unwrap(), &config).unwrap();
+        ensure(&dir).unwrap();
     }
 
     #[test]
