@@ -5,7 +5,11 @@ use std::path::Path;
 
 use gix::bstr::ByteSlice;
 
-use crate::{harness::Harness, memory::record::Place, summariser::Who};
+use crate::{
+    harness::{self, Harness, Several},
+    memory::record::Place,
+    summariser::Who,
+};
 
 /// The git repository at `cwd`: its identity, `HEAD` and branch.
 pub fn place(cwd: &Path) -> Place {
@@ -46,32 +50,63 @@ fn owner_name(url: &gix::bstr::BStr) -> Option<String> {
     Some(format!("{}/{name}", parts.next()?))
 }
 
+/// What the environment tells of who runs a command.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Told {
+    /// The agent, model and session; each empty when untold.
+    pub who: Who,
+    /// Why none of the three is told, when the environment names a session of more than one
+    /// harness.
+    pub several: Option<Several>,
+}
+
 /// The agent, model and session, read through `var`: `AI_AGENT`, `AI_MODEL` and `AI_SESSION`
-/// when set, else what the first harness the environment names tells. The harness tells the
-/// model from the session's transcript, which it looks for from `cwd`.
-pub fn who(var: impl Fn(&str) -> Option<String>, cwd: &Path) -> Who {
+/// when set, else what the harness of the session the environment names tells
+/// ([`harness::detect`]). While it names no session, the agent is the one harness whose variables
+/// are set, and none when those of two are. The harness tells the model from the session's
+/// transcript, which it looks for from `cwd`.
+///
+/// When the environment names a session of more than one harness, nothing tells which of them
+/// runs the command, so none of the three is told, and [`Told::several`] says why. `AI_AGENT`
+/// does not settle it: Claude Code sets it in the commands it runs, as it sets its session, so a
+/// session started inside one of its own inherits both.
+pub fn who(var: impl Fn(&str) -> Option<String>, cwd: &Path) -> Told {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
-    let agent = var("AI_AGENT").or_else(|| {
-        Harness::ALL
-            .into_iter()
-            .find(|h| h.adapter().present(&var))
-            .map(|h| agent(h).to_string())
-    });
-    let session = Harness::ALL
-        .into_iter()
-        .find_map(|h| Some((h, h.adapter().session(&var)?)));
+    let session = match harness::detect(&var) {
+        Ok(session) => session,
+        Err(several) => {
+            return Told {
+                who: Who::default(),
+                several: Some(several),
+            };
+        }
+    };
+    let harness = match &session {
+        Some((h, _)) => Some(*h),
+        None => {
+            let mut present = Harness::ALL
+                .into_iter()
+                .filter(|h| h.adapter().present(&var));
+            match (present.next(), present.next()) {
+                (Some(h), None) => Some(h),
+                _ => None,
+            }
+        }
+    };
+    let agent = var("AI_AGENT").or_else(|| harness.map(|h| agent(h).to_string()));
     let model = var("AI_MODEL").or_else(|| {
         let (h, id) = session.as_ref()?;
         h.adapter().model(&h.adapter().transcript(&var, id, cwd)?)
     });
-    Who {
+    let who = Who {
         agent: agent.unwrap_or_default(),
         model: model.unwrap_or_default(),
         session: session
             .map(|(_, id)| id)
             .or_else(|| var("AI_SESSION"))
             .unwrap_or_default(),
-    }
+    };
+    Told { who, several: None }
 }
 
 /// The name a memory message gives the agent of harness `h`.
@@ -82,8 +117,9 @@ fn agent(h: Harness) -> &'static str {
     }
 }
 
-/// The agent, model and session, read from this process's environment and current folder.
-pub fn env_who() -> Who {
+/// What this process's environment tells of who runs it, its model looked for from the current
+/// folder.
+pub fn env_who() -> Told {
     let cwd = std::env::current_dir().unwrap_or_default();
     who(|k| std::env::var(k).ok(), &cwd)
 }
@@ -92,7 +128,7 @@ pub fn env_who() -> Who {
 mod tests {
     use super::*;
 
-    fn with(pairs: &[(&str, &str)]) -> Who {
+    fn told(pairs: &[(&str, &str)]) -> Told {
         let var = |k: &str| {
             pairs
                 .iter()
@@ -100,6 +136,12 @@ mod tests {
                 .map(|(_, v)| v.to_string())
         };
         who(var, Path::new("/work/app"))
+    }
+
+    fn with(pairs: &[(&str, &str)]) -> Who {
+        let told = told(pairs);
+        assert_eq!(told.several, None);
+        told.who
     }
 
     #[test]
@@ -122,6 +164,42 @@ mod tests {
             with(&[("AI_SESSION", "s2"), ("AI_AGENT", "")]).session,
             "s2"
         );
+    }
+
+    #[test]
+    fn the_agent_is_the_harness_of_the_one_session_named() {
+        let claude = ("CLAUDE_CODE_SESSION_ID", "s-1");
+        let codex = ("CODEX_THREAD_ID", "c-1");
+        assert_eq!(with(&[claude]).agent, "claude-code", "without CLAUDECODE");
+        let w = with(&[("CLAUDECODE", "1"), codex]);
+        assert_eq!((w.agent.as_str(), w.session.as_str()), ("codex", "c-1"));
+        let markers = with(&[("CLAUDECODE", "1"), ("CODEX_SANDBOX", "seatbelt")]);
+        assert_eq!(markers, Who::default(), "two harnesses and no session");
+    }
+
+    #[test]
+    fn a_session_of_two_harnesses_tells_no_agent_model_or_session() {
+        let both = [
+            ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_SESSION_ID", "s-1"),
+            ("CODEX_THREAD_ID", "c-1"),
+        ];
+        let t = told(&both);
+        assert_eq!(t.who, Who::default());
+        let several = t.several.expect("it says why");
+        assert_eq!(several.harnesses(), Harness::ALL);
+        let set = [
+            ("AI_AGENT", "claude-code_2-1-346_agent"),
+            ("AI_MODEL", "opus"),
+            ("AI_SESSION", "s2"),
+        ];
+        let t = told(&[&both[..], &set].concat());
+        assert_eq!(
+            t.who,
+            Who::default(),
+            "AI_AGENT is inherited as the ids are"
+        );
+        assert!(t.several.is_some());
     }
 
     fn write(path: &Path, lines: &[String]) {

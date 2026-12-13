@@ -22,7 +22,7 @@ use crate::{
         grep::{Grep, grep},
         hook::{REMINDED, hook},
         meta::{Line, Meta, dash, dated},
-        prov,
+        prov::{self, Told},
         record::{Kind, Message, Node, Place, midnight},
         stats::{Stats, stats},
         store::{
@@ -302,8 +302,9 @@ pub struct Runtime {
     pub stdin: Box<dyn Fn() -> io::Result<String>>,
     /// Where paged output is saved for `ai page`.
     pub views: Box<dyn Fn() -> Result<PathBuf>>,
-    /// The agent, model and session running the command, recorded with its notes and its use.
-    pub who: Box<dyn Fn() -> Who>,
+    /// What the environment tells of the agent, model and session running the command, recorded
+    /// with its notes and its use.
+    pub who: Box<dyn Fn() -> Told>,
 }
 
 impl Default for Runtime {
@@ -389,7 +390,8 @@ impl Cli {
                 .map(|p| p.id)
                 .unwrap_or_default();
         }
-        let mut who = (rt.who)();
+        let Told { mut who, several } = (rt.who)();
+        let noted = matches!(command, Command::Note { .. });
         let (cmd, mut args) = command.typed();
         let mut out = Tally::new(out);
         let quiet = matches!(command, Command::PromptHook);
@@ -400,6 +402,11 @@ impl Cli {
             }),
             c => c.run(&s, &mut out, rt, &place, &who),
         };
+        // A note is saved whoever wrote it. One whose writer the environment leaves untold is
+        // saved too, and says so.
+        if let (true, Ok(_), Some(several)) = (noted, &r, &several) {
+            eprintln!("{several} This note records no agent, model or session.");
+        }
         let error = match &r {
             // A grep that found nothing exits 1, as grep's does, and failed at nothing.
             Ok(c) if *c == ExitCode::SUCCESS || cmd == "grep" => None,

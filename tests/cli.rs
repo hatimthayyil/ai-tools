@@ -10,6 +10,7 @@ use std::{
 use ai_tools::{
     memory::{Message, Site, Store},
     settings_file::Homes,
+    summariser::Who,
     tree::Coord,
 };
 use common::{committed, isolated, stderr, stdout};
@@ -615,6 +616,43 @@ fn the_model_comes_from_the_session_transcript() {
         .unwrap();
     assert!(r.status.success(), "{}", stderr(&r));
     assert_eq!(s.memories()[0].who.model, "claude-opus-5-5");
+}
+
+/// Claude Code sets `AI_AGENT` in the commands it runs, so a Codex session started inside one of
+/// its sessions inherits it with the session's id.
+#[test]
+fn a_note_in_a_session_of_two_harnesses_is_saved_with_a_warning_and_no_agent() {
+    let s = Sandbox::new();
+    assert!(s.ai(&["init"]).status.success());
+    let both = |args: &[&str]| {
+        s.cmd(s.path())
+            .args(args)
+            .env("CLAUDECODE", "1")
+            .env("AI_AGENT", "claude-code_2-1-346_agent")
+            .env("CLAUDE_CODE_SESSION_ID", "sess-1")
+            .env("CODEX_THREAD_ID", "0199c0de-0001-7000-8000-00000000c0de")
+            .output()
+            .unwrap()
+    };
+    let r = both(&["note", "noted in a session of both"]);
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(stdout(&r), "Saved as 0.\n");
+    assert_eq!(
+        stderr(&r),
+        "Both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set, as when one harness's session \
+         is started inside the other's, so ai cannot tell which session runs this command. This \
+         note records no agent, model or session.\n"
+    );
+    let m = s.memories();
+    assert_eq!(m[0].text, "noted in a session of both");
+    assert_eq!(m[0].who, Who::default());
+
+    let r = both(&["zoom", "0"]);
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(stderr(&r), "", "a read warns of nothing");
+    let r = both(&["note", &"x".repeat(100_000)]);
+    assert!(!r.status.success());
+    assert!(!stderr(&r).contains("Both"), "no note, no warning");
 }
 
 #[test]

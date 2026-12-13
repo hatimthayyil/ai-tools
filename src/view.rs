@@ -10,7 +10,10 @@ use clap::Args;
 use clap_complete::ArgValueCandidates;
 
 use crate::{
-    memory::{self, Site, prov},
+    memory::{
+        self, Site,
+        prov::{self, Told},
+    },
     page,
     settings::Settings,
     summariser::Who,
@@ -40,7 +43,7 @@ impl Cli {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let terminal = io::stdout().is_terminal();
         let out = &mut io::stdout().lock();
-        self.run(&Site::user()?, &cwd, out, terminal, prov::env_who)
+        self.run(&Site::user()?, &cwd, out, terminal, || prov::env_who().who)
     }
 
     /// Runs against the memory at `memory` and the threads in its homes, in `cwd`, printing to
@@ -58,7 +61,10 @@ impl Cli {
         let settings = Settings::find(&memory.0, cwd);
         let rt = memory::Runtime {
             config: Box::new(move || memory::Config::read(&settings)),
-            who: Box::new(who),
+            who: Box::new(move || Told {
+                who: who(),
+                several: None,
+            }),
             ..memory::Runtime::default()
         };
         let mut text = b"# Memory\n\n".to_vec();
