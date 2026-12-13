@@ -430,16 +430,16 @@ impl Session {
     /// The session the command is for; `None` when it runs in none. With `--harness`, the
     /// session `--session` names, else the one the environment names of that harness. Without,
     /// the one session the environment names ([`harness::detect`]): when it names a session of
-    /// more than one harness, an error that asks for `--harness`.
+    /// more than one harness, an error that asks for `--harness`. The command line gives
+    /// `--session` only with `--harness`: alone it is refused there, since an id does not tell
+    /// its harness.
     fn current(self) -> Result<Option<Current>> {
-        let found = match (self.harness, self.session) {
-            (Some(h), Some(session)) => Some((h, session)),
-            (Some(h), None) => h.adapter().session(&var).map(|session| (h, session)),
-            (None, Some(_)) => bail!(
-                "--session needs --harness. Say which: {}.",
-                flags(&Harness::ALL)
-            ),
-            (None, None) => harness::detect(&var).map_err(|several| {
+        let found = match self.harness {
+            Some(h) => self
+                .session
+                .or_else(|| h.adapter().session(&var))
+                .map(|session| (h, session)),
+            None => harness::detect(&var).map_err(|several| {
                 anyhow!("{several} Say which: {}.", flags(several.harnesses()))
             })?,
         };
