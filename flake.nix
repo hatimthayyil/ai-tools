@@ -133,7 +133,7 @@
               meta = {
                 description = "Memory, threads and transcript backup for AI coding agents";
                 homepage = "https://github.com/hatimthayyil/ai-tools";
-                license = lib.licenses.cc0;
+                license = lib.licenses.asl20;
                 mainProgram = "ai";
                 platforms = lib.platforms.unix;
               };
