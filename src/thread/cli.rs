@@ -1941,7 +1941,9 @@ fn answer(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
             after: Some(from), ..
         } => (
             format!("ai could not attach this session where session {from} is"),
-            later("start", &|c| carry(homes, cwd, c, from)),
+            later(&format!("start after {from}"), &|c| {
+                carry(homes, cwd, c, from)
+            }),
         ),
         Kind::Start {
             how: Began::New,
