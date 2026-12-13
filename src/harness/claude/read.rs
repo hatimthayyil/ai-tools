@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::{
-    harness::{Claude, Harness, capture_at, whole},
+    harness::{Harness, capture_at, whole},
     thread::model::{Item, Kind, Marker, SourceId, Subagent, Transcript},
 };
 
@@ -301,7 +301,7 @@ impl Chain {
 
     fn id(&self, entry: String) -> SourceId {
         SourceId {
-            harness: Claude.name().into(),
+            harness: Harness::Claude.name().into(),
             session: self.session.clone(),
             entry,
         }
