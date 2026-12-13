@@ -217,6 +217,8 @@ fn end(child: &mut Child) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -237,31 +239,63 @@ mod tests {
     #[test]
     fn a_command_that_hangs_is_stopped_with_what_it_started() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let mark = tmp.path().join("alive");
-        let command = format!("(sleep 2; touch '{}') & sleep 30", mark.display());
-        let began = Instant::now();
-        let e = printed(
-            "[backup.remote] env-command",
-            &command,
-            Duration::from_millis(200),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            began.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            began.elapsed()
-        );
-        assert!(e.contains("did not end within 0 seconds"), "{e}");
-        thread::sleep(Duration::from_millis(2300));
-        assert!(!mark.exists(), "what the command started outlived it");
+        let pid = tmp.path().join("pid");
+        // What it starts in the background tells its pid; both would run for ten minutes.
+        let command = format!("sleep 600 & echo $! > '{}'; sleep 600", pid.display());
+        // A busy machine may stop the shell before it started anything: then again, with longer.
+        let mut limit = Duration::from_millis(200);
+        let started = loop {
+            let began = Instant::now();
+            let e = printed("[backup.remote] env-command", &command, limit)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "it waited for the command: {:?}",
+                began.elapsed()
+            );
+            assert!(e.contains("did not end within"), "{e}");
+            if let Some(p) = fs::read_to_string(&pid)
+                .ok()
+                .and_then(|p| p.trim().parse().ok())
+            {
+                break p;
+            }
+            limit *= 2;
+            assert!(limit < Duration::from_secs(60), "the shell never started");
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !ended(started) {
+            if Instant::now() >= deadline {
+                // SAFETY: kill takes a pid and a signal; the pid is the sleep this test started.
+                unsafe { libc::kill(started, libc::SIGKILL) };
+                panic!("what the command started outlived it");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Whether process `pid` has ended: gone, or a zombie not yet reaped.
+    fn ended(pid: libc::pid_t) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
+            return stat
+                .rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'));
+        }
+        // SAFETY: kill with signal 0 sends nothing; it tells whether the process is there.
+        unsafe { libc::kill(pid, 0) != 0 }
     }
 
     #[test]
     fn a_command_that_ends_but_leaves_its_output_open_is_stopped() {
         let began = Instant::now();
-        let e = printed("k", "sleep 30 & echo x", Duration::from_millis(200)).unwrap_err();
-        assert!(began.elapsed() < Duration::from_secs(2));
+        let e = printed("k", "sleep 600 & echo x", Duration::from_millis(200)).unwrap_err();
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "it waited for what the command started: {:?}",
+            began.elapsed()
+        );
         assert!(e.to_string().contains("did not end within"), "{e}");
     }
 }

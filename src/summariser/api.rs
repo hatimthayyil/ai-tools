@@ -752,12 +752,16 @@ mod tests {
     #[test]
     fn a_key_s_command_that_hangs_is_stopped() {
         let began = std::time::Instant::now();
-        let err = printed("heabsy", "sleep 30", Duration::from_millis(200))
+        let err = printed("heabsy", "sleep 600", Duration::from_millis(200))
             .unwrap_err()
             .to_string();
-        assert!(began.elapsed() < Duration::from_secs(5));
         assert!(
-            err.contains("`[summariser.key-commands] heabsy = \"sleep 30\"` did not end within"),
+            began.elapsed() < Duration::from_secs(60),
+            "it waited for the command: {:?}",
+            began.elapsed()
+        );
+        assert!(
+            err.contains("`[summariser.key-commands] heabsy = \"sleep 600\"` did not end within"),
             "{err}"
         );
     }
