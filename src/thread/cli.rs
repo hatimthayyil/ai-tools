@@ -1386,7 +1386,9 @@ fn titled(store: &Store, h: Harness, name: &str) -> Result<String> {
     title(store, h, name)?.with_context(|| format!("ai gives {h} sessions no name."))
 }
 
-/// Prints the name of thread `name`'s Claude Code sessions.
+/// Prints the name of thread `name`'s Claude Code sessions. The harness is the caller's, not
+/// one read from the thread: a thread holds sessions of any harness and has none of its own,
+/// and the one caller is Claude Code's plugin, which names the session it runs in.
 fn session_name(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     store.existing(name)?;
@@ -1398,7 +1400,8 @@ fn session_name(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> R
 /// one session `s` is attached to: its pair's, or, for a pair, its thread's. With `running`, one
 /// line of JSON that also says whether one of that side's attached sessions runs on this
 /// machine, as [`refuse_running`] tells. [`NOT_ATTACHED`] when no thread is named and the
-/// session is attached to none.
+/// session is attached to none. The name is Claude Code's, as [`session_name`]'s is: its plugin
+/// sends the other side a message by it, and only a Claude Code session goes by a name.
 fn pair_name(
     homes: &Homes,
     cwd: &Path,
