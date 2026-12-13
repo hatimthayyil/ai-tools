@@ -226,8 +226,12 @@ function rename($: EngineInterface, args: string): void {
   )
 }
 
-/** Attaches the session to thread `name`, then names it as `ai thread session-name` spells the thread's address. */
+/**
+ * Attaches the session to thread `name`, then names it as `ai thread session-name` spells the
+ * thread's address. A keep of the session not yet run is dropped first (`keep`).
+ */
 async function attach($: EngineInterface, name: string): Promise<string> {
+  unkept.delete(await $.session.id())
   const attached = await thread($, ['attach', name, ...(await session($))], LONG_MS)
   if (attached.exitCode !== 0) return outcome(attached)
   const named = await thread($, ['session-name', name])
@@ -237,8 +241,12 @@ async function attach($: EngineInterface, name: string): Promise<string> {
   return `${outcome(attached)} Renaming this session ${title}.`
 }
 
-/** Detaches the session, then has Claude Code name it from its conversation, so the thread's address leaves it. */
+/**
+ * Detaches the session, then has Claude Code name it from its conversation, so the thread's
+ * address leaves it. A keep of the session not yet run is dropped first (`keep`).
+ */
 async function detach($: EngineInterface): Promise<string> {
+  unkept.delete(await $.session.id())
   const detached = await thread($, ['detach', ...(await session($))])
   if (detached.exitCode !== 0) return outcome(detached)
   rename($, '')
@@ -255,6 +263,32 @@ async function isWithheld($: EngineInterface): Promise<boolean> {
  * `/compact` runs, in one attached to none.
  */
 let folding = false
+
+/** Whether `carry`'s own `/clear` is running: the session it starts is the fold's, carried on with the view, not kept (`keep`). */
+let clearing = false
+
+/**
+ * The session a `/clear` just ended, as its `session.end` names it, until the start of the
+ * session that takes its place reads it.
+ */
+let cleared: string | undefined
+
+/**
+ * The end of the latest attach that carries a thread into the session a `/clear` started, a
+ * keep's or a fold's: each waits for the one before (`inTurn`), so a session is attached before
+ * ai is asked where it is by the start of the session that goes on from it.
+ */
+let carrying: Promise<unknown> = Promise.resolve()
+
+/** Runs `step` once every carry before it has ended, however it ended. */
+function inTurn<T>(step: () => Promise<T>): Promise<T> {
+  const ran = carrying.then(step)
+  carrying = ran.catch(() => undefined)
+  return ran
+}
+
+/** The sessions a `/clear` of the user's own started whose keep has not run yet; `/ai` there drops it. */
+const unkept = new Set<string>()
 
 /**
  * The latest `/fold`'s request for a handoff: the message sent as the user's words, the
@@ -348,24 +382,43 @@ async function begin($: EngineInterface, direction: string, unready?: string): P
 }
 
 /**
+ * Sends ai the start of session `id`, of transcript `path` when known, which a `/clear` began in
+ * place of `old`: ai attaches `id` where `old` is, killed past `LONG_MS`. Run in turn (`inTurn`),
+ * once both transcripts are flushed.
+ */
+async function goOn($: EngineInterface, old: string, id: string, path: string | undefined): Promise<Answer> {
+  const start: HookEvent = { ...eventOf('SessionStart', id, path), source: 'clear', previous_session_id: old }
+  return hook($, start, LONG_MS)
+}
+
+/**
  * Carries the thread of session `old` into a new session: `/clear`, then `view` as the new
  * session's first row, before a notification that waited can start a turn there, then, once
- * both transcripts are flushed, the new session attached where `old` is, ai killed past
- * `LONG_MS`, and started on `direction`. `/clear` keeps the session's name. Logs what happened: what failed, and what the
- * session holds.
+ * both transcripts are flushed, the new session attached where `old` is (`goOn`), and started
+ * on `direction`. `/clear` keeps the session's name. Logs what happened: what failed, and what
+ * the session holds.
  */
 async function carry($: EngineInterface, old: string, view: string, direction: string): Promise<void> {
+  clearing = true
   try {
     await $.command.run({ command: 'clear' })
   } catch (err) {
     $.ui.log(await handBack($, `Not folded: /clear failed, so this session is as it was. ${String(err)}`, direction))
     return
+  } finally {
+    clearing = false
   }
   const id = await $.session.id()
   if (id === old) {
     $.ui.log(await handBack($, 'Not folded: /clear started no new session, so this session is as it was.', direction))
     return
   }
+  // In turn from here, ahead of a /clear of the user's own in the new session.
+  const flushed = $.clock.sleep(FLUSH_MS)
+  const going = inTurn(async () => {
+    await flushed
+    return goOn($, old, id, await transcriptOf($, id))
+  })
   let unseen: string | undefined
   try {
     const row = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: view }] } })
@@ -373,13 +426,7 @@ async function carry($: EngineInterface, old: string, view: string, direction: s
   } catch (err) {
     unseen = String(err)
   }
-  await $.clock.sleep(FLUSH_MS)
-  const start: HookEvent = {
-    ...eventOf('SessionStart', id, await transcriptOf($, id)),
-    source: 'clear',
-    previous_session_id: old,
-  }
-  const carried = await hook($, start, LONG_MS)
+  const carried = await going
   const holds =
     unseen === undefined
       ? "It holds your memory's view and the thread's."
@@ -399,20 +446,26 @@ async function carry($: EngineInterface, old: string, view: string, direction: s
 }
 
 /**
- * Keeps session `id`, which a `/clear` of the user's own started in place of `old`, on `old`'s
- * thread, as a thread always remains a thread: once both transcripts are flushed, `id` is attached
- * where `old` is, ai killed past `LONG_MS`. It gets no view, and a line says how to leave the
- * thread. Nothing is said when `old` is attached to none. Logs what failed.
+ * Keeps session `id`, of transcript `path`, which a `/clear` of the user's own started in place
+ * of `old`, on `old`'s thread, as a thread always remains a thread: `id` is attached where `old`
+ * is (`goOn`), once both transcripts are flushed and every keep or fold before it has ended
+ * (`inTurn`), so `old` is attached by then when a `/clear` before it started `old`. It gets no
+ * view, and while it is still this session a line says how to leave the thread. Nothing is said
+ * when `old` is attached to none. `/ai new`, `attach` or `detach` in `id` before then drops the
+ * keep: the user has said where it goes. Logs what failed.
  */
 function keep($: EngineInterface, old: string, id: string, path: string | undefined): void {
-  $.clock.after(FLUSH_MS, async () => {
-    const start: HookEvent = { ...eventOf('SessionStart', id, path), source: 'clear', previous_session_id: old }
-    const kept = await hook($, start, LONG_MS)
-    if (kept.thread !== undefined) {
-      $.ui.log(`Still attached to ${kept.thread}, with no view of it. To leave the thread: /ai detach.`)
+  unkept.add(id)
+  const flushed = $.clock.sleep(FLUSH_MS)
+  void inTurn(async () => {
+    await flushed
+    if (!unkept.delete(id)) return
+    const kept = await goOn($, old, id, path)
+    if (kept.thread !== undefined && (await $.session.id()) === id) {
+      $.ui.log(`This new session stays on ${kept.thread}, with no view of it. To leave the thread: /ai detach.`)
     }
     if (kept.failed !== undefined) $.ui.log(kept.failed)
-  })
+  }).catch((err: unknown) => $.ui.log(`ai: session ${id} was not kept on the thread: ${String(err)}`))
 }
 
 /** A session whose thread's view `ai thread hook claude` built for a fold: its id, its `ai` arguments, and whether it is attached. */
@@ -777,13 +830,13 @@ export const register: Register = on => {
   })
 
   on('classic.SessionStart', async ($, e, next) => {
-    // The session before a /clear, read before this start takes its place.
-    const before = (await $.state.get(transcript)).value
+    const ended = cleared
+    cleared = undefined
     await $.state.set(transcript, { session: e.session_id, path: e.transcript_path })
     const started = await next(e)
     // A fold's own /clear is carried on by `carry`, with the view.
-    if (e.source === 'clear' && !folding && before !== undefined && before.session !== e.session_id) {
-      keep($, before.session, e.session_id, e.transcript_path)
+    if (e.source === 'clear' && !clearing && ended !== undefined && ended !== e.session_id) {
+      keep($, ended, e.session_id, e.transcript_path)
     }
     if (e.source !== 'startup') return started
     const event = eventOf('SessionStart', e.session_id, e.transcript_path)
@@ -813,6 +866,8 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    // The session a /clear ends, for the start of the one in its place (`keep`).
+    if (e.reason === 'clear') cleared = e.sessionId
     const ended = await next(e)
     await sync($, eventOf('SessionEnd', e.sessionId, await transcriptOf($, e.sessionId)))
     return ended
