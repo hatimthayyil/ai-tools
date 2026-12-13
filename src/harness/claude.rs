@@ -459,4 +459,35 @@ mod tests {
         );
         assert_eq!(config_dir(env(&[])), None);
     }
+
+    /// Of two project folders that hold the session, neither the one it started in, the
+    /// transcript is the file written last, whichever folder is listed first.
+    #[test]
+    fn of_two_folders_holding_the_session_the_transcript_is_the_one_written_last() {
+        let config = tempfile::TempDir::new().unwrap();
+        let files = ["-a", "-b"].map(|p| {
+            let dir = config.path().join("projects").join(p);
+            fs::create_dir_all(&dir).unwrap();
+            let f = dir.join("s-1.jsonl");
+            fs::write(&f, "").unwrap();
+            f
+        });
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let new = old + Duration::from_secs(60);
+        for newer in 0..2 {
+            for (i, f) in files.iter().enumerate() {
+                let at = if i == newer { new } else { old };
+                fs::File::options()
+                    .write(true)
+                    .open(f)
+                    .unwrap()
+                    .set_modified(at)
+                    .unwrap();
+            }
+            assert_eq!(
+                transcript(config.path(), "s-1", Path::new("/work/app")),
+                Some(files[newer].clone())
+            );
+        }
+    }
 }
