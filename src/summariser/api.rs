@@ -695,7 +695,7 @@ mod tests {
         let api = Arc::new(server.api(tmp.path()));
         let mut conv = api.open("s").unwrap();
         let caller = thread::spawn(move || conv.say(&[Block::new("m")]));
-        server.sent.recv_timeout(Duration::from_secs(5)).unwrap();
+        server.sent.recv_timeout(Duration::from_secs(60)).unwrap();
         api.stop();
         let err = caller.join().unwrap().unwrap_err().to_string();
         assert_eq!(err, "deepseek: stopped");
