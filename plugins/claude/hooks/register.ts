@@ -463,13 +463,14 @@ async function fold(
 }
 
 /**
- * Why the prompt box took no text, by the engine's refusal; a hook's refusal carries none. Typed
- * by the engine's refusals, so one it adds fails the type check rather than reading "undefined".
+ * What `/reply` says when the prompt box took no text, by the engine's refusal; a hook's refusal
+ * carries none. `unanswered` leaves it unknown whether the box took it. Typed by the engine's
+ * refusals, so one it adds fails the type check rather than reading "undefined".
  */
 const UNFILLED: Record<NonNullable<PromptFillResult['refusal']>, string> = {
-  dialog: 'a dialog holds the prompt box',
-  no_composer: 'this session has no prompt box',
-  unanswered: 'no app answered, so it may be in the prompt box all the same',
+  dialog: 'Not quoted: a dialog holds the prompt box.',
+  no_composer: 'Not quoted: this session has no prompt box.',
+  unanswered: 'Maybe not quoted: no app answered the prompt box.',
 }
 
 /**
@@ -511,8 +512,7 @@ async function quote($: EngineInterface, refs: string): Promise<string | undefin
   if ('failed' in q) return `Not quoted: ${q.failed}`
   const filled = await $.prompt.fill({ text: `${q.text.trimEnd()}\n\n`, mode: 'insert' })
   if (filled.isFilled) return undefined
-  const why = filled.refusal === undefined ? 'the prompt box did not take it' : UNFILLED[filled.refusal]
-  return `Not quoted: ${why}.`
+  return filled.refusal === undefined ? 'Not quoted: the prompt box did not take it.' : UNFILLED[filled.refusal]
 }
 
 /**
