@@ -453,11 +453,18 @@ impl Init {
     }
 
     /// Sets up the memory at `site`, where [`Store::find`] has just found none; `new` is whether
-    /// its record had no format file then. A new record's folder must be empty.
-    fn set_up(self, site: &Site, new: bool) -> Result<(Store, bool)> {
+    /// its record had no format file then. A new record's folder must be empty. Another init may
+    /// have made the format file since, and it is then among the folder's files: the format file
+    /// is looked for again, after the folder is read. Found, the folder is that init's memory,
+    /// and not new here: a format file is written only into an empty folder or over a whole
+    /// imported record, and never removed.
+    fn set_up(self, site: &Site, mut new: bool) -> Result<(Store, bool)> {
         let root = site.root();
         if new && fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
-            bail!("{} is not a memory, and not empty.", pretty(&root));
+            if file::format(&root, WHAT)?.is_none() {
+                bail!("{} is not a memory, and not empty.", pretty(&root));
+            }
+            new = false;
         }
         repo::ensure(&site.0.repo)?;
         file::ensure_format(&root, FORMAT)?;
