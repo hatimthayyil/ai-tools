@@ -466,6 +466,13 @@ impl Init {
             }
             new = false;
         }
+        self.start(site, new)
+    }
+
+    /// Makes the memory at `site`, whose record's folder [`Init::set_up`] found empty or a
+    /// memory, unless it is there; `new` is whether it is new.
+    fn start(self, site: &Site, new: bool) -> Result<(Store, bool)> {
+        let root = site.root();
         repo::ensure(&site.0.repo)?;
         file::ensure_format(&site.scratch(), &root, FORMAT)?;
         let dir = site.dir();
@@ -1507,6 +1514,23 @@ mod tests {
         repo::ensure(&site.0.repo).unwrap();
         file::ensure_format(&site.scratch(), &site.root(), FORMAT).unwrap();
         assert!(!Init.set_up(&site, true).unwrap().1);
+    }
+
+    /// Two inits find the record's folder empty, and the other one makes the format file first:
+    /// the memory is its new one, so this one says it found it and asks for no commit. The other
+    /// init's writes are made here, and the committer's lock is held, so that a commit asked for
+    /// starts no committer, which would be this test's program.
+    #[test]
+    fn of_two_inits_past_the_check_the_one_that_makes_the_format_file_is_new() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let site = Site(Homes::at(tmp.path()));
+        repo::ensure(&site.0.repo).unwrap();
+        let git = repo::git_dir(&site.0.repo);
+        let _committer = file::lock(&git.join("ai-committer.lock")).unwrap();
+        file::ensure_format(&site.scratch(), &site.root(), FORMAT).unwrap();
+        assert!(!Init.start(&site, true).unwrap().1);
+        let asked = fs::read_dir(git.join("ai-queue")).map_or(0, |d| d.count());
+        assert_eq!(asked, 0, "no commit is asked for");
     }
 
     #[test]
