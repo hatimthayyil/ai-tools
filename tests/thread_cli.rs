@@ -6034,6 +6034,62 @@ fn move_refuses_with_its_reason_and_changes_nothing() {
     assert!(!ai.join("projects/other/threads/dev").exists());
 }
 
+/// A thread moved to another project goes by an address there, `other.<thread>` here, which Claude
+/// Code cuts at 200 characters: a move to a name whose address is longer is refused before
+/// anything is written.
+#[test]
+fn move_refuses_a_name_whose_address_claude_code_would_cut() {
+    let s = Sandbox::new();
+    let other = s.other();
+    ok(
+        s.cmd(&other).args(["new", "main"]).output().unwrap(),
+        "Created thread main. Start it: ai thread resume main\n",
+    );
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let ai = s.homes().repo;
+    let before = git(&ai, &["log", "--format=%H"]);
+
+    let over = "q".repeat(195);
+    fails(
+        s.outside(&["move", "repo.dev", &format!("other.{over}")]),
+        &format!(
+            "Claude Code cuts a session's name at 200 characters, and this thread's sessions \
+             would be named other.{over}, 201 characters: its address, <project>.<thread>, the \
+             name of the project's folder in ~/ai, a dot, then the thread's. Give the thread, or \
+             the project's folder, a shorter name.\n"
+        ),
+    );
+    assert_eq!(
+        git(&ai, &["log", "--format=%H"]),
+        before,
+        "nothing committed"
+    );
+    assert_eq!(
+        git(
+            &ai,
+            &["status", "--porcelain", "projects/repo", "projects/other"]
+        ),
+        ""
+    );
+    assert!(!ai.join("projects/other/threads").join(&over).exists());
+    assert!(ai.join("projects/repo/threads/dev").is_dir());
+
+    let fits = "f".repeat(194);
+    let to = format!("other.{fits}");
+    let o = s.outside(&["move", "repo.dev", &to]);
+    assert_eq!(
+        (code(&o), stdout(&o), stderr(&o)),
+        (
+            0,
+            format!("Moved thread repo.dev to {to}.\n"),
+            unread("dev", &to)
+        )
+    );
+}
+
 #[test]
 fn move_names_the_settings_that_no_longer_apply_to_the_thread_and_those_that_now_do() {
     let s = Sandbox::new();
