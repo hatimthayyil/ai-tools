@@ -372,6 +372,11 @@ pub struct Session {
         help = "the session's transcript [default: found from its id]"
     )]
     transcript: Option<PathBuf>,
+    /// The command that takes `--harness`, when this is of a form of it that takes no flags, as
+    /// bare `ai thread` is of `ai thread view`: an error that asks for the flag names the command
+    /// with it.
+    #[arg(skip)]
+    form: Option<&'static str>,
 }
 
 /// What the help says of `--harness`.
@@ -440,7 +445,8 @@ impl Session {
                 .or_else(|| h.adapter().session(&var))
                 .map(|session| (h, session)),
             None => harness::detect(&var).map_err(|several| {
-                anyhow!("{several} Say which: {}.", flags(several.harnesses()))
+                let flags = flags(self.form, several.harnesses());
+                anyhow!("{several} Say which: {flags}.")
             })?,
         };
         Ok(found.map(|(harness, session)| Current {
@@ -452,9 +458,13 @@ impl Session {
 }
 
 /// `--harness` with each of `harnesses`, as an error offers them: `--harness claude or --harness
-/// codex`.
-fn flags(harnesses: &[Harness]) -> String {
-    let flags: Vec<String> = harnesses.iter().map(|h| format!("--harness {h}")).collect();
+/// codex`. Each follows `command` when one is given, the command that takes the flag.
+fn flags(command: Option<&str>, harnesses: &[Harness]) -> String {
+    let flag = |h: &Harness| match command {
+        Some(command) => format!("{command} --harness {h}"),
+        None => format!("--harness {h}"),
+    };
+    let flags: Vec<String> = harnesses.iter().map(flag).collect();
     flags.join(" or ")
 }
 
@@ -544,9 +554,13 @@ impl Cli {
         out: &mut dyn Write,
         terminal: bool,
     ) -> Result<ExitCode> {
+        // The bare form is the view, and takes no flags.
         let command = self.command.unwrap_or(Command::View {
             thread: None,
-            session: Session::default(),
+            session: Session {
+                form: Some("ai thread view"),
+                ..Session::default()
+            },
         });
         let (msg, when) = match &command {
             Command::New { name } => (format!("ai thread new {name}"), When::Now),
