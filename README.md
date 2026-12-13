@@ -44,6 +44,8 @@ claude plugin marketplace add <prefix>/share/ai/plugins
 claude plugin install ai@ai
 ```
 
+The same folder holds a plugin for Codex, `plugins/codex`, which `.agents/plugins/marketplace.json` offers to Codex in place of the Claude Code plugin. It holds only its manifest for now, so there is nothing to install yet.
+
 ## Commands
 
 ```sh
