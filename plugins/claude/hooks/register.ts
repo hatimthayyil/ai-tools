@@ -398,6 +398,23 @@ async function carry($: EngineInterface, old: string, view: string, direction: s
   await begin($, direction, unready)
 }
 
+/**
+ * Keeps session `id`, which a `/clear` of the user's own started in place of `old`, on `old`'s
+ * thread, as a thread always remains a thread: once both transcripts are flushed, `id` is attached
+ * where `old` is, ai killed past `LONG_MS`. It gets no view, and a line says how to leave the
+ * thread. Nothing is said when `old` is attached to none. Logs what failed.
+ */
+function keep($: EngineInterface, old: string, id: string, path: string | undefined): void {
+  $.clock.after(FLUSH_MS, async () => {
+    const start: HookEvent = { ...eventOf('SessionStart', id, path), source: 'clear', previous_session_id: old }
+    const kept = await hook($, start, LONG_MS)
+    if (kept.thread !== undefined) {
+      $.ui.log(`Still attached to ${kept.thread}, with no view of it. To leave the thread: /ai detach.`)
+    }
+    if (kept.failed !== undefined) $.ui.log(kept.failed)
+  })
+}
+
 /** A session whose thread's view `ai thread hook claude` built for a fold: its id, its `ai` arguments, and whether it is attached. */
 type Built = { old: string; args: string[]; isAttached: boolean }
 
@@ -760,8 +777,14 @@ export const register: Register = on => {
   })
 
   on('classic.SessionStart', async ($, e, next) => {
+    // The session before a /clear, read before this start takes its place.
+    const before = (await $.state.get(transcript)).value
     await $.state.set(transcript, { session: e.session_id, path: e.transcript_path })
     const started = await next(e)
+    // A fold's own /clear is carried on by `carry`, with the view.
+    if (e.source === 'clear' && !folding && before !== undefined && before.session !== e.session_id) {
+      keep($, before.session, e.session_id, e.transcript_path)
+    }
     if (e.source !== 'startup') return started
     const event = eventOf('SessionStart', e.session_id, e.transcript_path)
     const { view, failed } = await viewHook($, { ...event, source: e.source })
