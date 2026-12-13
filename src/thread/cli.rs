@@ -949,6 +949,7 @@ fn exec(store: &Store, name: &str, mut command: process::Command) -> Result<Exit
 /// `ai.toml` names a harness ai can start for its first session ([`Table::first_harness`]).
 fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
+    nameable(&store, name)?;
     write::Create {
         thread: name.into(),
     }
@@ -981,6 +982,7 @@ fn rename(
     new: &str,
 ) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
+    nameable(&store, new)?;
     let rename = write::Rename {
         old: old.into(),
         new: new.into(),
@@ -1389,6 +1391,22 @@ fn title(store: &Store, h: Harness, name: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     Ok(Some(naming.name(&store.address(name)?)?.to_string()))
+}
+
+/// Refuses `name` for a thread of `store` when a harness that names its sessions would cut its
+/// address, the name they go by ([`crate::harness::Naming::name`]), so `ai thread new` and
+/// `rename` refuse it before they write anything. A name or a project's folder an address can't
+/// hold is left to the error of what follows.
+fn nameable(store: &Store, name: &str) -> Result<()> {
+    let Ok(address) = store.address(name) else {
+        return Ok(());
+    };
+    for h in Harness::ALL {
+        if let Some(naming) = h.adapter().naming() {
+            naming.name(&address)?;
+        }
+    }
+    Ok(())
 }
 
 /// The name of thread `name`'s sessions of `h`, as [`title`] gives it, for a command that prints
