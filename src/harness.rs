@@ -76,6 +76,8 @@ impl FromStr for Harness {
 }
 
 /// Everything ai asks of a harness. None of it has a default: a harness states every answer.
+/// An answer learns of the process ai runs in only from its arguments: the environment through an
+/// [`Env`], a folder as a path.
 pub trait Adapter {
     /// Whether the environment, read through `var`, says this process runs under it.
     fn present(&self, var: Env) -> bool;
@@ -87,8 +89,9 @@ pub trait Adapter {
     /// `cwd` first; `None` when there is none.
     fn transcript(&self, var: Env, session: &str, cwd: &Path) -> Option<PathBuf>;
 
-    /// The model `session` last answered with, from its transcript; `None` when it cannot tell.
-    fn model(&self, var: Env, session: &str) -> Option<String>;
+    /// The model the session of the transcript at `path` last answered with; `None` when the
+    /// transcript does not tell.
+    fn model(&self, path: &Path) -> Option<String>;
 
     /// The configuration folder that holds the transcript at `transcript`, as the path names it;
     /// `None` when the path does not tell.
@@ -113,16 +116,17 @@ pub trait Adapter {
     fn naming(&self) -> Option<&dyn Naming>;
 
     /// Its sessions that run on this machine, by id, each with its name if the harness tells
-    /// one. The harness is asked under ai's own environment, and under each of `configs`, the
-    /// configuration folders its sessions were started under.
-    fn running(&self, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>>;
+    /// one. The harness is asked under ai's own environment, which `var` reads, and under each
+    /// of `configs`, the configuration folders its sessions were started under.
+    fn running(&self, var: Env, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>>;
 
     /// The folder the session of the transcript at `path` ran in, as the transcript records it;
     /// `None` when it records none.
     fn ran_in(&self, path: &Path) -> Result<Option<PathBuf>>;
 
-    /// A new session as `launch` says, about to run.
-    fn start(&self, launch: &Launch) -> Result<Start>;
+    /// A new session as `launch` says, about to run, its transcript under the folder `var` names
+    /// for the harness.
+    fn start(&self, var: Env, launch: &Launch) -> Result<Start>;
 
     /// The command that runs `session` again, as `launch` says.
     fn resume(&self, session: &str, launch: &Launch) -> Result<Command>;

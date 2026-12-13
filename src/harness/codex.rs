@@ -69,10 +69,9 @@ impl Adapter for Codex {
         rollout(var, session)
     }
 
-    /// The model of the last turn in `session`'s rollout file, found through `var`.
-    fn model(&self, var: Env, session: &str) -> Option<String> {
-        let path = rollout(var, session)?;
-        last_model(&path, r#""type":"turn_context""#, "/payload/model")
+    /// The model of the last turn in the rollout file at `path`.
+    fn model(&self, path: &Path) -> Option<String> {
+        last_model(path, r#""type":"turn_context""#, "/payload/model")
     }
 
     /// The home folder that keeps the rollout file `transcript`, which Codex writes at
@@ -114,11 +113,11 @@ impl Adapter for Codex {
 
     /// The sessions a Codex process has open for writing on this machine, working or idle,
     /// by session id: those whose lock is held ([`held`]) under the home folder ai's own
-    /// environment names, and under each of `configs`, the home folders other sessions were
-    /// started under. None has a name here: Codex keeps the names its sessions are given in
-    /// its own index, which ai does not read.
-    fn running(&self, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>> {
-        let own = home(|k| std::env::var(k).ok());
+    /// environment names, read through `var` ([`home`]), and under each of `configs`, the home
+    /// folders other sessions were started under. None has a name here: Codex keeps the names
+    /// its sessions are given in its own index, which ai does not read.
+    fn running(&self, var: Env, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>> {
+        let own = home(var);
         let homes: BTreeSet<&PathBuf> = own.iter().chain(configs).collect();
         let mut all = BTreeMap::new();
         for home in homes {
@@ -135,7 +134,7 @@ impl Adapter for Codex {
     }
 
     /// An error: ai knows no way to start a Codex session.
-    fn start(&self, _launch: &Launch) -> Result<Start> {
+    fn start(&self, _var: Env, _launch: &Launch) -> Result<Start> {
         bail!("ai thread cannot start codex sessions.")
     }
 
@@ -588,6 +587,32 @@ mod tests {
         ];
         all.sort();
         assert_eq!(left, all, "no file is removed");
+    }
+
+    #[test]
+    fn the_sessions_that_run_are_those_of_the_home_the_environment_names_and_of_each_given() {
+        let (own, own_locks) = locks(&[SESSION]);
+        let (other, other_locks) = locks(&[OTHER]);
+        let _open = [
+            locked(&own_locks.join(format!("{SESSION}.lock"))),
+            locked(&other_locks.join(format!("{OTHER}.lock"))),
+        ];
+        let named = own.path().to_str().unwrap().to_string();
+        let var = move |k: &str| (k == "CODEX_HOME").then(|| named.clone());
+        let running = |var: Env, configs: &[&Path]| {
+            let configs: Vec<PathBuf> = configs.iter().map(|c| c.to_path_buf()).collect();
+            let sessions = Codex.running(var, &configs).unwrap();
+            assert!(sessions.values().all(Option::is_none), "none has a name");
+            sessions.into_keys().collect::<Vec<String>>()
+        };
+        assert_eq!(running(&var, &[]), [SESSION]);
+        assert_eq!(
+            running(&var, &[other.path(), own.path()]),
+            [SESSION, OTHER],
+            "a home named twice is asked as one"
+        );
+        assert_eq!(running(&|_| None, &[other.path()]), [OTHER]);
+        assert_eq!(running(&|_| None, &[]), [] as [&str; 0]);
     }
 
     #[test]

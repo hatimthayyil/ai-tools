@@ -47,8 +47,9 @@ fn owner_name(url: &gix::bstr::BStr) -> Option<String> {
 }
 
 /// The agent, model and session, read through `var`: `AI_AGENT`, `AI_MODEL` and `AI_SESSION`
-/// when set, else what the first harness the environment names tells.
-pub fn who(var: impl Fn(&str) -> Option<String>) -> Who {
+/// when set, else what the first harness the environment names tells. The harness tells the
+/// model from the session's transcript, which it looks for from `cwd`.
+pub fn who(var: impl Fn(&str) -> Option<String>, cwd: &Path) -> Who {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     let agent = var("AI_AGENT").or_else(|| {
         Harness::ALL
@@ -60,9 +61,8 @@ pub fn who(var: impl Fn(&str) -> Option<String>) -> Who {
         .into_iter()
         .find_map(|h| Some((h, h.adapter().session(&var)?)));
     let model = var("AI_MODEL").or_else(|| {
-        session
-            .as_ref()
-            .and_then(|(h, id)| h.adapter().model(&var, id))
+        let (h, id) = session.as_ref()?;
+        h.adapter().model(&h.adapter().transcript(&var, id, cwd)?)
     });
     Who {
         agent: agent.unwrap_or_default(),
@@ -82,9 +82,10 @@ fn agent(h: Harness) -> &'static str {
     }
 }
 
-/// The agent, model and session, read from this process's environment.
+/// The agent, model and session, read from this process's environment and current folder.
 pub fn env_who() -> Who {
-    who(|k| std::env::var(k).ok())
+    let cwd = std::env::current_dir().unwrap_or_default();
+    who(|k| std::env::var(k).ok(), &cwd)
 }
 
 #[cfg(test)]
@@ -92,12 +93,13 @@ mod tests {
     use super::*;
 
     fn with(pairs: &[(&str, &str)]) -> Who {
-        who(|k| {
+        let var = |k: &str| {
             pairs
                 .iter()
                 .find(|(n, _)| *n == k)
                 .map(|(_, v)| v.to_string())
-        })
+        };
+        who(var, Path::new("/work/app"))
     }
 
     #[test]
@@ -160,6 +162,15 @@ mod tests {
         assert_eq!(model("s-2"), "");
         assert_eq!(model("missing"), "");
         assert_eq!(model("../s-1"), "");
+        for (project, answered) in [("-work-app", "here"), ("-elsewhere", "there")] {
+            let path = format!(".claude/projects/{project}/s-3.jsonl");
+            write(&home.path().join(path), &[assistant(answered)]);
+        }
+        assert_eq!(
+            model("s-3"),
+            "here",
+            "the folder ai runs in is looked in first"
+        );
         let w = with(&[
             base[0],
             base[1],

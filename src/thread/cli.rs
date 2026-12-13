@@ -420,11 +420,17 @@ impl Default for Session {
     }
 }
 
+/// A variable of this process's environment by its name, `None` when it is unset or not text:
+/// how the thread commands let a harness read the environment ([`crate::harness::Env`]).
+fn var(name: &str) -> Option<String> {
+    env::var(name).ok()
+}
+
 impl Session {
     fn current(self) -> Option<Current> {
         let session = self
             .session
-            .or_else(|| self.harness.adapter().session(&|k| env::var(k).ok()))?;
+            .or_else(|| self.harness.adapter().session(&var))?;
         Some(Current {
             harness: self.harness,
             session,
@@ -436,11 +442,9 @@ impl Session {
 impl Current {
     /// Its transcript: as given, else found by its harness's adapter.
     fn transcript(&self, cwd: &Path) -> Option<PathBuf> {
-        self.transcript.clone().or_else(|| {
-            self.harness
-                .adapter()
-                .transcript(&|k| env::var(k).ok(), &self.session, cwd)
-        })
+        self.transcript
+            .clone()
+            .or_else(|| self.harness.adapter().transcript(&var, &self.session, cwd))
     }
 
     fn is(&self, b: &Binding) -> bool {
@@ -1201,7 +1205,7 @@ fn running(
             .filter(|b| b.harness == harness.name() && ours.contains(&b.session.as_str()))
             .filter_map(|b| b.config.clone())
             .collect();
-        let live = harness.adapter().running(&configs).map(|mut live| {
+        let live = harness.adapter().running(&var, &configs).map(|mut live| {
             let named = |s: &str| {
                 let name = live.remove(s)?;
                 Some(Live {
@@ -1417,12 +1421,13 @@ fn launch(
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let start = h.adapter().start(&Launch {
+    let launch = Launch {
         dir: &dir,
         name: title,
         instructions: instructions.as_deref(),
         args,
-    })?;
+    };
+    let start = h.adapter().start(&var, &launch)?;
     write::Attach {
         thread: name.into(),
         harness: h.name().into(),
