@@ -154,7 +154,8 @@ fn parent(p: &Path) -> &Path {
 
 /// Puts `bytes` at `p` in one step, through a temporary file of its own beside `p`: a reader,
 /// and the disk after a crash, hold the old file or the new one whole, and writers at once
-/// leave one of their files there.
+/// leave one of their files there. The new file keeps the permissions of the one it replaces;
+/// a file that was not there is readable and writable by its owner alone.
 pub fn replace(p: &Path, bytes: &[u8]) -> Result<()> {
     replace_via(parent(p), p, bytes)
 }
@@ -163,6 +164,11 @@ pub fn replace(p: &Path, bytes: &[u8]) -> Result<()> {
 /// directory on `p`'s file system.
 pub(crate) fn replace_via(tmp: &Path, p: &Path, bytes: &[u8]) -> Result<()> {
     let mut f = NamedTempFile::new_in(tmp).at(tmp)?;
+    if let Ok(old) = fs::metadata(p) {
+        f.as_file()
+            .set_permissions(old.permissions())
+            .at(f.path())?;
+    }
     f.write_all(bytes).at(f.path())?;
     persist(f, p)
 }
@@ -264,6 +270,21 @@ mod tests {
         replace(&p, b"two").unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"two");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn replace_keeps_the_permissions_of_the_file_it_replaces() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let p = tmp.path().join("f");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        replace(&p, b"one").unwrap();
+        assert_eq!(mode(&p), 0o600, "a new file is its owner's alone");
+        for kept in [0o644, 0o640, 0o755] {
+            fs::set_permissions(&p, fs::Permissions::from_mode(kept)).unwrap();
+            replace(&p, b"two").unwrap();
+            assert_eq!(mode(&p), kept);
+        }
     }
 
     #[test]
