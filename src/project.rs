@@ -184,21 +184,38 @@ impl Project {
 
     /// The folder of `projects/` in `homes.repo` that its id holds, whatever its name; `None`
     /// until [`Claim`] makes one. Every checkout and clone of the project finds the
-    /// same folder.
+    /// same folder. An error if two folders hold the id, as when one was copied: its threads
+    /// and settings are then split between them, and taking either would hide the other's.
     pub fn held(&self, homes: &Homes) -> Result<Option<PathBuf>> {
         let projects = homes.repo.join(PROJECTS);
-        match fs::read_dir(&projects) {
-            Ok(entries) => {
-                for e in entries {
-                    let p = e.at(&projects)?.path();
-                    if read_id(&p)?.as_deref() == Some(self.id.as_str()) {
-                        return Ok(Some(p));
-                    }
-                }
-                Ok(None)
+        let entries = match fs::read_dir(&projects) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).at(&projects),
+        };
+        let mut held = Vec::new();
+        for e in entries {
+            let p = e.at(&projects)?.path();
+            if read_id(&p)?.as_deref() == Some(self.id.as_str()) {
+                held.push(p);
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e).at(&projects),
+        }
+        held.sort();
+        match held.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(one.clone())),
+            several => {
+                let names: Vec<String> = several.iter().map(|p| pretty(p)).collect();
+                bail!(
+                    "{} folders of {} hold the id of this project ({}, at {}): {}. Keep one: move \
+                     what the others hold into it, then remove them.",
+                    several.len(),
+                    pretty(&projects),
+                    self.id,
+                    pretty(&self.dir),
+                    names.join(", ")
+                )
+            }
         }
     }
 
