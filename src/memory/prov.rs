@@ -130,13 +130,18 @@ mod tests {
     use super::*;
 
     fn told(pairs: &[(&str, &str)]) -> Told {
+        told_in("/work/app", pairs)
+    }
+
+    /// What `pairs` tell a command run in the folder `cwd`.
+    fn told_in(cwd: &str, pairs: &[(&str, &str)]) -> Told {
         let var = |k: &str| {
             pairs
                 .iter()
                 .find(|(n, _)| *n == k)
                 .map(|(_, v)| v.to_string())
         };
-        who(var, Path::new("/work/app"))
+        who(var, Path::new(cwd))
     }
 
     fn with(pairs: &[(&str, &str)]) -> Who {
@@ -245,11 +250,15 @@ mod tests {
             let path = format!(".claude/projects/{project}/s-3.jsonl");
             write(&home.path().join(path), &[assistant(answered)]);
         }
-        assert_eq!(
-            model("s-3"),
-            "here",
-            "the folder ai runs in is looked in first"
-        );
+        // Both folders hold s-3: whichever of them is listed first, the other is found only from
+        // the folder ai runs in.
+        for (cwd, answered) in [("/work/app", "here"), ("/elsewhere", "there")] {
+            let w = told_in(cwd, &[base[0], base[1], ("CLAUDE_CODE_SESSION_ID", "s-3")]).who;
+            assert_eq!(
+                w.model, answered,
+                "the folder ai runs in is looked in first"
+            );
+        }
         let w = with(&[
             base[0],
             base[1],
