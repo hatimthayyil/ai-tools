@@ -1098,6 +1098,7 @@ fn move_thread(
     let (folder, old) = split_address(thread)?;
     let from = project_store(homes, cwd, folder)?;
     let (target, new) = target(homes, cwd, to, old)?;
+    nameable(&target, new)?;
     let moving = write::Move {
         old: old.into(),
         new: new.into(),
@@ -1394,8 +1395,8 @@ fn title(store: &Store, h: Harness, name: &str) -> Result<Option<String>> {
 }
 
 /// Refuses `name` for a thread of `store` when a harness that names its sessions would cut its
-/// address, the name they go by ([`crate::harness::Naming::name`]), so `ai thread new` and
-/// `rename` refuse it before they write anything. A name or a project's folder an address can't
+/// address, the name they go by ([`crate::harness::Naming::name`]), so `ai thread new`, `rename`
+/// and `move` refuse it before they write anything. A name or a project's folder an address can't
 /// hold is left to the error of what follows.
 fn nameable(store: &Store, name: &str) -> Result<()> {
     let Ok(address) = store.address(name) else {
