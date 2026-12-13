@@ -251,9 +251,11 @@ impl Store {
     }
 
     /// Creates the repository, which [`Store::exists`] has just found missing, unless the notes'
-    /// folder holds files.
+    /// folder holds files. Another process may have made it since, and its `.git` is then among
+    /// those files: the repository is looked for again, after the folder is read, since a
+    /// repository once made stays.
     fn create_missing(&self) -> Result<()> {
-        if fs::read_dir(&self.dir).is_ok_and(|mut d| d.next().is_some()) {
+        if fs::read_dir(&self.dir).is_ok_and(|mut d| d.next().is_some()) && !self.exists() {
             bail!(
                 "{} holds files but no notes. Move the files elsewhere: ai keeps the notes there.",
                 pretty(&self.dir)
