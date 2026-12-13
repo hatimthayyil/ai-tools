@@ -150,9 +150,18 @@ function heard($: EngineInterface, ran: Ran): Answer {
   return answer
 }
 
-/** Logs `lines`, what ai told beside an answer, as one entry. */
+/** What ai told during the fold under way, each logged once (`tell`); emptied as a fold begins. */
+const toldInFold = new Set<string>()
+
+/**
+ * Logs `lines`, what ai told beside an answer, as one entry; while a fold is under way, only
+ * those not logged since it began, as its build, the old session's end and the new session's
+ * attach can each tell the same warning.
+ */
 function tell($: EngineInterface, lines: string[]): void {
-  if (lines.length > 0) $.ui.log(lines.join('\n'))
+  const fresh = folding ? lines.filter(line => !toldInFold.has(line)) : lines
+  if (folding) for (const line of fresh) toldInFold.add(line)
+  if (fresh.length > 0) $.ui.log(fresh.join('\n'))
 }
 
 /** The answer `ai thread hook claude` printed, `stdout`. */
@@ -422,6 +431,7 @@ async function fold(
   cancelled: AbortSignal,
 ): Promise<string | undefined> {
   folding = true
+  toldInFold.clear()
   let isCarried = false
   try {
     const built = await build($, cancelled)
