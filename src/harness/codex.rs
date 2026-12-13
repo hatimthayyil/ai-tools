@@ -10,7 +10,6 @@ use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
-    process::Command,
     thread,
     time::{Duration, Instant},
 };
@@ -18,7 +17,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    harness::{Adapter, Env, Launch, Naming, Start, last_model},
+    harness::{Adapter, Env, Launcher, Naming, last_model},
     thread::model::{Item, Transcript},
 };
 
@@ -137,14 +136,9 @@ impl Adapter for Codex {
         read::ran_in(path)
     }
 
-    /// An error: ai knows no way to start a Codex session.
-    fn start(&self, _var: Env, _launch: &Launch) -> Result<Start> {
-        bail!("ai thread cannot start codex sessions.")
-    }
-
-    /// An error: ai knows no way to resume a Codex session.
-    fn resume(&self, _session: &str, _launch: &Launch) -> Result<Command> {
-        bail!("ai thread cannot resume codex sessions.")
+    /// None: ai knows no way to start or resume a Codex session yet.
+    fn launcher(&self) -> Option<&dyn Launcher> {
+        None
     }
 }
 

@@ -26,7 +26,7 @@ use crate::{
     backup, error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
-    harness::{self, Harness, Launch},
+    harness::{self, Harness, Launch, Launcher},
     page,
     progress::{About, Mode, Past, Progress},
     project::Project,
@@ -465,6 +465,14 @@ impl Session {
             transcript: self.transcript,
         }))
     }
+}
+
+/// Every harness whose sessions ai can start and resume, in the order of [`Harness::ALL`].
+fn runnable() -> Vec<Harness> {
+    Harness::ALL
+        .into_iter()
+        .filter(|h| h.adapter().launcher().is_some())
+        .collect()
 }
 
 /// `--harness` with each of `harnesses`, as an error offers them: `--harness claude or --harness
@@ -1446,34 +1454,42 @@ fn pair_name(
     Ok(ExitCode::SUCCESS)
 }
 
-/// A new session of `h` attached to thread `name` and named `title`, if it is given one, in its
-/// worktree with its instructions, bound with its transcript, once the lines its view needs are
-/// written.
+/// A new session of `h`, which `launcher` starts, attached to thread `name` and named by its
+/// address in a harness whose sessions ai names, in its worktree with its instructions, bound
+/// with its transcript, once the lines its view needs are written. `notice`, if given, is said
+/// once the harness has made the session known.
 fn launch(
     homes: &Homes,
     cwd: &Path,
     h: Harness,
+    launcher: &dyn Launcher,
     name: &str,
-    title: Option<&str>,
     args: &[String],
+    notice: Option<&str>,
 ) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
     let dir = worktree(&store, cwd, name)?;
     let instructions = instructions(&store, name)?;
+    let title = title(&store, h, name)?;
     let counts = counts(&store)?;
+    let launch = Launch {
+        dir: &dir,
+        name: title.as_deref(),
+        instructions: instructions.as_deref(),
+        args,
+    };
+    // Asked before the view is built, which writes to the store: the harness only makes the
+    // session known, so a build that then fails leaves nothing of it behind.
+    let start = launcher.start(&var, &launch)?;
+    if let Some(notice) = notice {
+        eprintln!("{notice}");
+    }
     ready(&store, &t, |s| {
         s.graft()?
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let launch = Launch {
-        dir: &dir,
-        name: title,
-        instructions: instructions.as_deref(),
-        args,
-    };
-    let start = h.adapter().start(&var, &launch)?;
     write::Attach {
         thread: name.into(),
         harness: h.name().into(),
@@ -1496,7 +1512,9 @@ fn launch(
 ///
 /// The harness is `harness`, else the newest session's, else, for a thread with none,
 /// [`Table::first_harness`]'s. A newest session of a harness ai does not know is an error
-/// unless `harness` is given.
+/// unless `harness` is given. So is a harness whose sessions ai can neither start nor resume,
+/// before anything is restored, built or attached: the error says where the harness came from,
+/// and the command that starts a session in one ai can run.
 ///
 /// The newest session is the one furthest along the thread, of any harness, by its newest
 /// item, else by the item it goes on from, and of two as far, the one attached last: a session
@@ -1526,26 +1544,50 @@ fn resume(
             let command = format!("ai thread resume {name}");
             anyhow!(
                 "Thread {name}'s newest session is a {} one, a harness this ai does not know. \
-                 Start a new session in one it knows: {}",
+                 Start a new session in one it can run: {}",
                 b.harness,
-                flags(Some(&command), &Harness::ALL)
+                flags(Some(&command), &runnable())
             )
         })?,
         (None, None) => Table::first_harness(&store.settings())?,
     };
-    let title = title(&store, h, name)?;
-    let b = match &newest {
-        Some(b) if !new && b.harness == h.name() => b,
-        Some(b) if !new => {
-            eprintln!(
+    let continued = newest.as_ref().filter(|b| !new && b.harness == h.name());
+    // Refused before anything is restored, built or attached, saying where `h` came from.
+    let Some(launcher) = h.adapter().launcher() else {
+        let from = match (continued, harness, &newest) {
+            (None, Some(_), _) => format!("--harness names {h}"),
+            (_, _, Some(_)) => format!("Thread {name}'s newest session is a {h} one"),
+            (_, _, None) => format!(
+                "Thread {name} has no session to continue, and thread.harness in ai.toml \
+                 names {h}"
+            ),
+        };
+        let (verb, instead) = match continued {
+            Some(_) => ("resume", "Start a new session from the thread's view"),
+            None => ("start", "Start a session in another harness"),
+        };
+        let command = match new {
+            true => format!("ai thread resume {name} --new"),
+            false => format!("ai thread resume {name}"),
+        };
+        bail!(
+            "{from}. ai thread cannot {verb} {h} sessions yet. {instead}: {}",
+            flags(Some(&command), &runnable())
+        )
+    };
+    let b = match (continued, &newest) {
+        (Some(b), _) => b,
+        (None, Some(b)) if !new => {
+            let notice = format!(
                 "Thread {name}'s newest session is a {} one; starting a new {h} session from the \
                  thread's view.",
                 b.harness
             );
-            return launch(homes, cwd, h, name, title.as_deref(), args);
+            return launch(homes, cwd, h, launcher, name, args, Some(&notice));
         }
-        _ => return launch(homes, cwd, h, name, title.as_deref(), args),
+        _ => return launch(homes, cwd, h, launcher, name, args, None),
     };
+    let title = title(&store, h, name)?;
     let host = backup::host()?;
     let versions = t.snapshot()?.versions()?;
     let mine: Vec<&Version> = versions
@@ -1596,14 +1638,7 @@ fn resume(
                     instructions: instructions.as_deref(),
                     args,
                 };
-                // Asked before the session is attached again: a harness that refuses leaves the
-                // thread as it was. Without `harness`, the command named none, so the refusal
-                // says where this one came from.
-                let refused = |e: anyhow::Error| match harness {
-                    Some(_) => e,
-                    None => e.context(format!("Thread {name}'s newest session is a {h} one.")),
-                };
-                let command = h.adapter().resume(&b.session, &launch).map_err(refused)?;
+                let command = launcher.resume(&b.session, &launch)?;
                 write::Attach {
                     thread: name.into(),
                     harness: h.name().into(),
