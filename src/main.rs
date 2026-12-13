@@ -79,10 +79,6 @@ enum Command {
     )]
     Page(ai_tools::page::Cli),
     #[command(
-        about = "Quote an answer to one of your messages, each line after '> ', to reply inline."
-    )]
-    Reply(ai_tools::thread::Reply),
-    #[command(
         about = "Set up your memory, the harness threads start in, and this directory as a project.",
         after_help = "Each step is skipped when it is done already, and says what it did on a line of its own as it ends. What it can refuse without writing, such as a project name with a dot, it refuses before the first step.\n\n1. Memory: creates your memory in ~/ai/memory, or sets up on this machine the one ~/ai holds, and then prints the memory's instructions, to paste into your agent's AGENTS.md or CLAUDE.md. A memory set up on this machine already prints none.\n\n2. Harness: writes [thread] harness into ~/.ai/ai.toml, the harness a thread's first session starts in when no ai.toml names one, and ai thread resume names none: --harness names it; else, on a terminal, it asks, offering the harnesses ai can start that are on PATH; else the step is skipped. A harness the file names already is kept, unless --harness names another.\n\n3. Project: makes this directory a project, minting its id into its ai.toml, and links its private settings in ~/ai. It does so only in the top directory of a git checkout, or one holding an ai.toml, and never in your home directory, ~/ai or ~/.ai; elsewhere the step is skipped."
     )]
@@ -135,7 +131,6 @@ fn main() -> ExitCode {
         Command::Resume(cli) => cli.exec(),
         Command::View(cli) => cli.exec(),
         Command::Page(cli) => cli.exec(),
-        Command::Reply(cli) => cli.exec(),
         Command::Init(cli) => cli.exec(),
         Command::Commit(cli) => cli.exec(),
         Command::Backup(cli) => cli.exec(),

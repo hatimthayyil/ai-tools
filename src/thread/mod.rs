@@ -21,8 +21,7 @@ mod view;
 pub mod write;
 
 pub use cli::{
-    Cli, Commit, NOT_ATTACHED, Reply, Resume, Session, THREAD_HELP, ThreadView, VIEW_HELP,
-    thread_view,
+    Cli, Commit, NOT_ATTACHED, Resume, Session, THREAD_HELP, ThreadView, VIEW_HELP, thread_view,
 };
 pub use id::Id;
 pub use model::{Item, Kind, Marker, Place, SourceId, Transcript, Tree, Turn, turns};
