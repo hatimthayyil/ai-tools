@@ -3281,8 +3281,20 @@ fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_no
              ai thread resume dev{new} --harness claude\n"
         )
     };
+    ok(
+        s.ai(&["new", "lead"]),
+        "Created thread lead. No ai.toml sets [thread] harness, the harness its first session \
+         starts in: choose one with `ai init`, or start it now: ai thread resume lead --harness \
+         claude\n",
+    );
+    let before = thread_files(&s.homes(), false);
     refused(&["resume", "dev"], &unset(""));
     refused(&["resume", "dev", "--new"], &unset(" --new"));
+    assert_eq!(
+        thread_files(&s.homes(), false),
+        before,
+        "a refused resume changes nothing"
+    );
     fs::write(&user, format!("{quiet}harness = \"claude\"\n")).unwrap();
 
     started(&["resume", "dev"]);
@@ -3310,6 +3322,10 @@ fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_no
     );
 
     fs::write(&user, format!("{quiet}harness = \"codex\"\n")).unwrap();
+    ok(
+        s.ai(&["new", "other"]),
+        "Created thread other. Start it: ai thread resume other --harness claude\n",
+    );
     let setting =
         "Thread dev has no session to continue, and thread.harness in ai.toml names codex";
     refused(&["resume", "dev"], &no_codex_start(setting, false));
@@ -5387,7 +5403,7 @@ fn gc_threshold(s: &Sandbox, size: Option<&str>) {
     });
     fs::write(
         s.root.join("home/.ai/ai.toml"),
-        format!("[thread]\nsummarise-in-background = false\n{key}"),
+        format!("[thread]\nsummarise-in-background = false\nharness = \"claude\"\n{key}"),
     )
     .unwrap();
 }
