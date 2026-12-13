@@ -267,6 +267,13 @@ fn spawn_committer(homes: &Homes, cwd: &Path) -> Result<()> {
 /// Makes `dir` a git repository unless it is one. `.git` is made beside `dir` and renamed in,
 /// so parallel callers never see half a repository.
 pub fn create(dir: &Path) -> Result<()> {
+    create_as(dir, |_| Ok(()))
+}
+
+/// Makes `dir` a git repository unless it is one, as [`create`] does; `set_up` is given the new
+/// repository, in its temporary directory, before its `.git` is renamed in, so that no caller
+/// ever sees it without what `set_up` does.
+fn create_as(dir: &Path, set_up: fn(&Path) -> Result<()>) -> Result<()> {
     if exists(dir) {
         return Ok(());
     }
@@ -277,6 +284,7 @@ pub fn create(dir: &Path) -> Result<()> {
         .tempdir_in(up.unwrap_or(Path::new(".")))
         .context("Cannot create a temporary directory.")?;
     gix::init(tmp.path())?;
+    set_up(tmp.path())?;
     let git = dir.join(GIT);
     match fs::rename(tmp.path().join(GIT), &git) {
         Err(_) if exists(dir) => Ok(()),
@@ -323,8 +331,14 @@ pub fn ensure(dir: &Path) -> Result<()> {
 }
 
 /// Makes `dir` a git repository unless it is one, as [`ensure`] does before it configures it.
+/// A repository it makes is guarded and synced before its `.git` is renamed in, so that parallel
+/// first uses find it configured and none of them waits on the lock of its config, which
+/// configuring takes and git waits only a moment for.
 fn make(dir: &Path) -> Result<()> {
-    create(dir)
+    create_as(dir, |new| {
+        guard(new)?;
+        sync(new)
+    })
 }
 
 /// Writes [`GUARD`] into the git config of the repository at `dir`, unless the config holds it
