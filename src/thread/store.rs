@@ -1568,15 +1568,19 @@ mod tests {
     fn rename_never_replaces_a_thread_made_after_its_check() {
         let dir = tempfile::TempDir::new().unwrap();
         let s = init(dir.path(), &["dev"]);
-        let w = s.thread("dev").unwrap().writer().unwrap();
+        let compacting = s.thread("dev").unwrap().lock().unwrap();
+        let (heard, waited) = mpsc::channel();
         let path = dir.path().to_path_buf();
         let renaming = thread::spawn(move || {
             let s = open(&path);
-            rename("dev", "late").apply(&s, quiet).map(|t| t.name)
+            rename("dev", "late")
+                .apply(&s, |t| heard.send(t.to_string()).unwrap())
+                .map(|t| t.name)
         });
-        thread::sleep(Duration::from_millis(200));
+        // It checked the name before it waits for the compactor.
+        assert_eq!(waited.recv_timeout(Duration::from_secs(60)).unwrap(), "dev");
         create("late").apply(&s).unwrap();
-        drop(w);
+        drop(compacting);
         assert_eq!(
             err(renaming.join().unwrap()),
             "Thread late already exists in this project."
@@ -2246,16 +2250,23 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let s = init(dir.path(), &["dev"]);
         let b = init_beside(dir.path(), "b", &[]);
-        let w = s.thread("dev").unwrap().writer().unwrap();
+        let compacting = s.thread("dev").unwrap().lock().unwrap();
+        let (heard, waited) = mpsc::channel();
         let path = dir.path().to_path_buf();
         let moving = thread::spawn(move || {
             mv("dev", "late")
-                .apply(&open(&path), &named(&path, "b"), quiet, no)
+                .apply(
+                    &open(&path),
+                    &named(&path, "b"),
+                    |t| heard.send(t.to_string()).unwrap(),
+                    no,
+                )
                 .map(|t| t.name)
         });
-        thread::sleep(Duration::from_millis(200));
+        // It checked the name before it waits for the compactor.
+        assert_eq!(waited.recv_timeout(Duration::from_secs(60)).unwrap(), "dev");
         create("late").apply(&b).unwrap();
-        drop(w);
+        drop(compacting);
         assert_eq!(err(moving.join().unwrap()), "Thread b.late already exists.");
         assert_eq!(names(&s), ["dev"]);
         assert_eq!(names(&b), ["late"]);
