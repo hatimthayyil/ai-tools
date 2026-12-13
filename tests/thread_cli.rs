@@ -1094,7 +1094,7 @@ fn a_fold_syncs_and_answers_with_the_view() {
 #[test]
 fn a_commit_ai_cannot_ask_for_is_told_beside_what_the_event_did() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -1273,7 +1273,7 @@ fn a_command_is_for_the_session_the_environment_names_of_either_harness() {
 #[test]
 fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     s.rollout(&codex_fixture("plain.jsonl"));
     let env = [
@@ -2231,7 +2231,7 @@ fn ends(mut c: Command, what: &str) -> Output {
 #[test]
 fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -2344,7 +2344,7 @@ fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
 fn ai_view_prints_the_whole_memory_then_a_thread() {
     let s = Sandbox::new();
     let memory = |args: &[&str]| s.top(None, &[&["memory"][..], args].concat());
-    assert_eq!(code(&memory(&["init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     for k in 0..80 {
         let note = format!("note {k} {}", "n".repeat(260));
         assert_eq!(code(&memory(&["note", &note])), 0);
@@ -2435,7 +2435,7 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
 #[test]
 fn ai_view_lists_the_projects_threads_when_there_are_several() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -2496,7 +2496,7 @@ fn ai_view_lists_the_projects_threads_when_there_are_several() {
 #[test]
 fn ai_view_lists_each_threads_description_after_its_turns() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -2547,7 +2547,7 @@ struct ViewCli {
 #[test]
 fn ai_view_reads_the_thread_in_the_homes_it_is_given() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -3649,13 +3649,15 @@ fn a_project_folder_with_a_dot_is_refused_until_renamed() {
         ai.join("projects/re-po/ai.toml")
     );
     assert!(stdout(&s.ai(&["list"])).starts_with("dev  0 turns"));
+    // The init set up the memory too, which a committer commits in the background.
+    common::committed(&ai);
     assert_eq!(git(&ai, &["status", "--porcelain"]), "");
 }
 
 #[test]
 fn a_mistake_in_any_threads_table_stops_the_commands_that_read_them_alone() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -4558,6 +4560,7 @@ fn a_projects_name_held_by_another_project_is_refused() {
     );
     let other = s.root.join("elsewhere/repo");
     fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q"]);
     let o = s.bin(&other).arg("init").output().unwrap();
     assert_eq!(code(&o), 1, "{}", stderr(&o));
     let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
@@ -4590,7 +4593,7 @@ fn a_projects_name_held_by_another_project_is_refused() {
 #[test]
 fn a_project_whose_name_another_holds_reads_its_settings_and_only_its_threads_fail() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     let held = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
     let other = s.root.join("elsewhere/repo");
     fs::create_dir_all(&other).unwrap();
@@ -4622,7 +4625,7 @@ fn a_project_whose_name_another_holds_reads_its_settings_and_only_its_threads_fa
 fn a_turns_sync_waits_for_the_next_event_to_be_committed() {
     let s = Sandbox::new();
     s.fake_compactor("0");
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     let ai = s.homes().repo;
     let log = || git(&ai, &["log", "--format=%s"]);
     let clean = || git(&ai, &["status", "--porcelain"]).is_empty();
@@ -6228,7 +6231,7 @@ fn head_and_turns(view: &str) -> (&str, &str) {
 #[test]
 fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     let (pair, paired) = (
         "This thread is the pair of thread",
         "This thread has a pair",
@@ -6305,7 +6308,7 @@ fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
 #[test]
 fn a_pair_without_a_description_is_listed_as_its_parent_s() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     for name in ["coding", "coding.pair", "coding.x"] {
         assert_eq!(code(&s.ai(&["new", name])), 0, "{name}");
     }
@@ -7226,7 +7229,7 @@ fn store_trace_of_the_memory_and_the_notes() {
     let memory = |args: &[&str]| s.traced_later(&s.root, None, &[&["memory"], args].concat());
     let notes = |args: &[&str]| s.traced_run(&s.root, None, &[&["notes"], args].concat());
 
-    s.traced_run(&s.root, None, &["memory", "init"]);
+    s.traced_run(&s.root, None, &["init"]);
     let import = s.root.join("out/import.txt");
     let dated = |day: &str, text: &str| format!("2026-01-{day} {text} {}\n", "y".repeat(250));
     fs::write(

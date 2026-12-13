@@ -200,7 +200,7 @@ impl Store {
     pub fn open(site: &Site) -> Result<Store> {
         match Store::find(site)? {
             Some(s) => Ok(s),
-            None => bail!("No memory at {site}.\nTo create one, run: {ME} init"),
+            None => bail!("No memory at {site}.\nTo create one, run: ai init"),
         }
     }
 

@@ -204,7 +204,7 @@ fn site(dir: &Path) -> Site {
 fn store() -> (Home, PathBuf) {
     let home = Home::new();
     let d = home.path().to_path_buf();
-    assert_eq!(run(&d, &["init"]).code, 0);
+    ai_tools::memory::Init.apply(&site(&d)).unwrap();
     (home, d)
 }
 
@@ -1393,19 +1393,12 @@ fn long_output_comes_in_parts_of_one_state_and_whole_on_a_terminal() {
 }
 
 #[test]
-fn init_prints_the_block_and_is_idempotent() {
-    let (_home, d) = store();
-    let r = run(&d, &["init"]);
-    assert!(r.stdout.starts_with("Found "));
-    assert!(
-        r.stdout
-            .contains("ai memory note \"<one line, at most 280 characters>\"")
-    );
-    assert!(
-        r.stdout
-            .contains("run\n`ai memory view` before you do anything else")
-    );
-    assert!(!r.stdout.contains("ai memory build"));
+fn the_instructions_say_how_to_read_the_memory_and_what_to_note() {
+    let text = ai_tools::memory::instructions(&Config::default());
+    assert!(text.starts_with("## Memory\n"), "{text}");
+    assert!(text.contains("ai memory note \"<one line, at most 280 characters>\""));
+    assert!(text.contains("run\n`ai memory view` before you do anything else"));
+    assert!(!text.contains("ai memory build"));
 }
 
 #[test]
@@ -1532,11 +1525,7 @@ fn the_note_limit_is_a_knob() {
         run_sized(&d, ten.clone(), &["note", &"x".repeat(50)]).code,
         0
     );
-    assert!(
-        run_sized(&d, ten.clone(), &["init"])
-            .stdout
-            .contains("at most 10 characters")
-    );
+    assert!(ai_tools::memory::instructions(&ten).contains("at most 10 characters"));
     assert_eq!(
         run_sized(&d, ten, &["config"]).stdout,
         "view.lines   96      how many lines view prints\n\

@@ -5,6 +5,7 @@ pub mod file;
 pub mod git;
 pub mod grep;
 pub mod harness;
+pub mod init;
 pub mod jsonl;
 pub mod log;
 pub mod memory;
