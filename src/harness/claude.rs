@@ -167,8 +167,10 @@ impl Naming for Claude {
         let n = address.chars().count();
         if n > NAME_MAX {
             bail!(
-                "Claude Code cuts a session's name at {NAME_MAX} characters, and {address} has \
-                 {n}. Give the thread, or the project's folder, a shorter name."
+                "Claude Code cuts a session's name at {NAME_MAX} characters, and this thread's \
+                 sessions would be named {address}, {n} characters: its address, \
+                 <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the \
+                 thread's. Give the thread, or the project's folder, a shorter name."
             );
         }
         Ok(address)
