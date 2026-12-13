@@ -448,8 +448,14 @@ impl Init {
         if let Some(s) = Store::find(site)? {
             return Ok((s, false));
         }
+        let new = file::format(&site.root(), WHAT)?.is_none();
+        self.set_up(site, new)
+    }
+
+    /// Sets up the memory at `site`, where [`Store::find`] has just found none; `new` is whether
+    /// its record had no format file then. A new record's folder must be empty.
+    fn set_up(self, site: &Site, new: bool) -> Result<(Store, bool)> {
         let root = site.root();
-        let new = file::format(&root, WHAT)?.is_none();
         if new && fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
             bail!("{} is not a memory, and not empty.", pretty(&root));
         }
@@ -1481,6 +1487,32 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    /// Another init sets up the memory after this one finds its record without a format file and
+    /// before this one lists the record's folder: that format file is not someone's files, and
+    /// the memory is the other init's new one, not this one's. The other init's writes are made
+    /// here as it makes them, since its commit would start this test's program.
+    #[test]
+    fn a_memory_set_up_since_the_check_is_found() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let site = Site(Homes::at(tmp.path()));
+        repo::ensure(&site.0.repo).unwrap();
+        file::ensure_format(&site.root(), FORMAT).unwrap();
+        assert!(!Init.set_up(&site, true).unwrap().1);
+    }
+
+    #[test]
+    fn a_record_folder_holding_files_without_a_format_file_is_refused() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let site = Site(Homes::at(tmp.path()));
+        fs::create_dir_all(site.root()).unwrap();
+        fs::write(site.root().join("x"), "").unwrap();
+        assert_eq!(
+            Init.apply(&site).err().unwrap().to_string(),
+            format!("{} is not a memory, and not empty.", pretty(&site.root()))
+        );
+        assert!(!site.root().join("format").exists());
     }
 
     #[test]
