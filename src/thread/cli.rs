@@ -1886,8 +1886,9 @@ pub struct ThreadView {
 /// session's branch when it is attached there, else of the newest. Unnamed, a session reads only
 /// the thread it is attached to, and outside a project with threads there is none. `None` too
 /// while the branch holds no item, unless the view has a role to tell ([`view_in`]). It writes
-/// nothing to the thread: a turn of the session not synced yet is not in it. Outside a project
-/// the session is not asked for, so the memory's view prints wherever `ai view` runs.
+/// nothing to the thread: a turn of the session not synced yet is not in it. Outside a project,
+/// and in one with no thread, the session is not asked for: no thread is there for it to read,
+/// so the memory's view prints wherever `ai view` runs.
 pub fn thread_view(
     homes: &Homes,
     cwd: &Path,
@@ -1900,12 +1901,13 @@ pub fn thread_view(
             let Some(store) = Store::find_in(homes, cwd)? else {
                 return Ok(None);
             };
+            if store.threads()?.is_empty() {
+                return Ok(None);
+            }
             let c = s.current()?;
-            let none = match &c {
-                Some(c) => store.attached(c.harness.name(), &c.session)?.is_none(),
-                None => store.threads()?.is_empty(),
-            };
-            if none {
+            if let Some(c) = &c
+                && store.attached(c.harness.name(), &c.session)?.is_none()
+            {
                 return Ok(None);
             }
             c

@@ -1092,6 +1092,18 @@ fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
         ("CODEX_THREAD_ID", CODEX_SESSION),
     ];
     let both = |args: &[&str]| s.named(&s.repo(), &env, &[&["thread"][..], args].concat());
+    let memory = |dir: &Path| {
+        let o = s.named(dir, &env, &["view", "--whole"]);
+        assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+        assert!(stdout(&o).starts_with("# Memory\n"), "{}", stdout(&o));
+        assert!(!stdout(&o).contains("# Thread"), "{}", stdout(&o));
+    };
+    // A project with no thread holds none for a session to read, so no session is asked for.
+    ok(
+        both(&["list"]),
+        "No threads in this project. Create one: ai thread new <name>\n",
+    );
+    memory(&s.repo());
     ok(
         both(&["new", "dev"]),
         "Created thread dev. Start it: ai thread resume dev\n",
