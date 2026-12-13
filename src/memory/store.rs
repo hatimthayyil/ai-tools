@@ -467,7 +467,7 @@ impl Init {
             new = false;
         }
         repo::ensure(&site.0.repo)?;
-        file::ensure_format(&root, FORMAT)?;
+        file::ensure_format(&site.scratch(), &root, FORMAT)?;
         let dir = site.dir();
         fs::create_dir_all(&dir).at(&dir)?;
         let s = Store::open(site)?;
@@ -707,7 +707,7 @@ impl Import {
             file::replace_via(&scratch, &s.tree_path(*n), bytes)?;
         }
         file::replace_via(&scratch, &s.root.join(STATE), &files.state)?;
-        file::ensure_format(&s.root, FORMAT)?;
+        file::ensure_format(&scratch, &s.root, FORMAT)?;
         drop(held);
         Store::open(site)
     }
@@ -1505,7 +1505,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let site = Site(Homes::at(tmp.path()));
         repo::ensure(&site.0.repo).unwrap();
-        file::ensure_format(&site.root(), FORMAT).unwrap();
+        file::ensure_format(&site.scratch(), &site.root(), FORMAT).unwrap();
         assert!(!Init.set_up(&site, true).unwrap().1);
     }
 

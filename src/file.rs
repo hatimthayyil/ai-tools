@@ -211,17 +211,25 @@ pub fn check_format(dir: &Path, format: u32, store: &str) -> Result<()> {
     }
 }
 
-/// Makes the store directory `dir` and its format file, naming `format`, before its first write;
-/// a format file it makes is on disk when it returns.
-pub fn ensure_format(dir: &Path, format: u32) -> Result<()> {
+/// Makes the store directory `dir` and its format file, naming `format`, before its first write,
+/// unless the file is there. The file is written whole in `tmp`, a directory on `dir`'s file
+/// system outside `dir`, and renamed in only where there is none: a reader, and the disk after a
+/// crash, find no format file or a whole one, and `dir` never holds a file of this one's
+/// meanwhile. A format file it makes is on disk when it returns.
+pub fn ensure_format(tmp: &Path, dir: &Path, format: u32) -> Result<()> {
     fs::create_dir_all(dir).at(dir)?;
     let p = dir.join(FORMAT);
-    if let Some(mut f) = create_new(&p)? {
-        f.write_all(format!("{format}\n").as_bytes()).at(&p)?;
-        f.sync_data().at(&p)?;
-        sync_parent(&p)?;
+    if p.exists() {
+        return Ok(());
     }
-    Ok(())
+    let mut f = NamedTempFile::new_in(tmp).at(tmp)?;
+    f.write_all(format!("{format}\n").as_bytes()).at(f.path())?;
+    f.as_file().sync_data().at(f.path())?;
+    match f.persist_noclobber(&p) {
+        Ok(_) => sync_parent(&p),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.error).at(&p),
+    }
 }
 
 /// The new empty file `p`, open for writing; `None` if `p` exists.

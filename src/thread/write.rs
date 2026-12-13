@@ -535,7 +535,7 @@ fn ensure(s: &Store) -> Result<()> {
         project: s.project()?.clone(),
     }
     .apply(s.homes())?;
-    file::ensure_format(s.dir(), FORMAT)
+    file::ensure_format(&repo::git_dir(&s.homes().repo), s.dir(), FORMAT)
 }
 
 /// Renames thread `old` to `new`, a name no thread has: it moves to `threads/<new>`, and its
@@ -658,7 +658,7 @@ impl Move {
             }
         }
         refuse(&still.attached)?;
-        file::ensure_format(to.dir(), FORMAT)?;
+        file::ensure_format(&repo::git_dir(&to.homes().repo), to.dir(), FORMAT)?;
         let threads = to.dir().join(THREADS);
         fs::create_dir_all(&threads).at(&threads)?;
         let msg = format!("ai thread move {was} {is}");
