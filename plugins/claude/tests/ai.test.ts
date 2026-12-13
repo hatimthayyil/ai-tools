@@ -148,10 +148,12 @@ function engine(on: On, answer: (args: Call) => Answer) {
   const calls: Call[] = []
   /** Each `$.process.run`'s `timeoutMs`, in the order of the runs. */
   const limits: (number | undefined)[] = []
-  const running = { fails: false }
+  /** `fails`: each run rejects. `holds`: what each run, once recorded, waits for before it answers, by its arguments. */
+  const running: { fails: boolean; holds?: (args: Call) => Promise<void> | undefined } = { fails: false }
   const spawns: Call[] = []
   const killed: Call[] = []
-  const spawning = { hangs: false }
+  /** `hangs`: each spawn runs until it is stopped. `holds`: each, once recorded, waits for it before it answers. */
+  const spawning: { hangs: boolean; holds?: Promise<void> } = { hangs: false }
   const compacts: string[] = []
   const logs: string[] = []
   current.id = SESSION
@@ -163,6 +165,8 @@ function engine(on: On, answer: (args: Call) => Answer) {
     const argv: Call = e.init?.stdin === undefined ? e.argv : [...e.argv, JSON.parse(e.init.stdin) as Sent]
     calls.push(argv)
     limits.push(e.init?.timeoutMs)
+    const held = running.holds?.(argv)
+    if (held !== undefined) await held
     // The kit skips a hook that throws, so the run finds no implementation and rejects, as a run past its limit does.
     if (running.fails) throw new Error('timed out')
     const [exitCode, stdout, stderr] = answer(argv.slice(1))
@@ -172,6 +176,7 @@ function engine(on: On, answer: (args: Call) => Answer) {
     const argv: Call = e.input === undefined ? e.argv : [...e.argv, JSON.parse(e.input) as Sent]
     calls.push(argv)
     spawns.push(argv)
+    if (spawning.holds !== undefined) await spawning.holds
     if (spawning.hangs) {
       await new Promise<void>(stopped => next.signal.addEventListener('abort', stopped, { once: true }))
       killed.push(argv)
@@ -296,12 +301,13 @@ const unattached = (args: Call): Answer =>
   sub(args) === 'view' ? [0, WOKE, ''] : sentOf(args) !== undefined ? said() : [UNATTACHED, '', '']
 
 /**
- * Answers `/clear` by starting session `clear.starts`, unless `clear.fails`, and a row the
- * plugin appends by storing it, unless `append.deny` refuses it. `order` has each clear and
- * stored row with how many `ai` calls came before it; `rows` has the stored rows' text.
+ * Answers `/clear` by starting session `clear.starts`, unless `clear.fails`, held until
+ * `clear.holds` settles when given, and a row the plugin appends by storing it, unless
+ * `append.deny` refuses it. `order` has each clear and stored row with how many `ai` calls came
+ * before it; `rows` has the stored rows' text.
  */
 function clearing(on: On, world: World) {
-  const clear = { fails: false, starts: NEXT }
+  const clear: { fails: boolean; starts: string; holds?: Promise<void> } = { fails: false, starts: NEXT }
   const append: { deny?: string } = {}
   const order: [what: string, calls: number][] = []
   const rows: string[] = []
@@ -310,6 +316,7 @@ function clearing(on: On, world: World) {
     if (clear.fails) throw new Error('refused')
     order.push(['/clear', world.calls.length])
     current.id = clear.starts
+    if (clear.holds !== undefined) await clear.holds
     return {}
   })
   on('session.append', { door: 'note' }, async (_$, e, next) => {
@@ -520,22 +527,57 @@ const CANCELLING: Plugin = {
 }
 
 /** What a `/clear` of your own logs once the new session is attached where the old one is. */
-const KEPT = 'Still attached to dev, with no view of it. To leave the thread: /ai detach.'
-/** The start of `NEXT` that a `/clear` of your own began, as Claude Code tells it. */
-const CLEARED = { source: 'clear' as const, session_id: NEXT, transcript_path: '/t/s2.jsonl' }
+const KEPT = 'This new session stays on dev, with no view of it. To leave the thread: /ai detach.'
+/** The start of session `id`, which a `/clear` began in place of `from`, as the plugin sends it; of transcript `path` when known. */
+const wentOn = (id: string, from: string, path?: string): Sent => ({
+  hook_event_name: 'SessionStart',
+  session_id: id,
+  ...(path === undefined ? {} : { transcript_path: path }),
+  source: 'clear',
+  previous_session_id: from,
+})
+/** The runs of `ai thread hook claude` that sent the start of a session going on from another: each keep's, and a fold's. */
+const goneOn = (world: World) => world.calls.filter(argv => sentOf(argv)?.previous_session_id !== undefined)
+
+/**
+ * A `/clear` of your own, from session `from` to `to`, as Claude Code tells it: the end of
+ * `from` (`session.end`, reason `clear`), then the start of `to`, of transcript `/t/<to>.jsonl`.
+ */
+async function clearTo($: Engine, from: string, to: string) {
+  await $.session.end({ reason: 'clear', sessionId: from, resume: { id: from } })
+  current.id = to
+  return $.classic.SessionStart({ source: 'clear', session_id: to, transcript_path: `/t/${to}.jsonl` })
+}
+
+/**
+ * `ai` answering as for a session attached to thread dev, `SESSION`, keeping track as ai does of
+ * the thread each session is on (`on`): a start that goes on from a session on a thread attaches
+ * the new one there, and one from a session on none answers nothing.
+ */
+function tracking() {
+  const threads = new Map([[SESSION, 'dev']])
+  const answer = (args: Call): Answer => {
+    const event = sentOf(args)
+    if (event?.previous_session_id === undefined) return views(args)
+    const thread = threads.get(event.previous_session_id)
+    if (thread === undefined) return said()
+    threads.set(event.session_id, thread)
+    return onDev(event)
+  }
+  return { on: threads, answer }
+}
 
 test('a /clear of your own keeps the new session on the thread, with no view, once the transcripts are flushed', async ($, on) => {
   const world = engine(on, carried)
   const cleared = clearing(on, world)
   await start($, 'resume')
-  await run($, 'clear', '')
-  expect((await $.classic.SessionStart(CLEARED)).additionalContext).toEqual([PROJECT])
+  expect((await clearTo($, SESSION, NEXT)).additionalContext).toEqual([PROJECT])
+  expect(world.calls).toEqual([hooked({ hook_event_name: 'SessionEnd', session_id: SESSION, transcript_path: TRANSCRIPT })])
   await world.clock.advance(FLUSH_MS - 1)
-  expect(world.calls).toEqual([])
+  expect(world.calls).toHaveLength(1)
   await world.clock.advance(1)
-  expect(cleared.order).toEqual([['/clear', 0]])
-  expect(world.calls).toEqual([hooked(goingOn('/t/s2.jsonl'))])
-  expect(world.limits).toEqual([600_000])
+  expect(world.calls.slice(1)).toEqual([hooked(goingOn('/t/s2.jsonl'))])
+  expect(world.limits.slice(1)).toEqual([600_000])
   expect(cleared.rows).toEqual([])
   expect(world.submits).toEqual([])
   expect(world.logs).toEqual([KEPT])
@@ -543,12 +585,10 @@ test('a /clear of your own keeps the new session on the thread, with no view, on
 
 test('a /clear of your own in a session on no thread attaches nothing and says nothing', async ($, on) => {
   const world = engine(on, unattached)
-  clearing(on, world)
   await start($, 'resume')
-  await run($, 'clear', '')
-  expect((await $.classic.SessionStart(CLEARED)).additionalContext).toEqual([PROJECT])
+  expect((await clearTo($, SESSION, NEXT)).additionalContext).toEqual([PROJECT])
   await world.clock.advance(FLUSH_MS)
-  expect(world.calls).toEqual([hooked(goingOn('/t/s2.jsonl'))])
+  expect(goneOn(world)).toEqual([hooked(goingOn('/t/s2.jsonl'))])
   expect(world.logs).toEqual([])
 })
 
@@ -556,25 +596,109 @@ test('a /clear of your own logs what failed beside the thread, and why it kept n
   const late = 'ai could not ask for the commit of ~/ai, so what it wrote for this event waits for the next commit: Cannot lock.'
   const lost = 'ai could not attach this session where session s2 is: Cannot lock the threads.'
   let answer = said({ systemMessage: late, hookSpecificOutput: { thread: 'dev' } })
-  const world = engine(on, () => answer)
-  clearing(on, world)
+  const world = engine(on, args => (sentOf(args)?.previous_session_id === undefined ? said() : answer))
   await start($, 'resume')
-  await $.classic.SessionStart(CLEARED)
+  await clearTo($, SESSION, NEXT)
   await world.clock.advance(FLUSH_MS)
   expect(world.logs).toEqual([KEPT, late])
   answer = said({ systemMessage: lost })
-  await $.classic.SessionStart({ ...CLEARED, session_id: 's3' })
+  await clearTo($, NEXT, 's3')
   await world.clock.advance(FLUSH_MS)
   expect(world.logs).toEqual([KEPT, late, lost])
 })
 
-test('a /clear of a session whose start the plugin never saw sends ai nothing', async ($, on) => {
+test('a /clear keeps a session whose start the plugin never saw, and a start after a /clear whose end it never saw keeps nothing', async ($, on) => {
   const world = engine(on, carried)
-  clearing(on, world)
-  await $.classic.SessionStart(CLEARED)
+  await clearTo($, SESSION, NEXT)
   await world.clock.advance(FLUSH_MS)
-  expect(world.calls).toEqual([])
+  expect(goneOn(world)).toEqual([hooked(goingOn('/t/s2.jsonl'))])
+  expect(world.logs).toEqual([KEPT])
+  current.id = 's3'
+  await $.classic.SessionStart({ source: 'clear', session_id: 's3', transcript_path: '/t/s3.jsonl' })
+  await world.clock.advance(FLUSH_MS)
+  expect(goneOn(world)).toHaveLength(1)
+  expect(world.logs).toEqual([KEPT])
+})
+
+test('two /clears in quick succession keep the newest session on the thread: each keep waits for the one before', async ($, on) => {
+  const ai = tracking()
+  const world = engine(on, ai.answer)
+  await start($, 'resume')
+  let release = () => {}
+  const slow = new Promise<void>(go => (release = go))
+  world.running.holds = args => (sentOf(args)?.session_id === NEXT && sentOf(args)?.source === 'clear' ? slow : undefined)
+  await clearTo($, SESSION, NEXT)
+  await world.clock.advance(500)
+  await clearTo($, NEXT, 's3')
+  // ai keeps s2 past the flush of s3's transcript; the keep of s3 waits for it, so s2 is on dev first.
+  await world.clock.advance(FLUSH_MS)
+  expect(goneOn(world)).toEqual([hooked(goingOn('/t/s2.jsonl'))])
+  release()
+  await world.clock.advance(0)
+  expect(goneOn(world)).toEqual([hooked(goingOn('/t/s2.jsonl')), hooked(wentOn('s3', NEXT, '/t/s3.jsonl'))])
+  expect(ai.on.get('s3')).toBe('dev')
+  // Said once, of the session that is this one now.
+  expect(world.logs).toEqual([KEPT])
+})
+
+test("a /clear of your own while a fold builds the view is kept, and the fold's own /clear is the fold's alone", async ($, on) => {
+  const ai = tracking()
+  const world = engine(on, ai.answer)
+  const cleared = clearing(on, world)
+  await start($, 'resume')
+  expect((await ask($, world)).text).toBe(ASKING)
+  await world.clock.advance(0)
+  await $.turn.start({ text: REQUEST, turnId: HANDOFF_TURN })
+  let built = () => {}
+  world.spawning.holds = new Promise<void>(go => (built = go))
+  const ended = complete($, WROTE)
+  await world.clock.advance(FLUSH_MS)
+  expect(world.spawns).toEqual([hooked(FOLD), hooked(FOLD)])
+  // Yours, while ai builds the view.
+  await clearTo($, SESSION, NEXT)
+  world.spawning.holds = undefined
+  // The fold's own, from s2 to s3, telling the end of s2 and the start of s3 while it runs.
+  let done = () => {}
+  cleared.clear.starts = 's3'
+  cleared.clear.holds = new Promise<void>(go => (done = go))
+  built()
+  await ended
+  await world.clock.advance(0)
+  expect(cleared.order).toEqual([['/clear', world.calls.length]])
+  await $.session.end({ reason: 'clear', sessionId: NEXT, resume: { id: NEXT } })
+  await $.classic.SessionStart({ source: 'clear', session_id: 's3', transcript_path: '/t/s3.jsonl' })
+  done()
+  await world.clock.advance(0)
+  await world.clock.advance(FLUSH_MS)
+  // The keep of s2 first, then the fold's s3, which goes on from the session it built the view of.
+  expect(goneOn(world)).toEqual([hooked(goingOn('/t/s2.jsonl')), hooked(wentOn('s3', SESSION, '/t/s3.jsonl'))])
+  expect([ai.on.get(NEXT), ai.on.get('s3')]).toEqual(['dev', 'dev'])
+  expect(world.logs).toEqual([
+    'Folding.',
+    "Folded into a new session. Attached to dev. It holds your memory's view and the thread's.",
+  ])
+})
+
+test('/ai attach, new or detach in the new session before its keep drops the keep: you said where it goes', async ($, on) => {
+  const world = engine(on, args => (sub(args) === 'new' ? [0, '', ''] : attaching(args)))
+  await start($, 'resume')
+  for (const [from, to, command] of [
+    [SESSION, NEXT, 'attach other'],
+    [NEXT, 's3', 'new other'],
+    ['s3', 's4', 'detach'],
+  ] as const) {
+    await clearTo($, from, to)
+    await world.clock.advance(FLUSH_MS - 1)
+    await ai($, command)
+    await world.clock.advance(1)
+    expect(goneOn(world)).toEqual([])
+  }
   expect(world.logs).toEqual([])
+  // A /clear with no /ai after it is kept as before.
+  await clearTo($, 's4', 's5')
+  await world.clock.advance(FLUSH_MS)
+  expect(goneOn(world)).toEqual([hooked(wentOn('s5', 's4', '/t/s5.jsonl'))])
+  expect(world.logs).toEqual([KEPT])
 })
 
 test(
