@@ -294,9 +294,12 @@ pub fn ensurable(dir: &Path) -> Result<()> {
 }
 
 /// Whether `dir`, where [`exists`] has just found no git repository, may become one: an error
-/// for a directory holding files.
+/// for a directory holding files. Another process may have made the repository since, and its
+/// `.git` is then among those files: the repository is looked for again, after the directory is
+/// read, since a repository once made stays ([`create`] renames its `.git` in whole).
 fn ensurable_missing(dir: &Path) -> Result<()> {
     match fs::read_dir(dir).map(|mut entries| entries.next().is_some()) {
+        Ok(true) if exists(dir) => Ok(()),
         Ok(true) => bail!(
             "{} holds files but is not a git repository. Make it one (git init {}) or move it \
              aside: ai keeps its memory and threads there.",
