@@ -4,13 +4,15 @@ expression: help
 ---
 Quote an answer to one of your messages, each line after '> ', to reply inline.
 
-Usage: ai reply [REF]...
+Usage: ai reply [OPTIONS] [REF]...
 
 Arguments:
   [REF]...  -N, N, #k, -N#k or N#k, as the examples below show [default: -1]
 
 Options:
-  -h, --help  Print help
+      --harness <HARNESS>  the harness this session runs in, claude or codex [default: the one whose
+                           session the environment names]
+  -h, --help               Print help
 
 Examples:
   ai reply          the latest answer

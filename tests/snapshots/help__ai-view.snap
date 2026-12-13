@@ -4,13 +4,15 @@ expression: help
 ---
 Your whole memory, the project's threads, then a thread's view: one read to wake on.
 
-Usage: ai view [THREAD]
+Usage: ai view [OPTIONS] [THREAD]
 
 Arguments:
   [THREAD]  the thread [default: the one this session is attached to, else the project's only
             thread, else one you pick on a terminal]
 
 Options:
-  -h, --help  Print help
+      --harness <HARNESS>  the harness this session runs in, claude or codex [default: the one whose
+                           session the environment names]
+  -h, --help               Print help
 
 A view only reads: a session's turn is in its thread once the turn ends, when the session is synced.
