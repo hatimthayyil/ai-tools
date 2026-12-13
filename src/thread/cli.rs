@@ -1897,24 +1897,44 @@ fn hook(
 /// - the end: synced, then a backup run if the settings ask for one ([`ended`]);
 /// - a fold: as a new start.
 ///
-/// Each but a sync asks for the store's commit ([`When::Later`]); a sync tells of a failed one.
+/// Each but a sync asks for the store's commit ([`When::Later`]), as `ai thread hook <h> <what>`;
+/// a sync tells of a failed one. A commit ai could not ask for is told in the answer beside what
+/// the event did.
 fn answer(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
     let c = Current {
         harness: h,
         session: event.session.clone(),
         transcript: event.transcript.clone(),
     };
-    let later = |what: &str, op: &dyn Fn(Current) -> Result<Answer>| {
-        let msg = format!("ai thread hook {h} {what}");
-        committing(
-            homes,
-            cwd,
-            write::Commit {
-                msg,
-                when: When::Later,
-            },
-            || op(c.clone()),
-        )
+    let later = |what: &str, op: &dyn Fn(Current) -> Result<Answer>| -> Result<Answer> {
+        let commit = write::Commit {
+            msg: format!("ai thread hook {h} {what}"),
+            when: When::Later,
+        };
+        let mut acted = None;
+        let asked = committing(homes, cwd, commit, || {
+            acted = Some(op(c.clone()));
+            Ok(())
+        });
+        let Some(acted) = acted else {
+            // `committing` runs `op` unless the store cannot be read first.
+            return Err(asked.err().unwrap_or_else(|| anyhow!("ai did nothing.")));
+        };
+        match (acted, asked) {
+            (acted, Ok(())) => acted,
+            (Ok(mut done), Err(e)) => {
+                done.failed = Some(format!(
+                    "ai could not ask for the commit of ~/ai, so what it wrote for this event \
+                     waits for the next commit: {}",
+                    error::line(&e)
+                ));
+                Ok(done)
+            }
+            (Err(e), Err(c)) => {
+                eprintln!("{}", error::line(&c));
+                Err(e)
+            }
+        }
     };
     let (said, acted) = match &event.kind {
         Kind::Start {
