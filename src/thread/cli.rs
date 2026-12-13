@@ -1,5 +1,5 @@
-//! The `ai thread` commands, and the commands of threads outside it: `ai resume`, `ai reply`, and
-//! `ai commit`, which packs `~/ai` as `[store] gc-threshold` says.
+//! The `ai thread` commands, and the commands of threads outside it: `ai resume`, and `ai commit`,
+//! which packs `~/ai` as `[store] gc-threshold` says.
 
 use std::{
     cmp::Reverse,
@@ -197,6 +197,11 @@ enum Command {
         after_help = "A file counts once for each thread that read it. Bytes a file still holds are read and compared in full; bytes it no longer holds are read back from the local repository, then the remote one. It fails if any are lost."
     )]
     Backup,
+    #[command(
+        hide = true,
+        about = "plumbing: quote an answer to one of your messages, each line after '> ', to reply inline, as Claude Code's /reply does."
+    )]
+    Reply(Reply),
     #[command(
         hide = true,
         about = "plumbing: act on an event of a harness's session, read from its hook's JSON on stdin, and answer in its hook format.",
@@ -540,7 +545,15 @@ impl Cli {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let terminal = io::stdout().is_terminal();
         let grep = matches!(self.command, Some(Command::Grep { .. }));
-        match Homes::user().and_then(|h| self.run(&h, &cwd, &mut io::stdout().lock(), terminal)) {
+        let cli = match self.command {
+            // A reply needs no homes: without them it reads the session's transcript alone.
+            Some(Command::Reply(r)) => {
+                let out = &mut io::stdout().lock();
+                return reply(&Homes::user(), &cwd, out, &r.refs, r.session);
+            }
+            command => Cli { command },
+        };
+        match Homes::user().and_then(|h| cli.run(&h, &cwd, &mut io::stdout().lock(), terminal)) {
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
@@ -579,7 +592,11 @@ impl Cli {
                 Some(name) => (format!("ai thread build {name}"), When::Now),
                 None => ("ai thread build".into(), When::Now),
             },
-            Command::Resume(_) | Command::Backup | Command::Move { .. } | Command::Hook { .. } => {
+            Command::Resume(_)
+            | Command::Backup
+            | Command::Move { .. }
+            | Command::Hook { .. }
+            | Command::Reply(_) => {
                 return command.dispatch(homes, cwd, out, terminal);
             }
             Command::List { .. }
@@ -653,6 +670,7 @@ impl Command {
             Command::Backup => super::backup::check(homes, out, &mut io::stderr()),
             Command::Sync { session } => sync(homes, cwd, out, session),
             Command::Hook { harness } => hook(homes, cwd, out, harness, &mut io::stdin().lock()),
+            Command::Reply(r) => reply(&Ok(homes.clone()), cwd, out, &r.refs, r.session),
             Command::SessionName { name } => session_name(homes, cwd, out, &name),
             Command::PairName {
                 name,
@@ -2348,16 +2366,16 @@ fn grep(
     Ok(ExitCode::SUCCESS)
 }
 
-/// What `ai reply --help` shows after its options.
+/// What `ai thread reply --help` shows after its options.
 const REPLY_HELP: &str = "\
 Examples:
-  ai reply          the latest answer
-  ai reply -2       the answer before it
-  ai reply '#2'     the second reply in the latest answer
-  ai reply 597      the answer to your message at turn 597
-  ai reply 597#2    the second reply in that answer
-  ai reply 595 -1   both, in that order
-  ai reply 595,-1   the same
+  ai thread reply          the latest answer
+  ai thread reply -2       the answer before it
+  ai thread reply '#2'     the second reply in the latest answer
+  ai thread reply 597      the answer to your message at turn 597
+  ai thread reply 597#2    the second reply in that answer
+  ai thread reply 595 -1   both, in that order
+  ai thread reply 595,-1   the same
 
 An answer is what the assistant replies to one of your messages, up to your next message, a fold or a compaction between turns, without what it writes between tool calls.
 
@@ -2367,10 +2385,10 @@ Spaces or commas separate references, and quotes around one are dropped. Quote '
 
 In Claude Code, /reply puts the quote in the prompt box. With nothing after it, it quotes the text you selected with the mouse, if any, else the latest answer.";
 
-/// `ai reply`: the assistant's answers in this session, quoted.
+/// `ai thread reply`: the assistant's answers in this session, quoted.
 #[derive(Args, Debug)]
 #[command(after_help = REPLY_HELP)]
-pub struct Reply {
+struct Reply {
     #[arg(
         value_name = "REF",
         allow_hyphen_values = true,
@@ -2379,21 +2397,6 @@ pub struct Reply {
     refs: Vec<String>,
     #[command(flatten)]
     session: Session,
-}
-
-impl Reply {
-    /// Runs in the current directory on the user's homes, printing to stdout.
-    pub fn exec(self) -> Result<ExitCode> {
-        let cwd = env::current_dir().context("Cannot read the current directory.")?;
-        let homes = Homes::user();
-        reply(
-            &homes,
-            &cwd,
-            &mut io::stdout().lock(),
-            &self.refs,
-            self.session,
-        )
-    }
 }
 
 /// Prints the replies each of the references in `args` picks, in the order given, a blank line
@@ -2424,7 +2427,7 @@ fn reply(
     };
     if c.harness != Harness::Claude {
         bail!(
-            "ai reply reads only Claude Code sessions, not {}.",
+            "ai thread reply reads only Claude Code sessions, not {}.",
             c.harness
         );
     }
@@ -2441,7 +2444,7 @@ fn reply(
     {
         Err(e) if !numbered => {
             eprintln!(
-                "ai reply read this session's transcript alone, as it cannot read this project's threads: {}",
+                "ai thread reply read this session's transcript alone, as it cannot read this project's threads: {}",
                 error::line(&e)
             );
             None

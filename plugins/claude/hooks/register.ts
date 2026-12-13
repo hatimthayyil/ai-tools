@@ -469,7 +469,7 @@ const UNFILLED = {
 
 /**
  * `text` with `> ` before each line, `>` alone on an empty one, without the empty lines it
- * starts or ends with, as `ai reply` quotes.
+ * starts or ends with, as `ai thread reply` quotes.
  */
 function quoted(text: string): string {
   return text
@@ -482,19 +482,18 @@ function quoted(text: string): string {
 }
 
 /**
- * What `/reply` quotes: the replies `refs` picks, as typed, which `ai reply` splits and quotes;
- * with none, the text selected with the mouse, else the latest answer. Either the quote, or why
- * there is none. What `ai reply` warns of beside a quote is logged: it read the transcript alone.
+ * What `/reply` quotes: the replies `refs` picks, as typed, which `ai thread reply` splits and
+ * quotes; with none, the text selected with the mouse, else the latest answer. Either the quote,
+ * or why there is none. What `ai thread reply` warns of beside a quote is logged: it read the
+ * transcript alone.
  */
 async function quotation($: EngineInterface, refs: string): Promise<{ text: string } | { failed: string }> {
   if (refs === '') {
     const selected = (await $.ui.selection())?.text ?? ''
     if (selected.trim() !== '') return { text: quoted(selected) }
   }
-  const ran = await ai($, ['reply', ...(await session($)), '--', ...(refs === '' ? [] : [refs])])
+  const ran = await thread($, ['reply', ...(await session($)), '--', ...(refs === '' ? [] : [refs])])
   if (ran.exitCode !== 0) return { failed: outcome(ran) }
-  const warned = ran.stderr.trim()
-  if (warned !== '') $.ui.log(warned)
   return { text: ran.stdout }
 }
 
