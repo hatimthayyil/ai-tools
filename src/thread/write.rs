@@ -535,7 +535,8 @@ fn ensure(s: &Store) -> Result<()> {
         project: s.project()?.clone(),
     }
     .apply(s.homes())?;
-    file::ensure_format(&repo::git_dir(&s.homes().repo), s.dir(), FORMAT)
+    file::ensure_format(&repo::git_dir(&s.homes().repo), s.dir(), FORMAT)?;
+    Ok(())
 }
 
 /// Renames thread `old` to `new`, a name no thread has: it moves to `threads/<new>`, and its

@@ -448,33 +448,34 @@ impl Init {
         if let Some(s) = Store::find(site)? {
             return Ok((s, false));
         }
-        let new = file::format(&site.root(), WHAT)?.is_none();
-        self.set_up(site, new)
+        let unmade = file::format(&site.root(), WHAT)?.is_none();
+        self.set_up(site, unmade)
     }
 
-    /// Sets up the memory at `site`, where [`Store::find`] has just found none; `new` is whether
-    /// its record had no format file then. A new record's folder must be empty. Another init may
-    /// have made the format file since, and it is then among the folder's files: the format file
-    /// is looked for again, after the folder is read. Found, the folder is that init's memory,
-    /// and not new here: a format file is written only into an empty folder or over a whole
-    /// imported record, and never removed.
-    fn set_up(self, site: &Site, mut new: bool) -> Result<(Store, bool)> {
+    /// Sets up the memory at `site`, where [`Store::find`] has just found none; `unmade` is
+    /// whether its record had no format file then, when the record's folder must be empty.
+    /// Another init may have made the format file since, and it is then among the folder's
+    /// files: the format file is looked for again, after the folder is read. Found, the folder
+    /// is that init's memory: a format file is written only into an empty folder or over a
+    /// whole imported record, and never removed.
+    fn set_up(self, site: &Site, unmade: bool) -> Result<(Store, bool)> {
         let root = site.root();
-        if new && fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
-            if file::format(&root, WHAT)?.is_none() {
-                bail!("{} is not a memory, and not empty.", pretty(&root));
-            }
-            new = false;
+        if unmade
+            && fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some())
+            && file::format(&root, WHAT)?.is_none()
+        {
+            bail!("{} is not a memory, and not empty.", pretty(&root));
         }
-        self.start(site, new)
+        self.start(site)
     }
 
     /// Makes the memory at `site`, whose record's folder [`Init::set_up`] found empty or a
-    /// memory, unless it is there; `new` is whether it is new.
-    fn start(self, site: &Site, new: bool) -> Result<(Store, bool)> {
+    /// memory, unless it is there; returns it and whether it is new: whether this init made its
+    /// format file, which of parallel inits one does.
+    fn start(self, site: &Site) -> Result<(Store, bool)> {
         let root = site.root();
         repo::ensure(&site.0.repo)?;
-        file::ensure_format(&site.scratch(), &root, FORMAT)?;
+        let new = file::ensure_format(&site.scratch(), &root, FORMAT)?;
         let dir = site.dir();
         fs::create_dir_all(&dir).at(&dir)?;
         let s = Store::open(site)?;
@@ -1528,7 +1529,7 @@ mod tests {
         let git = repo::git_dir(&site.0.repo);
         let _committer = file::lock(&git.join("ai-committer.lock")).unwrap();
         file::ensure_format(&site.scratch(), &site.root(), FORMAT).unwrap();
-        assert!(!Init.start(&site, true).unwrap().1);
+        assert!(!Init.start(&site).unwrap().1);
         let asked = fs::read_dir(git.join("ai-queue")).map_or(0, |d| d.count());
         assert_eq!(asked, 0, "no commit is asked for");
     }
