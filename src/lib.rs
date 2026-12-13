@@ -13,6 +13,7 @@ pub mod notes;
 pub mod page;
 pub mod progress;
 pub mod project;
+pub mod prompt;
 pub mod repo;
 pub mod settings;
 pub mod settings_file;
