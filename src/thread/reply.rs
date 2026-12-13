@@ -366,8 +366,8 @@ mod tests {
             assert_eq!(
                 e(s),
                 format!(
-                    "Not a reply reference: {s}. Use -N, N, #k, -N#k or N#k; ai reply --help shows \
-                     each."
+                    "Not a reply reference: {s}. Use -N, N, #k, -N#k or N#k; ai thread reply \
+                     --help shows each."
                 ),
                 "{s}"
             );
@@ -376,8 +376,8 @@ mod tests {
             assert_eq!(
                 e(s),
                 format!(
-                    "{s} names items or turns as ai thread zoom does; ai reply takes a turn's \
-                     number, N, or N#k for one reply in its answer."
+                    "{s} names items or turns as ai thread zoom does; ai thread reply takes a \
+                     turn's number, N, or N#k for one reply in its answer."
                 )
             );
         }
