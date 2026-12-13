@@ -18,7 +18,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    harness::{Adapter, Env, Launch, Start, last_model},
+    harness::{Adapter, Env, Launch, Naming, Start, last_model},
     thread::model::{Item, Transcript},
 };
 
@@ -107,13 +107,8 @@ impl Adapter for Codex {
         false
     }
 
-    /// Any `address`: Codex sets no session's name, and cuts none.
-    fn session_name<'a>(&self, address: &'a str) -> Result<&'a str> {
-        Ok(address)
-    }
-
     /// None: ai starts no Codex session, so it gives none a name to keep.
-    fn renaming(&self, _address: &str) -> Option<String> {
+    fn naming(&self) -> Option<&dyn Naming> {
         None
     }
 
