@@ -78,6 +78,11 @@ function onDev(event: Sent, view = VIEW): Answer {
   const thread = { hookEventName: event.hook_event_name, thread: 'dev' }
   return said({ hookSpecificOutput: viewed ? { ...thread, additionalContext: view } : thread })
 }
+/** `onDev`'s answer to `event`, with `told`, ai's warnings, beside it. */
+function toldOnDev(event: Sent, told: string[]): string {
+  const { hookSpecificOutput } = JSON.parse(onDev(event)[1]) as { hookSpecificOutput: object }
+  return `${JSON.stringify({ hookSpecificOutput: { ...hookSpecificOutput, told } })}\n`
+}
 /** What `ai thread pair-name` says of thread dev, which has no pair. */
 const NO_PAIR: Answer = [1, '', 'Thread dev has no pair. Create it: ai thread new dev.pair\n']
 /** `ai` answering as for a session attached to thread dev: its views, and the next session attached where it is. */
@@ -1370,6 +1375,27 @@ test('an ai thread command that goes through shows what it warned of', async ($,
   expect(world.logs).toEqual([gone, gone])
   await ai($, 'attach dev')
   expect(world.logs).toEqual([gone, gone, gone])
+})
+
+test('what ai thread hook tells beside its answer is logged once for each event, as one entry with what it wrote on stderr', async ($, on) => {
+  const failed = 'The last commit of ~/ai failed, so what ai wrote since waits uncommitted: locked.'
+  const gone = 'Thread dev: /t/s-1.jsonl is gone; this thread read 8B of it.'
+  let stderr = ''
+  const world = engine(on, args => {
+    const event = sentOf(args)
+    return event === undefined ? views(args) : [0, toldOnDev(event, [failed, gone]), stderr]
+  })
+  expect((await start($)).additionalContext).toEqual([PROJECT, VIEW])
+  expect(world.logs).toEqual([`${failed}\n${gone}`])
+  stderr = 'an older warning\n'
+  await stop($)
+  await world.clock.advance(FLUSH_MS)
+  await $.session.end({ reason: 'other', sessionId: SESSION, resume: { id: SESSION } })
+  expect(world.logs).toEqual([
+    `${failed}\n${gone}`,
+    `${failed}\n${gone}\nan older warning`,
+    `${failed}\n${gone}\nan older warning`,
+  ])
 })
 
 test('a session syncs and commits as it ends, and only a real failure is shown', async ($, on) => {

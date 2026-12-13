@@ -17,6 +17,7 @@ use crate::{
     file::{self, AtPath, pretty},
     repo,
     settings_file::{self, FILE, Homes, LOCAL, Layer},
+    tell::tell,
 };
 
 /// The type of a project's id: `project_` and a UUIDv7, as a TypeID.
@@ -218,7 +219,7 @@ impl Project {
         Ok((holds && self.held(homes)?.is_none()).then_some(old))
     }
 
-    /// Says once per process, on stderr, that the private settings ai 0.17 kept for this project
+    /// Tells once per process ([`tell`]) that the private settings ai 0.17 kept for this project
     /// are read by no command until the [converter](CONVERTER) moves them.
     pub(crate) fn warn_unconverted(&self, homes: &Homes) -> Result<()> {
         static TOLD: AtomicBool = AtomicBool::new(false);
@@ -226,12 +227,12 @@ impl Project {
             && fs::metadata(old.join(FILE)).is_ok_and(|m| m.len() > 0)
             && !TOLD.swap(true, Ordering::Relaxed)
         {
-            eprintln!(
+            tell(format!(
                 "This project's private settings in {} are not read until they are converted: \
                  run `{CONVERTER} {}`.",
                 pretty(&old.join(FILE)),
                 pretty(&self.home)
-            );
+            ));
         }
         Ok(())
     }
