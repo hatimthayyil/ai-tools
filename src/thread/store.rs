@@ -417,6 +417,13 @@ impl Store {
         file::lock(&dir.join(format!("{session}.lock")))
     }
 
+    /// The file of the lock [`Store::session_lock`] takes.
+    #[cfg(test)]
+    pub(super) fn session_file(&self, harness: &str, session: &str) -> PathBuf {
+        let dir = self.local.join("sessions").join(harness);
+        dir.join(format!("{session}.lock"))
+    }
+
     /// The thread `session` is attached to: the one whose last change of the session's
     /// attachment attached it. An error if several did, which no command of ai records but a
     /// merge of `~/ai` can leave; detaching the session clears it.
@@ -725,6 +732,12 @@ impl Thread {
     /// The writers' lock on this thread's files; an error if the thread is gone.
     pub(super) fn writer(&self) -> Result<file::Lock> {
         self.held(file::lock(&self.local_file(WRITE_LOCK)?)?)
+    }
+
+    /// The file of the lock [`Thread::writer`] takes.
+    #[cfg(test)]
+    pub(super) fn writer_file(&self) -> PathBuf {
+        self.local.join(WRITE_LOCK)
     }
 
     /// The file `name` among this machine's files for the thread, their directory made.
@@ -1324,7 +1337,9 @@ mod tests {
         thread::{
             model::turns,
             record::LineKind,
-            testing::{create, homes, init, init_beside, mv, open, remove, rename, restore},
+            testing::{
+                create, homes, init, init_beside, mv, open, remove, rename, restore, waiting_for,
+            },
             write::{Attach, Commit, DropLines, PutLines, When, commit_asked},
         },
     };
@@ -1628,7 +1643,7 @@ mod tests {
         });
         assert_eq!(waited.recv_timeout(Duration::from_secs(5)).unwrap(), "dev");
         drop(compacting);
-        thread::sleep(Duration::from_millis(200));
+        waiting_for(&dev.writer_file(), 1);
         assert!(dev.exists().unwrap(), "it moved under the writer's lock");
         drop(writing);
         assert_eq!(renaming.join().unwrap().unwrap(), "reviewer");
@@ -1646,11 +1661,11 @@ mod tests {
             let s = open(&path);
             rename("dev", "reviewer").apply(&s, quiet).map(|t| t.name)
         });
-        thread::sleep(Duration::from_millis(200));
+        waiting_for(&dev.writer_file(), 1);
         let session = s.session_lock("claude", "s-2").unwrap();
         attach_event(&dev, "s-2");
         drop(writing);
-        thread::sleep(Duration::from_millis(200));
+        waiting_for(&s.session_file("claude", "s-2"), 1);
         assert!(dev.exists().unwrap(), "it moved under the session's lock");
         drop(session);
         assert_eq!(renaming.join().unwrap().unwrap(), "reviewer");
@@ -1874,11 +1889,11 @@ mod tests {
         });
         assert_eq!(waited.recv_timeout(Duration::from_secs(5)).unwrap(), "dev");
         drop(compacting);
-        thread::sleep(Duration::from_millis(200));
+        waiting_for(&dev.writer_file(), 1);
         let session = s.session_lock("claude", "s-2").unwrap();
         attach_event(&dev, "s-2");
         drop(writing);
-        thread::sleep(Duration::from_millis(200));
+        waiting_for(&s.session_file("claude", "s-2"), 1);
         assert!(dev.exists().unwrap(), "it went under the session's lock");
         drop(session);
         assert!(removing.join().unwrap().unwrap().is_some());
@@ -2326,7 +2341,7 @@ mod tests {
         drop(compacting);
         assert_eq!(wait(), "moved");
         drop(compacting_there);
-        thread::sleep(Duration::from_millis(200));
+        waiting_for(&moved.writer_file(), 1);
         assert!(dev.exists().unwrap(), "it moved under the writer's lock");
         drop(writing_there);
         assert_eq!(moving.join().unwrap().unwrap(), "moved");
@@ -2349,14 +2364,17 @@ mod tests {
                 .apply(&open(&path), &named(&path, "b"), quiet, no)
                 .map(|t| t.name)
         });
-        thread::sleep(Duration::from_millis(200));
+        // Of its sessions' locks, it waits for the one held in the other project, whichever of
+        // the projects it takes first.
+        let held_there = to.session_file("claude", "s-1");
+        waiting_for(&held_there, 1);
         let session = s.session_lock("claude", "s-2").unwrap();
         attach_event(&dev, "s-2");
         drop(writing);
-        thread::sleep(Duration::from_millis(200));
+        waiting_for(&held_there, 1);
         assert!(dev.exists().unwrap(), "it moved under a session's lock");
         drop(session);
-        thread::sleep(Duration::from_millis(200));
+        waiting_for(&held_there, 1);
         assert!(dev.exists().unwrap(), "it moved under a session's lock");
         drop(there);
         assert_eq!(moving.join().unwrap().unwrap(), "dev");

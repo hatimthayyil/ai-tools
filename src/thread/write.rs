@@ -1013,7 +1013,8 @@ mod tests {
     use crate::thread::{
         sync::read,
         testing::{
-            attach, carry, create, detach, homes, init, init_beside, mv, open, remove, rename, sync,
+            attach, carry, create, detach, homes, init, init_beside, mv, open, remove, rename,
+            sync, waiting_for,
         },
     };
 
@@ -1108,7 +1109,7 @@ mod tests {
                 .apply(&open(&path), |_| {})
                 .map(|t| t.name().to_string())
         });
-        thread::sleep(Duration::from_millis(200));
+        waiting_for(&store.session_file("claude", "s-1"), 1);
         assert!(store.thread("dev").unwrap().exists().unwrap());
         resume.send(()).unwrap();
         let synced = syncing.join().unwrap().unwrap();
@@ -1296,7 +1297,8 @@ mod tests {
         let store = open(dir);
         let transcript = dir.join("s-1.jsonl");
         fs::write(&transcript, plain()).unwrap();
-        let writing = store.thread("dev").unwrap().writer().unwrap();
+        let dev = store.thread("dev").unwrap();
+        let writing = dev.writer().unwrap();
         let (read_done, observed) = mpsc::channel();
         let path = dir.to_path_buf();
         let attaching = thread::spawn(move || {
@@ -1309,7 +1311,7 @@ mod tests {
         observed.recv_timeout(Duration::from_secs(5)).unwrap();
         let path = dir.to_path_buf();
         let moving = thread::spawn(move || other(open(&path)));
-        thread::sleep(Duration::from_millis(100));
+        waiting_for(&dev.writer_file(), 2);
         drop(writing);
         let attached = attaching.join().unwrap();
         moving.join().unwrap();
