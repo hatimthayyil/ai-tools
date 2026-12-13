@@ -92,7 +92,8 @@ type HookEvent = {
 
 /**
  * What `ai thread hook claude` answered: the thread the session is attached to after the event,
- * none for no thread; the thread's view; and what failed, as a line for the user.
+ * none for no thread; the thread's view; and what failed, for the user, a line or more. A
+ * failure beside a thread left the event done, as a commit of `~/ai` ai could not ask for does.
  */
 type Answer = { thread?: string; view?: string; failed?: string }
 
@@ -362,6 +363,7 @@ async function carry($: EngineInterface, old: string, view: string, direction: s
       : `It holds no view, which was refused (${unseen}): have Claude run ai view.`
   if (carried.thread !== undefined) {
     $.ui.log(`Folded into a new session. Attached to ${carried.thread}. ${holds}`)
+    if (carried.failed !== undefined) $.ui.log(carried.failed)
   } else {
     const why = carried.failed ?? `Session ${old} is attached to none now.`
     $.ui.log(
@@ -378,7 +380,8 @@ type Built = { old: string; args: string[]; isAttached: boolean }
 
 /**
  * Builds the thread's view of the session once its transcript is flushed, writing the lines it
- * needs, however long they take. Returns the session as built, or why it folds nothing.
+ * needs, however long they take. Returns the session as built, or why it folds nothing. What ai
+ * says failed beside a thread, which left the view built, is logged.
  */
 async function build($: EngineInterface, cancelled: AbortSignal): Promise<Built | { failed: string }> {
   await $.clock.sleep(FLUSH_MS)
@@ -386,8 +389,9 @@ async function build($: EngineInterface, cancelled: AbortSignal): Promise<Built 
   const path = await transcriptOf($, old)
   const ready = await viewHook($, eventOf('Fold', old, path), cancelled)
   if (cancelled.aborted) return { failed: 'Not folded: cancelled.' }
-  if (ready.failed !== undefined) return { failed: `Not folded: ${ready.failed}` }
   const isAttached = ready.thread !== undefined
+  if (ready.failed !== undefined && !isAttached) return { failed: `Not folded: ${ready.failed}` }
+  if (ready.failed !== undefined) $.ui.log(ready.failed)
   if (isAttached && (ready.view ?? '') === '') return { failed: 'Not folded: the thread holds nothing yet.' }
   if (!isAttached && (await isWithheld($))) return { failed: WITHHELD }
   return { old, args: sessionArgs(old, path), isAttached }
