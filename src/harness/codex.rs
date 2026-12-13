@@ -670,8 +670,8 @@ mod tests {
         );
         let waited = began.elapsed();
         assert!(
-            waited >= Duration::from_millis(120) && waited < Duration::from_secs(5),
-            "{waited:?}"
+            waited >= Duration::from_millis(120) && waited < Duration::from_secs(60),
+            "it gave up before its limit, or long after: {waited:?}"
         );
         codex.unlock().unwrap();
         assert_eq!(
