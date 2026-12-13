@@ -1100,7 +1100,6 @@ fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
         &["attach", "dev"][..],
         &["detach"],
         &["list"],
-        &[],
         &["view"],
         &["view", "dev"],
         &["zoom", "-t", "dev", "0"],
@@ -1115,6 +1114,10 @@ fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
         fails(both(cmd), BOTH);
     }
     fails_with(both(&["grep", "-t", "dev", "x"]), 2, BOTH);
+    // The bare form takes no flags, so it names the command that does.
+    let (told, _) = BOTH.split_once(" Say which").unwrap();
+    let which = "ai thread view --harness claude or ai thread view --harness codex";
+    fails(both(&[]), &format!("{told} Say which: {which}.\n"));
     for cmd in ["view", "reply"] {
         fails(s.named(&s.repo(), &env, &[cmd]), BOTH);
     }
