@@ -19,7 +19,6 @@ use anstyle::Style;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use clap_complete::{ArgValueCandidates, ArgValueCompleter};
-use dialoguer::Select;
 use jiff::Timestamp;
 
 use crate::{
@@ -33,7 +32,7 @@ use crate::{
     page,
     progress::{About, Mode, Past, Progress},
     project::Project,
-    repo,
+    prompt, repo,
     settings::{self, Settings, header},
     settings_file::{FILE, Homes},
     summariser::{self, Backend, WAIT},
@@ -716,12 +715,7 @@ fn choose(store: &Store, session: bool, usage: &str) -> Result<Thread> {
     infos.sort_by_key(|t| Reverse(t.newest.as_ref().map(|h| h.ts)));
     let rows = table(&rows(&infos, None), plain);
     if io::stdin().is_terminal() && io::stderr().is_terminal() {
-        let picked = Select::new()
-            .with_prompt("Which thread?")
-            .items(&rows)
-            .default(0)
-            .interact_opt()?;
-        let Some(i) = picked else {
+        let Some(i) = prompt::select("Which thread?", &rows)? else {
             bail!("No thread chosen.");
         };
         return store.thread(&infos[i].name);
