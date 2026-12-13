@@ -1413,11 +1413,11 @@ test('a session syncs and commits as it ends, and only a real failure is shown',
   expect(world.logs).toEqual([failed])
 })
 
-test('what ai thread hook warned of at a new start and in /fold is logged, each time, and both go on', async ($, on) => {
+test('what ai thread hook tells at a new start and in /fold is logged, once from the fold’s start until its end, and both go on', async ($, on) => {
   const gone = 'Thread dev: /t/s-1.jsonl is gone; this thread read 8B of it.'
   const world = engine(on, args => {
-    const [code, stdout, stderr] = views(args)
-    return sentOf(args) === undefined ? [code, stdout, stderr] : [code, stdout, `${gone}\n`]
+    const event = sentOf(args)
+    return event === undefined ? views(args) : [0, toldOnDev(event, [gone]), '']
   })
   const cleared = clearing(on, world)
   expect((await start($)).additionalContext).toEqual([PROJECT, VIEW])
@@ -1427,14 +1427,22 @@ test('what ai thread hook warned of at a new start and in /fold is logged, each 
   await world.clock.advance(0)
   await world.clock.advance(FLUSH_MS)
   expect(cleared.rows).toEqual([WOKE])
+  expect(world.calls.filter(call => sentOf(call) !== undefined)).toEqual([
+    hooked(STARTUP),
+    hooked(FOLD),
+    hooked(FOLD),
+    hooked(goingOn()),
+  ])
   expect(world.logs).toEqual([
     gone,
     gone,
     gone,
     'Folding.',
-    gone,
     "Folded into a new session. Attached to dev. It holds your memory's view and the thread's.",
   ])
+  await stop($)
+  await world.clock.advance(FLUSH_MS)
+  expect(world.logs.at(-1)).toBe(gone)
 })
 
 test('ai thread hook has 30 s at a turn end and the end, and ten minutes for a fold’s attach; only a view it builds has no limit', async ($, on) => {
