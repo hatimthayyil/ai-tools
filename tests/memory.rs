@@ -2340,3 +2340,34 @@ fn a_note_cut_short_is_unread_and_the_next_note_takes_its_number() {
         (1, "Message 1 of the memory is corrupt: it is numbered 2.")
     );
 }
+
+/// Parallel first inits, before `~/ai` is a git repository: every one opens the memory, and the
+/// record is one memory's, committed.
+#[test]
+fn parallel_first_inits_open_one_memory() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let homes = Homes::at(&root.join("home"));
+    fs::create_dir_all(&homes.home).unwrap();
+    let runs: Vec<_> = (0..8)
+        .map(|_| {
+            common::ai(&root)
+                .args(["init"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for r in runs {
+        let o = r.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", common::text(&o));
+    }
+    common::committed(&homes.repo);
+    common::ended(&root);
+    let site = Site(homes);
+    let store = Store::open(&site).unwrap();
+    assert_eq!(store.snapshot().unwrap().log_len().unwrap(), 0);
+    let format = fs::read_to_string(site.root().join("format")).unwrap();
+    assert_eq!(format, "4\n");
+}
