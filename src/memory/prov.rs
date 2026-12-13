@@ -60,11 +60,12 @@ pub struct Told {
     pub several: Option<Several>,
 }
 
-/// The agent, model and session, read through `var`: `AI_AGENT`, `AI_MODEL` and `AI_SESSION`
-/// when set, else what the harness of the session the environment names tells
-/// ([`harness::detect`]). While it names no session, the agent is the one harness whose variables
-/// are set, and none when those of two are. The harness tells the model from the session's
-/// transcript, which it looks for from `cwd`.
+/// The agent, model and session, read through `var`. The agent and the model are `AI_AGENT` and
+/// `AI_MODEL` when set, else what the harness of the session the environment names tells
+/// ([`harness::detect`]). The session is that session, and `AI_SESSION` only while the
+/// environment names none. While it names no session, the agent is the one harness whose
+/// variables are set, and none when those of two are. The harness tells the model from the
+/// session's transcript, which it looks for from `cwd`.
 ///
 /// When the environment names a session of more than one harness, nothing tells which of them
 /// runs the command, so none of the three is told, and [`Told::several`] says why. `AI_AGENT`
