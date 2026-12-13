@@ -11,7 +11,7 @@ use std::{
     io::{self, BufRead},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -207,7 +207,9 @@ fn transcript_path(config: &Path, session: &str, cwd: &Path) -> PathBuf {
 }
 
 /// The transcript of `session` under `config`: in the project folder of `cwd`, the folder the
-/// session started in, else in whichever project folder holds it.
+/// session started in, else in whichever project folder holds it. Of several that hold it, the
+/// file written last: the one the session writes to, where another is a copy left behind. The
+/// order a folder lists its entries in is not kept, so it chooses nothing.
 fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<PathBuf> {
     if session.is_empty()
         || !session
@@ -225,7 +227,12 @@ fn transcript(config: &Path, session: &str, cwd: &Path) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|e| e.path().join(&file))
-        .find(|p| p.is_file())
+        .filter_map(|p| {
+            let meta = fs::metadata(&p).ok().filter(|m| m.is_file())?;
+            Some((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), p))
+        })
+        .max()
+        .map(|(_, p)| p)
 }
 
 /// The sessions `claude agents --json` lists under the configuration directory `config`, the
