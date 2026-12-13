@@ -888,10 +888,9 @@ fn attach_sync_and_detach() {
     let o = s.outside(&["attach", "dev", "--harness", "claude", "--session", "s-1"]);
     assert_eq!(code(&o), 1);
     assert!(stderr(&o).starts_with("Not in a project"));
-    fails(
-        s.outside(&["sync", "--harness", "claude", "--session", "s-1"]),
-        "This session is not attached to a thread.\n",
-    );
+    let o = s.outside(&["sync", "--harness", "claude", "--session", "s-1"]);
+    assert_eq!(code(&o), 1);
+    assert!(stderr(&o).starts_with("Not in a project"), "{}", stderr(&o));
 }
 
 /// A transcript's first row as `/fold` leaves it: the view the plugin appended, in a session

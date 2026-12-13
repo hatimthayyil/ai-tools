@@ -1823,11 +1823,13 @@ fn detach(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<
 }
 
 /// `ai thread sync`: copies session `s`'s new entries into its thread, as [`sync_into`] does, and
-/// says how many it copied. An error outside a session, and for one attached to no thread.
+/// says how many it copied. An error outside a session, outside a project, and for a session
+/// attached to no thread.
 fn sync(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     let Some(c) = s.current()? else {
         bail!("No session: run this inside a session, or pass --harness and --session.");
     };
+    Project::require(homes, cwd)?;
     match sync_into(homes, cwd, c)? {
         None => bail!("This session is not attached to a thread."),
         Some((thread, 0)) => writeln!(out, "Thread {thread} already holds all of this session.")?,
