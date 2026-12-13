@@ -17,6 +17,7 @@ pub mod settings;
 pub mod settings_file;
 pub mod store;
 pub mod summariser;
+pub mod tell;
 pub mod text;
 pub mod thread;
 pub mod tree;

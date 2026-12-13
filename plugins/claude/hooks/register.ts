@@ -92,10 +92,11 @@ type HookEvent = {
 
 /**
  * What `ai thread hook claude` answered: the thread the session is attached to after the event,
- * none for no thread; the thread's view; and what failed, for the user, a line or more. A
- * failure beside a thread left the event done, as a commit of `~/ai` ai could not ask for does.
+ * none for no thread; the thread's view; what failed, for the user, a line or more; and `told`,
+ * its warnings, which `heard` logs. A failure beside a thread left the event done, as a commit
+ * of `~/ai` ai could not ask for does.
  */
-type Answer = { thread?: string; view?: string; failed?: string }
+type Answer = { thread?: string; view?: string; failed?: string; told?: string[] }
 
 const HOOK = ['thread', 'hook', 'claude']
 
@@ -138,14 +139,20 @@ async function viewHook($: EngineInterface, event: HookEvent, cancelled?: AbortS
 
 /**
  * What a run of `ai thread hook claude`, `ran`, answered: a JSON object, or nothing. A run that
- * failed, or answered what the plugin cannot read, answers why; a warning ai wrote on stderr is
- * logged.
+ * failed, or answered what the plugin cannot read, answers why. What ai told beside the answer,
+ * its `told` and anything it wrote on stderr, is logged as one entry (`tell`).
  */
 function heard($: EngineInterface, ran: Ran): Answer {
   const said = ran.stderr.trim()
   if (ran.exitCode !== 0) return { failed: `ai thread hook failed: ${said || `ai exited with code ${ran.exitCode}.`}` }
-  if (said !== '') $.ui.log(said)
-  return answered(ran.stdout)
+  const answer = answered(ran.stdout)
+  tell($, [...(answer.told ?? []), ...(said === '' ? [] : [said])])
+  return answer
+}
+
+/** Logs `lines`, what ai told beside an answer, as one entry. */
+function tell($: EngineInterface, lines: string[]): void {
+  if (lines.length > 0) $.ui.log(lines.join('\n'))
 }
 
 /** The answer `ai thread hook claude` printed, `stdout`. */
@@ -154,13 +161,15 @@ function answered(stdout: string): Answer {
   const isObject = (v: unknown): v is Record<string, unknown> =>
     typeof v === 'object' && v !== null && !Array.isArray(v)
   const isText = (v: unknown): v is string | undefined => v === undefined || typeof v === 'string'
+  const isLines = (v: unknown): v is string[] | undefined =>
+    v === undefined || (Array.isArray(v) && v.every(line => typeof line === 'string'))
   try {
     const a: unknown = JSON.parse(stdout)
     const specific = isObject(a) ? (a.hookSpecificOutput ?? {}) : undefined
     if (isObject(a) && isObject(specific)) {
       const { systemMessage: failed } = a
-      const { additionalContext: view, thread } = specific
-      if (isText(failed) && isText(view) && isText(thread)) return { thread, view, failed }
+      const { additionalContext: view, thread, told } = specific
+      if (isText(failed) && isText(view) && isText(thread) && isLines(told)) return { thread, view, failed, told }
     }
   } catch {
     // Answered below.

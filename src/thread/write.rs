@@ -20,6 +20,7 @@ use crate::{
     settings::Settings,
     settings_file::Homes,
     store::Table,
+    tell::tell,
     thread::{
         model::Transcript,
         record::{Event, Key, Line, LineOp, State, Track, check_id, parent},
@@ -249,7 +250,7 @@ impl Attach {
             },
         };
         let added = ingest(&target, &snap, &mut b, &t)?;
-        tell(&added);
+        tell_unheld(&added);
         if bound.as_ref() != Some(&b) {
             put_track(&target, &b)?;
         }
@@ -396,7 +397,7 @@ fn catch_up(
     };
     let _w = thread.writer()?;
     let added = ingest(&thread, &thread.snapshot()?, &mut b, &t)?;
-    tell(&added);
+    tell_unheld(&added);
     if b != old {
         put_track(&thread, &b)?;
     }
@@ -428,11 +429,11 @@ fn ingest(thread: &Thread, snap: &Snapshot, b: &mut Track, t: &Transcript) -> Re
     Ok(i.added)
 }
 
-/// Tells each warning of `added`, that a file no longer holds what a thread read of it, on
-/// stderr.
-fn tell(added: &Added) {
+/// Tells ([`tell`]) each warning of `added`, that a file no longer holds what a thread read of
+/// it.
+fn tell_unheld(added: &Added) {
     for l in &added.unheld {
-        eprintln!("{l}");
+        tell(l);
     }
 }
 
