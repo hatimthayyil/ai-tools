@@ -15,6 +15,9 @@ const FLUSH_MS = 1_100
 const USAGE = 'Usage: /ai new <name> | /ai attach <name> | /ai detach'
 /** What `/fold` sends the session as the user's words, before its direction, once the command has left the model the instructions for a handoff. */
 const REQUEST = 'Fold this session.'
+/** Why `/fold` asks for no handoff when ai's answer to its `Fold` holds no instructions for one. */
+const NO_INSTRUCTIONS =
+  'Not folded: ai gave no instructions for the handoff, as an ai older than this plugin does. Upgrade ai, then fold again.'
 /** Why a handoff turn that ended for `reason` wrote no handoff. */
 const UNWRITTEN: Record<TurnCompleteReason, string> = {
   answer: 'the handoff turn ended with no answer',
@@ -93,11 +96,11 @@ type HookEvent = {
 
 /**
  * What `ai thread hook claude` answered: the thread the session is attached to after the event,
- * none for no thread; the thread's view; what failed, for the user, a line or more; and `told`,
- * its warnings, which `heard` logs. A failure beside a thread left the event done, as a commit
- * of `~/ai` ai could not ask for does.
+ * none for no thread; the thread's view; for `Fold`, the instructions for the handoff; what
+ * failed, for the user, a line or more; and `told`, its warnings, which `heard` logs. A failure
+ * beside a thread left the event done, as a commit of `~/ai` ai could not ask for does.
  */
-type Answer = { thread?: string; view?: string; failed?: string; told?: string[] }
+type Answer = { thread?: string; view?: string; handoff?: string; failed?: string; told?: string[] }
 
 const HOOK = ['thread', 'hook', 'claude']
 
@@ -178,8 +181,10 @@ function answered(stdout: string): Answer {
     const specific = isObject(a) ? (a.hookSpecificOutput ?? {}) : undefined
     if (isObject(a) && isObject(specific)) {
       const { systemMessage: failed } = a
-      const { additionalContext: view, thread, told } = specific
-      if (isText(failed) && isText(view) && isText(thread) && isLines(told)) return { thread, view, failed, told }
+      const { additionalContext: view, handoff, thread, told } = specific
+      if (isText(failed) && isText(view) && isText(handoff) && isText(thread) && isLines(told)) {
+        return { thread, view, handoff, failed, told }
+      }
     }
   } catch {
     // Answered below.
@@ -314,18 +319,22 @@ async function exchange($: EngineInterface): Promise<string | undefined> {
 }
 
 /**
- * Asks the session for its handoff, aimed at `direction`: the command leaves the model the
- * instructions, with where the exchange with its pair stands when the session is attached to a
- * thread that has one or is one, then `REQUEST`, with `Next:` and the direction after it, goes
- * in as the user's words once the command has returned and the session is idle. The fold follows
- * when `turn.complete` hears that turn end. Returns what the command answers.
+ * Asks the session for its handoff, aimed at `direction`: the command leaves the model
+ * `instructions`, ai's answer to the build's `Fold`, with where the exchange with its pair stands
+ * when the session is attached to a thread that has one or is one, then `REQUEST`, with `Next:`
+ * and the direction after it, goes in as the user's words once the command has returned and the
+ * session is idle. The fold follows when `turn.complete` hears that turn end. Returns what the
+ * command answers; with no instructions, as from an `ai` older than the plugin, why it asks for
+ * nothing.
  */
-async function request($: EngineInterface, direction: string, isAttached: boolean): Promise<CommandRunResult> {
-  let instructions: string
-  try {
-    instructions = await $.fs.read(`${$.plugin.root}/prompts/fold.txt`)
-  } catch (err) {
-    return { text: await handBack($, `Not folded: ${String(err)}`, direction) }
+async function request(
+  $: EngineInterface,
+  direction: string,
+  isAttached: boolean,
+  instructions: string | undefined,
+): Promise<CommandRunResult> {
+  if (instructions === undefined || instructions === '') {
+    return { text: await handBack($, NO_INSTRUCTIONS, direction) }
   }
   const section = isAttached ? await exchange($) : undefined
   const asked: Handoff = { request: direction === '' ? REQUEST : `${REQUEST} Next: ${direction}`, direction }
@@ -468,8 +477,8 @@ function keep($: EngineInterface, old: string, id: string, path: string | undefi
   }).catch((err: unknown) => $.ui.log(`ai: session ${id} was not kept on the thread: ${String(err)}`))
 }
 
-/** A session whose thread's view `ai thread hook claude` built for a fold: its id, its `ai` arguments, and whether it is attached. */
-type Built = { old: string; args: string[]; isAttached: boolean }
+/** A session whose thread's view `ai thread hook claude` built for a fold: its id, its `ai` arguments, whether it is attached, and the instructions for its handoff ai answered with. */
+type Built = { old: string; args: string[]; isAttached: boolean; handoff?: string }
 
 /**
  * Builds the thread's view of the session once its transcript is flushed, writing the lines it
@@ -487,7 +496,7 @@ async function build($: EngineInterface, cancelled: AbortSignal): Promise<Built 
   if (ready.failed !== undefined) $.ui.log(ready.failed)
   if (isAttached && (ready.view ?? '') === '') return { failed: 'Not folded: the thread holds nothing yet.' }
   if (!isAttached && (await isWithheld($))) return { failed: WITHHELD }
-  return { old, args: sessionArgs(old, path), isAttached }
+  return { old, args: sessionArgs(old, path), isAttached, handoff: ready.handoff }
 }
 
 /**
@@ -877,7 +886,9 @@ export const register: Register = on => {
     const direction = e.args.trim()
     if (folding) return { text: await handBack($, 'Not folded: a fold is under way.', direction) }
     const built = await build($, next.signal)
-    return 'failed' in built ? { text: await handBack($, built.failed, direction) } : request($, direction, built.isAttached)
+    return 'failed' in built
+      ? { text: await handBack($, built.failed, direction) }
+      : request($, direction, built.isAttached, built.handoff)
   })
 
   on('turn.complete', async ($, e, next) => {

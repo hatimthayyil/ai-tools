@@ -1,6 +1,7 @@
 //! What a harness's hooks tell ai, and what ai answers them: `ai thread hook <harness>`. A
 //! harness's [`Hook`] reads its hook's input into an [`Event`] and writes an [`Answer`] in its
-//! hook output format; what ai does for an event is the same for every harness.
+//! hook output format; what ai does for an event is the same for every harness, and so are the
+//! instructions for a fold's handoff ([`handoff`]) but for their opening, which is the harness's.
 
 use std::path::PathBuf;
 
@@ -15,6 +16,21 @@ pub trait Hook {
     /// `answer` to `event` in the harness's hook output format, lines told to the user included;
     /// empty when it has nothing to say.
     fn answer(&self, event: &Event, answer: &Answer) -> Result<String>;
+
+    /// The opening of the instructions for a fold's handoff ([`handoff`]), a paragraph or more
+    /// ending in a newline: how the user asked for the fold in this harness, where their
+    /// direction is, and where the work goes on once the handoff is written.
+    fn fold_opening(&self) -> &'static str;
+}
+
+/// The instructions for a fold's handoff that are the same in every harness: what to write, in
+/// which parts, how to cite it, and how to aim it at a direction.
+const HANDOFF: &str = include_str!("prompts/fold.txt");
+
+/// The instructions for a fold's handoff in the harness `hook` answers for: its opening, a blank
+/// line, then what every harness's fold asks for.
+pub fn handoff(hook: &dyn Hook) -> String {
+    format!("{}\n{HANDOFF}", hook.fold_opening())
 }
 
 /// An event of a harness's session.
@@ -57,7 +73,7 @@ pub enum Kind {
     TurnEnd,
     /// It ended.
     End,
-    /// A fold of it asks for its thread's view.
+    /// A fold of it asks for its thread's view and the instructions for its handoff.
     Fold,
 }
 
@@ -85,6 +101,9 @@ pub struct Answer {
     pub thread: Option<String>,
     /// Text for the model: the thread's view.
     pub context: Option<String>,
+    /// Text for the model: the instructions for a fold's handoff ([`handoff`]), in every answer
+    /// to a fold, attached or not, failed or not.
+    pub handoff: Option<String>,
     /// Lines for the user beside what failed, each once: warnings, such as that an earlier
     /// commit of `~/ai` failed or that a file a thread read is gone, which a command other than
     /// `ai thread hook` prints on stderr ([`crate::tell`]).
