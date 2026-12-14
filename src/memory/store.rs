@@ -132,6 +132,11 @@ impl Site {
         self.0.name_to(c)
     }
 
+    /// Whether a record is here: its folder holds a format file.
+    pub fn holds_record(&self) -> Result<bool> {
+        Ok(file::format(&self.root(), WHAT)?.is_some())
+    }
+
     /// Whether the record here holds a note; an error for a record of another format. A folder
     /// without a format file holds no record.
     pub fn holds_notes(&self) -> Result<bool> {

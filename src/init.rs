@@ -135,20 +135,26 @@ impl Lines<'_> {
 /// Sets up the memory unless this machine has it, with `init`, which is [`Init`] but in a test:
 /// its line, and whether to print the memory's instructions, as when the memory is new here,
 /// created or cloned with `~/ai`.
+///
+/// A memory not new to this init is set up on this machine only where its record was here
+/// before this init and this machine's files were not. One whose record was not here was made
+/// by another init on this machine beside this one, which made it new and printed the
+/// instructions: this init found it. The record is looked at first, as an init makes it before
+/// this machine's files.
 fn memory_step(
     homes: &Homes,
     init: &dyn Fn(&Site) -> Result<(Store, bool)>,
 ) -> Result<(String, bool)> {
     let site = Site(homes.clone());
-    let here = site.dir().is_dir();
+    let cloned = site.holds_record()? && !site.dir().is_dir();
     let (s, fresh) = init(&site)?;
     if fresh {
         return Ok((format!("Memory: created {site}."), true));
     }
     let n = plural(s.snapshot()?.log_len()?, "message");
-    Ok(match here {
-        true => (format!("Memory: {site}, {n}."), false),
-        false => (
+    Ok(match cloned {
+        false => (format!("Memory: {site}, {n}."), false),
+        true => (
             format!("Memory: {site}, {n}, set up on this machine."),
             true,
         ),
