@@ -37,6 +37,7 @@ use crate::{
     settings::{self, Settings, header},
     settings_file::{FILE, Homes},
     summariser::{self, Backend, WAIT},
+    tell::{gather, tell},
     text::plural,
     thread::{
         complete,
@@ -56,9 +57,9 @@ use crate::{
 pub const NOT_ATTACHED: u8 = 3;
 
 /// What the help of `ai thread hook` says of its input, output and exit code.
-const HOOK_HELP: &str = "The harness's hook gives the event as one JSON object on stdin; ai answers in that harness's hook output format, and prints nothing when it has nothing to say. It exits 0 whenever it could read the event, a failure inside it told in the answer, and 1 when it could not, the reason on stderr.
+const HOOK_HELP: &str = "The harness's hook gives the event as one JSON object on stdin; ai answers in that harness's hook output format, warnings included, and prints nothing when it has nothing to say. It exits 0 whenever it could read the event, a failure inside it told in the answer, and 1 when it could not, the reason on stderr.
 
-claude: the ai plugin's events, in Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact), and previous_session_id for a session that goes on from another, as after a fold's /clear. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.thread, the thread the session is attached to after the event.";
+claude: the ai plugin's events, in Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact), and previous_session_id for a session that goes on from another, as after a fold's /clear. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.thread, the thread the session is attached to after the event; hookSpecificOutput.told, lines for the user beside what failed, such as a warning that an earlier commit of ~/ai failed, which other commands print on stderr.";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -486,26 +487,27 @@ impl Current {
     }
 }
 
-/// Tells on stderr why the last commit of `~/ai` failed, while no commit has succeeded since:
+/// Tells ([`tell`]) why the last commit of `~/ai` failed, while no commit has succeeded since:
 /// what the store's events wrote since waits uncommitted.
 fn tell_failed(homes: &Homes) {
     match repo::failed(&homes.repo) {
         Ok(None) => {}
-        Ok(Some(why)) => eprintln!(
+        Ok(Some(why)) => tell(format!(
             "The last commit of ~/ai failed, so what ai wrote since waits uncommitted: {why} \
              Once that is fixed, the next event commits it, or run: ai commit"
-        ),
-        Err(e) => eprintln!(
+        )),
+        Err(e) => tell(format!(
             "Cannot read whether the last commit of ~/ai failed: {}",
             error::line(&e)
-        ),
+        )),
     }
 }
 
 /// Runs `op`, then applies `commit` to the thread store in `homes` of the project at or above
 /// `cwd`, whatever `op` returned, so what it wrote before failing is kept. `op`'s error comes
-/// first. A store this ai cannot read fails before `op` runs. A commit made [`When::Later`]
-/// fails unseen, so the command tells of an earlier commit's failure instead.
+/// first, the commit's then told ([`tell`]). A store this ai cannot read fails before `op` runs.
+/// A commit made [`When::Later`] fails unseen, so the command tells of an earlier commit's
+/// failure instead.
 fn committing<T>(
     homes: &Homes,
     cwd: &Path,
@@ -527,7 +529,7 @@ fn committing<T>(
         (Ok(_), Err(e)) => Err(e),
         (Err(e), Ok(())) => Err(e),
         (Err(e), Err(c)) => {
-            eprintln!("{}", error::line(&c));
+            tell(error::line(&c));
             Err(e)
         }
     }
@@ -1902,7 +1904,16 @@ fn hook(
 /// Each but a sync asks for the store's commit ([`When::Later`]), as `ai thread hook <h> <what>`;
 /// a sync tells of a failed one. A commit ai could not ask for is told in the answer beside what
 /// the event did.
+///
+/// What ai tells the user meanwhile ([`tell`]), which another command prints on stderr, is the
+/// answer's `told`: a harness shows what a hook answers, and not always its stderr.
 fn answer(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
+    let (acted, told) = gather(|| act(homes, cwd, h, event));
+    Answer { told, ..acted }
+}
+
+/// What [`answer`] does for `event`, and its answer but for what was told.
+fn act(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
     let c = Current {
         harness: h,
         session: event.session.clone(),
@@ -1933,7 +1944,7 @@ fn answer(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
                 Ok(done)
             }
             (Err(e), Err(c)) => {
-                eprintln!("{}", error::line(&c));
+                tell(error::line(&c));
                 Err(e)
             }
         }
@@ -2013,15 +2024,15 @@ fn viewed(homes: &Homes, cwd: &Path, c: Current) -> Result<Answer> {
 }
 
 /// Syncs session `c` a last time, then starts a backup run if the settings ask for one at a
-/// session's end, attached or not; a run that can't start is told on stderr, and the sync's
+/// session's end, attached or not; a run that can't start is told ([`tell`]), and the sync's
 /// outcome stands.
 fn ended(homes: &Homes, cwd: &Path, c: Current) -> Result<Answer> {
     let synced = sync_into(homes, cwd, c);
     if let Err(e) = backup::at_session_end(homes) {
-        eprintln!(
+        tell(format!(
             "The session's end started no backup run: {}",
             error::line(&e)
-        );
+        ));
     }
     Ok(synced?.map_or_else(Answer::none, |(t, _)| Answer::attached(t)))
 }

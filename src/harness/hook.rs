@@ -12,8 +12,8 @@ pub trait Hook {
     /// is not one, or lacks a field ai needs.
     fn event(&self, input: &[u8]) -> Result<Event>;
 
-    /// `answer` to `event` in the harness's hook output format; empty when it has nothing to
-    /// say.
+    /// `answer` to `event` in the harness's hook output format, lines told to the user included;
+    /// empty when it has nothing to say.
     fn answer(&self, event: &Event, answer: &Answer) -> Result<String>;
 }
 
@@ -62,6 +62,10 @@ pub struct Answer {
     pub thread: Option<String>,
     /// Text for the model: the thread's view.
     pub context: Option<String>,
+    /// Lines for the user beside what failed, each once: warnings, such as that an earlier
+    /// commit of `~/ai` failed or that a file a thread read is gone, which a command other than
+    /// `ai thread hook` prints on stderr ([`crate::tell`]).
+    pub told: Vec<String>,
     /// What failed, for the user: a line, and for some failures, such as a view's build whose
     /// lines failed, a line for each part that failed after it. The rest of the answer is what
     /// ai did all the same: a commit ai could not ask for leaves the thread and the view.
