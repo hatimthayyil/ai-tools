@@ -40,7 +40,7 @@ use crate::harness::{
 
 /// How `/fold` asks for the handoff, where the direction is, and that a new session goes on:
 /// the opening of the instructions for its handoff ([`crate::harness::hook::instructions`]).
-const OPENING: &str = include_str!("fold.txt");
+const OPENING: &str = include_str!("prompts/fold.txt");
 
 /// Claude Code's hook input, as far as ai reads it.
 #[derive(Deserialize)]
