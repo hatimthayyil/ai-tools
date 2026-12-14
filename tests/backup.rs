@@ -432,7 +432,7 @@ fn broken_settings_fail_ai_backup_alone_and_a_projects_file_may_not_hold_the_tab
         );
     }
     assert!(!m.repo().exists());
-    ok(&m.command(&["memory", "init"]).output().unwrap());
+    ok(&m.command(&["init"]).output().unwrap());
     ok(&m.command(&["memory", "config"]).output().unwrap());
 
     m.settings("[backup]\nrepository = \"backups\"\n");

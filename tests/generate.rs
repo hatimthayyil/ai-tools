@@ -74,6 +74,8 @@ impl Project {
         .unwrap();
         let p = Project { _tmp: tmp, root };
         fs::create_dir_all(p.dir()).unwrap();
+        // An ai.toml makes `ai init` make the directory a project, though it is no git checkout.
+        fs::write(p.dir().join("ai.toml"), "").unwrap();
         for args in [
             &["init"][..],
             &["thread", "new", "dev"],
