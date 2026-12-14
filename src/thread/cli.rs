@@ -26,7 +26,7 @@ use crate::{
     backup, error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
-    harness::{self, Claude, Harness, Launch},
+    harness::{Harness, Launch},
     page,
     progress::{About, Mode, Past, Progress},
     project::Project,
@@ -291,7 +291,7 @@ struct Build {
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"), add = ArgValueCandidates::new(complete::threads))]
     name: Option<String>,
-    #[arg(long, default_value = Claude.name(), value_parser = [Claude.name()], help = "the harness to run it in")]
+    #[arg(long, default_value = Harness::Claude.name(), value_parser = [Harness::Claude.name()], help = "the harness to run it in")]
     harness: String,
     #[arg(
         long,
@@ -356,8 +356,8 @@ impl Commit {
 /// The harness session a command is for: its flags, else the harness's environment.
 #[derive(Args, Debug)]
 pub struct Session {
-    #[arg(long, hide = true, default_value = Claude.name(), value_parser = harness::named, help = "the harness running the session")]
-    harness: &'static dyn Harness,
+    #[arg(long, hide = true, default_value_t = Harness::Claude, help = "the harness running the session")]
+    harness: Harness,
     #[arg(
         long,
         hide = true,
@@ -405,7 +405,7 @@ struct Targets {
 /// A session a command names.
 #[derive(Clone)]
 struct Current {
-    harness: &'static dyn Harness,
+    harness: Harness,
     session: String,
     transcript: Option<PathBuf>,
 }
@@ -413,7 +413,7 @@ struct Current {
 impl Default for Session {
     fn default() -> Session {
         Session {
-            harness: &Claude,
+            harness: Harness::Claude,
             session: None,
             transcript: None,
         }
@@ -424,7 +424,7 @@ impl Session {
     fn current(self) -> Option<Current> {
         let session = self
             .session
-            .or_else(|| self.harness.session(&|k| env::var(k).ok()))?;
+            .or_else(|| self.harness.adapter().session(&|k| env::var(k).ok()))?;
         Some(Current {
             harness: self.harness,
             session,
@@ -438,6 +438,7 @@ impl Current {
     fn transcript(&self, cwd: &Path) -> Option<PathBuf> {
         self.transcript.clone().or_else(|| {
             self.harness
+                .adapter()
                 .transcript(&|k| env::var(k).ok(), &self.session, cwd)
         })
     }
@@ -910,10 +911,10 @@ fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<Exi
 
 /// Renames thread `old` to `new`, then tells on stderr what still goes by the old name, changing
 /// none of it: each session of the thread that runs, with what the user types there to name it
-/// again ([`Harness::renaming`]), and each place a settings file names `old`. A session of a
-/// harness whose sessions ai gives no name goes by none, and its harness is not asked. A check
-/// that fails stops only itself: a harness that cannot tell which of its sessions run is told
-/// of beside what the others told.
+/// again ([`crate::harness::Adapter::renaming`]), and each place a settings file names `old`. A
+/// session of a harness whose sessions ai gives no name goes by none, and its harness is not
+/// asked. A check that fails stops only itself: a harness that cannot tell which of its sessions
+/// run is told of beside what the others told.
 fn rename(
     homes: &Homes,
     cwd: &Path,
@@ -932,8 +933,8 @@ fn rename(
     writeln!(out, "Renamed thread {old} to {new}.")?;
     match store.address(new) {
         Ok(address) => {
-            let named = |h: &dyn Harness| {
-                let typed = h.renaming(&address)?;
+            let named = |h: Harness| {
+                let typed = h.adapter().renaming(&address)?;
                 Some(format!("Name it again there: {typed}"))
             };
             let cannot = |e: &anyhow::Error, named: &str| {
@@ -970,7 +971,7 @@ fn rename(
                     }
                 }
                 Err(e) => {
-                    let named: Vec<String> = harness::ALL.into_iter().filter_map(named).collect();
+                    let named: Vec<String> = Harness::ALL.into_iter().filter_map(named).collect();
                     cannot(&e, &named.join(" "));
                 }
             }
@@ -1166,26 +1167,26 @@ struct Live {
 
 /// What one harness told of a thread's sessions: those that run on this machine, or why it
 /// cannot tell.
-type Told = (&'static dyn Harness, Result<Vec<Live>>);
+type Told = (Harness, Result<Vec<Live>>);
 
 /// What each harness tells of `sessions` of `thread`: those that run on this machine, or why
 /// it cannot tell. One harness's error keeps back none of what the others told. The harnesses
-/// are those of [`harness::ALL`] that `ask` picks and that have a session among `sessions`, in
+/// are those of [`Harness::ALL`] that `ask` picks and that have a session among `sessions`, in
 /// that order, each with its sessions in the order given. A harness is asked
-/// ([`Harness::running`]) under ai's own environment and under each configuration folder the
-/// thread's sessions of it were started under, which the thread's bindings tell; they are
-/// read once, and not at all when no harness is asked. A session of a harness ai does not
-/// know is taken as not running.
+/// ([`crate::harness::Adapter::running`]) under ai's own environment and under each
+/// configuration folder the thread's sessions of it were started under, which the thread's
+/// bindings tell; they are read once, and not at all when no harness is asked. A session of a
+/// harness ai does not know is taken as not running.
 fn running(
     thread: &Thread,
     sessions: &[(String, String)],
-    ask: impl Fn(&'static dyn Harness) -> bool,
+    ask: impl Fn(Harness) -> bool,
 ) -> Result<Vec<Told>> {
-    let of = |h: &dyn Harness| -> Vec<&str> {
+    let of = |h: Harness| -> Vec<&str> {
         let ours = sessions.iter().filter(|(name, _)| name == h.name());
         ours.map(|(_, s)| s.as_str()).collect()
     };
-    let asked: Vec<&'static dyn Harness> = harness::ALL
+    let asked: Vec<Harness> = Harness::ALL
         .into_iter()
         .filter(|h| !of(*h).is_empty() && ask(*h))
         .collect();
@@ -1200,7 +1201,7 @@ fn running(
             .filter(|b| b.harness == harness.name() && ours.contains(&b.session.as_str()))
             .filter_map(|b| b.config.clone())
             .collect();
-        let live = harness.running(&configs).map(|mut live| {
+        let live = harness.adapter().running(&configs).map(|mut live| {
             let named = |s: &str| {
                 let name = live.remove(s)?;
                 Some(Live {
@@ -1222,7 +1223,7 @@ fn running_in(
     store: &Store,
     name: &str,
     sessions: &[(String, String)],
-) -> Result<Vec<(&'static dyn Harness, Live)>> {
+) -> Result<Vec<(Harness, Live)>> {
     let all = || -> Result<_> {
         let mut out = Vec::new();
         for (harness, live) in running(&store.thread(name)?, sessions, |_| true)? {
@@ -1325,7 +1326,10 @@ fn worktree(store: &Store, cwd: &Path, name: &str) -> Result<PathBuf> {
 
 /// The name of thread `name`'s Claude Code sessions, its address: see [`Store::address`].
 fn title(store: &Store, name: &str) -> Result<String> {
-    Ok(Claude.session_name(&store.address(name)?)?.to_string())
+    Ok(Harness::Claude
+        .adapter()
+        .session_name(&store.address(name)?)?
+        .to_string())
 }
 
 /// Prints the name of thread `name`'s Claude Code sessions.
@@ -1390,7 +1394,7 @@ fn pair_name(
 fn launch(
     homes: &Homes,
     cwd: &Path,
-    h: &dyn Harness,
+    h: Harness,
     name: &str,
     title: &str,
     args: &[String],
@@ -1405,7 +1409,7 @@ fn launch(
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let start = h.start(&Launch {
+    let start = h.adapter().start(&Launch {
         dir: &dir,
         name: title,
         instructions: instructions.as_deref(),
@@ -1441,7 +1445,7 @@ fn resume(
 ) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
-    let h: &dyn Harness = &Claude;
+    let h = Harness::Claude;
     let title = title(&store, name)?;
     let newest = t
         .snapshot()?
@@ -1490,7 +1494,7 @@ fn resume(
             "the transcript of session {} is gone, and the thread read nothing of it",
             b.session
         ),
-        (None, Some(p)) => match h.ran_in(p)? {
+        (None, Some(p)) => match h.adapter().ran_in(p)? {
             Some(ran) => {
                 let dir = if store.holds(&ran) {
                     ran.clone()
@@ -1519,7 +1523,7 @@ fn resume(
                     instructions: instructions.as_deref(),
                     args,
                 };
-                return exec(&store, name, h.resume(&b.session, &launch)?);
+                return exec(&store, name, h.adapter().resume(&b.session, &launch)?);
             }
             None => format!("the transcript of session {} names no directory", b.session),
         },
@@ -2158,7 +2162,7 @@ fn reply(
     let Some(c) = s.current() else {
         bail!("No Claude Code session: run this inside one.");
     };
-    if c.harness.name() != Claude.name() {
+    if c.harness != Harness::Claude {
         bail!(
             "ai reply reads only Claude Code sessions, not {}.",
             c.harness
@@ -2207,7 +2211,7 @@ fn session_tree(cwd: &Path, c: &Current) -> Result<super::model::Tree> {
         e.downcast_ref::<io::Error>()
             .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
     };
-    let items = match c.harness.items(&c.session, &path) {
+    let items = match c.harness.adapter().items(&c.session, &path) {
         Err(e) if unwritten(&e) => Vec::new(),
         r => r?,
     };

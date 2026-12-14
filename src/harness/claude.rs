@@ -18,12 +18,12 @@ use serde_json::Value;
 
 use crate::{
     command,
-    harness::{Env, Harness, Launch, Start, Started, last_model},
+    harness::{Adapter, Env, Launch, Start, Started, last_model},
     thread::model::{Item, Transcript},
 };
 
 /// Claude Code, `claude`.
-pub struct Claude;
+pub(super) struct Claude;
 
 /// The variable that names Claude Code's configuration folder.
 const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
@@ -41,11 +41,7 @@ const AGENTS_LIMIT: Duration = Duration::from_secs(60);
 /// The most characters Claude Code keeps of a session's name, from `--name` or `/rename`.
 const NAME_MAX: usize = 200;
 
-impl Harness for Claude {
-    fn name(&self) -> &'static str {
-        "claude"
-    }
-
+impl Adapter for Claude {
     /// Claude Code sets `CLAUDECODE` in every command it runs; set to nothing, it says nothing.
     fn present(&self, var: Env) -> bool {
         var(MARKER).is_some_and(|v| !v.is_empty())
