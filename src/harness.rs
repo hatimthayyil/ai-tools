@@ -76,6 +76,9 @@ impl FromStr for Harness {
 }
 
 /// Everything ai asks of a harness. None of it has a default: a harness states every answer.
+/// An answer learns of the process ai runs in only from its arguments: the environment through an
+/// [`Env`], a folder as a path. A program an answer runs, or returns the [`Command`] of, is the
+/// exception: it inherits the environment of ai itself, changed only where the answer says.
 pub trait Adapter {
     /// Whether the environment, read through `var`, says this process runs under it.
     fn present(&self, var: Env) -> bool;
@@ -87,8 +90,9 @@ pub trait Adapter {
     /// `cwd` first; `None` when there is none.
     fn transcript(&self, var: Env, session: &str, cwd: &Path) -> Option<PathBuf>;
 
-    /// The model `session` last answered with, from its transcript; `None` when it cannot tell.
-    fn model(&self, var: Env, session: &str) -> Option<String>;
+    /// The model the session of the transcript at `path` last answered with; `None` when the
+    /// transcript does not tell.
+    fn model(&self, path: &Path) -> Option<String>;
 
     /// The configuration folder that holds the transcript at `transcript`, as the path names it;
     /// `None` when the path does not tell.
@@ -109,25 +113,21 @@ pub trait Adapter {
     /// only appending to it.
     fn rewrites(&self, path: &Path) -> bool;
 
-    /// `address` as the name of a session, the name other sessions send it messages by; an error
-    /// if the harness would cut it.
-    fn session_name<'a>(&self, address: &'a str) -> Result<&'a str>;
-
-    /// What the user types in a running session of the harness to name it `address`; `None`
-    /// for a harness whose sessions ai gives no name.
-    fn renaming(&self, address: &str) -> Option<String>;
+    /// How ai names its sessions; `None` for a harness whose sessions ai gives no name.
+    fn naming(&self) -> Option<&dyn Naming>;
 
     /// Its sessions that run on this machine, by id, each with its name if the harness tells
-    /// one. The harness is asked under ai's own environment, and under each of `configs`, the
-    /// configuration folders its sessions were started under.
-    fn running(&self, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>>;
+    /// one. The harness is asked under ai's own environment, which `var` reads, and under each
+    /// of `configs`, the configuration folders its sessions were started under.
+    fn running(&self, var: Env, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>>;
 
     /// The folder the session of the transcript at `path` ran in, as the transcript records it;
     /// `None` when it records none.
     fn ran_in(&self, path: &Path) -> Result<Option<PathBuf>>;
 
-    /// A new session as `launch` says, about to run.
-    fn start(&self, launch: &Launch) -> Result<Start>;
+    /// A new session as `launch` says, about to run, its transcript under the folder `var` names
+    /// for the harness.
+    fn start(&self, var: Env, launch: &Launch) -> Result<Start>;
 
     /// The command that runs `session` again, as `launch` says.
     fn resume(&self, session: &str, launch: &Launch) -> Result<Command>;
@@ -136,12 +136,24 @@ pub trait Adapter {
 /// How a harness reads the environment: a variable's value by its name, `None` when it is unset.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+/// How ai names the sessions of a harness whose sessions it names. A session goes by its thread's
+/// address, the name other sessions send it messages by: one ai starts or resumes is given it
+/// ([`Launch::name`]), and one that runs keeps the name it has until the user names it again.
+pub trait Naming {
+    /// `address` as the name of a session; an error if the harness would cut it.
+    fn name<'a>(&self, address: &'a str) -> Result<&'a str>;
+
+    /// What the user types in a running session of the harness to name it `address`.
+    fn renaming(&self, address: &str) -> String;
+}
+
 /// How a thread's session runs, new or resumed.
 pub struct Launch<'a> {
     /// The folder it runs in.
     pub dir: &'a Path,
-    /// Its name, as [`Adapter::session_name`] gave it.
-    pub name: &'a str,
+    /// Its name, as [`Naming::name`] gave it; `None` for a harness whose sessions ai gives no
+    /// name.
+    pub name: Option<&'a str>,
     /// The thread's instructions, added to the harness's own.
     pub instructions: Option<&'a str>,
     /// The user's arguments for the harness, last, so that theirs win.
@@ -267,6 +279,13 @@ mod tests {
             "pi".parse::<Harness>().unwrap_err().to_string(),
             "'pi' is not a harness ai knows: claude or codex."
         );
+    }
+
+    #[test]
+    fn ai_names_the_sessions_of_claude_code_and_no_session_of_codex() {
+        let typed = |h: Harness| h.adapter().naming().map(|n| n.renaming("p.dev"));
+        assert_eq!(typed(Harness::Claude).as_deref(), Some("/rename p.dev"));
+        assert_eq!(typed(Harness::Codex), None);
     }
 
     #[test]
