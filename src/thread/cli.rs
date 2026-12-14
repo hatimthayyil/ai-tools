@@ -26,7 +26,7 @@ use crate::{
     backup, error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
-    harness::{self, Harness, Launch},
+    harness::{self, Harness, Launch, Launcher},
     page,
     progress::{About, Mode, Past, Progress},
     project::Project,
@@ -43,7 +43,7 @@ use crate::{
         source::{self, Version},
         store::{Snapshot, Store, Thread, ThreadInfo, split_address},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
-        table::{Counts, DEFAULT_THREAD, Table},
+        table::{Counts, DEFAULT_HARNESS, DEFAULT_THREAD, Table},
         view::{Branch, role},
         write::{self, Synced, When},
     },
@@ -282,17 +282,18 @@ struct Build {
     background: bool,
 }
 
-/// A thread's newest session continued; a new one only for a thread with none, or when asked.
+/// A thread's newest session continued; a new one for a thread with none, when asked, or when
+/// `--harness` names another harness than the newest session's.
 #[derive(Args, Debug)]
 #[command(
-    about = "continue the thread's newest Claude Code session; start one if it has none.",
-    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins."
+    about = "continue the thread's newest session, in its harness; start one if it has none.",
+    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, the harness does not start. Either way it gets the thread's instructions, and in Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins.\n\nThe harness is the one --harness names, else that of the thread's newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the project's over your own. With --harness, a thread whose newest session is another harness's gets a new session in the harness named, which starts from the thread's view, and ai says so: an older session of that harness is not continued, as it holds none of the thread's turns since. --new starts a session in the harness the same order gives. ai cannot start or continue a Codex session yet, and says so when one is chosen."
 )]
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"), add = ArgValueCandidates::new(complete::threads))]
     name: Option<String>,
-    #[arg(long, default_value = Harness::Claude.name(), value_parser = [Harness::Claude.name()], help = "the harness to run it in")]
-    harness: String,
+    #[arg(long, help = resume_harness_help(), add = ArgValueCandidates::new(complete::harnesses))]
+    harness: Option<Harness>,
     #[arg(
         long,
         conflicts_with = "new",
@@ -301,8 +302,16 @@ pub struct Resume {
     restore: bool,
     #[arg(long, help = "start a new session instead of continuing the newest")]
     new: bool,
-    #[arg(last = true, help = "arguments for claude, after --")]
+    #[arg(last = true, help = "arguments for the harness, after --")]
     args: Vec<String>,
+}
+
+/// What the help of `ai thread resume` says of `--harness`: the order [`resume`] chooses in.
+fn resume_harness_help() -> String {
+    format!(
+        "the harness to continue or start in, {} [default: the thread's newest session's, else thread.harness in ai.toml, else {DEFAULT_HARNESS}]",
+        Harness::ALL.map(Harness::name).join(" or ")
+    )
 }
 
 impl Resume {
@@ -326,7 +335,8 @@ impl Resume {
             when: When::Now,
         };
         committing(homes, cwd, commit, || {
-            resume(homes, cwd, &name, &self.args, self.restore, self.new)
+            let (restore, new) = (self.restore, self.new);
+            resume(homes, cwd, &name, self.harness, &self.args, restore, new)
         })
     }
 }
@@ -357,7 +367,7 @@ impl Commit {
 /// ([`Session::current`]).
 #[derive(Args, Debug, Default)]
 pub struct Session {
-    #[arg(long, help = harness_help())]
+    #[arg(long, help = harness_help(), add = ArgValueCandidates::new(complete::harnesses))]
     harness: Option<Harness>,
     #[arg(
         long,
@@ -455,6 +465,14 @@ impl Session {
             transcript: self.transcript,
         }))
     }
+}
+
+/// Every harness whose sessions ai can start and resume, in the order of [`Harness::ALL`].
+fn runnable() -> Vec<Harness> {
+    Harness::ALL
+        .into_iter()
+        .filter(|h| h.adapter().launcher().is_some())
+        .collect()
 }
 
 /// `--harness` with each of `harnesses`, as an error offers them: `--harness claude or --harness
@@ -1376,7 +1394,9 @@ fn titled(store: &Store, h: Harness, name: &str) -> Result<String> {
     title(store, h, name)?.with_context(|| format!("ai gives {h} sessions no name."))
 }
 
-/// Prints the name of thread `name`'s Claude Code sessions.
+/// Prints the name of thread `name`'s Claude Code sessions. The harness is the caller's, not
+/// one read from the thread: a thread holds sessions of any harness and has none of its own,
+/// and the one caller is Claude Code's plugin, which names the session it runs in.
 fn session_name(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     store.existing(name)?;
@@ -1388,7 +1408,8 @@ fn session_name(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> R
 /// one session `s` is attached to: its pair's, or, for a pair, its thread's. With `running`, one
 /// line of JSON that also says whether one of that side's attached sessions runs on this
 /// machine, as [`refuse_running`] tells. [`NOT_ATTACHED`] when no thread is named and the
-/// session is attached to none.
+/// session is attached to none. The name is Claude Code's, as [`session_name`]'s is: its plugin
+/// sends the other side a message by it, and only a Claude Code session goes by a name.
 fn pair_name(
     homes: &Homes,
     cwd: &Path,
@@ -1433,34 +1454,42 @@ fn pair_name(
     Ok(ExitCode::SUCCESS)
 }
 
-/// A new session of `h` attached to thread `name` and named `title`, if it is given one, in its
-/// worktree with its instructions, bound with its transcript, once the lines its view needs are
-/// written.
+/// A new session of `h`, which `launcher` starts, attached to thread `name` and named by its
+/// address in a harness whose sessions ai names, in its worktree with its instructions, bound
+/// with its transcript, once the lines its view needs are written. `notice`, if given, is said
+/// once the harness has made the session known.
 fn launch(
     homes: &Homes,
     cwd: &Path,
     h: Harness,
+    launcher: &dyn Launcher,
     name: &str,
-    title: Option<&str>,
     args: &[String],
+    notice: Option<&str>,
 ) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
     let dir = worktree(&store, cwd, name)?;
     let instructions = instructions(&store, name)?;
+    let title = title(&store, h, name)?;
     let counts = counts(&store)?;
+    let launch = Launch {
+        dir: &dir,
+        name: title.as_deref(),
+        instructions: instructions.as_deref(),
+        args,
+    };
+    // Asked before the view is built, which writes to the store: the harness only makes the
+    // session known, so a build that then fails leaves nothing of it behind.
+    let start = launcher.start(&var, &launch)?;
+    if let Some(notice) = notice {
+        eprintln!("{notice}");
+    }
     ready(&store, &t, |s| {
         s.graft()?
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let launch = Launch {
-        dir: &dir,
-        name: title,
-        instructions: instructions.as_deref(),
-        args,
-    };
-    let start = h.adapter().start(&var, &launch)?;
     write::Attach {
         thread: name.into(),
         harness: h.name().into(),
@@ -1471,39 +1500,94 @@ fn launch(
     exec(&store, name, start.command)
 }
 
-/// The thread's newest Claude Code session, resumed attached in the directory it ran in, with
-/// the thread's instructions; one that ran outside this project, as a thread moved from another
-/// does, resumes where a new one would start ([`worktree`]), which Claude Code finds it from by
-/// its id. A new one when the thread has none, or `new` asks for one. A session
-/// that can't be resumed is refused, saying why and what can be done: with `restore`, its files
-/// that no longer hold what the thread read are first put back from the backup. Either way the
-/// session is named by the thread's address. The newest is the one furthest along the thread, by
-/// its newest item, else by the item it goes on from, and of two as far, the one attached last:
-/// a session `/fold` started comes before the one it took over from. A session with no item and
-/// no transcript holds nothing to continue, and is passed over.
+/// The thread's newest session, resumed attached in the directory it ran in, with the thread's
+/// instructions; one that ran outside this project, as a thread moved from another does,
+/// resumes where a new one would start ([`worktree`]), which Claude Code finds it from by its
+/// id. A new one when the thread has none, when `new` asks for one, or when `harness` names
+/// another harness than the newest session's, which it says: an older session of `harness` is
+/// not continued, as it lacks every turn since. A session that can't be resumed is
+/// refused, saying why and what can be done: with `restore`, its files that no longer hold what
+/// the thread read are first put back from the backup. Either way the session is named by the
+/// thread's address, in a harness whose sessions ai names.
+///
+/// The harness is `harness`, else the newest session's, else, for a thread with none,
+/// [`Table::first_harness`]'s. A newest session of a harness ai does not know is an error
+/// unless `harness` is given. So is a harness whose sessions ai can neither start nor resume,
+/// before anything is restored, built or attached: the error says where the harness came from,
+/// and the command that starts a session in one ai can run.
+///
+/// The newest session is the one furthest along the thread, of any harness, by its newest
+/// item, else by the item it goes on from, and of two as far, the one attached last: a session
+/// `/fold` started comes before the one it took over from. A session with no item and no
+/// transcript holds nothing to continue, and is passed over: a thread with only such sessions
+/// is as one with none.
 fn resume(
     homes: &Homes,
     cwd: &Path,
     name: &str,
+    harness: Option<Harness>,
     args: &[String],
     restore: bool,
     new: bool,
 ) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
-    let h = Harness::Claude;
-    let title = title(&store, h, name)?;
     let newest = t
         .snapshot()?
         .bindings()?
         .into_iter()
-        .filter(|b| b.harness == h.name())
         .filter(|b| b.tip.is_some() || b.transcript.as_deref().is_some_and(Path::is_file))
         .max_by_key(|b| (b.tip.or(b.graft), b.attached));
-    let b = match &newest {
-        Some(b) if !new => b,
-        _ => return launch(homes, cwd, h, name, title.as_deref(), args),
+    let h = match (harness, &newest) {
+        (Some(h), _) => h,
+        (None, Some(b)) => b.harness.parse().map_err(|_| {
+            let command = format!("ai thread resume {name}");
+            anyhow!(
+                "Thread {name}'s newest session is a {} one, a harness this ai does not know. \
+                 Start a new session in one it can run: {}",
+                b.harness,
+                flags(Some(&command), &runnable())
+            )
+        })?,
+        (None, None) => Table::first_harness(&store.settings())?,
     };
+    let continued = newest.as_ref().filter(|b| !new && b.harness == h.name());
+    // Refused before anything is restored, built or attached, saying where `h` came from.
+    let Some(launcher) = h.adapter().launcher() else {
+        let from = match (continued, harness, &newest) {
+            (None, Some(_), _) => format!("--harness names {h}"),
+            (_, _, Some(_)) => format!("Thread {name}'s newest session is a {h} one"),
+            (_, _, None) => format!(
+                "Thread {name} has no session to continue, and thread.harness in ai.toml \
+                 names {h}"
+            ),
+        };
+        let (verb, instead) = match continued {
+            Some(_) => ("resume", "Start a new session from the thread's view"),
+            None => ("start", "Start a session in another harness"),
+        };
+        let command = match new {
+            true => format!("ai thread resume {name} --new"),
+            false => format!("ai thread resume {name}"),
+        };
+        bail!(
+            "{from}. ai thread cannot {verb} {h} sessions yet. {instead}: {}",
+            flags(Some(&command), &runnable())
+        )
+    };
+    let b = match (continued, &newest) {
+        (Some(b), _) => b,
+        (None, Some(b)) if !new => {
+            let notice = format!(
+                "Thread {name}'s newest session is a {} one; starting a new {h} session from the \
+                 thread's view.",
+                b.harness
+            );
+            return launch(homes, cwd, h, launcher, name, args, Some(&notice));
+        }
+        _ => return launch(homes, cwd, h, launcher, name, args, None),
+    };
+    let title = title(&store, h, name)?;
     let host = backup::host()?;
     let versions = t.snapshot()?.versions()?;
     let mine: Vec<&Version> = versions
@@ -1525,7 +1609,7 @@ fn resume(
             plural(n as u64, "file"),
             b.session
         );
-        return resume(homes, cwd, name, args, false, false);
+        return resume(homes, cwd, name, harness, args, false, false);
     }
     let why = match (damaged.first(), &b.transcript) {
         (Some(v), _) => {
@@ -1548,6 +1632,13 @@ fn resume(
                     worktree(&store, cwd, name)?
                 };
                 let instructions = instructions(&store, name)?;
+                let launch = Launch {
+                    dir: &dir,
+                    name: title.as_deref(),
+                    instructions: instructions.as_deref(),
+                    args,
+                };
+                let command = launcher.resume(&b.session, &launch)?;
                 write::Attach {
                     thread: name.into(),
                     harness: h.name().into(),
@@ -1563,13 +1654,7 @@ fn resume(
                         file::pretty(&dir)
                     );
                 }
-                let launch = Launch {
-                    dir: &dir,
-                    name: title.as_deref(),
-                    instructions: instructions.as_deref(),
-                    args,
-                };
-                return exec(&store, name, h.adapter().resume(&b.session, &launch)?);
+                return exec(&store, name, command);
             }
             None => format!("the transcript of session {} names no directory", b.session),
         },
