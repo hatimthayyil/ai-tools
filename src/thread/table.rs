@@ -1,17 +1,20 @@
 //! `[thread]` in `ai.toml`: what the thread commands read from the settings, and the counts the
 //! view shows.
 
-use std::{fs, io};
+use std::{fmt, fs, io};
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::{Deserialize, Deserializer, de::Error as _};
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, Error as _, Visitor},
+};
 use toml::Spanned;
 use toml_edit::DocumentMut;
 
 use crate::{
     error::Located,
     file::{self, AtPath, pretty},
-    harness::Harness,
+    harness::{Harness, hook::Usage},
     settings::{Layered, Settings},
     settings_file::{self, Homes, Layer, positive},
     thread::record::check_name,
@@ -33,6 +36,12 @@ pub struct Table {
     /// the file, so a name a later ai added stops only the command that would start a session in
     /// it.
     pub harness: Option<String>,
+    /// Whether ai folds a session by itself once its context reaches `fold-at`; default true.
+    pub auto_fold: Option<bool>,
+    /// How full a session's context is when ai folds it by itself, in percent of the point where
+    /// its harness compacts it, a whole number from 1 to 100; default [`FOLD_AT`].
+    #[setting(partial(serde(deserialize_with = "percent", default)))]
+    pub fold_at: Option<u8>,
     #[setting(nested)]
     pub view: View,
 }
@@ -61,6 +70,55 @@ struct File {
 /// The default thread while `[thread] default` is unset.
 pub const DEFAULT_THREAD: &str = "main";
 
+/// How full a session's context is when ai folds it by itself, while `[thread] fold-at` is
+/// unset: percent of the point where its harness compacts it.
+pub const FOLD_AT: u8 = 80;
+
+/// A percent of a point: a whole number from 1 to 100.
+fn percent<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    d.deserialize_any(Percent).map(Some)
+}
+
+/// What a number or string that is no [`percent`] is told, after the value as the file has it.
+const NO_PERCENT: &str = "is no percent of the point where the harness compacts: a whole number \
+                          from 1 to 100";
+
+/// A [`percent`]: a whole number from 1 to 100. Another number, or a string, is told as
+/// [`NO_PERCENT`] says; a value of another type as serde tells it, expecting a percent.
+struct Percent;
+
+impl Visitor<'_> for Percent {
+    type Value = u8;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(
+            "a percent of the point where the harness compacts: a whole number from 1 to 100",
+        )
+    }
+
+    fn visit_i64<E: de::Error>(self, n: i64) -> Result<u8, E> {
+        match n {
+            1..=100 => Ok(n as u8),
+            n => Err(E::custom(format!("{n} {NO_PERCENT}"))),
+        }
+    }
+
+    fn visit_u64<E: de::Error>(self, n: u64) -> Result<u8, E> {
+        match n {
+            1..=100 => Ok(n as u8),
+            n => Err(E::custom(format!("{n} {NO_PERCENT}"))),
+        }
+    }
+
+    fn visit_f64<E: de::Error>(self, n: f64) -> Result<u8, E> {
+        Err(E::custom(format!("{n:?} {NO_PERCENT}")))
+    }
+
+    fn visit_str<E: de::Error>(self, s: &str) -> Result<u8, E> {
+        Err(E::custom(format!("{s:?} {NO_PERCENT}")))
+    }
+}
+
 /// A [thread name](check_name).
 fn thread_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let name = String::deserialize(d)?;
@@ -78,6 +136,24 @@ impl Table {
     /// `summarise-in-background`, else true.
     pub fn summarise_in_background(&self) -> bool {
         self.summarise_in_background.unwrap_or(true)
+    }
+
+    /// Whether ai folds a session by itself once its context reaches [`Table::fold_at`]:
+    /// `auto-fold`, else true.
+    pub fn auto_fold(&self) -> bool {
+        self.auto_fold.unwrap_or(true)
+    }
+
+    /// How full a session's context is when ai folds it by itself, in percent of the point where
+    /// its harness compacts it: `fold-at`, else [`FOLD_AT`].
+    pub fn fold_at(&self) -> u8 {
+        self.fold_at.unwrap_or(FOLD_AT)
+    }
+
+    /// Whether ai folds by itself a session whose context is as full as `usage` says: with
+    /// `auto-fold` on, once it reaches `fold-at`.
+    pub fn folds(&self, usage: Usage) -> bool {
+        self.auto_fold() && usage.reached(self.fold_at())
     }
 
     /// The thread `ai thread resume` resumes when given none.
