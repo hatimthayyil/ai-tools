@@ -1,0 +1,7 @@
+Salam. The user ran /fold. Their next message, which starts "Fold this
+session.", asks you to write the final message of this session: a
+handoff to the session that goes on after the fold. That session
+starts from your memory's view and this thread's, and this message is
+the thread's newest turn, which the view shows word for word. What
+follows "Next:" in their message, if anything, is their direction: the
+new session starts on it at once.

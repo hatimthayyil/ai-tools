@@ -6,7 +6,7 @@ use std::{
 
 use ai_tools::{
     file::pretty,
-    harness::Harness,
+    harness::{Harness, hook::Usage},
     memory::{self, Knob},
     project::{Claim, Project},
     settings::{Mention, Settings, Thread},
@@ -793,6 +793,32 @@ fn the_harness_of_a_first_session_is_the_latest_files_and_its_name_is_checked_wh
     assert_eq!(first(&t).unwrap(), Some(Harness::Codex));
 }
 
+/// `[thread] auto-fold` and `fold-at` say when ai folds a session by itself: on, at 80% of the
+/// point where the harness compacts, unless a file says otherwise, each key from the latest file
+/// that sets it.
+#[test]
+fn a_session_folds_by_itself_at_fold_at_unless_auto_fold_is_off() {
+    let t = Tree::new();
+    let table = |t: &Tree| thread::Table::read(&t.load()).unwrap();
+    let at = |tokens| Usage {
+        tokens,
+        point: 200_000,
+    };
+    let d = table(&t);
+    assert_eq!((d.auto_fold(), d.fold_at()), (true, 80));
+    assert!(!d.folds(at(159_999)) && d.folds(at(160_000)));
+
+    fs::write(t.user(), "[thread]\nfold-at = 50\n").unwrap();
+    fs::write(t.inner().join("ai.toml"), "[thread]\nauto-fold = false\n").unwrap();
+    let off = table(&t);
+    assert_eq!((off.auto_fold(), off.fold_at()), (false, 50));
+    assert!(!off.folds(at(200_000)));
+
+    fs::write(t.private(&t.inner()), "[thread]\nauto-fold = true\n").unwrap();
+    let on = table(&t);
+    assert!(!on.folds(at(99_999)) && on.folds(at(100_000)));
+}
+
 /// Writes each `(text, says)` of `cases`, a bad key or value on the second line of `text`, into a
 /// file under one that holds `good`, and checks that `read` gives the lower file, the line and
 /// `says`.
@@ -861,9 +887,49 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
 fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well() {
     shown_at_its_line(
         |s| thread::Table::read(s).map(drop),
-        "[thread]\nsummarise-in-background = true\ndefault = \"lead\"\nharness = \"claude\"\n\n\
+        "[thread]\nsummarise-in-background = true\ndefault = \"lead\"\nharness = \"claude\"\n\
+         auto-fold = false\nfold-at = 70\n\n\
          [thread.view]\nentries = 20\nitemised = 2\nquoted = 4\none-line = 1\n",
         &[
+            (
+                "[thread]\nauto-fold = \"yes\"\n",
+                "thread.auto-fold: invalid type: string \"yes\", expected a boolean",
+            ),
+            (
+                "[thread]\nfold-at = 0\n",
+                "thread.fold-at: 0 is no percent of the point where the harness compacts: a whole \
+                 number from 1 to 100",
+            ),
+            (
+                "[thread]\nfold-at = 101\n",
+                "thread.fold-at: 101 is no percent of the point where the harness compacts: a \
+                 whole number from 1 to 100",
+            ),
+            (
+                "[thread]\nfold-at = -80\n",
+                "thread.fold-at: -80 is no percent of the point where the harness compacts: a \
+                 whole number from 1 to 100",
+            ),
+            (
+                "[thread]\nfold-at = 0.8\n",
+                "thread.fold-at: 0.8 is no percent of the point where the harness compacts: a \
+                 whole number from 1 to 100",
+            ),
+            (
+                "[thread]\nfold-at = 80.0\n",
+                "thread.fold-at: 80.0 is no percent of the point where the harness compacts: a \
+                 whole number from 1 to 100",
+            ),
+            (
+                "[thread]\nfold-at = \"80\"\n",
+                "thread.fold-at: \"80\" is no percent of the point where the harness compacts: a \
+                 whole number from 1 to 100",
+            ),
+            (
+                "[thread]\nfold-at = true\n",
+                "thread.fold-at: invalid type: boolean `true`, expected a percent of the point \
+                 where the harness compacts: a whole number from 1 to 100",
+            ),
             (
                 "[thread]\nsummarise-in-background = \"maybe\"\n",
                 "thread.summarise-in-background: invalid type: string \"maybe\", expected a boolean",
@@ -874,7 +940,7 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             ),
             (
                 "[thread]\nmodel = \"haiku\"\n",
-                "thread.model: unknown field `model`, expected one of `summarise-in-background`, `default`, `harness`, `view`",
+                "thread.model: unknown field `model`, expected one of `summarise-in-background`, `default`, `harness`, `auto-fold`, `fold-at`, `view`",
             ),
             (
                 "[thread]\nharness = 3\n",

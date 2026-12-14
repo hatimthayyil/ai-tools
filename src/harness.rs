@@ -229,10 +229,12 @@ pub struct Start {
     pub session: Started,
 }
 
-/// A new session as its harness makes it known: its id, and the transcript it is written to.
+/// A new session as its harness makes it known: its id, and the transcript it is written to when
+/// the harness tells the path before it writes the file; `None` for a harness that names it only
+/// once the session has begun, whose hooks then name it ([`hook::Event::transcript`]).
 pub struct Started {
     pub session: String,
-    pub transcript: PathBuf,
+    pub transcript: Option<PathBuf>,
 }
 
 /// Reads the file at `path` into `files`, by its path in `parent`; a folder, when

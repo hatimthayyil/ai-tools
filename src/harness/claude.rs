@@ -149,7 +149,7 @@ impl Launcher for Claude {
             command: command(["--session-id", &session], launch),
             session: Started {
                 session,
-                transcript,
+                transcript: Some(transcript),
             },
         })
     }
@@ -416,7 +416,7 @@ mod tests {
         let session = start.session.session;
         assert_eq!(
             start.session.transcript,
-            Path::new("/c/projects/-work-app").join(format!("{session}.jsonl"))
+            Some(Path::new("/c/projects/-work-app").join(format!("{session}.jsonl")))
         );
         let args: Vec<&str> = start
             .command

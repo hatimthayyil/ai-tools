@@ -18,6 +18,7 @@ use std::{
 use ai_tools::{
     backup,
     file::human,
+    harness::{Harness, hook},
     memory::Site,
     project::Project,
     repo,
@@ -526,6 +527,20 @@ fn no_thread(o: Output) {
     assert_eq!(answer(&o), Value::Null);
 }
 
+/// The instructions for a fold's handoff that ai answers Claude Code's `Fold` with.
+fn instructions() -> String {
+    hook::instructions(Harness::Claude.adapter().hook().unwrap(), false)
+}
+
+/// The answer to a fold of a session attached to no thread: the instructions for its handoff,
+/// and nothing else.
+fn instructed(o: Output) {
+    assert_eq!(
+        answer(&o),
+        json!({"hookSpecificOutput": {"hookEventName": "Fold", "instructions": instructions()}})
+    );
+}
+
 /// The answer to event `name` of a session attached to `thread`, with nothing else.
 fn on_thread(o: Output, name: &str, thread: &str) {
     assert_eq!(
@@ -634,8 +649,10 @@ fn section(view: &str, title: &str) -> Vec<String> {
     out
 }
 
+/// A hook of a session attached to no thread answers nothing, but for a fold, which it answers
+/// with the instructions for the handoff alone: a session on no thread folds too.
 #[test]
-fn a_hook_of_an_unattached_session_answers_nothing() {
+fn a_hook_of_an_unattached_session_answers_nothing_but_a_folds_instructions() {
     let s = Sandbox::new();
     s.transcript("s-1", &talk(1, |_| "hello".into()));
     let events = [
@@ -645,12 +662,14 @@ fn a_hook_of_an_unattached_session_answers_nothing() {
         started("s-1", "clear"),
         event("Stop", "s-1"),
         event("SessionEnd", "s-1"),
-        event("Fold", "s-1"),
     ];
+    let fold = || event("Fold", "s-1");
     for e in &events {
         no_thread(s.hook(e.clone()));
         no_thread(s.hook_at(&s.root.join("out"), e.clone()));
     }
+    instructed(s.hook(fold()));
+    instructed(s.hook_at(&s.root.join("out"), fold()));
     ok(
         s.ai(&["new", "dev"]),
         "Created thread dev. Start it: ai thread resume dev\n",
@@ -658,6 +677,7 @@ fn a_hook_of_an_unattached_session_answers_nothing() {
     for e in events {
         no_thread(s.hook(e));
     }
+    instructed(s.hook(fold()));
     assert!(s.store().attached("claude", "s-1").unwrap().is_none());
 }
 
@@ -1127,6 +1147,12 @@ fn a_commit_ai_cannot_ask_for_is_told_beside_what_the_event_did() {
             "{a}"
         );
         assert_eq!(specific["additionalContext"].is_string(), viewed, "{a}");
+        let instructed = (name == "Fold").then(instructions);
+        assert_eq!(
+            specific["instructions"].as_str(),
+            instructed.as_deref(),
+            "{a}"
+        );
         let failed = a["systemMessage"].as_str().unwrap_or_default();
         assert!(failed.starts_with(uncommitted), "{a}");
     };
@@ -4423,9 +4449,13 @@ fn a_failed_line_stops_compaction_and_a_new_session() {
                   Failed 0: claude: overloaded\n\
                   Write them, then try again: ai thread build -t dev\n";
     let why = failed.trim_end();
-    hook_failed(
-        s.hook(event("Fold", "s-1")),
-        &format!("ai could not build the thread's view: {why}"),
+    assert_eq!(
+        answer(&s.hook(event("Fold", "s-1"))),
+        json!({
+            "systemMessage": format!("ai could not build the thread's view: {why}"),
+            "hookSpecificOutput": {"hookEventName": "Fold", "instructions": instructions()},
+        }),
+        "a failed fold still has its instructions"
     );
     hook_failed(
         s.hook(started("s-1", "startup")),

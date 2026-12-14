@@ -27,7 +27,7 @@ use crate::{
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
     harness::{
         self, Harness, Launch, Launcher,
-        hook::{Answer, Began, Event, Kind},
+        hook::{Answer, Began, Event, Hook, Kind},
     },
     page,
     progress::{About, Mode, Past, Progress},
@@ -58,7 +58,7 @@ pub const NOT_ATTACHED: u8 = 3;
 /// What the help of `ai thread hook` says of its input, output and exit code.
 const HOOK_HELP: &str = "The harness's hook gives the event as one JSON object on stdin; ai answers in that harness's hook output format, warnings included, and prints nothing when it has nothing to say. It exits 0 whenever it could read the event, a failure inside it told in the answer, and 1 when it could not, the reason on stderr.
 
-claude: the ai plugin's events, in Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact), and previous_session_id for a session that goes on from another, as after a /clear, a fold's or the user's own, which the plugin tells. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.thread, the thread the session is attached to after the event; hookSpecificOutput.told, lines for the user beside what failed, such as a warning that an earlier commit of ~/ai failed, which other commands print on stderr.";
+claude: the ai plugin's events, in Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view and the instructions for its handoff), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact), and previous_session_id for a session that goes on from another, as after a /clear, a fold's or the user's own, which the plugin tells. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.instructions, the instructions for the handoff: for Fold, and for Stop a request to fold now, which ai makes at no turn's end yet; hookSpecificOutput.thread, the thread the session is attached to after the event; hookSpecificOutput.told, lines for the user beside what failed, such as a warning that an earlier commit of ~/ai failed, which other commands print on stderr.";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -1478,8 +1478,9 @@ fn pair_name(
 
 /// A new session of `h`, which `launcher` starts, attached to thread `name` and named by its
 /// address in a harness whose sessions ai names, in its worktree with its instructions, bound
-/// with its transcript, once the lines its view needs are written. `notice`, if given, is said
-/// once the harness has made the session known.
+/// with its transcript when the harness names it before the session writes it, once the lines
+/// its view needs are written. `notice`, if given, is said once the harness has made the session
+/// known.
 fn launch(
     homes: &Homes,
     cwd: &Path,
@@ -1516,7 +1517,7 @@ fn launch(
         thread: name.into(),
         harness: h.name().into(),
         session: start.session.session,
-        transcript: Some(start.session.transcript),
+        transcript: start.session.transcript,
     }
     .apply(&store)?;
     exec(&store, name, start.command)
@@ -1942,19 +1943,23 @@ fn hook(
         .read_to_end(&mut bytes)
         .context("Cannot read the hook's input from stdin.")?;
     let event = format.event(&bytes)?;
-    let answer = answer(homes, cwd, h, &event);
+    let answer = answer(homes, cwd, h, format, &event);
     write!(out, "{}", format.answer(&event, &answer)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// What ai does for `event` of a session of harness `h` in `homes`, and its answer, a failure
-/// told there in words for the event:
+/// What ai does for `event` of a session of harness `h` in `homes`, whose hook `format` reads and
+/// writes, and its answer, a failure told there in words for the event:
 ///
+/// - a fork's start: nothing, as a fork is attached to no thread, which is told, after a failed
+///   commit as a sync tells it;
 /// - a start after another session of the same window: attached where that one is ([`carry`]);
 /// - a new start: synced, and the thread's view, its lines built first ([`viewed`]);
 /// - any other start, and a turn's end: synced ([`sync_into`]);
 /// - the end: synced, then a backup run if the settings ask for one ([`ended`]);
-/// - a fold: as a new start.
+/// - a fold: as a new start, and the instructions for its handoff
+///   ([`harness::hook::instructions`]) whatever else the answer holds, attached or not, failed
+///   or not.
 ///
 /// Each but a sync asks for the store's commit ([`When::Later`]), as `ai thread hook <h> <what>`;
 /// a sync tells of a failed one. A commit ai could not ask for is told in the answer beside what
@@ -1962,10 +1967,19 @@ fn hook(
 ///
 /// What ai tells the user meanwhile ([`tell`]), which another command prints on stderr, is the
 /// answer's `told`: a harness shows what a hook answers, and not always its stderr.
-fn answer(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
+fn answer(homes: &Homes, cwd: &Path, h: Harness, format: &dyn Hook, event: &Event) -> Answer {
     let (acted, told) = gather(|| act(homes, cwd, h, event));
-    Answer { told, ..acted }
+    let instructions =
+        (event.kind == Kind::Fold).then(|| harness::hook::instructions(format, false));
+    Answer {
+        told,
+        instructions,
+        ..acted
+    }
 }
+
+/// What ai tells the user at a fork's start, which it attaches to no thread.
+const FORKED: &str = "This session is a fork, which ai attaches to no thread.";
 
 /// What [`answer`] does for `event`, and its answer but for what was told.
 fn act(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
@@ -2005,6 +2019,13 @@ fn act(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
         }
     };
     let (said, acted) = match &event.kind {
+        Kind::Start {
+            how: Began::Forked, ..
+        } => {
+            tell_failed(homes);
+            tell(FORKED);
+            (String::new(), Ok(Answer::none()))
+        }
         Kind::Start {
             after: Some(from), ..
         } => (
@@ -2703,4 +2724,83 @@ fn outcome(t: &Thread, out: &mut dyn Write, built: &Built) -> Result<ExitCode> {
         writeln!(out, "{f}")?;
     }
     Ok(ExitCode::FAILURE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::hook::Usage;
+
+    /// The answer to `kind` of session s-1 of Claude Code, outside any project.
+    fn answered(kind: Kind) -> Answer {
+        let dir = tempfile::tempdir().unwrap();
+        answered_in(dir.path(), kind)
+    }
+
+    /// The answer to `kind` of session s-1 of Claude Code, in `dir`, outside any project, with
+    /// the homes in `dir`/home.
+    fn answered_in(dir: &Path, kind: Kind) -> Answer {
+        let homes = Homes::at(&dir.join("home"));
+        let event = Event {
+            session: "s-1".into(),
+            transcript: None,
+            usage: Some(Usage {
+                tokens: 1,
+                point: 2,
+            }),
+            kind,
+        };
+        let hook = Harness::Claude.adapter().hook().unwrap();
+        answer(&homes, dir, Harness::Claude, hook, &event)
+    }
+
+    #[test]
+    fn a_fork_tells_of_a_failed_commit_as_another_start_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let failed =
+            repo::git_dir(&Homes::at(&dir.path().join("home")).repo).join("ai-commit-failed");
+        fs::create_dir_all(failed.parent().unwrap()).unwrap();
+        fs::write(&failed, "Cannot commit ~/ai: locked.\n").unwrap();
+        let start = |how| Kind::Start { how, after: None };
+        let resumed = answered_in(dir.path(), start(Began::Resumed)).told;
+        assert_eq!(resumed.len(), 1, "{resumed:?}");
+        assert!(
+            resumed[0].starts_with("The last commit of ~/ai failed"),
+            "{resumed:?}"
+        );
+        assert!(
+            resumed[0].contains("Cannot commit ~/ai: locked."),
+            "{resumed:?}"
+        );
+        let forked = answered_in(dir.path(), start(Began::Forked)).told;
+        assert_eq!(forked, [resumed[0].clone(), FORKED.into()]);
+    }
+
+    #[test]
+    fn a_fork_is_attached_to_no_thread_and_told_so() {
+        let fork = Kind::Start {
+            how: Began::Forked,
+            after: Some("s-0".into()),
+        };
+        assert_eq!(
+            answered(fork),
+            Answer {
+                told: vec![FORKED.into()],
+                ..Answer::none()
+            }
+        );
+    }
+
+    #[test]
+    fn a_fold_is_answered_with_the_instructions_for_its_handoff_on_no_thread_too() {
+        let hook = Harness::Claude.adapter().hook().unwrap();
+        assert_eq!(
+            answered(Kind::Fold),
+            Answer {
+                instructions: Some(harness::hook::instructions(hook, false)),
+                ..Answer::none()
+            }
+        );
+        assert_eq!(answered(Kind::TurnEnd), Answer::none(), "only a fold");
+    }
 }

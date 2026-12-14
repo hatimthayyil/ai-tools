@@ -5,7 +5,8 @@
 //! The input, one JSON object, its other fields ignored:
 //!
 //! - `hook_event_name`: `SessionStart`, `Stop` (a turn's end), `SessionEnd`, or `Fold`, the
-//!   plugin's own event, which `/fold` sends for the thread's view;
+//!   plugin's own event, which `/fold` sends for the thread's view and the instructions for
+//!   its handoff;
 //! - `session_id`;
 //! - `transcript_path`, when the plugin knows it; ai finds it from the id otherwise;
 //! - `source`, for `SessionStart`: `startup`, `clear`, `resume` or `compact`;
@@ -17,6 +18,11 @@
 //! - `systemMessage`: what failed, for the user;
 //! - `hookSpecificOutput.hookEventName`: the input's;
 //! - `hookSpecificOutput.additionalContext`: the thread's view, for the model;
+//! - `hookSpecificOutput.instructions`: ai's own: the instructions for a fold's handoff, for the
+//!   model ([`Answer::instructions`]). For `Fold`, always: `/fold` leaves them to the model as
+//!   the command's context, this harness's opening, [`OPENING`], before what every harness's
+//!   fold asks for. For `Stop`, "fold now", opening with [`AUTOMATIC`]: ai gives none yet, and
+//!   the plugin does not act on them;
 //! - `hookSpecificOutput.thread`: ai's own: the thread the session is attached to after the
 //!   event, absent when it is attached to none;
 //! - `hookSpecificOutput.told`: ai's own: lines for the user beside what failed, such as a
@@ -33,6 +39,14 @@ use crate::harness::{
     claude::Claude,
     hook::{Answer, Began, Event, Hook, Kind},
 };
+
+/// How `/fold` asks for the handoff, where the direction is, and that a new session goes on:
+/// the opening of the instructions for its handoff ([`crate::harness::hook::instructions`]).
+const OPENING: &str = include_str!("prompts/fold.txt");
+
+/// That the context window is nearly full, so ai folds now, with no direction, and that a new
+/// session goes on: the opening of the instructions for an automatic fold's handoff.
+const AUTOMATIC: &str = include_str!("prompts/automatic-fold.txt");
 
 /// Claude Code's hook input, as far as ai reads it.
 #[derive(Deserialize)]
@@ -75,6 +89,7 @@ impl Hook for Claude {
                 .transcript_path
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from),
+            usage: None,
             kind,
         })
     }
@@ -83,6 +98,9 @@ impl Hook for Claude {
         let mut specific = Map::new();
         if let Some(context) = &answer.context {
             specific.insert("additionalContext".into(), json!(context));
+        }
+        if let Some(instructions) = &answer.instructions {
+            specific.insert("instructions".into(), json!(instructions));
         }
         if let Some(thread) = &answer.thread {
             specific.insert("thread".into(), json!(thread));
@@ -102,6 +120,10 @@ impl Hook for Claude {
             return Ok(String::new());
         }
         Ok(format!("{}\n", Value::Object(out)))
+    }
+
+    fn fold_opening(&self, automatic: bool) -> &'static str {
+        if automatic { AUTOMATIC } else { OPENING }
     }
 }
 
@@ -134,6 +156,7 @@ mod tests {
             Event {
                 session: "s-1".into(),
                 transcript: Some("/t/s-1.jsonl".into()),
+                usage: None,
                 kind: Kind::Start {
                     how: Began::New,
                     after: None
@@ -223,6 +246,17 @@ mod tests {
                 "thread": "dev",
             }}))
         );
+        let instructed = Answer {
+            instructions: Some("Write the handoff.\n".into()),
+            ..Answer::none()
+        };
+        assert_eq!(
+            answer(instructed),
+            Some(json!({"hookSpecificOutput": {
+                "hookEventName": "Fold",
+                "instructions": "Write the handoff.\n",
+            }}))
+        );
         assert_eq!(
             answer(Answer::failed(
                 "ai could not build the thread's view: locked.".into()
@@ -252,6 +286,57 @@ mod tests {
                     "told": ["The last commit of ~/ai failed.", "A file is gone."],
                 },
             }))
+        );
+    }
+
+    #[test]
+    fn a_turns_end_answered_with_instructions_carries_them_as_a_fold_does() {
+        let stop = event(r#"{"hook_event_name":"Stop","session_id":"s-1"}"#).unwrap();
+        let fold_now = Answer {
+            instructions: Some("Write the handoff.\n".into()),
+            ..Answer::attached("dev".into())
+        };
+        let text = Claude.answer(&stop, &fold_now).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"hookSpecificOutput": {
+                "hookEventName": "Stop",
+                "instructions": "Write the handoff.\n",
+                "thread": "dev",
+            }})
+        );
+    }
+
+    #[test]
+    fn a_folds_handoff_opens_with_fold_and_its_direction_then_asks_what_every_harness_does() {
+        let text = crate::harness::hook::instructions(&Claude, false);
+        assert!(text.starts_with("Salam. The user ran /fold."), "{text}");
+        let (opening, rest) = text.split_once("\n\n").unwrap();
+        assert!(opening.contains("What\nfollows \"Next:\" in their message"));
+        assert!(rest.starts_with("Write state, not history."), "{rest}");
+        assert!(text.ends_with("where things\nstand.\n"), "{text}");
+    }
+
+    #[test]
+    fn an_automatic_folds_handoff_opens_with_a_full_window_and_no_direction() {
+        let text = crate::harness::hook::instructions(&Claude, true);
+        assert!(
+            text.starts_with("Salam. The context window is nearly full, so ai folds"),
+            "{text}"
+        );
+        let (opening, rest) = text.split_once("\n\n").unwrap();
+        assert!(
+            !opening.contains("/fold") && !opening.contains("Next:"),
+            "{opening}"
+        );
+        assert!(opening.contains("There is no direction"), "{opening}");
+        assert!(rest.starts_with("Write state, not history."), "{rest}");
+        assert_eq!(
+            rest,
+            crate::harness::hook::instructions(&Claude, false)
+                .split_once("\n\n")
+                .unwrap()
+                .1
         );
     }
 }
