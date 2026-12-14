@@ -79,7 +79,6 @@ ai backup check                # have restic check the repositories
 # Projects and the rest
 ai view                        # the whole memory, the project's threads, then the thread's view
 ai page <view>:<part>          # print one part of a long output
-ai reply                       # print an answer quoted, to reply inline
 ai commit                      # commit what waits to be committed to ~/ai
 ai convert                     # move what an earlier ai kept elsewhere into ~/ai
 ai completions <shell>         # print a completion script for bash, zsh, fish, elvish or powershell
