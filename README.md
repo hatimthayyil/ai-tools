@@ -99,4 +99,4 @@ Each command's `--help` has the detail.
 
 ## Licence
 
-[CC0-1.0](LICENSE)
+[Apache-2.0](LICENSE)
