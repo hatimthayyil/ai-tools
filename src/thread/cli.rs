@@ -99,7 +99,7 @@ enum Command {
     },
     #[command(
         about = "remove a thread: it leaves the project, and ~/ai's history keeps it.",
-        after_help = "It refuses while a Claude Code session attached to the thread runs on this machine, and prints the command that restores the thread. ai.toml files stay as they are: it prints the file and line of each [threads.<NAME>] table. Transcripts stay as they are, in the harness's own folder and in the backup."
+        after_help = "It refuses while a session attached to the thread runs on this machine, and prints the command that restores the thread. ai.toml files stay as they are: it prints the file and line of each [threads.<NAME>] table. Transcripts stay as they are, in the harness's own folder and in the backup."
     )]
     Remove {
         #[arg(help = "the thread", add = ArgValueCandidates::new(complete::threads))]
@@ -909,8 +909,11 @@ fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<Exi
 }
 
 /// Renames thread `old` to `new`, then tells on stderr what still goes by the old name, changing
-/// none of it: each session of the thread that runs, with the `/rename` that names it again, and
-/// each place a settings file names `old`. A check that fails stops only itself.
+/// none of it: each session of the thread that runs, with what the user types there to name it
+/// again ([`Harness::renaming`]), and each place a settings file names `old`. A session of a
+/// harness whose sessions ai gives no name goes by none, and its harness is not asked. A check
+/// that fails stops only itself: a harness that cannot tell which of its sessions run is told
+/// of beside what the others told.
 fn rename(
     homes: &Homes,
     cwd: &Path,
@@ -929,28 +932,47 @@ fn rename(
     writeln!(out, "Renamed thread {old} to {new}.")?;
     match store.address(new) {
         Ok(address) => {
-            let named = format!("Name it again there: /rename {address}");
-            match attached(&thread).and_then(|s| running(&thread, &s)) {
-                Ok(live) => {
-                    for (session, title) in live {
-                        match title {
-                            Some(t) if t == address => {}
-                            Some(t) => eprintln!(
-                                "Session {} {session} still runs as {t}. {named}",
-                                Claude.name()
-                            ),
-                            None => eprintln!(
-                                "Session {} {session} runs without a name. {named}",
-                                Claude.name()
-                            ),
+            let named = |h: &dyn Harness| {
+                let typed = h.renaming(&address)?;
+                Some(format!("Name it again there: {typed}"))
+            };
+            let cannot = |e: &anyhow::Error, named: &str| {
+                eprintln!(
+                    "Cannot tell whether thread {new}'s sessions are running: {}. One that \
+                     runs keeps its old name. {named}",
+                    error::line(e)
+                )
+            };
+            let asked = attached(&thread)
+                .and_then(|sessions| running(&thread, &sessions, |h| named(h).is_some()));
+            match asked {
+                Ok(asked) => {
+                    for (harness, live) in asked {
+                        let named = named(harness).unwrap_or_default();
+                        match live {
+                            Ok(live) => {
+                                for Live { session, name } in live {
+                                    match name {
+                                        Some(t) if t == address => {}
+                                        Some(t) => eprintln!(
+                                            "Session {harness} {session} still runs as {t}. \
+                                             {named}"
+                                        ),
+                                        None => eprintln!(
+                                            "Session {harness} {session} runs without a name. \
+                                             {named}"
+                                        ),
+                                    }
+                                }
+                            }
+                            Err(e) => cannot(&e, &named),
                         }
                     }
                 }
-                Err(e) => eprintln!(
-                    "Cannot tell whether thread {new}'s sessions are running: {}. One that \
-                     runs keeps its old name. {named}",
-                    error::line(&e)
-                ),
+                Err(e) => {
+                    let named: Vec<String> = harness::ALL.into_iter().filter_map(named).collect();
+                    cannot(&e, &named.join(" "));
+                }
             }
         }
         Err(e) => eprintln!("{}", error::line(&e)),
@@ -1135,62 +1157,94 @@ fn attached(thread: &Thread) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-/// Those of `sessions` of `thread` that run on this machine, each with its name in its harness
-/// if it has one. Only Claude Code sessions are checked: ai cannot tell which sessions of another
-/// harness run, so a Codex session, attached with the hidden `--harness codex`, is taken as not
-/// running. Claude Code is asked under each configuration directory the thread's sessions were
-/// started under.
+/// A session that runs on this machine: its id, and its name in its harness if the harness
+/// tells one.
+struct Live {
+    session: String,
+    name: Option<String>,
+}
+
+/// What one harness told of a thread's sessions: those that run on this machine, or why it
+/// cannot tell.
+type Told = (&'static dyn Harness, Result<Vec<Live>>);
+
+/// What each harness tells of `sessions` of `thread`: those that run on this machine, or why
+/// it cannot tell. One harness's error keeps back none of what the others told. The harnesses
+/// are those of [`harness::ALL`] that `ask` picks and that have a session among `sessions`, in
+/// that order, each with its sessions in the order given. A harness is asked
+/// ([`Harness::running`]) under ai's own environment and under each configuration folder the
+/// thread's sessions of it were started under, which the thread's bindings tell; they are
+/// read once, and not at all when no harness is asked. A session of a harness ai does not
+/// know is taken as not running.
 fn running(
     thread: &Thread,
     sessions: &[(String, String)],
-) -> Result<Vec<(String, Option<String>)>> {
-    let ours: Vec<&str> = sessions
-        .iter()
-        .filter(|(h, _)| h == Claude.name())
-        .map(|(_, s)| s.as_str())
+    ask: impl Fn(&'static dyn Harness) -> bool,
+) -> Result<Vec<Told>> {
+    let of = |h: &dyn Harness| -> Vec<&str> {
+        let ours = sessions.iter().filter(|(name, _)| name == h.name());
+        ours.map(|(_, s)| s.as_str()).collect()
+    };
+    let asked: Vec<&'static dyn Harness> = harness::ALL
+        .into_iter()
+        .filter(|h| !of(*h).is_empty() && ask(*h))
         .collect();
-    if ours.is_empty() {
+    if asked.is_empty() {
         return Ok(Vec::new());
     }
-    let configs: Vec<PathBuf> = thread
-        .snapshot()?
-        .bindings()?
-        .into_iter()
-        .filter(|b| b.harness == Claude.name() && ours.contains(&b.session.as_str()))
-        .filter_map(|b| b.config)
-        .collect();
-    let mut live = Claude.running(&configs)?;
-    Ok(ours
-        .into_iter()
-        .filter_map(|s| live.remove(s).map(|title| (s.to_string(), title)))
-        .collect())
+    let bindings = thread.snapshot()?.bindings()?;
+    let told = asked.into_iter().map(|harness| {
+        let ours = of(harness);
+        let configs: Vec<PathBuf> = bindings
+            .iter()
+            .filter(|b| b.harness == harness.name() && ours.contains(&b.session.as_str()))
+            .filter_map(|b| b.config.clone())
+            .collect();
+        let live = harness.running(&configs).map(|mut live| {
+            let named = |s: &str| {
+                let name = live.remove(s)?;
+                Some(Live {
+                    session: s.to_string(),
+                    name,
+                })
+            };
+            ours.into_iter().filter_map(named).collect()
+        });
+        (harness, live)
+    });
+    Ok(told.collect())
 }
 
-/// Those of `sessions` of thread `name` in `store` that run on this machine, as [`running`]
-/// finds them; else an error saying it cannot tell.
+/// Those of `sessions` of thread `name` in `store` that run on this machine, each with its
+/// harness, as [`running`] finds them asking every harness; an error saying it cannot tell if
+/// any harness cannot.
 fn running_in(
     store: &Store,
     name: &str,
     sessions: &[(String, String)],
-) -> Result<Vec<(String, Option<String>)>> {
-    store
-        .thread(name)
-        .and_then(|t| running(&t, sessions))
-        .map_err(|e| {
-            anyhow!(
-                "Cannot tell whether thread {name}'s sessions are running: {}.",
-                error::line(&e)
-            )
-        })
+) -> Result<Vec<(&'static dyn Harness, Live)>> {
+    let all = || -> Result<_> {
+        let mut out = Vec::new();
+        for (harness, live) in running(&store.thread(name)?, sessions, |_| true)? {
+            out.extend(live?.into_iter().map(|live| (harness, live)));
+        }
+        Ok(out)
+    };
+    all().map_err(|e| {
+        anyhow!(
+            "Cannot tell whether thread {name}'s sessions are running: {}.",
+            error::line(&e)
+        )
+    })
 }
 
 /// An error naming each of `sessions` of thread `name` that runs on this machine.
 fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> Result<()> {
     let running: Vec<String> = running_in(store, name, sessions)?
         .into_iter()
-        .map(|(s, title)| match title {
-            Some(title) => format!("{} {s} ({title})", Claude.name()),
-            None => format!("{} {s}", Claude.name()),
+        .map(|(harness, live)| match live.name {
+            Some(name) => format!("{harness} {} ({name})", live.session),
+            None => format!("{harness} {}", live.session),
         })
         .collect();
     match running.as_slice() {

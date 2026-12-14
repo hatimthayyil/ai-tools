@@ -109,6 +109,11 @@ impl Harness for Claude {
         Ok(address)
     }
 
+    /// `/rename <address>`, Claude Code's command that names the session it is typed in.
+    fn renaming(&self, address: &str) -> Option<String> {
+        Some(format!("/rename {address}"))
+    }
+
     /// The sessions Claude Code runs on this machine, by session id, each with its name if it
     /// has one: those `claude agents --json` lists, every live session and each background
     /// session still working or blocked. Claude Code lists the sessions of one configuration
