@@ -3072,6 +3072,275 @@ fn resume_without_a_name_resumes_the_default_thread() {
     );
 }
 
+/// How `ai thread resume dev` refuses to start a Codex session, until it can: `from`, where Codex
+/// came from, then the command that starts a Claude Code session instead, with `--new` when
+/// `new`.
+fn no_codex_start(from: &str, new: bool) -> String {
+    let new = if new { " --new" } else { "" };
+    format!(
+        "{from}. ai thread cannot start codex sessions yet. Start a session in another harness: \
+         ai thread resume dev{new} --harness claude\n"
+    )
+}
+
+/// How `ai thread resume dev` refuses to continue dev's newest session, a Codex one, until it
+/// can.
+const NO_CODEX_RESUME: &str = "Thread dev's newest session is a codex one. ai thread cannot \
+                               resume codex sessions yet. Start a new session from the thread's \
+                               view: ai thread resume dev --harness claude\n";
+
+/// A thread with no session to continue starts in the harness `--harness` names, else the one
+/// `[thread] harness` names, the project's over the user's, else Claude Code. A session that
+/// was started and holds nothing yet is passed over, so the thread is still one with none.
+#[test]
+fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_claude() {
+    let s = Sandbox::new();
+    let quiet = "[thread]\nsummarise-in-background = false\n";
+    let user = s.root.join("home/.ai/ai.toml");
+    let toml = s.repo().join("ai.toml");
+    let project = fs::read_to_string(&toml).unwrap();
+    let started = |args: &[&str]| {
+        let o = s.ai(args);
+        assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{args:?}");
+        assert_eq!(s.argv()[0], "--session-id", "{args:?}");
+    };
+    let refused = |args: &[&str], err: &str| {
+        fails(s.ai(args), err);
+        assert!(!s.root.join("out/argv").exists(), "{args:?} started none");
+    };
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+
+    started(&["resume", "dev"]);
+    let flag = "--harness names codex";
+    refused(
+        &["resume", "dev", "--harness", "codex"],
+        &no_codex_start(flag, false),
+    );
+    refused(
+        &["resume", "dev", "--new", "--harness", "codex"],
+        &no_codex_start(flag, true),
+    );
+    let t = s.store().thread("dev").unwrap();
+    let bindings = t.snapshot().unwrap().bindings().unwrap();
+    assert!(
+        bindings.iter().all(|b| b.harness == "claude"),
+        "a session that did not start is not attached: {bindings:?}"
+    );
+    let o = s.ai(&["resume", "dev", "--harness", "pi"]);
+    assert_eq!(code(&o), 2);
+    assert!(
+        stderr(&o).contains("'pi' is not a harness ai knows: claude or codex."),
+        "{}",
+        stderr(&o)
+    );
+
+    fs::write(&user, format!("{quiet}harness = \"codex\"\n")).unwrap();
+    let setting =
+        "Thread dev has no session to continue, and thread.harness in ai.toml names codex";
+    refused(&["resume", "dev"], &no_codex_start(setting, false));
+    refused(&["resume", "dev", "--new"], &no_codex_start(setting, true));
+    started(&["resume", "dev", "--harness", "claude"]);
+
+    fs::write(
+        &toml,
+        format!("{project}\n[thread]\nharness = \"claude\"\n"),
+    )
+    .unwrap();
+    started(&["resume", "dev"]);
+
+    // A name this ai knows no harness by stops the resume that would start a session in it,
+    // and nothing else that reads `[thread]`.
+    fs::write(&toml, format!("{project}\n[thread]\nharness = \"pi\"\n")).unwrap();
+    refused(
+        &["resume", "dev"],
+        &format!(
+            "{}:5: thread.harness: 'pi' is not a harness ai knows: claude or codex.\n",
+            toml.display()
+        ),
+    );
+    started(&["resume", "dev", "--harness", "claude"]);
+    ok(s.ai(&["view", "dev"]), "Thread dev holds nothing yet.\n");
+
+    fs::write(&user, format!("{quiet}harness = \"pi\"\n")).unwrap();
+    fs::write(
+        &toml,
+        format!("{project}\n[thread]\nharness = \"claude\"\n"),
+    )
+    .unwrap();
+    started(&["resume", "dev"]);
+}
+
+/// With no `--harness`, a thread goes on in the harness of its newest session, whichever that
+/// is, and `--new` starts a session there whatever `[thread] harness` names. `--harness` with
+/// another harness than the newest session's starts a new session there, and says so: an older
+/// session of that harness is not continued.
+#[test]
+fn resume_goes_on_in_the_newest_sessions_harness_until_harness_names_another() {
+    let s = Sandbox::new();
+    s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
+    s.rollout(&codex_fixture("plain.jsonl"));
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    ok(s.ai_codex(&["attach", "dev"]), "Attached to dev.\n");
+    ok(s.ai_codex(&["detach"]), "Detached from dev.\n");
+    let t = s.store().thread("dev").unwrap();
+    let binding = |harness: &str, session: &str| {
+        let b = t.snapshot().unwrap().binding(harness, session).unwrap();
+        b.unwrap()
+    };
+    let refused = |args: &[&str], err: &str| {
+        fails(s.ai(args), err);
+        assert!(!s.root.join("out/argv").exists(), "{args:?} started none");
+    };
+
+    // The Codex session is the newest, and ai cannot continue one yet: the refusal says whose
+    // the session is, and the session stays detached.
+    refused(&["resume", "dev"], NO_CODEX_RESUME);
+    assert!(!binding("codex", CODEX_SESSION).is_attached());
+    refused(&["resume", "dev", "--harness", "codex"], NO_CODEX_RESUME);
+    let newest = "Thread dev's newest session is a codex one";
+    refused(&["resume", "dev", "--new"], &no_codex_start(newest, true));
+
+    let o = s.ai(&["resume", "dev", "--harness", "claude"]);
+    assert_eq!(
+        (code(&o), stdout(&o).as_str(), stderr(&o).as_str()),
+        (
+            0,
+            "",
+            "Thread dev's newest session is a codex one; starting a new claude session from the \
+             thread's view.\n"
+        )
+    );
+    let argv = s.argv();
+    assert_eq!(
+        (argv[0].as_str(), &argv[2..]),
+        ("--session-id", &["--name=repo.dev".to_string()][..]),
+        "a new session, not s-1 again"
+    );
+    let id = argv[1].as_str();
+    assert_eq!(
+        binding("claude", id).graft,
+        binding("codex", CODEX_SESSION).tip,
+        "the new session goes on from the thread's newest item"
+    );
+
+    // Once it holds a turn, the new session is the newest.
+    s.transcript(id, &ran_in(&talk(1, |_| "on".into()), &s.repo()));
+    ok(s.ai_in(id, &["sync-session"]), "");
+    for args in [
+        &["resume", "dev"][..],
+        &["resume", "dev", "--harness", "claude"],
+    ] {
+        ok(s.ai(args), "");
+        assert_eq!(s.argv(), ["--resume", id, "--name=repo.dev"], "{args:?}");
+    }
+    // A session that cannot start is refused before ai says it starts one.
+    let flag = "--harness names codex";
+    refused(
+        &["resume", "dev", "--harness", "codex"],
+        &no_codex_start(flag, false),
+    );
+    refused(
+        &["resume", "dev", "--new", "--harness", "codex"],
+        &no_codex_start(flag, true),
+    );
+
+    fs::write(
+        s.root.join("home/.ai/ai.toml"),
+        "[thread]\nsummarise-in-background = false\nharness = \"codex\"\n",
+    )
+    .unwrap();
+    ok(s.ai(&["resume", "dev"]), "");
+    assert_eq!(s.argv(), ["--resume", id, "--name=repo.dev"]);
+    ok(s.ai(&["resume", "dev", "--new"]), "");
+    assert_eq!(s.argv()[0], "--session-id");
+}
+
+/// A store may hold a session of a harness a later ai knows and this one does not. It is not
+/// continued, and a new session starts only in a harness that `--harness` names.
+#[test]
+fn a_newest_session_of_a_harness_this_ai_does_not_know_is_not_continued() {
+    let s = Sandbox::new();
+    s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    // The session, as an ai that knows a harness pi would have recorded it.
+    let thread = s.homes().repo.join("projects/repo/threads/dev");
+    for file in ["sessions.jsonl", "attachments.jsonl", "items.jsonl"] {
+        let ours = fs::read_to_string(thread.join(file)).unwrap();
+        let theirs = ours.replace(r#""harness":"claude""#, r#""harness":"pi""#);
+        assert_ne!(ours, theirs, "{file}");
+        fs::write(thread.join(file), theirs).unwrap();
+    }
+
+    for args in [&["resume", "dev"][..], &["resume", "dev", "--new"]] {
+        fails(
+            s.ai(args),
+            "Thread dev's newest session is a pi one, a harness this ai does not know. Start a \
+             new session in one it can run: ai thread resume dev --harness claude\n",
+        );
+    }
+    assert!(!s.root.join("out/argv").exists(), "nothing started");
+    let o = s.ai(&["resume", "dev", "--harness", "claude"]);
+    assert_eq!(
+        (code(&o), stderr(&o).as_str()),
+        (
+            0,
+            "Thread dev's newest session is a pi one; starting a new claude session from the \
+             thread's view.\n"
+        )
+    );
+    assert_eq!(s.argv()[0], "--session-id");
+}
+
+/// A newest session of a harness ai cannot resume is refused before its files are looked at:
+/// `--restore` puts nothing back, and a damaged or missing file gets the refusal, not advice
+/// that ends in it.
+#[test]
+fn restore_puts_back_nothing_of_a_session_ai_cannot_resume() {
+    let s = Sandbox::new();
+    let config = s.root.join("home/.ai/ai.toml");
+    let mut settings = fs::read_to_string(&config).unwrap();
+    settings.push_str(&format!(
+        "[backup]\nextra-folders = [\"{}\"]\n",
+        s.codex_home().display()
+    ));
+    fs::write(&config, settings).unwrap();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let rollout = s.rollout(&codex_fixture("plain.jsonl"));
+    ok(s.ai_codex(&["attach", "dev"]), "Attached to dev.\n");
+    ok(s.ai_codex(&["detach"]), "Detached from dev.\n");
+    let o = s.top(None, &["backup", "run"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+
+    fs::write(&rollout, "damaged rollout\n").unwrap();
+    for args in [&["resume", "dev"][..], &["resume", "dev", "--restore"]] {
+        fails(s.ai(args), NO_CODEX_RESUME);
+    }
+    assert_eq!(fs::read_to_string(&rollout).unwrap(), "damaged rollout\n");
+    let aside = PathBuf::from(format!("{}.damaged", rollout.display()));
+    assert!(!aside.exists(), "nothing is set aside");
+    fs::remove_file(&rollout).unwrap();
+    fails(s.ai(&["resume", "dev", "--restore"]), NO_CODEX_RESUME);
+    assert!(!rollout.exists(), "nothing is put back");
+    assert!(
+        !s.root.join("out/argv").exists(),
+        "Claude Code did not start"
+    );
+}
+
 #[test]
 fn a_session_is_named_by_its_threads_address() {
     let s = Sandbox::new();
@@ -3937,7 +4206,18 @@ fn a_line_still_over_the_limit_fails_and_is_not_stored() {
 #[test]
 fn a_failed_line_stops_compaction_and_a_new_session() {
     let s = Sandbox::new();
-    failing(&s, 20);
+    let ends = failing(&s, 20);
+    // A harness ai cannot start is refused before a line is asked for: nothing is written,
+    // committed or bound.
+    let ai = s.homes().repo;
+    let before = git(&ai, &["log", "--format=%H"]);
+    fails(
+        s.ai(&["resume", "dev", "--new", "--harness", "codex"]),
+        &no_codex_start("--harness names codex", true),
+    );
+    assert_eq!(s.calls(), 0, "no line was asked for");
+    assert_eq!(built(&s, &ends, 20), [false; 20]);
+    assert_eq!(git(&ai, &["log", "--format=%H"]), before, "no commit");
     let failed = "Cannot build the view of thread dev: 1 line failed.\n\
                   Failed 0: claude: overloaded\n\
                   Write them, then try again: ai thread build -t dev\n";

@@ -2,16 +2,17 @@
 source: tests/help.rs
 expression: help
 ---
-continue the thread's newest Claude Code session; start one if it has none.
+continue the thread's newest session, in its harness; start one if it has none.
 
 Usage: ai thread resume [OPTIONS] [NAME] [-- <ARGS>...]
 
 Arguments:
   [NAME]     the thread [default: thread.default in ai.toml, else main]
-  [ARGS]...  arguments for claude, after --
+  [ARGS]...  arguments for the harness, after --
 
 Options:
-      --harness <HARNESS>  the harness to run it in [default: claude] [possible values: claude]
+      --harness <HARNESS>  the harness to continue or start in, claude or codex [default: the
+                           thread's newest session's, else thread.harness in ai.toml, else claude]
       --restore            first put back from the backup the session's files that no longer hold
                            what the thread read, each one still there renamed aside
       --new                start a new session instead of continuing the newest
@@ -22,6 +23,14 @@ from another project did, resumes where a new one would start. When it can't be 
 transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the
 files back from the backup, and --new starts a new session instead. A new one runs in the thread's
 worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs;
-if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the
-thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot,
-then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins.
+if one fails, the harness does not start. Either way it gets the thread's instructions, and in
+Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder
+in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your
+own after -- wins.
+
+The harness is the one --harness names, else that of the thread's newest session; a thread with no
+session starts in the one [thread] harness names in ai.toml, the project's over your own. With
+--harness, a thread whose newest session is another harness's gets a new session in the harness
+named, which starts from the thread's view, and ai says so: an older session of that harness is not
+continued, as it holds none of the thread's turns since. --new starts a session in the harness the
+same order gives. ai cannot start or continue a Codex session yet, and says so when one is chosen.
