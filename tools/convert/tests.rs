@@ -687,3 +687,13 @@ fn a_run_over_several_directories_counts_what_it_skipped_in_one_line() {
          in .ai/local."
     );
 }
+
+#[test]
+fn a_session_of_a_harness_ai_no_longer_knows_converts_with_no_configuration_folder() {
+    let transcript = Path::new("/c/projects/-repo/s-1.jsonl");
+    assert_eq!(
+        super::old::config_of("claude", transcript),
+        Some(PathBuf::from("/c"))
+    );
+    assert_eq!(super::old::config_of("pi", transcript), None);
+}

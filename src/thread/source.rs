@@ -14,9 +14,9 @@ use ring::digest::{self, SHA256};
 use crate::{
     backup::read::{Backup, Want},
     file::{self, AtPath, hex, human, pretty},
-    jsonl,
+    harness, jsonl,
     settings_file::Homes,
-    thread::{claude, record::Pointer},
+    thread::record::Pointer,
 };
 
 /// `p` where it really sits: its folder's links resolved. While its folder doesn't exist, `p`
@@ -132,16 +132,19 @@ pub(super) fn hashes(bytes: &[u8], old: Option<&Want>) -> (bool, String) {
 }
 
 /// Whether the harness of `v`'s session rewrites its file in place by design rather than only
-/// appending to it: such a file holds what the thread read of it while it is there.
-pub fn rewritten(v: &Version) -> bool {
-    v.harness == claude::HARNESS && claude::rewrites(&v.read.path)
+/// appending to it: such a file holds what the thread read of it while it is there. An error
+/// naming the file for a harness ai does not know, whose files no thread reads.
+pub fn rewritten(v: &Version) -> Result<bool> {
+    let harness = harness::named(&v.harness)
+        .with_context(|| format!("The source record of {}", pretty(&v.read.path)))?;
+    Ok(harness.rewrites(&v.read.path))
 }
 
 /// Whether the file of `v`, the newest version of it, on this machine holds what the thread
 /// read of it: one its harness rewrites ([`rewritten`]) while it is there, any other while it
 /// begins with every byte the thread read.
 pub fn holds(v: &Version) -> Result<bool> {
-    match rewritten(v) {
+    match rewritten(v)? {
         true => v.read.path.try_exists().at(&v.read.path),
         false => v.read.live(),
     }
@@ -222,97 +225,37 @@ pub fn restore(
     Ok((aside, files.len()))
 }
 
-/// The files of the session whose transcript is at `path`, by their path in the transcript's
-/// directory: the transcript, and every file under its companion folder, the transcript's path
-/// without its extension.
-pub(super) fn capture(path: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
-    let parent = path
-        .parent()
-        .context("A transcript needs a parent directory.")?;
-    let mut files = BTreeMap::new();
-    capture_at(path, parent, &mut files, false)?;
-    let companion = path.with_extension("");
-    if companion != path {
-        capture_at(&companion, parent, &mut files, true)?;
-    }
-    Ok(files)
-}
-
-fn capture_at(
-    path: &Path,
-    parent: &Path,
-    files: &mut BTreeMap<PathBuf, Vec<u8>>,
-    allow_directory: bool,
-) -> Result<()> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("Cannot inspect {}.", path.display()));
-        }
-    };
-    if meta.is_symlink() {
-        bail!(
-            "A session's file must be a regular file, not a symbolic link: {}.",
-            path.display()
-        );
-    }
-    if meta.is_dir() {
-        if !allow_directory {
-            bail!("A transcript must be a regular file: {}.", path.display());
-        }
-        for entry in
-            fs::read_dir(path).with_context(|| format!("Cannot read {}.", path.display()))?
-        {
-            capture_at(&entry?.path(), parent, files, true)?;
-        }
-    } else if meta.is_file() {
-        let relative = path.strip_prefix(parent)?.to_path_buf();
-        relative
-            .to_str()
-            .context("A source file name is not UTF-8.")?;
-        let bytes = fs::read(path).with_context(|| format!("Cannot read {}.", path.display()))?;
-        files.insert(relative, bytes);
-    } else {
-        bail!(
-            "A session's file must be a regular file: {}.",
-            path.display()
-        );
-    }
-    Ok(())
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
+
     use super::*;
+    use crate::error;
 
-    #[test]
-    fn source_capture_refuses_links_into_external_files() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let transcript = dir.path().join("s-1.jsonl");
-        fs::write(&transcript, "").unwrap();
-        let companion = transcript.with_extension("");
-        fs::create_dir(&companion).unwrap();
-        let outside = dir.path().join("external");
-        fs::write(&outside, "outside session").unwrap();
-        std::os::unix::fs::symlink(&outside, companion.join("linked-file")).unwrap();
-
-        let error = capture(&transcript).unwrap_err();
-
-        assert!(error.to_string().contains("not a symbolic link"));
+    fn version(harness: &str, path: &str) -> Version {
+        Version {
+            harness: harness.into(),
+            session: "s-1".into(),
+            read: Want {
+                host: "here".into(),
+                path: path.into(),
+                len: 0,
+                sha256: String::new(),
+                at: Timestamp::UNIX_EPOCH,
+            },
+        }
     }
 
     #[test]
-    fn a_directory_cannot_be_used_as_the_main_transcript() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::write(dir.path().join("unrelated.jsonl"), "outside session").unwrap();
-
-        let error = capture(dir.path()).unwrap_err();
-
-        assert!(
-            error
-                .to_string()
-                .contains("A transcript must be a regular file")
+    fn rewritten_names_the_file_of_a_record_whose_harness_ai_does_not_know() {
+        let meta = "/c/projects/-p/s-1/subagents/agent-a.meta.json";
+        assert!(rewritten(&version("claude", meta)).unwrap());
+        assert!(!rewritten(&version("claude", "/c/projects/-p/s-1.jsonl")).unwrap());
+        let e = rewritten(&version("pi", "/out/p-1.jsonl")).unwrap_err();
+        assert_eq!(
+            error::line(&e),
+            "The source record of /out/p-1.jsonl: 'pi' is not a harness ai knows: claude or \
+             codex."
         );
     }
 }

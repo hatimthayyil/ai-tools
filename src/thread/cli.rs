@@ -23,9 +23,10 @@ use dialoguer::Select;
 use jiff::Timestamp;
 
 use crate::{
-    backup, claude_code, error,
+    backup, error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
+    harness::{self, Claude, Harness, Launch},
     page,
     progress::{About, Mode, Past, Progress},
     project::Project,
@@ -35,7 +36,7 @@ use crate::{
     summariser::{self, Backend, WAIT},
     text::plural,
     thread::{
-        claude, complete,
+        complete,
         id::Id,
         record::{Binding, Key, pair, paired},
         rollup::Rollup,
@@ -290,7 +291,7 @@ struct Build {
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"), add = ArgValueCandidates::new(complete::threads))]
     name: Option<String>,
-    #[arg(long, default_value = claude::HARNESS, value_parser = [claude::HARNESS], help = "the harness to run it in")]
+    #[arg(long, default_value = Claude.name(), value_parser = [Claude.name()], help = "the harness to run it in")]
     harness: String,
     #[arg(
         long,
@@ -355,8 +356,8 @@ impl Commit {
 /// The harness session a command is for: its flags, else the harness's environment.
 #[derive(Args, Debug)]
 pub struct Session {
-    #[arg(long, hide = true, default_value = claude::HARNESS, help = "the harness running the session")]
-    harness: String,
+    #[arg(long, hide = true, default_value = Claude.name(), value_parser = harness::named, help = "the harness running the session")]
+    harness: &'static dyn Harness,
     #[arg(
         long,
         hide = true,
@@ -404,7 +405,7 @@ struct Targets {
 /// A session a command names.
 #[derive(Clone)]
 struct Current {
-    harness: String,
+    harness: &'static dyn Harness,
     session: String,
     transcript: Option<PathBuf>,
 }
@@ -412,7 +413,7 @@ struct Current {
 impl Default for Session {
     fn default() -> Session {
         Session {
-            harness: claude::HARNESS.into(),
+            harness: &Claude,
             session: None,
             transcript: None,
         }
@@ -421,10 +422,9 @@ impl Default for Session {
 
 impl Session {
     fn current(self) -> Option<Current> {
-        let session = self.session.or_else(|| match self.harness.as_str() {
-            claude::HARNESS => claude_code::session_id(|k| env::var(k).ok()),
-            _ => None,
-        })?;
+        let session = self
+            .session
+            .or_else(|| self.harness.session(&|k| env::var(k).ok()))?;
         Some(Current {
             harness: self.harness,
             session,
@@ -436,21 +436,15 @@ impl Session {
 impl Current {
     /// Its transcript: as given, else found by its harness's adapter.
     fn transcript(&self, cwd: &Path) -> Option<PathBuf> {
-        self.transcript
-            .clone()
-            .or_else(|| match self.harness.as_str() {
-                claude::HARNESS => claude_code::transcript(&claude_config()?, &self.session, cwd),
-                _ => None,
-            })
+        self.transcript.clone().or_else(|| {
+            self.harness
+                .transcript(&|k| env::var(k).ok(), &self.session, cwd)
+        })
     }
 
     fn is(&self, b: &Binding) -> bool {
-        b.harness == self.harness && b.session == self.session
+        b.harness == self.harness.name() && b.session == self.session
     }
-}
-
-fn claude_config() -> Option<PathBuf> {
-    claude_code::config_dir(|k| env::var(k).ok())
 }
 
 /// Tells on stderr why the last commit of `~/ai` failed, while no commit has succeeded since:
@@ -648,7 +642,9 @@ fn pick(
 ) -> Result<(Store, Thread, Option<Current>)> {
     let store = Store::open_in(homes, cwd)?;
     let attached = match &c {
-        Some(c) => store.attached(&c.harness, &c.session)?.map(|(a, _)| a),
+        Some(c) => store
+            .attached(c.harness.name(), &c.session)?
+            .map(|(a, _)| a),
         None => None,
     };
     match (name, attached) {
@@ -790,7 +786,7 @@ fn counts(store: &Store) -> Result<Counts> {
 /// the thread's newest, its view by `counts`; `None` while it holds no item.
 fn read_branch(s: &Snapshot, c: Option<&Current>, counts: Counts) -> Result<Option<Branch>> {
     match c {
-        Some(c) => match s.binding(&c.harness, &c.session)? {
+        Some(c) => match s.binding(c.harness.name(), &c.session)? {
             Some(b) if b.tip.or(b.graft).is_some() => Ok(Some(Branch::session(s, &b, counts)?)),
             _ => Ok(None),
         },
@@ -887,19 +883,16 @@ fn start_summariser(homes: &Homes, cwd: &Path, thread: &str) -> Result<()> {
     Ok(())
 }
 
-/// Commits the store as resuming thread `name`, then runs `claude args` in `dir`, in place of
+/// Commits the store as resuming thread `name`, then runs `command`, a harness's, in place of
 /// this process.
-fn exec_claude(store: &Store, name: &str, dir: &Path, args: &[String]) -> Result<ExitCode> {
+fn exec(store: &Store, name: &str, mut command: process::Command) -> Result<ExitCode> {
     write::Commit {
         msg: format!("ai thread resume {name}"),
         when: When::Now,
     }
     .apply(store)?;
-    let e = process::Command::new("claude")
-        .args(args)
-        .current_dir(dir)
-        .exec();
-    Err(e).context("Cannot start claude.")
+    let e = command.exec();
+    Err(e).with_context(|| format!("Cannot start {}.", command.get_program().display()))
 }
 
 /// Creates thread `name`.
@@ -944,11 +937,11 @@ fn rename(
                             Some(t) if t == address => {}
                             Some(t) => eprintln!(
                                 "Session {} {session} still runs as {t}. {named}",
-                                claude::HARNESS
+                                Claude.name()
                             ),
                             None => eprintln!(
                                 "Session {} {session} runs without a name. {named}",
-                                claude::HARNESS
+                                Claude.name()
                             ),
                         }
                     }
@@ -1143,27 +1136,30 @@ fn attached(thread: &Thread) -> Result<Vec<(String, String)>> {
 }
 
 /// Those of `sessions` of `thread` that run on this machine, each with its name in its harness
-/// if it has one. Only Claude Code sessions are checked: ai attaches no other harness's. Claude
-/// Code is asked under each configuration directory the thread's sessions were started under.
+/// if it has one. Only Claude Code sessions are checked: ai cannot tell which sessions of another
+/// harness run, so a Codex session, attached with the hidden `--harness codex`, is taken as not
+/// running. Claude Code is asked under each configuration directory the thread's sessions were
+/// started under.
 fn running(
     thread: &Thread,
     sessions: &[(String, String)],
 ) -> Result<Vec<(String, Option<String>)>> {
     let ours: Vec<&str> = sessions
         .iter()
-        .filter(|(h, _)| h == claude::HARNESS)
+        .filter(|(h, _)| h == Claude.name())
         .map(|(_, s)| s.as_str())
         .collect();
     if ours.is_empty() {
         return Ok(Vec::new());
     }
-    let configs = thread
+    let configs: Vec<PathBuf> = thread
         .snapshot()?
         .bindings()?
         .into_iter()
-        .filter(|b| b.harness == claude::HARNESS && ours.contains(&b.session.as_str()))
-        .filter_map(|b| b.config);
-    let mut live = claude::running(configs)?;
+        .filter(|b| b.harness == Claude.name() && ours.contains(&b.session.as_str()))
+        .filter_map(|b| b.config)
+        .collect();
+    let mut live = Claude.running(&configs)?;
     Ok(ours
         .into_iter()
         .filter_map(|s| live.remove(s).map(|title| (s.to_string(), title)))
@@ -1193,8 +1189,8 @@ fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> R
     let running: Vec<String> = running_in(store, name, sessions)?
         .into_iter()
         .map(|(s, title)| match title {
-            Some(title) => format!("{} {s} ({title})", claude::HARNESS),
-            None => format!("{} {s}", claude::HARNESS),
+            Some(title) => format!("{} {s} ({title})", Claude.name()),
+            None => format!("{} {s}", Claude.name()),
         })
         .collect();
     match running.as_slice() {
@@ -1273,27 +1269,9 @@ fn worktree(store: &Store, cwd: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `claude`'s arguments: `first`, the session's name `title`, the thread's `instructions` as an
-/// added system prompt, then the launcher's `args`, last so that a `--name` among them wins.
-fn claude_args(
-    first: [&str; 2],
-    title: &str,
-    instructions: &Option<String>,
-    args: &[String],
-) -> Vec<String> {
-    let mut argv = first.map(String::from).to_vec();
-    // One word, so that a name beginning with '-' is never read as an option.
-    argv.push(format!("--name={title}"));
-    if let Some(text) = instructions {
-        argv.extend(["--append-system-prompt".into(), text.clone()]);
-    }
-    argv.extend(args.iter().cloned());
-    argv
-}
-
 /// The name of thread `name`'s Claude Code sessions, its address: see [`Store::address`].
 fn title(store: &Store, name: &str) -> Result<String> {
-    Ok(claude::session_name(&store.address(name)?)?.to_string())
+    Ok(Claude.session_name(&store.address(name)?)?.to_string())
 }
 
 /// Prints the name of thread `name`'s Claude Code sessions.
@@ -1322,7 +1300,7 @@ fn pair_name(
         None => {
             let attached = match (s.current(), Store::find_in(homes, cwd)?) {
                 (Some(c), Some(store)) => store
-                    .attached(&c.harness, &c.session)?
+                    .attached(c.harness.name(), &c.session)?
                     .map(|(t, _)| (store, t.name().to_string())),
                 _ => None,
             };
@@ -1353,10 +1331,16 @@ fn pair_name(
     Ok(ExitCode::SUCCESS)
 }
 
-/// A new Claude Code session attached to thread `name` and named `title`, in its worktree with
-/// its instructions, bound with its future transcript, once the lines its view needs are
-/// written.
-fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -> Result<ExitCode> {
+/// A new session of `h` attached to thread `name` and named `title`, in its worktree with its
+/// instructions, bound with its transcript, once the lines its view needs are written.
+fn launch(
+    homes: &Homes,
+    cwd: &Path,
+    h: &dyn Harness,
+    name: &str,
+    title: &str,
+    args: &[String],
+) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
     let dir = worktree(&store, cwd, name)?;
@@ -1367,22 +1351,20 @@ fn launch(homes: &Homes, cwd: &Path, name: &str, title: &str, args: &[String]) -
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let session = claude_code::uuid();
-    let config = claude_config().context("No home directory: set CLAUDE_CONFIG_DIR.")?;
-    let path = claude_code::transcript_path(&config, &session, &dir);
+    let start = h.start(&Launch {
+        dir: &dir,
+        name: title,
+        instructions: instructions.as_deref(),
+        args,
+    })?;
     write::Attach {
         thread: name.into(),
-        harness: claude::HARNESS.into(),
-        session: session.clone(),
-        transcript: Some(path),
+        harness: h.name().into(),
+        session: start.session.session,
+        transcript: Some(start.session.transcript),
     }
     .apply(&store)?;
-    exec_claude(
-        &store,
-        name,
-        &dir,
-        &claude_args(["--session-id", &session], title, &instructions, args),
-    )
+    exec(&store, name, start.command)
 }
 
 /// The thread's newest Claude Code session, resumed attached in the directory it ran in, with
@@ -1405,17 +1387,18 @@ fn resume(
 ) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
+    let h: &dyn Harness = &Claude;
     let title = title(&store, name)?;
     let newest = t
         .snapshot()?
         .bindings()?
         .into_iter()
-        .filter(|b| b.harness == claude::HARNESS)
+        .filter(|b| b.harness == h.name())
         .filter(|b| b.tip.is_some() || b.transcript.as_deref().is_some_and(Path::is_file))
         .max_by_key(|b| (b.tip.or(b.graft), b.attached));
     let b = match &newest {
         Some(b) if !new => b,
-        _ => return launch(homes, cwd, name, &title, args),
+        _ => return launch(homes, cwd, h, name, &title, args),
     };
     let host = backup::host()?;
     let versions = t.snapshot()?.versions()?;
@@ -1453,7 +1436,7 @@ fn resume(
             "the transcript of session {} is gone, and the thread read nothing of it",
             b.session
         ),
-        (None, Some(p)) => match claude::session_dir(p) {
+        (None, Some(p)) => match h.ran_in(p)? {
             Some(ran) => {
                 let dir = if store.holds(&ran) {
                     ran.clone()
@@ -1463,7 +1446,7 @@ fn resume(
                 let instructions = instructions(&store, name)?;
                 write::Attach {
                     thread: name.into(),
-                    harness: claude::HARNESS.into(),
+                    harness: h.name().into(),
                     session: b.session.clone(),
                     transcript: Some(p.clone()),
                 }
@@ -1476,12 +1459,13 @@ fn resume(
                         file::pretty(&dir)
                     );
                 }
-                return exec_claude(
-                    &store,
-                    name,
-                    &dir,
-                    &claude_args(["--resume", &b.session], &title, &instructions, args),
-                );
+                let launch = Launch {
+                    dir: &dir,
+                    name: &title,
+                    instructions: instructions.as_deref(),
+                    args,
+                };
+                return exec(&store, name, h.resume(&b.session, &launch)?);
             }
             None => format!("the transcript of session {} names no directory", b.session),
         },
@@ -1615,7 +1599,7 @@ fn unheld(sources: &[Version], b: &Binding, host: &str) -> Result<String> {
     }
     let mut n = 0;
     for v in newest.values() {
-        let held = match source::rewritten(v) {
+        let held = match source::rewritten(v)? {
             true => v.read.path.try_exists().at(&v.read.path)?,
             false => v.read.stands()?,
         };
@@ -1641,7 +1625,7 @@ fn attach(
     let a = write::Attach {
         thread: name.into(),
         transcript: c.transcript(cwd),
-        harness: c.harness,
+        harness: c.harness.name().into(),
         session: c.session,
     }
     .apply(&store)?;
@@ -1658,7 +1642,7 @@ fn detach(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<
     };
     let store = Store::open_in(homes, cwd)?;
     let threads = write::Detach {
-        harness: c.harness,
+        harness: c.harness.name().into(),
         session: c.session,
     }
     .apply(&store)?;
@@ -1677,7 +1661,7 @@ fn sync_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
         return not_attached();
     };
     let sync = write::Sync {
-        harness: c.harness,
+        harness: c.harness.name().into(),
         session: c.session,
         transcript: c.transcript,
     };
@@ -1722,7 +1706,7 @@ fn carry_session(
     };
     let carry = write::Carry {
         transcript: c.transcript(cwd),
-        harness: c.harness,
+        harness: c.harness.name().into(),
         from: from.into(),
         to: c.session,
     };
@@ -1756,7 +1740,7 @@ fn synced_session(
         return Ok(None);
     };
     let sync = write::Sync {
-        harness: c.harness.clone(),
+        harness: c.harness.name().into(),
         session: c.session.clone(),
         transcript: c.transcript.clone(),
     };
@@ -1764,7 +1748,7 @@ fn synced_session(
         return Ok(None);
     }
     Ok(store
-        .attached(&c.harness, &c.session)?
+        .attached(c.harness.name(), &c.session)?
         .map(|(t, _)| (store, t, c)))
 }
 
@@ -1811,7 +1795,7 @@ pub fn thread_view(
             return Ok(None);
         };
         let none = match &c {
-            Some(c) => store.attached(&c.harness, &c.session)?.is_none(),
+            Some(c) => store.attached(c.harness.name(), &c.session)?.is_none(),
             None => store.threads()?.is_empty(),
         };
         if none {
@@ -2120,7 +2104,7 @@ fn reply(
     let Some(c) = s.current() else {
         bail!("No Claude Code session: run this inside one.");
     };
-    if c.harness != claude::HARNESS {
+    if c.harness.name() != Claude.name() {
         bail!(
             "ai reply reads only Claude Code sessions, not {}.",
             c.harness
@@ -2169,7 +2153,7 @@ fn session_tree(cwd: &Path, c: &Current) -> Result<super::model::Tree> {
         e.downcast_ref::<io::Error>()
             .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
     };
-    let items = match claude::read(&path, &c.session) {
+    let items = match c.harness.items(&c.session, &path) {
         Err(e) if unwritten(&e) => Vec::new(),
         r => r?,
     };

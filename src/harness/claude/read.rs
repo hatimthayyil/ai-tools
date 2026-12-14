@@ -1,140 +1,77 @@
-//! The Claude Code adapter: finds the sessions Claude Code runs and names them, and reads a
-//! transcript and its subagents' transcripts into items.
+//! Claude Code's transcripts read into the neutral model: a session's transcript, the files of
+//! its companion folder, the transcript's path without its extension, and its subagents'
+//! transcripts there, `subagents/agent-<agent>.jsonl`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    fs,
-    io::{self, BufRead},
+    collections::{BTreeMap, HashMap},
+    fs, io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result};
 use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::{
-    claude_code::{CONFIG_DIR, config_dir},
-    command,
-    thread::model::{Item, Kind, Marker, SourceId, Subagent},
+    harness::{Claude, Harness, capture_at},
+    thread::model::{Item, Kind, Marker, SourceId, Subagent, Transcript},
 };
-
-/// The name a binding gives Claude Code as its harness.
-pub const HARNESS: &str = "claude";
 
 const INTERRUPT: &str = "[Request interrupted by user";
 
-/// How long `claude agents --json` may take to list the sessions before the command that asked
-/// fails.
-const AGENTS_LIMIT: Duration = Duration::from_secs(60);
-
-/// The most characters Claude Code keeps of a session's name, from `--name` or `/rename`.
-const NAME_MAX: usize = 200;
-
-/// `address` as the name of a Claude Code session, the name other sessions send messages to;
-/// an error if Claude Code would cut it.
-pub fn session_name(address: &str) -> Result<&str> {
-    let n = address.chars().count();
-    if n > NAME_MAX {
-        bail!(
-            "Claude Code cuts a session's name at {NAME_MAX} characters, and {address} has {n}. \
-             Give the thread, or the project's folder, a shorter name."
-        );
+/// The session's transcript at `path` and its companion folder's files, read into items; empty
+/// while neither is there.
+pub(super) fn read(session: &str, path: &Path) -> Result<Transcript> {
+    let files = capture(path)?;
+    if files.is_empty() {
+        return Ok(Transcript::default());
     }
-    Ok(address)
-}
-
-/// The sessions Claude Code runs on this machine, by session id, each with its name if it has
-/// one: those `claude agents --json` lists, every live session and each background session
-/// still working or blocked. Claude Code lists the sessions of one configuration directory, so
-/// it is asked under ai's own environment, and under each of `configs` that exists, the
-/// directories other sessions were started under.
-pub fn running(
-    configs: impl IntoIterator<Item = PathBuf>,
-) -> Result<BTreeMap<String, Option<String>>> {
-    let var = |k: &str| std::env::var(k).ok();
-    let usual = config_dir(|k| var(k).filter(|_| k != CONFIG_DIR));
-    let mut asked: BTreeSet<Option<PathBuf>> =
-        [var(CONFIG_DIR).filter(|v| !v.is_empty()).map(PathBuf::from)].into();
-    asked.extend(
-        configs
-            .into_iter()
-            .filter(|c| c.is_dir())
-            .map(|c| (Some(&c) != usual.as_ref()).then_some(c)),
+    let name = Path::new(
+        path.file_name()
+            .context("A transcript needs a file name.")?,
     );
-    let mut all = BTreeMap::new();
-    for config in asked {
-        all.extend(running_under(config.as_deref())?);
-    }
-    Ok(all)
+    let dir = path
+        .parent()
+        .context("A transcript needs a parent directory.")?;
+    let items = files
+        .get(name)
+        .map_or_else(Vec::new, |bytes| parse_bytes(session, bytes));
+    let agents = subagents_from(dir, &files, &name.with_extension(""), session)?;
+    let rewritten = files.keys().filter(|f| rewrites(f)).cloned().collect();
+    Ok(Transcript {
+        items,
+        agents,
+        files,
+        rewritten,
+        dir: dir.to_path_buf(),
+        main: name.to_path_buf(),
+    })
 }
 
-/// The sessions `claude agents --json` lists under the configuration directory `config`, the
-/// usual one when `None`.
-fn running_under(config: Option<&Path>) -> Result<BTreeMap<String, Option<String>>> {
-    let mut claude = Command::new("claude");
-    match config {
-        Some(dir) => claude.env(CONFIG_DIR, dir),
-        None => claude.env_remove(CONFIG_DIR),
-    };
-    listed(&mut claude, AGENTS_LIMIT)
-}
-
-/// The sessions `claude`, Claude Code, lists when run as `claude agents --json`, if it ends
-/// within `limit`.
-fn listed(claude: &mut Command, limit: Duration) -> Result<BTreeMap<String, Option<String>>> {
-    claude.args(["agents", "--json"]).stderr(Stdio::piped());
-    let o = command::output(claude, limit)
-        .map_err(|e| anyhow!("cannot run claude agents --json: {e}"))?
-        .with_context(|| {
-            format!("claude agents --json did not end within {limit:?}, so it was stopped.")
-        })?;
-    if !o.status.success() {
-        bail!(
-            "claude agents --json failed: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        );
-    }
-    parse_running(&o.stdout)
-}
-
-/// The sessions in `claude agents --json`'s output `bytes`, as [`running`] gives them.
-fn parse_running(bytes: &[u8]) -> Result<BTreeMap<String, Option<String>>> {
-    let sessions: Vec<Value> = serde_json::from_slice(bytes)
-        .map_err(|e| anyhow!("claude agents --json printed what ai cannot read: {e}"))?;
-    Ok(sessions
-        .iter()
-        .filter_map(|s| {
-            let id = s["sessionId"].as_str()?;
-            Some((id.to_string(), s["name"].as_str().map(String::from)))
-        })
-        .collect())
-}
-
-/// The directory the session of the transcript at `path` ran in: the `cwd` of its first entry
-/// that records one.
-pub fn session_dir(path: &Path) -> Option<PathBuf> {
-    let f = fs::File::open(path).ok()?;
-    io::BufReader::new(f)
-        .lines()
-        .map_while(Result::ok)
-        .find_map(|l| {
-            let v: Value = serde_json::from_str(&l).ok()?;
-            v["cwd"]
-                .as_str()
-                .filter(|d| !d.is_empty())
-                .map(PathBuf::from)
-        })
-}
-
-/// The items of the transcript at `path`, as [`parse`] gives them.
-pub fn read(path: &Path, session: &str) -> Result<Vec<Item>> {
+/// The items of the transcript at `path` alone, whatever sits beside it; an error while there is
+/// no file.
+pub(super) fn items(session: &str, path: &Path) -> Result<Vec<Item>> {
     let bytes = fs::read(path).with_context(|| format!("Cannot read {}.", path.display()))?;
     Ok(parse_bytes(session, &bytes))
 }
 
-pub(super) fn parse_bytes(session: &str, bytes: &[u8]) -> Vec<Item> {
+/// The files of the session whose transcript is at `path`, by their path in the transcript's
+/// directory: the transcript, and every file under its companion folder, the transcript's path
+/// without its extension.
+fn capture(path: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+    let parent = path
+        .parent()
+        .context("A transcript needs a parent directory.")?;
+    let mut files = BTreeMap::new();
+    capture_at(path, parent, &mut files, false)?;
+    let companion = path.with_extension("");
+    if companion != path {
+        capture_at(&companion, parent, &mut files, true)?;
+    }
+    Ok(files)
+}
+
+fn parse_bytes(session: &str, bytes: &[u8]) -> Vec<Item> {
     let mut chain = Chain::default();
     chain.read(session, bytes);
     chain.items
@@ -145,16 +82,10 @@ fn whole(bytes: &[u8]) -> &[u8] {
     &bytes[..memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1)]
 }
 
-/// The items of a transcript, in file order, each linked to its logical parent. A last line
-/// without its newline is still being written and is left for the next read.
-pub fn parse(session: &str, text: &str) -> Vec<Item> {
-    parse_bytes(session, text.as_bytes())
-}
-
 /// Whether Claude Code rewrites the session file at `path`, relative to the transcript's
 /// directory or absolute, in place by design rather than only appending to it: a subagent's
 /// `<session>/subagents/agent-<agent>.meta.json`, rewritten as the subagent's state changes.
-pub fn rewrites(path: &Path) -> bool {
+pub(super) fn rewrites(path: &Path) -> bool {
     let in_subagents = path.parent().and_then(Path::file_name) == Some("subagents".as_ref());
     let meta = path
         .file_name()
@@ -163,24 +94,10 @@ pub fn rewrites(path: &Path) -> bool {
     in_subagents && meta
 }
 
-/// The subagents of the session whose transcript is at `path`, by agent id, each read from its
-/// transcript, `<session>/subagents/agent-<agent>.jsonl`.
-pub fn subagents(path: &Path, session: &str) -> Result<Vec<Subagent>> {
-    let files = super::source::capture(path)?;
-    let name = Path::new(
-        path.file_name()
-            .context("A transcript needs a file name.")?,
-    );
-    let dir = path
-        .parent()
-        .context("A transcript needs a parent directory.")?;
-    subagents_from(dir, &files, &name.with_extension(""), session)
-}
-
 /// The subagents in `files`, the session's files by their path in `dir`, under `companion`: the
 /// transcript's name without its extension. A subagent that ran on through a `/clear` wrote
 /// its entries before it under another session; it is read whole, [`earlier`] parts first.
-pub(super) fn subagents_from(
+fn subagents_from(
     dir: &Path,
     files: &BTreeMap<PathBuf, Vec<u8>>,
     companion: &Path,
@@ -389,7 +306,7 @@ impl Chain {
 
     fn id(&self, entry: String) -> SourceId {
         SourceId {
-            harness: HARNESS.into(),
+            harness: Claude.name().into(),
             session: self.session.clone(),
             entry,
         }
@@ -637,68 +554,22 @@ mod tests {
         rollup,
     };
 
-    #[test]
-    fn running_sessions_read_from_claude_agents_json() {
-        let json = br#"[
-            {"cwd": "/r", "kind": "interactive", "startedAt": 1, "pid": 7, "status": "idle",
-             "sessionId": "s-1", "name": "repo.dev"},
-            {"cwd": "/r", "kind": "background", "startedAt": 2, "id": "bg1", "state": "working",
-             "sessionId": "s-2"},
-            {"cwd": "/r", "kind": "interactive", "startedAt": 3, "pid": 9, "status": "busy"}
-        ]"#;
-        assert_eq!(
-            parse_running(json).unwrap(),
-            BTreeMap::from([
-                ("s-1".to_string(), Some("repo.dev".to_string())),
-                ("s-2".to_string(), None),
-            ])
-        );
-        assert!(parse_running(b"[]").unwrap().is_empty());
-        let e = parse_running(b"").unwrap_err().to_string();
-        assert!(
-            e.starts_with("claude agents --json printed what ai cannot read: "),
-            "{e}"
-        );
-    }
-
-    #[test]
-    fn a_claude_that_hangs_is_stopped_at_the_limit() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::TempDir::new().unwrap();
-        let fake = tmp.path().join("claude");
-        fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-        let began = std::time::Instant::now();
-        let e = listed(&mut Command::new(&fake), Duration::from_millis(300)).unwrap_err();
-        assert!(
-            began.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            began.elapsed()
-        );
-        assert_eq!(
-            e.to_string(),
-            "claude agents --json did not end within 300ms, so it was stopped."
-        );
-    }
-
     const SESSION: &str = "s-1";
 
-    #[test]
-    fn a_session_name_is_its_address_up_to_the_characters_claude_code_keeps() {
-        let fits = format!("p.{}", "a".repeat(NAME_MAX - 2));
-        assert_eq!(session_name(&fits).unwrap(), fits);
-        let wide = format!("p.{}", "é".repeat(NAME_MAX - 2));
-        assert_eq!(
-            session_name(&wide).unwrap(),
-            wide,
-            "characters count, not bytes"
-        );
-        let over = format!("{fits}a");
-        let e = session_name(&over).unwrap_err().to_string();
-        assert!(
-            e.contains("at 200 characters") && e.contains("has 201"),
-            "{e}"
-        );
+    /// The items of the transcript at `path`, as [`super::read`] reads them.
+    fn read(path: &Path, session: &str) -> Result<Vec<Item>> {
+        Ok(super::read(session, path)?.items)
+    }
+
+    /// The subagents of the session whose transcript is at `path`, as [`super::read`] reads
+    /// them.
+    fn subagents(path: &Path, session: &str) -> Result<Vec<Subagent>> {
+        Ok(super::read(session, path)?.agents)
+    }
+
+    /// The items of a transcript's text, in file order.
+    fn parse(session: &str, text: &str) -> Vec<Item> {
+        parse_bytes(session, text.as_bytes())
     }
 
     fn fixture(name: &str) -> PathBuf {
@@ -1284,6 +1155,36 @@ mod tests {
                 vec![vec!["u2"], vec!["a4"]],
                 vec![vec!["q1"], vec!["r2"], vec!["a5"]],
             ]
+        );
+    }
+
+    #[test]
+    fn source_capture_refuses_links_into_external_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let transcript = dir.path().join("s-1.jsonl");
+        fs::write(&transcript, "").unwrap();
+        let companion = transcript.with_extension("");
+        fs::create_dir(&companion).unwrap();
+        let outside = dir.path().join("external");
+        fs::write(&outside, "outside session").unwrap();
+        std::os::unix::fs::symlink(&outside, companion.join("linked-file")).unwrap();
+
+        let error = capture(&transcript).unwrap_err();
+
+        assert!(error.to_string().contains("not a symbolic link"));
+    }
+
+    #[test]
+    fn a_directory_cannot_be_used_as_the_main_transcript() {
+        let dir = tempfile::TempDir::new().unwrap();
+        fs::write(dir.path().join("unrelated.jsonl"), "outside session").unwrap();
+
+        let error = capture(dir.path()).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("A transcript must be a regular file")
         );
     }
 }

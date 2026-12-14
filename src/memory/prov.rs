@@ -1,21 +1,15 @@
 //! Where a memory message comes from: the git repository it was written in, and the harness,
 //! model and session that wrote it, read from the environment.
 
-use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 use gix::bstr::ByteSlice;
 
-use crate::{claude_code, memory::record::Place, summariser::Who};
-
-const CODEX: [&str; 3] = [
-    "CODEX_THREAD_ID",
-    "CODEX_SANDBOX",
-    "CODEX_SANDBOX_NETWORK_DISABLED",
-];
+use crate::{
+    harness::{self, Claude, Harness},
+    memory::record::Place,
+    summariser::Who,
+};
 
 /// The git repository at `cwd`: its identity, `HEAD` and branch.
 pub fn place(cwd: &Path) -> Place {
@@ -56,111 +50,37 @@ fn owner_name(url: &gix::bstr::BStr) -> Option<String> {
     Some(format!("{}/{name}", parts.next()?))
 }
 
-/// The agent, model and session, read through `var`.
+/// The agent, model and session, read through `var`: `AI_AGENT`, `AI_MODEL` and `AI_SESSION`
+/// when set, else what the first harness the environment names tells.
 pub fn who(var: impl Fn(&str) -> Option<String>) -> Who {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     let agent = var("AI_AGENT").or_else(|| {
-        if var("CLAUDECODE").is_some() {
-            Some("claude-code".into())
-        } else if CODEX.iter().any(|k| var(k).is_some()) {
-            Some("codex".into())
-        } else {
-            None
-        }
+        harness::ALL
+            .into_iter()
+            .find(|h| h.present(&var))
+            .map(|h| agent(h).to_string())
     });
-    let model = var("AI_MODEL").or_else(|| {
-        if let Some(id) = claude_code::session_id(var) {
-            claude_model(&claude_code::config_dir(var)?, &id)
-        } else if let Some(id) = var("CODEX_THREAD_ID") {
-            let dir = var("CODEX_HOME")
-                .map(PathBuf::from)
-                .or_else(|| Some(PathBuf::from(var("HOME")?).join(".codex")))?;
-            codex_model(&dir, &id)
-        } else {
-            None
-        }
-    });
+    let session = harness::ALL
+        .into_iter()
+        .find_map(|h| Some((h, h.session(&var)?)));
+    let model = var("AI_MODEL").or_else(|| session.as_ref().and_then(|(h, id)| h.model(&var, id)));
     Who {
         agent: agent.unwrap_or_default(),
         model: model.unwrap_or_default(),
-        session: claude_code::session_id(var)
-            .or_else(|| var("CODEX_THREAD_ID"))
+        session: session
+            .map(|(_, id)| id)
             .or_else(|| var("AI_SESSION"))
             .unwrap_or_default(),
     }
 }
 
-fn safe_id(id: &str) -> bool {
-    id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
-fn claude_model(dir: &Path, id: &str) -> Option<String> {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let path = claude_code::transcript(dir, id, &cwd)?;
-    last_model(&path, r#""type":"assistant""#, "/message/model")
-}
-
-fn codex_model(dir: &Path, id: &str) -> Option<String> {
-    if !safe_id(id) {
-        return None;
-    }
-    let suffix = format!("-{id}.jsonl");
-    let path = newest_first(&dir.join("sessions"), 3)
-        .into_iter()
-        .find(|p| p.to_str().is_some_and(|s| s.ends_with(&suffix)))?;
-    last_model(&path, r#""type":"turn_context""#, "/payload/model")
-}
-
-fn newest_first(dir: &Path, depth: usize) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    paths.sort_unstable_by(|a, b| b.cmp(a));
-    if depth == 0 {
-        return paths;
-    }
-    paths
-        .iter()
-        .filter(|p| p.is_dir())
-        .flat_map(|p| newest_first(p, depth - 1))
-        .collect()
-}
-
-const TAIL: u64 = 64 << 10;
-
-fn last_model(path: &Path, needle: &str, pointer: &str) -> Option<String> {
-    let mut f = File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    let mut size = TAIL;
-    loop {
-        let start = len.saturating_sub(size);
-        f.seek(SeekFrom::Start(start)).ok()?;
-        let mut buf = Vec::new();
-        (&mut f).take(len - start).read_to_end(&mut buf).ok()?;
-        let floor = if start == 0 {
-            0
-        } else {
-            memchr::memchr(b'\n', &buf).map_or(buf.len(), |i| i + 1)
-        };
-        let mut end = buf.len();
-        while let Some(i) = memchr::memmem::rfind(&buf[floor..end], needle.as_bytes()) {
-            let i = floor + i;
-            let from = memchr::memrchr(b'\n', &buf[..i]).map_or(0, |p| p + 1);
-            let to = memchr::memchr(b'\n', &buf[i..]).map_or(buf.len(), |p| i + p);
-            let model = serde_json::from_slice::<serde_json::Value>(&buf[from..to])
-                .ok()
-                .and_then(|v| v.pointer(pointer)?.as_str().map(str::to_owned))
-                .filter(|m| !m.is_empty() && !m.starts_with('<'));
-            if model.is_some() {
-                return model;
-            }
-            end = from;
-        }
-        if start == 0 {
-            return None;
-        }
-        size *= 16;
+/// The name a memory message gives the agent of harness `h`: `claude-code` for Claude Code, and
+/// any other harness's own name.
+fn agent(h: &dyn Harness) -> &'static str {
+    if h.name() == Claude.name() {
+        "claude-code"
+    } else {
+        h.name()
     }
 }
 
@@ -274,19 +194,6 @@ mod tests {
             ("codex", "gpt-b", "t-1")
         );
         assert_eq!(with(&[("HOME", h), ("CODEX_THREAD_ID", "t-2")]).model, "");
-    }
-
-    #[test]
-    fn tails_grow() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.jsonl");
-        let mut lines = vec![assistant("first")];
-        lines.extend(padding(2000));
-        write(&path, &lines);
-        assert_eq!(
-            last_model(&path, r#""type":"assistant""#, "/message/model").as_deref(),
-            Some("first")
-        );
     }
 
     #[test]
