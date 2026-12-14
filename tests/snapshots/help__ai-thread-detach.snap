@@ -4,7 +4,9 @@ expression: help
 ---
 detach this session from its thread.
 
-Usage: ai thread detach
+Usage: ai thread detach [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --harness <HARNESS>  the harness this session runs in, claude or codex [default: the one whose
+                           session the environment names]
+  -h, --help               Print help

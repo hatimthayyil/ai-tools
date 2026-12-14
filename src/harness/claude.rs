@@ -52,6 +52,10 @@ impl Adapter for Claude {
         var(SESSION).filter(|v| !v.is_empty())
     }
 
+    fn session_var(&self) -> &'static str {
+        SESSION
+    }
+
     /// The transcript of `session` under the configuration folder `var` names ([`config_dir`]):
     /// in the project folder of `cwd`, else in whichever project folder holds it.
     fn transcript(&self, var: Env, session: &str, cwd: &Path) -> Option<PathBuf> {

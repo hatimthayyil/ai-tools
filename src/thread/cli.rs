@@ -26,7 +26,7 @@ use crate::{
     backup, error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
-    harness::{Harness, Launch},
+    harness::{self, Harness, Launch},
     page,
     progress::{About, Mode, Past, Progress},
     project::Project,
@@ -353,15 +353,17 @@ impl Commit {
     }
 }
 
-/// The harness session a command is for: its flags, else the harness's environment.
-#[derive(Args, Debug)]
+/// The harness session a command is for: its flags, else the one the environment names
+/// ([`Session::current`]).
+#[derive(Args, Debug, Default)]
 pub struct Session {
-    #[arg(long, hide = true, default_value_t = Harness::Claude, help = "the harness running the session")]
-    harness: Harness,
+    #[arg(long, help = harness_help())]
+    harness: Option<Harness>,
     #[arg(
         long,
         hide = true,
-        help = "the session's id [default: $CLAUDE_CODE_SESSION_ID]"
+        requires = "harness",
+        help = "the session's id, which needs --harness [default: the one the environment names]"
     )]
     session: Option<String>,
     #[arg(
@@ -370,6 +372,19 @@ pub struct Session {
         help = "the session's transcript [default: found from its id]"
     )]
     transcript: Option<PathBuf>,
+    /// The command that takes `--harness`, when this is of a form of it that takes no flags, as
+    /// bare `ai thread` is of `ai thread view`: an error that asks for the flag names the command
+    /// with it.
+    #[arg(skip)]
+    form: Option<&'static str>,
+}
+
+/// What the help says of `--harness`.
+fn harness_help() -> String {
+    format!(
+        "the harness this session runs in, {} [default: the one whose session the environment names]",
+        Harness::ALL.map(Harness::name).join(" or ")
+    )
 }
 
 /// What a thread argument defaults to: [`pick`]'s order.
@@ -410,16 +425,6 @@ struct Current {
     transcript: Option<PathBuf>,
 }
 
-impl Default for Session {
-    fn default() -> Session {
-        Session {
-            harness: Harness::Claude,
-            session: None,
-            transcript: None,
-        }
-    }
-}
-
 /// A variable of this process's environment by its name, `None` when it is unset or not text:
 /// how the thread commands let a harness read the environment ([`crate::harness::Env`]).
 fn var(name: &str) -> Option<String> {
@@ -427,16 +432,40 @@ fn var(name: &str) -> Option<String> {
 }
 
 impl Session {
-    fn current(self) -> Option<Current> {
-        let session = self
-            .session
-            .or_else(|| self.harness.adapter().session(&var))?;
-        Some(Current {
-            harness: self.harness,
+    /// The session the command is for; `None` when it runs in none. With `--harness`, the
+    /// session `--session` names, else the one the environment names of that harness. Without,
+    /// the one session the environment names ([`harness::detect`]): when it names a session of
+    /// more than one harness, an error that asks for `--harness`. The command line gives
+    /// `--session` only with `--harness`: alone it is refused there, since an id does not tell
+    /// its harness.
+    fn current(self) -> Result<Option<Current>> {
+        let found = match self.harness {
+            Some(h) => self
+                .session
+                .or_else(|| h.adapter().session(&var))
+                .map(|session| (h, session)),
+            None => harness::detect(&var).map_err(|several| {
+                let flags = flags(self.form, several.harnesses());
+                anyhow!("{several} Say which: {flags}.")
+            })?,
+        };
+        Ok(found.map(|(harness, session)| Current {
+            harness,
             session,
             transcript: self.transcript,
-        })
+        }))
     }
+}
+
+/// `--harness` with each of `harnesses`, as an error offers them: `--harness claude or --harness
+/// codex`. Each follows `command` when one is given, the command that takes the flag.
+fn flags(command: Option<&str>, harnesses: &[Harness]) -> String {
+    let flag = |h: &Harness| match command {
+        Some(command) => format!("{command} --harness {h}"),
+        None => format!("--harness {h}"),
+    };
+    let flags: Vec<String> = harnesses.iter().map(flag).collect();
+    flags.join(" or ")
 }
 
 impl Current {
@@ -525,9 +554,13 @@ impl Cli {
         out: &mut dyn Write,
         terminal: bool,
     ) -> Result<ExitCode> {
+        // The bare form is the view, and takes no flags.
         let command = self.command.unwrap_or(Command::View {
             thread: None,
-            session: Session::default(),
+            session: Session {
+                form: Some("ai thread view"),
+                ..Session::default()
+            },
         });
         let (msg, when) = match &command {
             Command::New { name } => (format!("ai thread new {name}"), When::Now),
@@ -1367,7 +1400,7 @@ fn pair_name(
     let (store, name) = match name {
         Some(name) => (Store::open_in(homes, cwd)?, name),
         None => {
-            let attached = match (s.current(), Store::find_in(homes, cwd)?) {
+            let attached = match (s.current()?, Store::find_in(homes, cwd)?) {
                 (Some(c), Some(store)) => store
                     .attached(c.harness.name(), &c.session)?
                     .map(|(t, _)| (store, t.name().to_string())),
@@ -1596,7 +1629,7 @@ fn list(
     }
     let settings = store.settings().threads()?;
     let host = backup::host()?;
-    let current = s.current();
+    let current = s.current()?;
     let (mut any, mut broken) = (false, false);
     let (bold, dim) = match colour {
         true => (Style::new().bold(), Style::new().dimmed()),
@@ -1689,8 +1722,8 @@ fn attach(
     name: &str,
     s: Session,
 ) -> Result<ExitCode> {
-    let Some(c) = s.current() else {
-        bail!("No session: run this inside a session, or pass --session.");
+    let Some(c) = s.current()? else {
+        bail!("No session: run this inside a session, or pass --harness and --session.");
     };
     let store = Store::open_in(homes, cwd)?;
     let a = write::Attach {
@@ -1708,8 +1741,8 @@ fn attach(
 }
 
 fn detach(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
-    let Some(c) = s.current() else {
-        bail!("No session: run this inside a session, or pass --session.");
+    let Some(c) = s.current()? else {
+        bail!("No session: run this inside a session, or pass --harness and --session.");
     };
     let store = Store::open_in(homes, cwd)?;
     let threads = write::Detach {
@@ -1725,7 +1758,7 @@ fn detach(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<
 }
 
 fn sync_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
-    let Some(c) = s.current() else {
+    let Some(c) = s.current()? else {
         return not_attached();
     };
     let Some(store) = Store::find_in(homes, cwd)? else {
@@ -1769,8 +1802,8 @@ fn carry_session(
     from: &str,
     s: Session,
 ) -> Result<ExitCode> {
-    let Some(c) = s.current() else {
-        bail!("No session: run this inside a session, or pass --session.");
+    let Some(c) = s.current()? else {
+        bail!("No session: run this inside a session, or pass --harness and --session.");
     };
     let Some(store) = Store::find_in(homes, cwd)? else {
         return not_attached();
@@ -1794,7 +1827,7 @@ fn carry_session(
 /// Session `s`, synced, with its threads in `homes` and the thread it is attached to; `None`
 /// outside a session or a project, or for an unattached session.
 fn synced(homes: &Homes, cwd: &Path, s: Session) -> Result<Option<(Store, Thread, Current)>> {
-    match s.current() {
+    match s.current()? {
         Some(c) => synced_session(homes, cwd, c),
         None => Ok(None),
     }
@@ -1853,26 +1886,33 @@ pub struct ThreadView {
 /// session's branch when it is attached there, else of the newest. Unnamed, a session reads only
 /// the thread it is attached to, and outside a project with threads there is none. `None` too
 /// while the branch holds no item, unless the view has a role to tell ([`view_in`]). It writes
-/// nothing to the thread: a turn of the session not synced yet is not in it.
+/// nothing to the thread: a turn of the session not synced yet is not in it. Outside a project,
+/// and in one with no thread, the session is not asked for: no thread is there for it to read,
+/// so the memory's view prints wherever `ai view` runs.
 pub fn thread_view(
     homes: &Homes,
     cwd: &Path,
     name: Option<String>,
     s: Session,
 ) -> Result<Option<ThreadView>> {
-    let c = s.current();
-    if name.is_none() {
-        let Some(store) = Store::find_in(homes, cwd)? else {
-            return Ok(None);
-        };
-        let none = match &c {
-            Some(c) => store.attached(c.harness.name(), &c.session)?.is_none(),
-            None => store.threads()?.is_empty(),
-        };
-        if none {
-            return Ok(None);
+    let c = match name {
+        Some(_) => s.current()?,
+        None => {
+            let Some(store) = Store::find_in(homes, cwd)? else {
+                return Ok(None);
+            };
+            if store.threads()?.is_empty() {
+                return Ok(None);
+            }
+            let c = s.current()?;
+            if let Some(c) = &c
+                && store.attached(c.harness.name(), &c.session)?.is_none()
+            {
+                return Ok(None);
+            }
+            c
         }
-    }
+    };
     let (store, t, c) = pick(homes, cwd, name, c, "ai view <name>")?;
     let Some(entries) = view_in(&store, &t, &t.snapshot()?, c.as_ref(), counts(&store)?)? else {
         return Ok(None);
@@ -1942,7 +1982,7 @@ fn view(
     s: Session,
     terminal: bool,
 ) -> Result<ExitCode> {
-    let (store, t, session) = pick(homes, cwd, name, s.current(), "ai thread view <name>")?;
+    let (store, t, session) = pick(homes, cwd, name, s.current()?, "ai thread view <name>")?;
     let Some(entries) = view_in(
         &store,
         &t,
@@ -1971,7 +2011,7 @@ fn zoom(
     tool_output: bool,
 ) -> Result<ExitCode> {
     let usage = "ai thread zoom -t <name> <id>";
-    let (store, t, session) = pick(homes, cwd, target.thread, target.session.current(), usage)?;
+    let (store, t, session) = pick(homes, cwd, target.thread, target.session.current()?, usage)?;
     let Some(parsed) = Id::parse(id) else {
         bail!(
             "'{id}' is not an id. Ids look like 12 (a turn), 8+4 (turns 8 to 11) or 12.3 (an item)."
@@ -2006,7 +2046,7 @@ fn grep(
     terminal: bool,
 ) -> Result<ExitCode> {
     let usage = "ai thread grep -t <name> <pattern>";
-    let c = targets.session.current();
+    let c = targets.session.current()?;
     let mut names: Vec<String> = Vec::new();
     for n in targets.threads {
         if !names.contains(&n) {
@@ -2172,7 +2212,7 @@ fn reply(
         .into_iter()
         .map(|r| Ok((r, r.parse().map_err(hint)?)))
         .collect::<Result<_>>()?;
-    let Some(c) = s.current() else {
+    let Some(c) = s.current()? else {
         bail!("No Claude Code session: run this inside one.");
     };
     if c.harness != Harness::Claude {
@@ -2266,7 +2306,14 @@ fn build_cmd(homes: &Homes, cwd: &Path, out: &mut dyn Write, a: Build) -> Result
     } = a;
     let (id, model) = (id.as_deref(), model.as_deref());
     let usage = "ai thread build -t <name>";
-    let (store, t, session) = pick(homes, cwd, target.thread, target.session.current(), usage)?;
+    // The session picks the thread when none is named, and the branch a line's id is read on.
+    // A build of a named thread's ready lines needs neither, so it does not ask for one: the
+    // background summariser is started in the environment of whichever command starts it.
+    let c = match (&target.thread, id) {
+        (Some(_), None) => None,
+        _ => target.session.current()?,
+    };
+    let (store, t, session) = pick(homes, cwd, target.thread, c, usage)?;
     let line = match id {
         Some(v) => {
             let id = Id::parse(v).with_context(|| {
