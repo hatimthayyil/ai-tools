@@ -15,7 +15,7 @@ use clap_complete::ArgValueCandidates;
 use crate::{
     file::pretty,
     harness::Harness,
-    memory::{self, Init, Site},
+    memory::{self, Init, Site, Store},
     project::Project,
     prompt,
     settings::Settings,
@@ -92,7 +92,7 @@ fn run(
     let cfg = memory::Config::read(&Settings::find(homes, cwd))?;
     let skipped = project_skipped(homes, cwd)?;
     let mut out = Lines { out, failed: None };
-    let (line, block) = memory_step(homes)?;
+    let (line, block) = memory_step(homes, &|site| Init.apply(site))?;
     out.put(&format!("{line}\n"));
     if block {
         out.put(&format!(
@@ -132,12 +132,16 @@ impl Lines<'_> {
     }
 }
 
-/// Sets up the memory unless this machine has it: its line, and whether to print the memory's
-/// instructions, as when the memory is new here, created or cloned with `~/ai`.
-fn memory_step(homes: &Homes) -> Result<(String, bool)> {
+/// Sets up the memory unless this machine has it, with `init`, which is [`Init`] but in a test:
+/// its line, and whether to print the memory's instructions, as when the memory is new here,
+/// created or cloned with `~/ai`.
+fn memory_step(
+    homes: &Homes,
+    init: &dyn Fn(&Site) -> Result<(Store, bool)>,
+) -> Result<(String, bool)> {
     let site = Site(homes.clone());
     let here = site.dir().is_dir();
-    let (s, fresh) = Init.apply(&site)?;
+    let (s, fresh) = init(&site)?;
     if fresh {
         return Ok((format!("Memory: created {site}."), true));
     }
@@ -330,6 +334,27 @@ mod tests {
 
     fn settings(homes: &Homes) -> String {
         fs::read_to_string(homes.settings()).unwrap()
+    }
+
+    /// An init that finds no memory, and loses the race to make it to another init on this
+    /// machine, says it found the memory and prints no instructions: the memory is not one
+    /// taken up from another machine. The other init runs between this one's looks and its
+    /// [`Init`], writing what an init writes first: `~/ai` and the format file.
+    #[test]
+    fn an_init_another_beats_to_the_memory_says_it_found_it() {
+        let (_tmp, homes) = home(None);
+        let site = Site(homes.clone());
+        let (line, block) = memory_step(&homes, &|site| {
+            crate::repo::ensure(&homes.repo)?;
+            fs::create_dir_all(site.root())?;
+            fs::write(site.root().join("format"), "4\n")?;
+            Init.apply(site)
+        })
+        .unwrap();
+        assert_eq!(
+            (line, block),
+            (format!("Memory: {site}, 0 messages."), false)
+        );
     }
 
     /// On a terminal it offers the harnesses ai can start that are on `PATH`, and writes the
