@@ -1951,6 +1951,7 @@ fn hook(
 /// What ai does for `event` of a session of harness `h` in `homes`, and its answer, a failure
 /// told there in words for the event:
 ///
+/// - a fork's start: nothing, as a fork is attached to no thread, which is told;
 /// - a start after another session of the same window: attached where that one is ([`carry`]);
 /// - a new start: synced, and the thread's view, its lines built first ([`viewed`]);
 /// - any other start, and a turn's end: synced ([`sync_into`]);
@@ -1967,6 +1968,9 @@ fn answer(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
     let (acted, told) = gather(|| act(homes, cwd, h, event));
     Answer { told, ..acted }
 }
+
+/// What ai tells the user at a fork's start, which it attaches to no thread.
+const FORKED: &str = "This session is a fork, which ai attaches to no thread.";
 
 /// What [`answer`] does for `event`, and its answer but for what was told.
 fn act(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
@@ -2006,6 +2010,12 @@ fn act(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
         }
     };
     let (said, acted) = match &event.kind {
+        Kind::Start {
+            how: Began::Forked, ..
+        } => {
+            tell(FORKED);
+            (String::new(), Ok(Answer::none()))
+        }
         Kind::Start {
             after: Some(from), ..
         } => (

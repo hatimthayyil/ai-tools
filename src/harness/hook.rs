@@ -72,6 +72,9 @@ pub enum Began {
     Resumed,
     /// Anew after a compaction.
     Compacted,
+    /// New, as a fork: a session of its own that starts from a copy of another's turns, or of
+    /// some of them.
+    Forked,
 }
 
 /// What ai answers an event.
