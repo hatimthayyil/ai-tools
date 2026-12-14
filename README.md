@@ -47,8 +47,10 @@ claude plugin install ai@ai
 ## Commands
 
 ```sh
+# Set up: run it in each project's top directory, a git checkout
+ai init                        # your memory, the harness threads start in (it asks, or --harness claude), this project
+
 # Memory
-ai memory init                 # create the memory, and print the setup block for your agent instructions
 ai memory note "<text>"        # record one short line
 ai memory view                 # print the memory as one view
 ai memory zoom <id>            # open a line of the view
@@ -75,7 +77,6 @@ ai backup status               # what is backed up, where to, and how the last r
 ai backup check                # have restic check the repositories
 
 # Projects and the rest
-ai init                        # make this directory a project, once
 ai view                        # the whole memory, the project's threads, then the thread's view
 ai page <view>:<part>          # print one part of a long output
 ai reply                       # print an answer quoted, to reply inline

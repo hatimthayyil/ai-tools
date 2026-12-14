@@ -16,7 +16,7 @@ mod usage;
 mod view;
 mod zoom;
 
-pub use cli::{AWAKE, Cli, Runtime, spawn_summariser};
+pub use cli::{AWAKE, Cli, Runtime, instructions, spawn_summariser};
 pub use compact::{
     COMPACT, Compactor, Event, GaveUp, Job, Options, RETRIES, RETRY, RETRY_MAX, Step, summarize,
 };

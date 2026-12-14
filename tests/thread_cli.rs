@@ -65,7 +65,7 @@ impl Sandbox {
         }
         fs::write(
             root.join("home/.ai/ai.toml"),
-            "[thread]\nsummarise-in-background = false\n\n[memory]\nsummarise-in-background = false\n",
+            "[thread]\nsummarise-in-background = false\nharness = \"claude\"\n\n[memory]\nsummarise-in-background = false\n",
         )
         .unwrap();
         let s = Sandbox { _tmp: tmp, root };
@@ -1094,7 +1094,7 @@ fn a_fold_syncs_and_answers_with_the_view() {
 #[test]
 fn a_commit_ai_cannot_ask_for_is_told_beside_what_the_event_did() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -1273,7 +1273,7 @@ fn a_command_is_for_the_session_the_environment_names_of_either_harness() {
 #[test]
 fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     s.rollout(&codex_fixture("plain.jsonl"));
     let env = [
@@ -2231,7 +2231,7 @@ fn ends(mut c: Command, what: &str) -> Output {
 #[test]
 fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -2344,7 +2344,7 @@ fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
 fn ai_view_prints_the_whole_memory_then_a_thread() {
     let s = Sandbox::new();
     let memory = |args: &[&str]| s.top(None, &[&["memory"][..], args].concat());
-    assert_eq!(code(&memory(&["init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     for k in 0..80 {
         let note = format!("note {k} {}", "n".repeat(260));
         assert_eq!(code(&memory(&["note", &note])), 0);
@@ -2435,7 +2435,7 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
 #[test]
 fn ai_view_lists_the_projects_threads_when_there_are_several() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -2496,7 +2496,7 @@ fn ai_view_lists_the_projects_threads_when_there_are_several() {
 #[test]
 fn ai_view_lists_each_threads_description_after_its_turns() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -2547,7 +2547,7 @@ struct ViewCli {
 #[test]
 fn ai_view_reads_the_thread_in_the_homes_it_is_given() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -3188,7 +3188,7 @@ fn resume_without_a_name_resumes_the_default_thread() {
 
     fs::write(
         s.root.join("home/.ai/ai.toml"),
-        "[thread]\nsummarise-in-background = false\ndefault = \"lead\"\n",
+        "[thread]\nsummarise-in-background = false\nharness = \"claude\"\ndefault = \"lead\"\n",
     )
     .unwrap();
     fails(
@@ -3249,10 +3249,11 @@ const NO_CODEX_RESUME: &str = "Thread dev's newest session is a codex one. ai th
                                view: ai thread resume dev --harness claude\n";
 
 /// A thread with no session to continue starts in the harness `--harness` names, else the one
-/// `[thread] harness` names, the project's over the user's, else Claude Code. A session that
-/// was started and holds nothing yet is passed over, so the thread is still one with none.
+/// `[thread] harness` names, the project's over the user's; with neither it is refused, naming
+/// `ai init`. A session that was started and holds nothing yet is passed over, so the thread is
+/// still one with none.
 #[test]
-fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_claude() {
+fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_none() {
     let s = Sandbox::new();
     let quiet = "[thread]\nsummarise-in-background = false\n";
     let user = s.root.join("home/.ai/ai.toml");
@@ -3271,6 +3272,30 @@ fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_cl
         s.ai(&["new", "dev"]),
         "Created thread dev. Start it: ai thread resume dev\n",
     );
+
+    fs::write(&user, quiet).unwrap();
+    let unset = |new: &str| {
+        format!(
+            "Thread dev has no session to continue, and no ai.toml sets [thread] harness, the \
+             harness a thread's first session starts in. Choose one with `ai init`, or name one: \
+             ai thread resume dev{new} --harness claude\n"
+        )
+    };
+    ok(
+        s.ai(&["new", "lead"]),
+        "Created thread lead. No ai.toml sets [thread] harness, the harness its first session \
+         starts in: choose one with `ai init`, or start it now: ai thread resume lead --harness \
+         claude\n",
+    );
+    let before = thread_files(&s.homes(), false);
+    refused(&["resume", "dev"], &unset(""));
+    refused(&["resume", "dev", "--new"], &unset(" --new"));
+    assert_eq!(
+        thread_files(&s.homes(), false),
+        before,
+        "a refused resume changes nothing"
+    );
+    fs::write(&user, format!("{quiet}harness = \"claude\"\n")).unwrap();
 
     started(&["resume", "dev"]);
     let flag = "--harness names codex";
@@ -3297,6 +3322,10 @@ fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_cl
     );
 
     fs::write(&user, format!("{quiet}harness = \"codex\"\n")).unwrap();
+    ok(
+        s.ai(&["new", "other"]),
+        "Created thread other. Start it: ai thread resume other --harness claude\n",
+    );
     let setting =
         "Thread dev has no session to continue, and thread.harness in ai.toml names codex";
     refused(&["resume", "dev"], &no_codex_start(setting, false));
@@ -3649,13 +3678,15 @@ fn a_project_folder_with_a_dot_is_refused_until_renamed() {
         ai.join("projects/re-po/ai.toml")
     );
     assert!(stdout(&s.ai(&["list"])).starts_with("dev  0 turns"));
+    // The init set up the memory too, which a committer commits in the background.
+    common::committed(&ai);
     assert_eq!(git(&ai, &["status", "--porcelain"]), "");
 }
 
 #[test]
 fn a_mistake_in_any_threads_table_stops_the_commands_that_read_them_alone() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
     ok(
         s.ai_in("s-1", &["new", "dev"]),
@@ -4558,6 +4589,7 @@ fn a_projects_name_held_by_another_project_is_refused() {
     );
     let other = s.root.join("elsewhere/repo");
     fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q"]);
     let o = s.bin(&other).arg("init").output().unwrap();
     assert_eq!(code(&o), 1, "{}", stderr(&o));
     let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
@@ -4590,7 +4622,7 @@ fn a_projects_name_held_by_another_project_is_refused() {
 #[test]
 fn a_project_whose_name_another_holds_reads_its_settings_and_only_its_threads_fail() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     let held = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
     let other = s.root.join("elsewhere/repo");
     fs::create_dir_all(&other).unwrap();
@@ -4622,7 +4654,7 @@ fn a_project_whose_name_another_holds_reads_its_settings_and_only_its_threads_fa
 fn a_turns_sync_waits_for_the_next_event_to_be_committed() {
     let s = Sandbox::new();
     s.fake_compactor("0");
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     let ai = s.homes().repo;
     let log = || git(&ai, &["log", "--format=%s"]);
     let clean = || git(&ai, &["status", "--porcelain"]).is_empty();
@@ -5371,7 +5403,7 @@ fn gc_threshold(s: &Sandbox, size: Option<&str>) {
     });
     fs::write(
         s.root.join("home/.ai/ai.toml"),
-        format!("[thread]\nsummarise-in-background = false\n{key}"),
+        format!("[thread]\nsummarise-in-background = false\nharness = \"claude\"\n{key}"),
     )
     .unwrap();
 }
@@ -6228,7 +6260,7 @@ fn head_and_turns(view: &str) -> (&str, &str) {
 #[test]
 fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     let (pair, paired) = (
         "This thread is the pair of thread",
         "This thread has a pair",
@@ -6305,7 +6337,7 @@ fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
 #[test]
 fn a_pair_without_a_description_is_listed_as_its_parent_s() {
     let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    assert_eq!(code(&s.top(None, &["init"])), 0);
     for name in ["coding", "coding.pair", "coding.x"] {
         assert_eq!(code(&s.ai(&["new", name])), 0, "{name}");
     }
@@ -7226,7 +7258,7 @@ fn store_trace_of_the_memory_and_the_notes() {
     let memory = |args: &[&str]| s.traced_later(&s.root, None, &[&["memory"], args].concat());
     let notes = |args: &[&str]| s.traced_run(&s.root, None, &[&["notes"], args].concat());
 
-    s.traced_run(&s.root, None, &["memory", "init"]);
+    s.traced_run(&s.root, None, &["init"]);
     let import = s.root.join("out/import.txt");
     let dated = |day: &str, text: &str| format!("2026-01-{day} {text} {}\n", "y".repeat(250));
     fs::write(

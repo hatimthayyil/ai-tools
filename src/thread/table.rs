@@ -1,16 +1,19 @@
 //! `[thread]` in `ai.toml`: what the thread commands read from the settings, and the counts the
 //! view shows.
 
-use anyhow::{Result, bail};
+use std::{fs, io};
+
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Deserializer, de::Error as _};
 use toml::Spanned;
+use toml_edit::DocumentMut;
 
 use crate::{
     error::Located,
-    file::pretty,
+    file::{self, AtPath, pretty},
     harness::Harness,
     settings::{Layered, Settings},
-    settings_file::positive,
+    settings_file::{self, Homes, Layer, positive},
     thread::record::check_name,
 };
 
@@ -24,10 +27,11 @@ pub struct Table {
     /// The thread `ai thread resume` resumes when given none; default [`DEFAULT_THREAD`].
     #[setting(partial(serde(deserialize_with = "thread_name", default)))]
     pub default: Option<String>,
-    /// The name of the harness a thread's first session starts in; default
-    /// [`DEFAULT_HARNESS`]. Any text is read here, and [`Table::first_harness`] tells whether ai
-    /// knows a harness of that name: which names it knows depends on the ai that reads the file,
-    /// so a name a later ai added stops only the command that would start a session in it.
+    /// The name of the harness a thread's first session starts in, which `ai init` writes into
+    /// the user's file; no default. Any text is read here, and [`Table::first_harness`] tells
+    /// whether ai knows a harness of that name: which names it knows depends on the ai that reads
+    /// the file, so a name a later ai added stops only the command that would start a session in
+    /// it.
     pub harness: Option<String>,
     #[setting(nested)]
     pub view: View,
@@ -57,9 +61,6 @@ struct File {
 /// The default thread while `[thread] default` is unset.
 pub const DEFAULT_THREAD: &str = "main";
 
-/// The harness a thread's first session starts in while `[thread] harness` is unset.
-pub const DEFAULT_HARNESS: Harness = Harness::Claude;
-
 /// A [thread name](check_name).
 fn thread_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let name = String::deserialize(d)?;
@@ -85,16 +86,15 @@ impl Table {
     }
 
     /// The harness a thread's first session starts in when its command names none: the one
-    /// `[thread] harness` names as `settings` set it, else [`DEFAULT_HARNESS`]. This is the one
-    /// place that says what happens while no file sets the key. A name ai knows no harness by is
-    /// an error at the file and line that set it; a name a file beneath that one set is not
-    /// looked at.
-    pub fn first_harness(settings: &Settings) -> Result<Harness> {
+    /// `[thread] harness` names as `settings` set it; `None` while no file sets the key, as no
+    /// harness is the default. A name ai knows no harness by is an error at the file and line
+    /// that set it; a name a file beneath that one set is not looked at.
+    pub fn first_harness(settings: &Settings) -> Result<Option<Harness>> {
         let loaded = settings.layered::<File>()?;
         let Some(name) = &loaded.config.thread.harness else {
-            return Ok(DEFAULT_HARNESS);
+            return Ok(None);
         };
-        name.parse().map_err(|unknown: anyhow::Error| {
+        name.parse().map(Some).map_err(|unknown: anyhow::Error| {
             let sets = |own: &<File as schematic::Config>::Partial| {
                 own.thread.as_ref().is_some_and(|t| t.harness.is_some())
             };
@@ -110,6 +110,51 @@ impl Table {
             }
         })
     }
+}
+
+/// `[thread] harness` in the user's own `ai.toml` in `homes`, as written: `None` without the file
+/// or the key.
+pub fn user_harness(homes: &Homes) -> Result<Option<String>> {
+    Ok(
+        settings_file::file_config::<File>(&homes.settings(), Layer::User)?
+            .thread
+            .harness,
+    )
+}
+
+/// Writes `harness` as `[thread] harness` into the user's own `ai.toml` in `homes`, keeping the
+/// file's other keys and its comments, a comment beside the old value too, and the file's
+/// permissions; makes the file if there is none. The file is written anew through
+/// [`file::replace`], so its layout may change where TOML allows, as line ends of `\r\n`
+/// becoming `\n`. A link is written through; a link to no file is replaced by the file.
+pub fn write_user_harness(homes: &Homes, harness: Harness) -> Result<()> {
+    let p = homes.settings();
+    let p = fs::canonicalize(&p).unwrap_or(p);
+    let text = match fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).at(&p),
+    };
+    let mut doc: DocumentMut = text.parse().map_err(|e| anyhow!("{}: {e}", pretty(&p)))?;
+    let thread = doc
+        .entry("thread")
+        .or_insert(toml_edit::table())
+        .as_table_like_mut()
+        .with_context(|| format!("{}: [thread] is not a table.", pretty(&p)))?;
+    match thread.get_mut("harness").and_then(|i| i.as_value_mut()) {
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = harness.name().into();
+            *old.decor_mut() = decor;
+        }
+        None => {
+            thread.insert("harness", toml_edit::value(harness.name()));
+        }
+    }
+    if let Some(dir) = p.parent() {
+        fs::create_dir_all(dir).at(dir)?;
+    }
+    file::replace(&p, doc.to_string().as_bytes())
 }
 
 /// Where a file writes the value of `[thread] harness`.
