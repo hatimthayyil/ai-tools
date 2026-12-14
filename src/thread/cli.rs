@@ -1951,7 +1951,8 @@ fn hook(
 /// What ai does for `event` of a session of harness `h` in `homes`, whose hook `format` reads and
 /// writes, and its answer, a failure told there in words for the event:
 ///
-/// - a fork's start: nothing, as a fork is attached to no thread, which is told;
+/// - a fork's start: nothing, as a fork is attached to no thread, which is told, after a failed
+///   commit as a sync tells it;
 /// - a start after another session of the same window: attached where that one is ([`carry`]);
 /// - a new start: synced, and the thread's view, its lines built first ([`viewed`]);
 /// - any other start, and a turn's end: synced ([`sync_into`]);
@@ -2021,6 +2022,7 @@ fn act(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
         Kind::Start {
             how: Began::Forked, ..
         } => {
+            tell_failed(homes);
             tell(FORKED);
             (String::new(), Ok(Answer::none()))
         }
@@ -2732,7 +2734,13 @@ mod tests {
     /// The answer to `kind` of session s-1 of Claude Code, outside any project.
     fn answered(kind: Kind) -> Answer {
         let dir = tempfile::tempdir().unwrap();
-        let homes = Homes::at(&dir.path().join("home"));
+        answered_in(dir.path(), kind)
+    }
+
+    /// The answer to `kind` of session s-1 of Claude Code, in `dir`, outside any project, with
+    /// the homes in `dir`/home.
+    fn answered_in(dir: &Path, kind: Kind) -> Answer {
+        let homes = Homes::at(&dir.join("home"));
         let event = Event {
             session: "s-1".into(),
             transcript: None,
@@ -2743,7 +2751,29 @@ mod tests {
             kind,
         };
         let hook = Harness::Claude.adapter().hook().unwrap();
-        answer(&homes, dir.path(), Harness::Claude, hook, &event)
+        answer(&homes, dir, Harness::Claude, hook, &event)
+    }
+
+    #[test]
+    fn a_fork_tells_of_a_failed_commit_as_another_start_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let failed =
+            repo::git_dir(&Homes::at(&dir.path().join("home")).repo).join("ai-commit-failed");
+        fs::create_dir_all(failed.parent().unwrap()).unwrap();
+        fs::write(&failed, "Cannot commit ~/ai: locked.\n").unwrap();
+        let start = |how| Kind::Start { how, after: None };
+        let resumed = answered_in(dir.path(), start(Began::Resumed)).told;
+        assert_eq!(resumed.len(), 1, "{resumed:?}");
+        assert!(
+            resumed[0].starts_with("The last commit of ~/ai failed"),
+            "{resumed:?}"
+        );
+        assert!(
+            resumed[0].contains("Cannot commit ~/ai: locked."),
+            "{resumed:?}"
+        );
+        let forked = answered_in(dir.path(), start(Began::Forked)).told;
+        assert_eq!(forked, [resumed[0].clone(), FORKED.into()]);
     }
 
     #[test]
