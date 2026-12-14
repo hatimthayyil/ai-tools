@@ -145,7 +145,7 @@ A	projects/repo/threads/main/items.jsonl
 A	projects/repo/threads/main/lines.jsonl
 A	projects/repo/threads/main/sessions.jsonl
 A	projects/repo/threads/main/sources.jsonl
-ai thread end-session
+ai thread hook claude end
 
 M	projects/repo/threads/dev/items.jsonl
 M	projects/repo/threads/dev/sessions.jsonl
@@ -153,7 +153,7 @@ M	projects/repo/threads/dev/sources.jsonl
 ai thread detach
 
 M	projects/repo/threads/dev/attachments.jsonl
-ai thread carry-session
+ai thread hook claude start after s-1
 
 M	projects/repo/threads/dev/attachments.jsonl
 M	projects/repo/threads/dev/items.jsonl
@@ -169,7 +169,7 @@ ai thread build dev
 
 A	projects/repo/threads/dev/calls/[UUID].jsonl
 M	projects/repo/threads/dev/lines.jsonl
-ai thread compact-session
+ai thread hook claude fold
 
 M	projects/repo/threads/dev/items.jsonl
 M	projects/repo/threads/dev/lines.jsonl

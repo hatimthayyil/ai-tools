@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -538,8 +538,23 @@ fn a_sessions_end_starts_a_run_once_the_repository_is_made_unless_switched_off()
     let transcript = m.claude().join("s.jsonl");
     append(&transcript, "one\n");
     let end = || {
-        let o = m.command(&["thread", "end-session"]).output().unwrap();
+        let mut c = m.command(&["thread", "hook", "claude"]);
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let event = r#"{"hook_event_name":"SessionEnd","session_id":"s"}"#;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(event.as_bytes()).unwrap();
+        drop(stdin);
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(0));
         assert_eq!(String::from_utf8_lossy(&o.stderr), "");
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "",
+            "attached to nothing"
+        );
     };
 
     // No repository yet: backups begin with a run, not with a session.

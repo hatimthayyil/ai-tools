@@ -15,4 +15,5 @@ Options:
                            session the environment names]
   -h, --help               Print help
 
-A view only reads: a session's turn is in its thread once the turn ends, when the session is synced.
+A view only reads: a session's turn is in its thread once the turn ends, when the session is synced;
+ai thread sync syncs it sooner.
