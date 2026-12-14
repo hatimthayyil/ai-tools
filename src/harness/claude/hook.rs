@@ -5,7 +5,8 @@
 //! The input, one JSON object, its other fields ignored:
 //!
 //! - `hook_event_name`: `SessionStart`, `Stop` (a turn's end), `SessionEnd`, or `Fold`, the
-//!   plugin's own event, which `/fold` sends for the thread's view;
+//!   plugin's own event, which `/fold` sends for the thread's view and the instructions for
+//!   its handoff;
 //! - `session_id`;
 //! - `transcript_path`, when the plugin knows it; ai finds it from the id otherwise;
 //! - `source`, for `SessionStart`: `startup`, `clear`, `resume` or `compact`;
@@ -17,6 +18,9 @@
 //! - `systemMessage`: what failed, for the user;
 //! - `hookSpecificOutput.hookEventName`: the input's;
 //! - `hookSpecificOutput.additionalContext`: the thread's view, for the model;
+//! - `hookSpecificOutput.handoff`: ai's own, for `Fold` alone: the instructions for the fold's
+//!   handoff, for the model, which `/fold` leaves it as the command's context; this harness's
+//!   opening, [`OPENING`], before what every harness's fold asks for;
 //! - `hookSpecificOutput.thread`: ai's own: the thread the session is attached to after the
 //!   event, absent when it is attached to none;
 //! - `hookSpecificOutput.told`: ai's own: lines for the user beside what failed, such as a
@@ -33,6 +37,10 @@ use crate::harness::{
     claude::Claude,
     hook::{Answer, Began, Event, Hook, Kind},
 };
+
+/// How `/fold` asks for the handoff, where the direction is, and that a new session goes on:
+/// the opening of the instructions for its handoff ([`crate::harness::hook::handoff`]).
+const OPENING: &str = include_str!("fold.txt");
 
 /// Claude Code's hook input, as far as ai reads it.
 #[derive(Deserialize)]
@@ -85,6 +93,9 @@ impl Hook for Claude {
         if let Some(context) = &answer.context {
             specific.insert("additionalContext".into(), json!(context));
         }
+        if let Some(handoff) = &answer.handoff {
+            specific.insert("handoff".into(), json!(handoff));
+        }
         if let Some(thread) = &answer.thread {
             specific.insert("thread".into(), json!(thread));
         }
@@ -103,6 +114,10 @@ impl Hook for Claude {
             return Ok(String::new());
         }
         Ok(format!("{}\n", Value::Object(out)))
+    }
+
+    fn fold_opening(&self) -> &'static str {
+        OPENING
     }
 }
 
