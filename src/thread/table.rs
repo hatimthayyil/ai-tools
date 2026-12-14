@@ -1,10 +1,13 @@
 //! `[thread]` in `ai.toml`: what the thread commands read from the settings, and the counts the
 //! view shows.
 
-use std::{fs, io};
+use std::{fmt, fs, io};
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::{Deserialize, Deserializer, de::Error as _};
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, Error as _, Visitor},
+};
 use toml::Spanned;
 use toml_edit::DocumentMut;
 
@@ -73,12 +76,46 @@ pub const FOLD_AT: u8 = 80;
 
 /// A percent of a point: a whole number from 1 to 100.
 fn percent<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
-    match i64::deserialize(d)? {
-        n @ 1..=100 => Ok(Some(n as u8)),
-        n => Err(D::Error::custom(format!(
-            "{n} is no percent of the point where the harness compacts: a whole number from 1 \
-             to 100"
-        ))),
+    d.deserialize_any(Percent).map(Some)
+}
+
+/// What a number or string that is no [`percent`] is told, after the value as the file has it.
+const NO_PERCENT: &str = "is no percent of the point where the harness compacts: a whole number \
+                          from 1 to 100";
+
+/// A [`percent`]: a whole number from 1 to 100. Another number, or a string, is told as
+/// [`NO_PERCENT`] says; a value of another type as serde tells it, expecting a percent.
+struct Percent;
+
+impl Visitor<'_> for Percent {
+    type Value = u8;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(
+            "a percent of the point where the harness compacts: a whole number from 1 to 100",
+        )
+    }
+
+    fn visit_i64<E: de::Error>(self, n: i64) -> Result<u8, E> {
+        match n {
+            1..=100 => Ok(n as u8),
+            n => Err(E::custom(format!("{n} {NO_PERCENT}"))),
+        }
+    }
+
+    fn visit_u64<E: de::Error>(self, n: u64) -> Result<u8, E> {
+        match n {
+            1..=100 => Ok(n as u8),
+            n => Err(E::custom(format!("{n} {NO_PERCENT}"))),
+        }
+    }
+
+    fn visit_f64<E: de::Error>(self, n: f64) -> Result<u8, E> {
+        Err(E::custom(format!("{n:?} {NO_PERCENT}")))
+    }
+
+    fn visit_str<E: de::Error>(self, s: &str) -> Result<u8, E> {
+        Err(E::custom(format!("{s:?} {NO_PERCENT}")))
     }
 }
 

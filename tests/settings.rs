@@ -912,7 +912,23 @@ fn a_bad_thread_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             ),
             (
                 "[thread]\nfold-at = 0.8\n",
-                "thread.fold-at: invalid type: floating point `0.8`, expected i64",
+                "thread.fold-at: 0.8 is no percent of the point where the harness compacts: a \
+                 whole number from 1 to 100",
+            ),
+            (
+                "[thread]\nfold-at = 80.0\n",
+                "thread.fold-at: 80.0 is no percent of the point where the harness compacts: a \
+                 whole number from 1 to 100",
+            ),
+            (
+                "[thread]\nfold-at = \"80\"\n",
+                "thread.fold-at: \"80\" is no percent of the point where the harness compacts: a \
+                 whole number from 1 to 100",
+            ),
+            (
+                "[thread]\nfold-at = true\n",
+                "thread.fold-at: invalid type: boolean `true`, expected a percent of the point \
+                 where the harness compacts: a whole number from 1 to 100",
             ),
             (
                 "[thread]\nsummarise-in-background = \"maybe\"\n",
