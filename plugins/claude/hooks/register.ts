@@ -1,6 +1,7 @@
 import type {
   CommandRunResult,
   EngineInterface,
+  PromptFillResult,
   Register,
   SessionSendResult,
   TurnCompleteInput,
@@ -461,15 +462,20 @@ async function fold(
   }
 }
 
-/** Why the prompt box took no text, by the engine's refusal; a hook's refusal carries none. */
-const UNFILLED = {
-  dialog: 'a dialog holds the prompt box',
-  no_composer: 'this session has no prompt box',
-} as const
+/**
+ * What `/reply` says when the prompt box took no text, by the engine's refusal; a hook's refusal
+ * carries none. `unanswered` leaves it unknown whether the box took it. Typed by the engine's
+ * refusals, so one it adds fails the type check rather than reading "undefined".
+ */
+const UNFILLED: Record<NonNullable<PromptFillResult['refusal']>, string> = {
+  dialog: 'Not quoted: a dialog holds the prompt box.',
+  no_composer: 'Not quoted: this session has no prompt box.',
+  unanswered: 'Maybe not quoted: no app answered the prompt box.',
+}
 
 /**
  * `text` with `> ` before each line, `>` alone on an empty one, without the empty lines it
- * starts or ends with, as `ai reply` quotes.
+ * starts or ends with, as `ai thread reply` quotes.
  */
 function quoted(text: string): string {
   return text
@@ -482,19 +488,18 @@ function quoted(text: string): string {
 }
 
 /**
- * What `/reply` quotes: the replies `refs` picks, as typed, which `ai reply` splits and quotes;
- * with none, the text selected with the mouse, else the latest answer. Either the quote, or why
- * there is none. What `ai reply` warns of beside a quote is logged: it read the transcript alone.
+ * What `/reply` quotes: the replies `refs` picks, as typed, which `ai thread reply` splits and
+ * quotes; with none, the text selected with the mouse, else the latest answer. Either the quote,
+ * or why there is none. What `ai thread reply` warns of beside a quote is logged: it read the
+ * transcript alone.
  */
 async function quotation($: EngineInterface, refs: string): Promise<{ text: string } | { failed: string }> {
   if (refs === '') {
     const selected = (await $.ui.selection())?.text ?? ''
     if (selected.trim() !== '') return { text: quoted(selected) }
   }
-  const ran = await ai($, ['reply', ...(await session($)), '--', ...(refs === '' ? [] : [refs])])
+  const ran = await thread($, ['reply', ...(await session($)), '--', ...(refs === '' ? [] : [refs])])
   if (ran.exitCode !== 0) return { failed: outcome(ran) }
-  const warned = ran.stderr.trim()
-  if (warned !== '') $.ui.log(warned)
   return { text: ran.stdout }
 }
 
@@ -507,8 +512,7 @@ async function quote($: EngineInterface, refs: string): Promise<string | undefin
   if ('failed' in q) return `Not quoted: ${q.failed}`
   const filled = await $.prompt.fill({ text: `${q.text.trimEnd()}\n\n`, mode: 'insert' })
   if (filled.isFilled) return undefined
-  const why = filled.refusal === undefined ? 'the prompt box did not take it' : UNFILLED[filled.refusal]
-  return `Not quoted: ${why}.`
+  return filled.refusal === undefined ? 'Not quoted: the prompt box did not take it.' : UNFILLED[filled.refusal]
 }
 
 /**

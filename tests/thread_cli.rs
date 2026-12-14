@@ -800,11 +800,18 @@ fn plumbing_is_hidden_from_help_and_the_harness_flag_is_shown() {
     ] {
         assert!(help.contains(&format!("\n  {cmd} ")), "{cmd}: {help}");
     }
-    for cmd in ["hook", "session-name", "pair-name", "nap", "claude"] {
+    for cmd in [
+        "hook",
+        "session-name",
+        "pair-name",
+        "reply",
+        "nap",
+        "claude",
+    ] {
         assert!(!help.contains(cmd), "{cmd}: {help}");
     }
     for cmd in [
-        "list", "view", "attach", "detach", "sync", "zoom", "grep", "build",
+        "list", "view", "attach", "detach", "sync", "zoom", "grep", "build", "reply",
     ] {
         let help = stdout(&s.ai(&[cmd, "--help"]));
         assert!(help.contains("--harness <HARNESS>"), "{cmd}: {help}");
@@ -812,13 +819,16 @@ fn plumbing_is_hidden_from_help_and_the_harness_flag_is_shown() {
             assert!(!help.contains(flag), "{cmd} {flag}: {help}");
         }
     }
-    for cmd in ["view", "reply"] {
-        let help = stdout(&s.top(None, &[cmd, "--help"]));
-        assert!(help.contains("--harness <HARNESS>"), "ai {cmd}: {help}");
-        for flag in ["--session", "--transcript"] {
-            assert!(!help.contains(flag), "ai {cmd} {flag}: {help}");
-        }
+    let help = stdout(&s.top(None, &["view", "--help"]));
+    assert!(help.contains("--harness <HARNESS>"), "ai view: {help}");
+    for flag in ["--session", "--transcript"] {
+        assert!(!help.contains(flag), "ai view {flag}: {help}");
     }
+    let top = stdout(&s.top(None, &["--help"]));
+    assert!(
+        !top.contains("\n  reply "),
+        "ai reply is ai thread reply: {top}"
+    );
 }
 
 #[test]
@@ -1248,8 +1258,12 @@ fn a_command_is_for_the_session_the_environment_names_of_either_harness() {
     ok(codex(&["zoom", "0"]), &zoom);
     assert_eq!(code(&s.ai(&["zoom", "0"])), 1, "no session, no thread");
     fails(
-        s.named(&s.repo(), &[("CODEX_THREAD_ID", CODEX_SESSION)], &["reply"]),
-        "ai reply reads only Claude Code sessions, not codex.\n",
+        s.named(
+            &s.repo(),
+            &[("CODEX_THREAD_ID", CODEX_SESSION)],
+            &["thread", "reply"],
+        ),
+        "ai thread reply reads only Claude Code sessions, not codex.\n",
     );
     // --harness names one harness, and the environment its session.
     fails(
@@ -1308,6 +1322,7 @@ fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
         &["build", "-t", "dev", "0"],
         &["sync"],
         &["pair-name"],
+        &["reply"],
     ] {
         fails(both(cmd), BOTH);
     }
@@ -1316,9 +1331,7 @@ fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
     let (told, _) = BOTH.split_once(" Say which").unwrap();
     let which = "ai thread view --harness claude or ai thread view --harness codex";
     fails(both(&[]), &format!("{told} Say which: {which}.\n"));
-    for cmd in ["view", "reply"] {
-        fails(s.named(&s.repo(), &env, &[cmd]), BOTH);
-    }
+    fails(s.named(&s.repo(), &env, &["view"]), BOTH);
     let t = s.store().thread("dev").unwrap();
     assert!(t.snapshot().unwrap().bindings().unwrap().is_empty());
 
@@ -1593,7 +1606,7 @@ fn a_codex_session_taken_back_to_an_earlier_message_is_not_synced_from_its_old_f
     );
 }
 
-/// What `ai reply` adds to the error of a reference that fails.
+/// What `ai thread reply` adds to the error of a reference that fails.
 const PART: &str = "To quote part of an answer, select it and run /reply.";
 
 /// `reply.jsonl`'s turns are listed in `src/thread/reply.rs`'s tests: 7 "Tell me when they finish."
@@ -1605,14 +1618,12 @@ fn reply_quotes_answers_from_an_unattached_session_s_transcript_anywhere() {
     let t = t.to_str().unwrap();
     let latest = "> The docs fork is done.\n>\n> It added a README section.\n\n\
                   > The tests fork is done too.\n";
-    ok(s.top(Some("s-1"), &["reply"]), latest);
-    ok(
-        s.top(Some("s-1"), &["reply", "-2"]),
-        "> Two forks are on it.\n",
-    );
-    ok(s.top(Some("s-1"), &["reply", "7"]), latest);
+    ok(s.ai_in("s-1", &["reply"]), latest);
+    ok(s.ai_in("s-1", &["reply", "-2"]), "> Two forks are on it.\n");
+    ok(s.ai_in("s-1", &["reply", "7"]), latest);
     let outside = |args: &[&str]| {
         let flags = [
+            "thread",
             "reply",
             "--harness",
             "claude",
@@ -1632,24 +1643,25 @@ fn reply_quotes_answers_from_an_unattached_session_s_transcript_anywhere() {
     ok(outside(&["7#2"]), "> The tests fork is done too.\n");
     let no_10 = format!("This session has no turn 10: its turns run from 0 to 9. {PART}\n");
     fails(outside(&["10"]), &no_10);
-    fails(s.top(Some("s-1"), &["reply", "10"]), &no_10);
-    let o = s.top(Some("s-1"), &["reply", "--", "--help"]);
+    fails(s.ai_in("s-1", &["reply", "10"]), &no_10);
+    let o = s.ai_in("s-1", &["reply", "--", "--help"]);
     assert_eq!((code(&o), stdout(&o).as_str()), (1, ""));
     assert!(
         stderr(&o).starts_with("Not a reply reference: --help."),
         "{}",
         stderr(&o)
     );
-    let bare = s.bin(&s.root.join("out")).arg("reply").output().unwrap();
+    let bare = s.outside(&["reply"]);
     fails(bare, "No Claude Code session: run this inside one.\n");
     fails(
-        s.top(Some("s-2"), &["reply"]),
+        s.ai_in("s-2", &["reply"]),
         "Cannot find the transcript of session s-2.\n",
     );
     fails(
         s.top(
             None,
             &[
+                "thread",
                 "reply",
                 "--harness",
                 "codex",
@@ -1659,7 +1671,7 @@ fn reply_quotes_answers_from_an_unattached_session_s_transcript_anywhere() {
                 t,
             ],
         ),
-        "ai reply reads only Claude Code sessions, not codex.\n",
+        "ai thread reply reads only Claude Code sessions, not codex.\n",
     );
 }
 
@@ -1668,6 +1680,7 @@ fn reply_reads_a_transcript_not_written_yet_as_a_session_with_no_replies() {
     let s = Sandbox::new();
     let reply = |t: &Path, refs: &[&str]| {
         let flags = [
+            "thread",
             "reply",
             "--harness",
             "claude",
@@ -1703,18 +1716,18 @@ fn reply_quotes_several_references_in_order_and_none_if_one_fails() {
     let s = Sandbox::new();
     s.transcript("s-1", &fixture("reply.jsonl"));
     ok(
-        s.top(Some("s-1"), &["reply", "-2", "#2", "-2"]),
+        s.ai_in("s-1", &["reply", "-2", "#2", "-2"]),
         "> Two forks are on it.\n\n> The tests fork is done too.\n\n> Two forks are on it.\n",
     );
     fails(
-        s.top(Some("s-1"), &["reply", "-1", "x"]),
+        s.ai_in("s-1", &["reply", "-1", "x"]),
         &format!(
-            "Not a reply reference: x. Use -N, N, #k, -N#k or N#k; ai reply --help shows each. \
-             {PART}\n"
+            "Not a reply reference: x. Use -N, N, #k, -N#k or N#k; ai thread reply --help shows \
+             each. {PART}\n"
         ),
     );
     fails(
-        s.top(Some("s-1"), &["reply", "-1", "#3"]),
+        s.ai_in("s-1", &["reply", "-1", "#3"]),
         &format!("The latest answer has 2 replies, so #3 picks none. {PART}\n"),
     );
 }
@@ -1735,15 +1748,12 @@ fn reply_takes_references_split_by_commas_or_spaces_and_drops_their_quotes() {
         &["'-2', '#2'"],
         &["-2,", "'#2'"],
     ] {
-        ok(
-            s.top(Some("s-1"), &[&["reply", "--"][..], args].concat()),
-            both,
-        );
+        ok(s.ai_in("s-1", &[&["reply", "--"][..], args].concat()), both);
     }
-    let latest = stdout(&s.top(Some("s-1"), &["reply"]));
-    ok(s.top(Some("s-1"), &["reply", "--", " , ''"]), &latest);
+    let latest = stdout(&s.ai_in("s-1", &["reply"]));
+    ok(s.ai_in("s-1", &["reply", "--", " , ''"]), &latest);
     fails(
-        s.top(Some("s-1"), &["reply", "--", "1,2"]),
+        s.ai_in("s-1", &["reply", "--", "1,2"]),
         &format!("Turn 1 is the report \"Check\", not your message, and it has no reply. {PART}\n"),
     );
 }
@@ -1778,32 +1788,32 @@ fn an_attached_session_numbers_turns_as_its_thread_does_synced_first() {
         "Created thread dev. Start it: ai thread resume dev\n",
     );
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    let latest = stdout(&s.top(Some("s-1"), &["reply"]));
-    ok(s.top(Some("s-1"), &["reply", "7"]), &latest);
+    let latest = stdout(&s.ai_in("s-1", &["reply"]));
+    ok(s.ai_in("s-1", &["reply", "7"]), &latest);
     fails(
-        s.top(Some("s-1"), &["reply", "10"]),
+        s.ai_in("s-1", &["reply", "10"]),
         &format!("This branch has no turn 10: its turns run from 0 to 9. {PART}\n"),
     );
     ok(
-        s.top(Some("s-1"), &["reply", "6", "7#2", "-1#1"]),
+        s.ai_in("s-1", &["reply", "6", "7#2", "-1#1"]),
         "> Two forks are on it.\n\n> The tests fork is done too.\n\n> The docs fork is done.\n>\n\
          > It added a README section.\n",
     );
 
     let mut text = turn("s-2", 0, None, "And now?", "Now this.");
     s.transcript("s-2", &text);
-    ok(s.top(Some("s-2"), &["reply", "0"]), "> Now this.\n");
+    ok(s.ai_in("s-2", &["reply", "0"]), "> Now this.\n");
     ok(s.ai_in("s-2", &["attach", "dev"]), "Attached to dev.\n");
     ok(s.ai_in("s-2", &["zoom", "10.0"]), "10.0|user: And now?\n");
-    ok(s.top(Some("s-2"), &["reply", "10"]), "> Now this.\n");
+    ok(s.ai_in("s-2", &["reply", "10"]), "> Now this.\n");
     ok(
-        s.top(Some("s-2"), &["reply", "0"]),
-        &stdout(&s.top(Some("s-1"), &["reply", "0"])),
+        s.ai_in("s-2", &["reply", "0"]),
+        &stdout(&s.ai_in("s-1", &["reply", "0"])),
     );
     text += &turn("s-2", 1, Some("s-2-a0"), "Then?", "Then this.");
     s.transcript("s-2", &text);
     ok(
-        s.top(Some("s-2"), &["reply", "11", "-1"]),
+        s.ai_in("s-2", &["reply", "11", "-1"]),
         "> Then this.\n\n> Then this.\n",
     );
 }
@@ -1887,34 +1897,34 @@ fn after_a_fold_an_attached_session_counts_answers_back_into_the_session_before(
         "Created thread dev. Start it: ai thread resume dev\n",
     );
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    let latest = stdout(&s.top(Some("s-1"), &["reply"]));
+    let latest = stdout(&s.ai_in("s-1", &["reply"]));
     assert!(latest.ends_with("> The tests fork is done too.\n"));
 
     let mut text = folded("s-2");
     s.transcript("s-2", &text);
     fails(
-        s.top(Some("s-2"), &["reply"]),
+        s.ai_in("s-2", &["reply"]),
         &format!("This session has no replies yet, so -1 has nothing to quote. {PART}\n"),
     );
     ok(s.ai_in("s-2", &["attach", "dev"]), "Attached to dev.\n");
-    ok(s.top(Some("s-2"), &["reply"]), &latest);
-    ok(s.top(Some("s-2"), &["reply", "7"]), &latest);
+    ok(s.ai_in("s-2", &["reply"]), &latest);
+    ok(s.ai_in("s-2", &["reply", "7"]), &latest);
     ok(
-        s.top(Some("s-2"), &["reply", "-2", "#2"]),
+        s.ai_in("s-2", &["reply", "-2", "#2"]),
         "> Two forks are on it.\n\n> The tests fork is done too.\n",
     );
     fails(
-        s.top(Some("s-2"), &["reply", "-6"]),
+        s.ai_in("s-2", &["reply", "-6"]),
         &format!("-6 is past the oldest answer: this branch has 5 answers. {PART}\n"),
     );
 
     // A fork started before the fold reports to the session after it.
     text += &reported("s-2", 0, "s-2-view", "Late", "The late fork is done.");
     s.transcript("s-2", &text);
-    ok(s.top(Some("s-2"), &["reply"]), "> The late fork is done.\n");
-    ok(s.top(Some("s-2"), &["reply", "-2"]), &latest);
+    ok(s.ai_in("s-2", &["reply"]), "> The late fork is done.\n");
+    ok(s.ai_in("s-2", &["reply", "-2"]), &latest);
     fails(
-        s.top(Some("s-2"), &["reply", "10"]),
+        s.ai_in("s-2", &["reply", "10"]),
         &format!(
             "Turn 10 is the report \"Late\", not your message, and its reply follows a fold, in \
              no answer to a message of yours. {PART}\n"
@@ -1924,15 +1934,15 @@ fn after_a_fold_an_attached_session_counts_answers_back_into_the_session_before(
     text += &turn("s-2", 1, Some("s-2-a0"), "And now?", "Now this.");
     s.transcript("s-2", &text);
     ok(
-        s.top(Some("s-2"), &["reply", "-1", "-2", "-3"]),
+        s.ai_in("s-2", &["reply", "-1", "-2", "-3"]),
         &format!("> Now this.\n\n> The late fork is done.\n\n{latest}"),
     );
-    ok(s.top(Some("s-2"), &["reply", "11"]), "> Now this.\n");
+    ok(s.ai_in("s-2", &["reply", "11"]), "> Now this.\n");
     fails(
-        s.top(Some("s-2"), &["reply", "-8"]),
+        s.ai_in("s-2", &["reply", "-8"]),
         &format!("-8 is past the oldest answer: this branch has 7 answers. {PART}\n"),
     );
-    ok(s.top(Some("s-1"), &["reply"]), &latest);
+    ok(s.ai_in("s-1", &["reply"]), &latest);
 }
 
 /// A store of a format this ai does not read is refused whole, as threads an older ai kept are.
@@ -1945,12 +1955,12 @@ fn reply_counts_back_in_the_transcript_alone_and_says_so_when_the_threads_cannot
         "Created thread dev. Start it: ai thread resume dev\n",
     );
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    let latest = stdout(&s.top(Some("s-1"), &["reply"]));
+    let latest = stdout(&s.ai_in("s-1", &["reply"]));
     fs::write(s.store().dir().join("format"), "99\n").unwrap();
     let refused = "This thread store is format 99; this ai reads up to ";
 
     let warned = |o: &Output| {
-        let alone = "ai reply read this session's transcript alone, as it cannot read this \
+        let alone = "ai thread reply read this session's transcript alone, as it cannot read this \
                      project's threads: ";
         let e = stderr(o);
         assert!(
@@ -1959,10 +1969,10 @@ fn reply_counts_back_in_the_transcript_alone_and_says_so_when_the_threads_cannot
         );
         assert_eq!(e.lines().count(), 1, "{e}");
     };
-    let o = s.top(Some("s-1"), &["reply"]);
+    let o = s.ai_in("s-1", &["reply"]);
     assert_eq!((code(&o), stdout(&o)), (0, latest.clone()));
     warned(&o);
-    let o = s.top(Some("s-1"), &["reply", "-2", "#2"]);
+    let o = s.ai_in("s-1", &["reply", "-2", "#2"]);
     assert_eq!(
         (code(&o), stdout(&o).as_str()),
         (
@@ -1973,7 +1983,7 @@ fn reply_counts_back_in_the_transcript_alone_and_says_so_when_the_threads_cannot
     warned(&o);
 
     for refs in [&["7"][..], &["-1", "7"]] {
-        let o = s.top(Some("s-1"), &[&["reply"][..], refs].concat());
+        let o = s.ai_in("s-1", &[&["reply"][..], refs].concat());
         assert_eq!((code(&o), stdout(&o).as_str()), (1, ""), "{refs:?}");
         let e = stderr(&o);
         assert!(
