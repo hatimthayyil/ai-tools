@@ -72,10 +72,16 @@ const goingOn = (path?: string): Sent => ({
 })
 /** What `ai thread hook claude` answers: `answer` as JSON on a line, nothing for none. */
 const said = (answer?: object): Answer => [0, answer === undefined ? '' : `${JSON.stringify(answer)}\n`, '']
-/** What `ai thread hook claude` answers `event` of a session attached to thread dev: the thread, with `view` for a fold or a new start. */
-function onDev(event: Sent, view = VIEW): Answer {
+/** The instructions for the handoff ai answers a fold with, `handoff`, none for ''. */
+const instructed = (event: Sent, handoff = INSTRUCTIONS) =>
+  event.hook_event_name === 'Fold' && handoff !== '' ? { handoff } : {}
+/**
+ * What `ai thread hook claude` answers `event` of a session attached to thread dev: the thread,
+ * with `view` for a fold or a new start, and for a fold the instructions for its handoff, `handoff`.
+ */
+function onDev(event: Sent, view = VIEW, handoff = INSTRUCTIONS): Answer {
   const viewed = (event.hook_event_name === 'Fold' || event.source === 'startup') && view !== ''
-  const thread = { hookEventName: event.hook_event_name, thread: 'dev' }
+  const thread = { hookEventName: event.hook_event_name, thread: 'dev', ...instructed(event, handoff) }
   return said({ hookSpecificOutput: viewed ? { ...thread, additionalContext: view } : thread })
 }
 /** `onDev`'s answer to `event`, with `told`, ai's warnings, beside it. */
@@ -137,7 +143,7 @@ function engine(on: On, answer: (args: Call) => Answer) {
     // The kit skips a hook that throws, so the read finds no implementation and rejects.
     if (reading.fails) throw new Error('unreadable')
     const prompt = e.path.split('/prompts/')[1]
-    return { value: prompt === 'fold.txt' ? INSTRUCTIONS : (PAIR_PROMPTS[prompt ?? ''] ?? RECALL) }
+    return { value: PAIR_PROMPTS[prompt ?? ''] ?? RECALL }
   })
   on('prompt.submit', async (_$, e) => {
     submits.push({ text: e.text, context: e.context, origin: e.origin })
@@ -296,9 +302,17 @@ async function folded($: Engine, world: World, end: Ended = WROTE, direction = '
 /** `ai` answering as for a session attached to thread dev: its views, and the session a fold starts attached where it is. */
 const carried = views
 
+/** What `ai thread hook claude` answers `event` of a session attached to no thread: nothing, but for a fold the instructions for its handoff. */
+function onNone(event: Sent): Answer {
+  const handoff = instructed(event)
+  return 'handoff' in handoff ? said({ hookSpecificOutput: { hookEventName: event.hook_event_name, ...handoff } }) : said()
+}
+
 /** `ai` answering as for a session attached to no thread: the memory's view alone. */
-const unattached = (args: Call): Answer =>
-  sub(args) === 'view' ? [0, WOKE, ''] : sentOf(args) !== undefined ? said() : [UNATTACHED, '', '']
+const unattached = (args: Call): Answer => {
+  const event = sentOf(args)
+  return sub(args) === 'view' ? [0, WOKE, ''] : event !== undefined ? onNone(event) : [UNATTACHED, '', '']
+}
 
 /**
  * Answers `/clear` by starting session `clear.starts`, unless `clear.fails`, held until
@@ -354,8 +368,7 @@ test('/fold builds the view once the transcript is flushed, leaves the model the
   expect(asked.text).toBe(ASKING)
   expect(asked.context).toEqual([INSTRUCTIONS])
   expect(world.calls).toEqual([hooked(FOLD), lookup(ALL_ARGS)])
-  expect(world.reads).toHaveLength(1)
-  expect(world.reads[0]).toMatch(/\/prompts\/fold\.txt$/)
+  expect(world.reads).toEqual([])
   expect(world.submits).toEqual([{ text: REQUEST, context: undefined, origin: OWN }])
   await $.turn.start({ text: REQUEST, turnId: HANDOFF_TURN })
   await world.clock.advance(FLUSH_MS)
@@ -736,7 +749,10 @@ test('/compact and auto-compaction stay Claude Code’s, without ai thread', asy
 
 test('/fold in an unattached session compacts it into the memory and the handoff, once', async ($, on) => {
   const MEMORY = '# Memory\n\nYou are awake.\n'
-  const world = engine(on, args => (sub(args) === 'view' ? [0, MEMORY, ''] : said()))
+  const world = engine(on, args => {
+    const event = sentOf(args)
+    return sub(args) === 'view' ? [0, MEMORY, ''] : event !== undefined ? onNone(event) : said()
+  })
   const cleared = clearing(on, world)
   await start($, 'resume')
   expect(await carriedOn($, world)).toBe('Folding.')
@@ -766,7 +782,7 @@ test('/fold folds nothing and says why when ai fails or the thread is empty; a b
   answer = [0, '{"hookSpecificOutput":', '']
   expect(await folded($, world)).toBe('Not folded: ai thread hook answered what the plugin cannot read: {"hookSpecificOutput":')
   expect(world.submits).toEqual([])
-  answer = said()
+  answer = onNone(FOLD)
   expect(await folded($, world)).toBe('Not folded: memory locked')
   answer = onDev(FOLD, '')
   expect(await folded($, world)).toBe('Not folded: the thread holds nothing yet.')
@@ -1076,8 +1092,12 @@ test('cancelling /fold with a direction hands it back', { plugins: [CANCELLING] 
   expect(fills).toEqual([{ text: DIRECTION, mode: 'replace' }])
 })
 
-test('/fold with a direction while a fold runs, or when it cannot read its instructions, hands the direction back', async ($, on) => {
-  const world = engine(on, carried)
+test('/fold with a direction while a fold runs, or when ai gives no instructions for the handoff, hands the direction back', async ($, on) => {
+  const old = { ai: false }
+  const world = engine(on, args => {
+    const event = sentOf(args)
+    return old.ai && event?.hook_event_name === 'Fold' ? onDev(event, VIEW, '') : carried(args)
+  })
   clearing(on, world)
   const fills = box(on)
   await start($, 'resume')
@@ -1095,8 +1115,10 @@ test('/fold with a direction while a fold runs, or when it cannot read its instr
     "Folded into a new session. Attached to dev. It holds your memory's view and the thread's.",
   ])
 
-  world.reading.fails = true
-  expect((await ask($, world, DIRECTION)).text).toMatch(/^Not folded: .+\. Your direction is in the prompt box\.$/)
+  old.ai = true
+  expect((await ask($, world, DIRECTION)).text).toBe(
+    `Not folded: ai gave no instructions for the handoff, as an ai older than this plugin does. Upgrade ai, then fold again. ${BACK}`,
+  )
   expect(fills).toEqual(Array(2).fill({ text: DIRECTION, mode: 'replace' }))
   expect(world.submits.map(s => s.text)).toEqual([REQUEST])
 })
@@ -1849,8 +1871,8 @@ test('/fold in a thread with a pair asks where the exchange with the pair stands
   const asked = await ask($, world)
   expect(asked.text).toBe(ASKING)
   expect(asked.context).toEqual([`${INSTRUCTIONS}\nThe exchange with \`dev.pair\`; \`dev.pair\` answers.\n`])
-  expect(world.reads).toHaveLength(2)
-  expect(world.reads[1]).toMatch(/\/prompts\/fold-thread\.txt$/)
+  expect(world.reads).toHaveLength(1)
+  expect(world.reads[0]).toMatch(/\/prompts\/fold-thread\.txt$/)
   expect(world.calls).toEqual([hooked(FOLD), lookup(ALL_ARGS)])
   await world.clock.advance(0)
   expect(world.submits).toEqual([{ text: REQUEST, context: undefined, origin: OWN }])
@@ -1876,7 +1898,8 @@ test('/fold in a pair asks where the exchange with its thread stands', async ($,
   const asked = await ask($, world)
   expect(asked.text).toBe(ASKING)
   expect(asked.context).toEqual([`${INSTRUCTIONS}\nThe exchange with \`dev\`; \`dev\` works.\n`])
-  expect(world.reads[1]).toMatch(/\/prompts\/fold-pair\.txt$/)
+  expect(world.reads).toHaveLength(1)
+  expect(world.reads[0]).toMatch(/\/prompts\/fold-pair\.txt$/)
   expect(world.logs).toEqual([])
 })
 
@@ -1893,7 +1916,7 @@ test('/fold in a thread with no pair, or in a session with no thread, leaves the
   expect(alone.context).toEqual([INSTRUCTIONS])
   // ai says there is no thread, so there is no pair to look up.
   expect(world.calls.slice(2)).toEqual([hooked(FOLD)])
-  expect(world.reads).toHaveLength(2)
+  expect(world.reads).toEqual([])
   expect(world.logs).toEqual([])
 })
 

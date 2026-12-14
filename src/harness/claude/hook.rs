@@ -225,6 +225,17 @@ mod tests {
                 "thread": "dev",
             }}))
         );
+        let instructed = Answer {
+            handoff: Some("Write the handoff.\n".into()),
+            ..Answer::none()
+        };
+        assert_eq!(
+            answer(instructed),
+            Some(json!({"hookSpecificOutput": {
+                "hookEventName": "Fold",
+                "handoff": "Write the handoff.\n",
+            }}))
+        );
         assert_eq!(
             answer(Answer::failed(
                 "ai could not build the thread's view: locked.".into()
@@ -255,5 +266,15 @@ mod tests {
                 },
             }))
         );
+    }
+
+    #[test]
+    fn a_folds_handoff_opens_with_fold_and_its_direction_then_asks_what_every_harness_does() {
+        let text = crate::harness::hook::handoff(&Claude);
+        assert!(text.starts_with("Salam. The user ran /fold."), "{text}");
+        let (opening, rest) = text.split_once("\n\n").unwrap();
+        assert!(opening.contains("What\nfollows \"Next:\" in their message"));
+        assert!(rest.starts_with("Write state, not history."), "{rest}");
+        assert!(text.ends_with("where things\nstand.\n"), "{text}");
     }
 }
