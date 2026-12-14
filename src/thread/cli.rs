@@ -420,11 +420,17 @@ impl Default for Session {
     }
 }
 
+/// A variable of this process's environment by its name, `None` when it is unset or not text:
+/// how the thread commands let a harness read the environment ([`crate::harness::Env`]).
+fn var(name: &str) -> Option<String> {
+    env::var(name).ok()
+}
+
 impl Session {
     fn current(self) -> Option<Current> {
         let session = self
             .session
-            .or_else(|| self.harness.adapter().session(&|k| env::var(k).ok()))?;
+            .or_else(|| self.harness.adapter().session(&var))?;
         Some(Current {
             harness: self.harness,
             session,
@@ -436,11 +442,9 @@ impl Session {
 impl Current {
     /// Its transcript: as given, else found by its harness's adapter.
     fn transcript(&self, cwd: &Path) -> Option<PathBuf> {
-        self.transcript.clone().or_else(|| {
-            self.harness
-                .adapter()
-                .transcript(&|k| env::var(k).ok(), &self.session, cwd)
-        })
+        self.transcript
+            .clone()
+            .or_else(|| self.harness.adapter().transcript(&var, &self.session, cwd))
     }
 
     fn is(&self, b: &Binding) -> bool {
@@ -911,7 +915,7 @@ fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<Exi
 
 /// Renames thread `old` to `new`, then tells on stderr what still goes by the old name, changing
 /// none of it: each session of the thread that runs, with what the user types there to name it
-/// again ([`crate::harness::Adapter::renaming`]), and each place a settings file names `old`. A
+/// again ([`crate::harness::Naming::renaming`]), and each place a settings file names `old`. A
 /// session of a harness whose sessions ai gives no name goes by none, and its harness is not
 /// asked. A check that fails stops only itself: a harness that cannot tell which of its sessions
 /// run is told of beside what the others told.
@@ -934,7 +938,7 @@ fn rename(
     match store.address(new) {
         Ok(address) => {
             let named = |h: Harness| {
-                let typed = h.adapter().renaming(&address)?;
+                let typed = h.adapter().naming()?.renaming(&address);
                 Some(format!("Name it again there: {typed}"))
             };
             let cannot = |e: &anyhow::Error, named: &str| {
@@ -1201,7 +1205,7 @@ fn running(
             .filter(|b| b.harness == harness.name() && ours.contains(&b.session.as_str()))
             .filter_map(|b| b.config.clone())
             .collect();
-        let live = harness.adapter().running(&configs).map(|mut live| {
+        let live = harness.adapter().running(&var, &configs).map(|mut live| {
             let named = |s: &str| {
                 let name = live.remove(s)?;
                 Some(Live {
@@ -1324,19 +1328,26 @@ fn worktree(store: &Store, cwd: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The name of thread `name`'s Claude Code sessions, its address: see [`Store::address`].
-fn title(store: &Store, name: &str) -> Result<String> {
-    Ok(Harness::Claude
-        .adapter()
-        .session_name(&store.address(name)?)?
-        .to_string())
+/// The name of thread `name`'s sessions of `h`, its address: see [`Store::address`]. `None` for
+/// a harness whose sessions ai gives no name ([`crate::harness::Adapter::naming`]).
+fn title(store: &Store, h: Harness, name: &str) -> Result<Option<String>> {
+    let Some(naming) = h.adapter().naming() else {
+        return Ok(None);
+    };
+    Ok(Some(naming.name(&store.address(name)?)?.to_string()))
+}
+
+/// The name of thread `name`'s sessions of `h`, as [`title`] gives it, for a command that prints
+/// it; an error for a harness whose sessions ai gives no name.
+fn titled(store: &Store, h: Harness, name: &str) -> Result<String> {
+    title(store, h, name)?.with_context(|| format!("ai gives {h} sessions no name."))
 }
 
 /// Prints the name of thread `name`'s Claude Code sessions.
 fn session_name(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     store.existing(name)?;
-    writeln!(out, "{}", title(&store, name)?)?;
+    writeln!(out, "{}", titled(&store, Harness::Claude, name)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1377,7 +1388,7 @@ fn pair_name(
             bail!("Thread {name} has no pair: it is a child thread, and not a pair itself.")
         }
     };
-    let address = title(&store, &other)?;
+    let address = titled(&store, Harness::Claude, &other)?;
     if !running {
         writeln!(out, "{address}")?;
         return Ok(ExitCode::SUCCESS);
@@ -1389,14 +1400,15 @@ fn pair_name(
     Ok(ExitCode::SUCCESS)
 }
 
-/// A new session of `h` attached to thread `name` and named `title`, in its worktree with its
-/// instructions, bound with its transcript, once the lines its view needs are written.
+/// A new session of `h` attached to thread `name` and named `title`, if it is given one, in its
+/// worktree with its instructions, bound with its transcript, once the lines its view needs are
+/// written.
 fn launch(
     homes: &Homes,
     cwd: &Path,
     h: Harness,
     name: &str,
-    title: &str,
+    title: Option<&str>,
     args: &[String],
 ) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
@@ -1409,12 +1421,13 @@ fn launch(
             .map(|g| Branch::load(s, Some(g), counts))
             .transpose()
     })?;
-    let start = h.adapter().start(&Launch {
+    let launch = Launch {
         dir: &dir,
         name: title,
         instructions: instructions.as_deref(),
         args,
-    })?;
+    };
+    let start = h.adapter().start(&var, &launch)?;
     write::Attach {
         thread: name.into(),
         harness: h.name().into(),
@@ -1446,7 +1459,7 @@ fn resume(
     let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
     let h = Harness::Claude;
-    let title = title(&store, name)?;
+    let title = title(&store, h, name)?;
     let newest = t
         .snapshot()?
         .bindings()?
@@ -1456,7 +1469,7 @@ fn resume(
         .max_by_key(|b| (b.tip.or(b.graft), b.attached));
     let b = match &newest {
         Some(b) if !new => b,
-        _ => return launch(homes, cwd, h, name, &title, args),
+        _ => return launch(homes, cwd, h, name, title.as_deref(), args),
     };
     let host = backup::host()?;
     let versions = t.snapshot()?.versions()?;
@@ -1519,7 +1532,7 @@ fn resume(
                 }
                 let launch = Launch {
                     dir: &dir,
-                    name: &title,
+                    name: title.as_deref(),
                     instructions: instructions.as_deref(),
                     args,
                 };
