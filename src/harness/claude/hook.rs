@@ -75,6 +75,7 @@ impl Hook for Claude {
                 .transcript_path
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from),
+            usage: None,
             kind,
         })
     }
@@ -134,6 +135,7 @@ mod tests {
             Event {
                 session: "s-1".into(),
                 transcript: Some("/t/s-1.jsonl".into()),
+                usage: None,
                 kind: Kind::Start {
                     how: Began::New,
                     after: None

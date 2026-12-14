@@ -24,7 +24,27 @@ pub struct Event {
     pub session: String,
     /// Its transcript, when the hook names it.
     pub transcript: Option<PathBuf>,
+    /// How full its context is, when the hook tells it.
+    pub usage: Option<Usage>,
     pub kind: Kind,
+}
+
+/// How full a session's context is: the tokens it holds against the point where its harness
+/// compacts it or starts it anew, or, for a harness that does neither, its window. A hook that
+/// knows only a share tells it as tokens of a point of 100.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Usage {
+    /// The tokens the context holds.
+    pub tokens: u64,
+    /// The tokens it holds when the harness compacts it.
+    pub point: u64,
+}
+
+impl Usage {
+    /// Whether the context holds `percent` percent of the point or more.
+    pub fn reached(&self, percent: u8) -> bool {
+        u128::from(self.tokens) * 100 >= u128::from(self.point) * u128::from(percent)
+    }
 }
 
 /// What happened to the session.
@@ -92,5 +112,32 @@ impl Answer {
             failed: Some(failed),
             ..Answer::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_context_reaches_a_share_of_its_point_from_that_many_tokens_on() {
+        let usage = |tokens| Usage {
+            tokens,
+            point: 245_000,
+        };
+        assert!(!usage(195_999).reached(80));
+        assert!(usage(196_000).reached(80));
+        assert!(usage(245_000).reached(100));
+        assert!(usage(0).reached(0));
+        let share = Usage {
+            tokens: 79,
+            point: 100,
+        };
+        assert!(!share.reached(80) && share.reached(79));
+        let huge = Usage {
+            tokens: u64::MAX,
+            point: u64::MAX,
+        };
+        assert!(huge.reached(100), "no overflow");
     }
 }
