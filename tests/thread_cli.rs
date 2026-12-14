@@ -16,7 +16,7 @@ use std::{
 };
 
 use ai_tools::{
-    backup, claude_code,
+    backup,
     file::human,
     memory::Site,
     project::Project,
@@ -27,7 +27,7 @@ use ai_tools::{
     view,
 };
 use clap::Parser;
-use common::{code, stderr, stdout};
+use common::{claude_project_dir, code, stderr, stdout};
 use jiff::Timestamp;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -92,7 +92,7 @@ impl Sandbox {
     fn project(&self, dir: &Path) -> PathBuf {
         self.root
             .join("claude/projects")
-            .join(claude_code::project_dir(dir))
+            .join(claude_project_dir(dir))
     }
 
     /// Writes the transcript of `session` as Claude Code would, for a session started in the
@@ -931,7 +931,7 @@ fn compact_session_fails_with_its_reason() {
     let s = Sandbox::new();
     let path = s.root.join("out/p-1.jsonl");
     let p = path.to_str().unwrap();
-    let flags = ["--harness", "pi", "--session", "p-1", "--transcript", p];
+    let flags = ["--harness", "codex", "--session", "p-1", "--transcript", p];
     ok(
         s.ai(&["new", "dev"]),
         "Created thread dev. Start it: ai thread resume dev\n",
@@ -943,7 +943,14 @@ fn compact_session_fails_with_its_reason() {
     fs::write(&path, "{}\n").unwrap();
     fails(
         s.ai(&[&["compact-session"][..], &flags].concat()),
-        "ai thread cannot read pi sessions.\n",
+        "ai thread cannot read codex sessions.\n",
+    );
+    let o = s.ai(&["attach", "dev", "--harness", "pi", "--session", "p-2"]);
+    assert_eq!(code(&o), 2, "a harness ai does not know: {}", stderr(&o));
+    assert!(
+        stderr(&o).contains("'pi' is not a harness ai knows: claude or codex."),
+        "{}",
+        stderr(&o)
     );
 }
 
@@ -997,14 +1004,14 @@ fn reply_quotes_answers_from_an_unattached_session_s_transcript_anywhere() {
             &[
                 "reply",
                 "--harness",
-                "pi",
+                "codex",
                 "--session",
                 "p-1",
                 "--transcript",
                 t,
             ],
         ),
-        "ai reply reads only Claude Code sessions, not pi.\n",
+        "ai reply reads only Claude Code sessions, not codex.\n",
     );
 }
 
@@ -6062,7 +6069,7 @@ impl Trace<'_> {
         let root = self.sandbox.root.display().to_string();
         let text = text
             .replace(&root, "[ROOT]")
-            .replace(&claude_code::project_dir(&self.sandbox.root), "[ROOT]")
+            .replace(&claude_project_dir(&self.sandbox.root), "[ROOT]")
             .replace(
                 &format!("\"host\":\"{}\"", backup::host().unwrap()),
                 "\"host\":\"[HOST]\"",

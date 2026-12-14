@@ -1,0 +1,258 @@
+//! The agent harnesses ai works with, Claude Code and Codex. [`Harness`] is everything ai asks of
+//! one: the variables it sets in the sessions it runs, where it keeps their transcripts and how
+//! to read them, which of its sessions run and what they are named, and how it starts and resumes
+//! a session. Each harness answers in its own module.
+
+mod claude;
+mod codex;
+
+use std::{
+    collections::BTreeMap,
+    fmt,
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anyhow::{Context, Result, bail};
+
+pub use self::claude::Claude;
+pub(crate) use self::codex::Codex;
+use crate::thread::model::{Item, Transcript};
+
+/// A harness ai knows. Bindings, source records and the command line name it by
+/// [`Harness::name`], and [`named`] finds it by that name. Two are the same harness when their
+/// names are.
+pub trait Harness: Sync {
+    /// Its name in the store and on the command line.
+    fn name(&self) -> &'static str;
+
+    /// Whether the environment, read through `var`, says this process runs under it.
+    fn present(&self, var: Env) -> bool;
+
+    /// The id of its session that runs this process, read through `var`.
+    fn session(&self, var: Env) -> Option<String>;
+
+    /// The transcript of `session` under the folder `var` names for the harness, one started in
+    /// `cwd` first; `None` when there is none.
+    fn transcript(&self, var: Env, session: &str, cwd: &Path) -> Option<PathBuf>;
+
+    /// The model `session` last answered with, from its transcript; `None` when it cannot tell.
+    fn model(&self, var: Env, session: &str) -> Option<String>;
+
+    /// The configuration folder that holds the transcript at `transcript`, as the path names it;
+    /// `None` when the path does not tell.
+    fn config_of(&self, transcript: &Path) -> Option<PathBuf>;
+
+    /// The session's transcript at `path` and the files that go with it, read into the neutral
+    /// model; empty while neither is there. While the transcript is not there and files that go
+    /// with it are, it holds those files and the subagents among them, and no item of the
+    /// session's own. A last line without its newline is still being written, and is left for the
+    /// next read.
+    fn read(&self, session: &str, path: &Path) -> Result<Transcript>;
+
+    /// The items of the session's own transcript file at `path`, and of no file that goes with
+    /// it; an error while there is no file.
+    fn items(&self, session: &str, path: &Path) -> Result<Vec<Item>>;
+
+    /// Whether the harness rewrites its session file at `path` in place by design, rather than
+    /// only appending to it.
+    fn rewrites(&self, path: &Path) -> bool;
+
+    /// `address` as the name of a session, the name other sessions send it messages by; an error
+    /// if the harness would cut it.
+    fn session_name<'a>(&self, address: &'a str) -> Result<&'a str>;
+
+    /// Its sessions that run on this machine, by id, each with its name if it has one. The
+    /// harness is asked under ai's own environment, and under each of `configs`, the
+    /// configuration folders its sessions were started under.
+    fn running(&self, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>>;
+
+    /// The folder the session of the transcript at `path` ran in, as the transcript records it;
+    /// `None` when it records none.
+    fn ran_in(&self, path: &Path) -> Result<Option<PathBuf>>;
+
+    /// A new session as `launch` says, about to run.
+    fn start(&self, launch: &Launch) -> Result<Start>;
+
+    /// The command that runs `session` again, as `launch` says.
+    fn resume(&self, session: &str, launch: &Launch) -> Result<Command>;
+}
+
+/// How a harness reads the environment: a variable's value by its name, `None` when it is unset.
+pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// Every harness, in the order the environment is read when it names more than one.
+pub(crate) const ALL: [&dyn Harness; 2] = [&Claude, &Codex];
+
+/// The harness of that `name`; an error that lists the name of every harness otherwise.
+pub fn named(name: &str) -> Result<&'static dyn Harness> {
+    match ALL.into_iter().find(|h| h.name() == name) {
+        Some(h) => Ok(h),
+        None => bail!(
+            "'{name}' is not a harness ai knows: {}.",
+            ALL.map(|h| h.name()).join(" or ")
+        ),
+    }
+}
+
+/// A harness prints as its name.
+impl fmt::Display for dyn Harness {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// As [`fmt::Display`]: the types of the command line that hold a harness derive it.
+impl fmt::Debug for dyn Harness {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+/// How a thread's session runs, new or resumed.
+pub struct Launch<'a> {
+    /// The folder it runs in.
+    pub dir: &'a Path,
+    /// Its name, as [`Harness::session_name`] gave it.
+    pub name: &'a str,
+    /// The thread's instructions, added to the harness's own.
+    pub instructions: Option<&'a str>,
+    /// The user's arguments for the harness, last, so that theirs win.
+    pub args: &'a [String],
+}
+
+/// A session about to run: the command that runs it, and the session to attach before it does.
+pub struct Start {
+    pub command: Command,
+    pub session: Started,
+}
+
+/// A new session as its harness makes it known: its id, and the transcript it is written to.
+pub struct Started {
+    pub session: String,
+    pub transcript: PathBuf,
+}
+
+/// Reads the file at `path` into `files`, by its path in `parent`; a folder, when
+/// `allow_directory`, with every file under it. Nothing at `path` adds nothing. A link, or a
+/// folder where it is not allowed, is an error: a session's files are its harness's own.
+fn capture_at(
+    path: &Path,
+    parent: &Path,
+    files: &mut BTreeMap<PathBuf, Vec<u8>>,
+    allow_directory: bool,
+) -> Result<()> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("Cannot inspect {}.", path.display()));
+        }
+    };
+    if meta.is_symlink() {
+        bail!(
+            "A session's file must be a regular file, not a symbolic link: {}.",
+            path.display()
+        );
+    }
+    if meta.is_dir() {
+        if !allow_directory {
+            bail!("A transcript must be a regular file: {}.", path.display());
+        }
+        for entry in
+            fs::read_dir(path).with_context(|| format!("Cannot read {}.", path.display()))?
+        {
+            capture_at(&entry?.path(), parent, files, true)?;
+        }
+    } else if meta.is_file() {
+        let relative = path.strip_prefix(parent)?.to_path_buf();
+        relative
+            .to_str()
+            .context("A source file name is not UTF-8.")?;
+        let bytes = fs::read(path).with_context(|| format!("Cannot read {}.", path.display()))?;
+        files.insert(relative, bytes);
+    } else {
+        bail!(
+            "A session's file must be a regular file: {}.",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// How far back from a transcript's end [`last_model`] looks first.
+const TAIL: u64 = 64 << 10;
+
+/// The model of the last line of the transcript at `path` that holds `needle`, at `pointer` in
+/// that line; lines without one are passed over. It reads the file from its end, further back
+/// each time it finds none.
+fn last_model(path: &Path, needle: &str, pointer: &str) -> Option<String> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut size = TAIL;
+    loop {
+        let start = len.saturating_sub(size);
+        f.seek(SeekFrom::Start(start)).ok()?;
+        let mut buf = Vec::new();
+        (&mut f).take(len - start).read_to_end(&mut buf).ok()?;
+        let floor = if start == 0 {
+            0
+        } else {
+            memchr::memchr(b'\n', &buf).map_or(buf.len(), |i| i + 1)
+        };
+        let mut end = buf.len();
+        while let Some(i) = memchr::memmem::rfind(&buf[floor..end], needle.as_bytes()) {
+            let i = floor + i;
+            let from = memchr::memrchr(b'\n', &buf[..i]).map_or(0, |p| p + 1);
+            let to = memchr::memchr(b'\n', &buf[i..]).map_or(buf.len(), |p| i + p);
+            let model = serde_json::from_slice::<serde_json::Value>(&buf[from..to])
+                .ok()
+                .and_then(|v| v.pointer(pointer)?.as_str().map(str::to_owned))
+                .filter(|m| !m.is_empty() && !m.starts_with('<'));
+            if model.is_some() {
+                return model;
+            }
+            end = from;
+        }
+        if start == 0 {
+            return None;
+        }
+        size *= 16;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_finds_every_harness_by_its_name() {
+        for h in ALL {
+            assert_eq!(named(h.name()).unwrap().name(), h.name());
+            assert_eq!(h.to_string(), h.name());
+        }
+        assert_eq!(
+            named("pi").unwrap_err().to_string(),
+            "'pi' is not a harness ai knows: claude or codex."
+        );
+    }
+
+    #[test]
+    fn tails_grow() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let mut lines = vec![r#"{"type":"assistant","message":{"model":"first"}}"#.to_string()];
+        let pad = format!(
+            r#"{{"type":"user","message":{{"content":"{}"}}}}"#,
+            "x".repeat(1000)
+        );
+        lines.extend(vec![pad; 2000]);
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(
+            last_model(&path, r#""type":"assistant""#, "/message/model").as_deref(),
+            Some("first")
+        );
+    }
+}

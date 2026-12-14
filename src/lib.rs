@@ -1,10 +1,10 @@
 pub mod backup;
-pub mod claude_code;
 pub mod command;
 pub mod error;
 pub mod file;
 pub mod git;
 pub mod grep;
+pub mod harness;
 pub mod jsonl;
 pub mod log;
 pub mod memory;

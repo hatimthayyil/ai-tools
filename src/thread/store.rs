@@ -2,7 +2,7 @@
 //! and this machine's locks and logs for them in `~/.ai`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     fs, io,
     ops::Range,
     path::{Path, PathBuf},
@@ -21,7 +21,7 @@ use crate::{
     settings_file::Homes,
     summariser::CALLS,
     thread::{
-        model::{Item, Kind, SourceId, Subagent, Tree},
+        model::{Item, Kind, SourceId, Transcript, Tree},
         record::{
             Agent, Binding, Event, Head, Key, Line, LineOp, Pointer, Row, State, Tag, Track,
             check_id, check_name, parent,
@@ -105,19 +105,6 @@ impl Added {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty() && self.agent_items == 0
     }
-}
-
-/// A session as its harness's adapter reads it: its items, its subagents, and its files by
-/// their path in `dir`, the transcript's directory; `main` is the transcript's own.
-#[derive(Debug, Default)]
-pub struct Transcript {
-    pub items: Vec<Item>,
-    pub agents: Vec<Subagent>,
-    pub files: BTreeMap<PathBuf, Vec<u8>>,
-    /// Those of `files` the harness rewrites in place by design, rather than only appending to.
-    pub rewritten: BTreeSet<PathBuf>,
-    pub dir: PathBuf,
-    pub main: PathBuf,
 }
 
 /// The rows a sync or attach appends to a thread, as [`Snapshot::ingest`] computes them, and

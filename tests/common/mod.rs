@@ -137,6 +137,15 @@ pub fn text(o: &Output) -> String {
     )
 }
 
+/// The name of the folder of Claude Code's `projects` that holds the sessions started in `dir`:
+/// each character of its path but an ASCII letter or digit replaced by `-`.
+pub fn claude_project_dir(dir: &Path) -> String {
+    dir.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
 /// The stdout of `o`, which must have succeeded.
 pub fn ok(o: &Output) -> String {
     assert!(o.status.success(), "{}: {}", o.status, text(o));

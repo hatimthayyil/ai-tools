@@ -14,10 +14,10 @@ use std::{
 use ai_tools::{
     backup,
     file::{self, AtPath, pretty, sha256},
-    jsonl,
+    harness, jsonl,
     thread::{
         ATTACHMENTS, FORMAT, ITEMS, LINES, SESSIONS, SOURCES, SUBAGENT_ITEMS, SUBAGENTS, THREADS,
-        check_name, config_of,
+        check_name,
         record::{Event, Pointer, State, Track},
         source,
     },
@@ -291,6 +291,14 @@ fn thread(src: &Path, dst: &Path, restore: bool, built: &mut Built) -> Result<u6
     jsonl::append(&dst.join(SESSIONS), &tracks)?;
     jsonl::append(&dst.join(SOURCES), &pointers)?;
     Ok(items)
+}
+
+/// The configuration folder of the `harness` that keeps the session transcript `transcript`, as
+/// the path names it. A format-4 store can name a harness ai no longer knows, such as Pi or DSH:
+/// ai knows nothing of its folders, so its session converts with none rather than stopping the
+/// conversion.
+pub(super) fn config_of(harness: &str, transcript: &Path) -> Option<PathBuf> {
+    harness::named(harness).ok()?.config_of(transcript)
 }
 
 /// Every copied file under a session's sources `dir`, by its path there: each a segmented file.
