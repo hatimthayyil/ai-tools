@@ -86,6 +86,7 @@ ai completions <shell>         # print a completion script for bash, zsh, fish, 
 # In a Claude Code session
 /ai new <name> | attach <name> | detach  # create a thread, attach this session to one, or detach it
 /fold [direction]              # write a handoff, then go on in a new session
+/clear                         # Claude Code's own: the new session stays on the thread, with no view
 /recall <message>              # a read-only fork briefs you from the memory, the thread and the repository
 /reply                         # quote Claude's latest answer into the prompt box
 ```
