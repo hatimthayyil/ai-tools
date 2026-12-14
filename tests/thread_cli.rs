@@ -3576,14 +3576,21 @@ fn a_session_is_named_by_its_threads_address() {
     );
     ok(at(&["session-name", "dev"]), "quran.dev\n");
 
-    let long = "l".repeat(196);
+    // An address of 200 characters fits, until the project's folder takes a longer name.
+    let long = "l".repeat(195);
     ok(
         s.ai(&["new", &long]),
         &format!("Created thread {long}. Start it: ai thread resume {long}\n"),
     );
+    ok(s.ai(&["session-name", &long]), &format!("repo.{long}\n"));
+    let folder = s.homes().repo.join("projects/repo");
+    let longer = s.homes().repo.join("projects/repo2");
+    fs::rename(&folder, &longer).unwrap();
     let refused = format!(
-        "Claude Code cuts a session's name at 200 characters, and repo.{long} has 201. Give the \
-         thread, or the project's folder, a shorter name.\n"
+        "Claude Code cuts a session's name at 200 characters, and this thread's sessions would \
+         be named repo2.{long}, 201 characters: its address, <project>.<thread>, the name of the \
+         project's folder in ~/ai, a dot, then the thread's. Give the thread, or the project's \
+         folder, a shorter name.\n"
     );
     fails(s.ai(&["session-name", &long]), &refused);
     fails(s.ai(&["resume", &long]), &refused);
@@ -3593,14 +3600,8 @@ fn a_session_is_named_by_its_threads_address() {
         t.snapshot().unwrap().bindings().unwrap().is_empty(),
         "no session was bound"
     );
-    let fits = "f".repeat(195);
-    ok(
-        s.ai(&["new", &fits]),
-        &format!("Created thread {fits}. Start it: ai thread resume {fits}\n"),
-    );
-    ok(s.ai(&["session-name", &fits]), &format!("repo.{fits}\n"));
+    fs::rename(&longer, &folder).unwrap();
 
-    let folder = s.homes().repo.join("projects/repo");
     let odd = s.homes().repo.join("projects/re po");
     fs::rename(&folder, &odd).unwrap();
     fails(
@@ -5559,6 +5560,57 @@ fn rename_refuses_a_missing_thread_a_taken_name_and_a_bad_one() {
     );
 }
 
+/// A thread's Claude Code sessions are named by its address, `repo.<thread>` here, which Claude
+/// Code cuts at 200 characters: a new name whose address is longer is refused before anything is
+/// written, a parent's or a child's alike.
+#[test]
+fn new_and_rename_refuse_a_name_whose_address_claude_code_would_cut() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let ai = s.homes().repo;
+    let before = git(&ai, &["log", "--format=%H"]);
+    let threads = s.store().dir().join("threads");
+    let refused = |name: &str| {
+        format!(
+            "Claude Code cuts a session's name at 200 characters, and this thread's sessions \
+             would be named repo.{name}, 201 characters: its address, <project>.<thread>, the \
+             name of the project's folder in ~/ai, a dot, then the thread's. Give the thread, or \
+             the project's folder, a shorter name.\n"
+        )
+    };
+    let over = "o".repeat(196);
+    let child = format!("dev.{}", "c".repeat(192));
+    for name in [&over, &child] {
+        fails(s.ai(&["new", name]), &refused(name));
+        fails(s.ai(&["rename", "dev", name]), &refused(name));
+        assert!(!threads.join(name).exists(), "{name}");
+    }
+    assert_eq!(
+        git(&ai, &["log", "--format=%H"]),
+        before,
+        "nothing committed"
+    );
+    assert!(threads.join("dev").is_dir());
+
+    let fits = "f".repeat(195);
+    ok(
+        s.ai(&["rename", "dev", &fits]),
+        &format!("Renamed thread dev to {fits}.\n"),
+    );
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let child = format!("dev.{}", "c".repeat(191));
+    ok(
+        s.ai(&["new", &child]),
+        &format!("Created thread {child}. Start it: ai thread resume {child}\n"),
+    );
+}
+
 #[test]
 fn rename_names_each_setting_that_still_names_the_thread_and_changes_none() {
     let s = Sandbox::new();
@@ -5980,6 +6032,62 @@ fn move_refuses_with_its_reason_and_changes_nothing() {
     );
     assert!(stdout(&s.ai(&["list"])).starts_with("dev  2 turns"));
     assert!(!ai.join("projects/other/threads/dev").exists());
+}
+
+/// A thread moved to another project goes by an address there, `other.<thread>` here, which Claude
+/// Code cuts at 200 characters: a move to a name whose address is longer is refused before
+/// anything is written.
+#[test]
+fn move_refuses_a_name_whose_address_claude_code_would_cut() {
+    let s = Sandbox::new();
+    let other = s.other();
+    ok(
+        s.cmd(&other).args(["new", "main"]).output().unwrap(),
+        "Created thread main. Start it: ai thread resume main\n",
+    );
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let ai = s.homes().repo;
+    let before = git(&ai, &["log", "--format=%H"]);
+
+    let over = "q".repeat(195);
+    fails(
+        s.outside(&["move", "repo.dev", &format!("other.{over}")]),
+        &format!(
+            "Claude Code cuts a session's name at 200 characters, and this thread's sessions \
+             would be named other.{over}, 201 characters: its address, <project>.<thread>, the \
+             name of the project's folder in ~/ai, a dot, then the thread's. Give the thread, or \
+             the project's folder, a shorter name.\n"
+        ),
+    );
+    assert_eq!(
+        git(&ai, &["log", "--format=%H"]),
+        before,
+        "nothing committed"
+    );
+    assert_eq!(
+        git(
+            &ai,
+            &["status", "--porcelain", "projects/repo", "projects/other"]
+        ),
+        ""
+    );
+    assert!(!ai.join("projects/other/threads").join(&over).exists());
+    assert!(ai.join("projects/repo/threads/dev").is_dir());
+
+    let fits = "f".repeat(194);
+    let to = format!("other.{fits}");
+    let o = s.outside(&["move", "repo.dev", &to]);
+    assert_eq!(
+        (code(&o), stdout(&o), stderr(&o)),
+        (
+            0,
+            format!("Moved thread repo.dev to {to}.\n"),
+            unread("dev", &to)
+        )
+    );
 }
 
 #[test]
