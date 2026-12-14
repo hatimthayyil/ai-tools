@@ -52,14 +52,16 @@ pub struct Event {
 pub struct Usage {
     /// The tokens the context holds.
     pub tokens: u64,
-    /// The tokens it holds when the harness compacts it.
+    /// The tokens it holds when the harness compacts it; 0 when the harness does not know.
     pub point: u64,
 }
 
 impl Usage {
-    /// Whether the context holds `percent` percent of the point or more.
+    /// Whether the context holds `percent` percent of the point or more; never for a point of 0,
+    /// which a harness that does not know the point may tell.
     pub fn reached(&self, percent: u8) -> bool {
-        u128::from(self.tokens) * 100 >= u128::from(self.point) * u128::from(percent)
+        self.point > 0
+            && u128::from(self.tokens) * 100 >= u128::from(self.point) * u128::from(percent)
     }
 }
 
@@ -151,6 +153,11 @@ mod tests {
         assert!(usage(196_000).reached(80));
         assert!(usage(245_000).reached(100));
         assert!(usage(0).reached(0));
+        let unknown = |tokens| Usage { tokens, point: 0 };
+        assert!(
+            !unknown(0).reached(80) && !unknown(1).reached(1) && !unknown(u64::MAX).reached(0),
+            "an unknown point is never reached"
+        );
         let share = Usage {
             tokens: 79,
             point: 100,
