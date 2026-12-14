@@ -23,6 +23,7 @@ use crate::{
     error,
     settings::Settings,
     settings_file::{Layer, positive},
+    tell::tell,
 };
 
 use api::{Api, Provider};
@@ -37,17 +38,17 @@ pub use spend::{Spend, TRIES};
 /// How long `build --rebuild` waits for a running summariser.
 pub const WAIT: Duration = Duration::from_secs(60);
 
-/// The settings `read` gave, if they can make a backend ([`Config::check`]). If they can't, says
-/// why on stderr and gives none: the summariser a command starts in the background tells its
+/// The settings `read` gave, if they can make a backend ([`Config::check`]). If they can't, tells
+/// why ([`tell`]) and gives none: the summariser a command starts in the background tells its
 /// errors only to its log, so the command that would start it is where a person sees them.
 pub fn usable(read: Result<Config>) -> Option<Config> {
     match read.and_then(|c| c.check().map(|()| c)) {
         Ok(c) => Some(c),
         Err(e) => {
-            eprintln!(
+            tell(format!(
                 "No summariser started, so summaries stay out of date until this is fixed: {}",
                 error::line(&e)
-            );
+            ));
             None
         }
     }

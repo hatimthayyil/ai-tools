@@ -4856,8 +4856,7 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
     until("the committer's failure", || {
         repo::failed(&ai).unwrap().is_some()
     });
-    let told = |o: &Output| {
-        let e = stderr(o);
+    let told = |e: &str| {
         assert!(
             e.starts_with(
                 "The last commit of ~/ai failed, so what ai wrote since waits uncommitted: \
@@ -4867,19 +4866,38 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
         );
         assert!(e.contains(&stale.display().to_string()), "{e}");
         assert!(
-            e.ends_with(" Once that is fixed, the next event commits it, or run: ai commit\n"),
+            e.ends_with(" Once that is fixed, the next event commits it, or run: ai commit"),
             "{e}"
         );
     };
+    // A command tells it on stderr, as its one line there.
+    let on_stderr = |o: &Output| {
+        assert_eq!(code(o), 0, "{}", stderr(o));
+        let e = stderr(o);
+        assert_eq!(e.matches('\n').count(), 1, "{e}");
+        told(e.strip_suffix('\n').unwrap());
+    };
     let list = s.ai(&["list"]);
-    assert_eq!(code(&list), 0);
     assert!(stdout(&list).starts_with("dev  "), "{}", stdout(&list));
-    told(&list);
+    on_stderr(&list);
     s.transcript("s-1", &talk(4, |k| format!("ask {k}")));
-    let o = s.hook(event("SessionEnd", "s-1"));
-    assert_eq!(code(&o), 0);
-    assert!(stdout(&o).contains("\"thread\":\"dev\""), "{}", stdout(&o));
-    told(&o);
+    let sync = s.ai_in("s-1", &["sync"]);
+    assert!(stdout(&sync).starts_with("Copied "), "{}", stdout(&sync));
+    on_stderr(&sync);
+    // `ai thread hook` tells it in its answer, once, and nothing on stderr.
+    for name in ["Stop", "SessionEnd"] {
+        let a = answer(&s.hook(event(name, "s-1")));
+        let specific = &a["hookSpecificOutput"];
+        assert_eq!(
+            (&specific["hookEventName"], &specific["thread"]),
+            (&json!(name), &json!("dev")),
+            "{a}"
+        );
+        match specific["told"].as_array().map(Vec::as_slice) {
+            Some([line]) => told(line.as_str().unwrap()),
+            _ => panic!("{a}"),
+        }
+    }
     let o = s.top(None, &["commit"]);
     assert_eq!(code(&o), 1);
     assert!(
@@ -6467,6 +6485,11 @@ fn list_tells_the_files_a_session_read_that_no_longer_hold_it() {
             .ends_with(" of it. `ai thread backup` tells whether the backup holds them.\n"),
         "{}",
         stderr(&o)
+    );
+    // A turn's end tells it in the hook's answer, not on stderr.
+    assert_eq!(
+        answer(&s.hook(event("Stop", "s-2")))["hookSpecificOutput"]["told"],
+        json!([stderr(&o).trim_end()])
     );
     assert!(
         line("s-2").ends_with("this session  1 file changed or gone"),

@@ -18,7 +18,10 @@
 //! - `hookSpecificOutput.hookEventName`: the input's;
 //! - `hookSpecificOutput.additionalContext`: the thread's view, for the model;
 //! - `hookSpecificOutput.thread`: ai's own: the thread the session is attached to after the
-//!   event, absent when it is attached to none.
+//!   event, absent when it is attached to none;
+//! - `hookSpecificOutput.told`: ai's own: lines for the user beside what failed, such as a
+//!   warning that an earlier commit of `~/ai` failed, absent when there are none. The plugin
+//!   logs them.
 
 use std::path::PathBuf;
 
@@ -83,6 +86,9 @@ impl Hook for Claude {
         }
         if let Some(thread) = &answer.thread {
             specific.insert("thread".into(), json!(thread));
+        }
+        if !answer.told.is_empty() {
+            specific.insert("told".into(), json!(answer.told));
         }
         let mut out = Map::new();
         if let Some(failed) = &answer.failed {
@@ -222,6 +228,30 @@ mod tests {
                 "ai could not build the thread's view: locked.".into()
             )),
             Some(json!({"systemMessage": "ai could not build the thread's view: locked."}))
+        );
+        let warned = |a: Answer| Answer {
+            told: vec![
+                "The last commit of ~/ai failed.".into(),
+                "A file is gone.".into(),
+            ],
+            ..a
+        };
+        assert_eq!(
+            answer(warned(Answer::none())),
+            Some(json!({"hookSpecificOutput": {
+                "hookEventName": "Fold",
+                "told": ["The last commit of ~/ai failed.", "A file is gone."],
+            }}))
+        );
+        assert_eq!(
+            answer(warned(Answer::failed("locked.".into()))),
+            Some(json!({
+                "systemMessage": "locked.",
+                "hookSpecificOutput": {
+                    "hookEventName": "Fold",
+                    "told": ["The last commit of ~/ai failed.", "A file is gone."],
+                },
+            }))
         );
     }
 }
