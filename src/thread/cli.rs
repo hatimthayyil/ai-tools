@@ -2705,3 +2705,40 @@ fn outcome(t: &Thread, out: &mut dyn Write, built: &Built) -> Result<ExitCode> {
     }
     Ok(ExitCode::FAILURE)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::hook::Usage;
+
+    /// The answer to `kind` of session s-1 of Claude Code, outside any project.
+    fn answered(kind: Kind) -> Answer {
+        let dir = tempfile::tempdir().unwrap();
+        let homes = Homes::at(&dir.path().join("home"));
+        let event = Event {
+            session: "s-1".into(),
+            transcript: None,
+            usage: Some(Usage {
+                tokens: 1,
+                point: 2,
+            }),
+            kind,
+        };
+        answer(&homes, dir.path(), Harness::Claude, &event)
+    }
+
+    #[test]
+    fn a_fork_is_attached_to_no_thread_and_told_so() {
+        let fork = Kind::Start {
+            how: Began::Forked,
+            after: Some("s-0".into()),
+        };
+        assert_eq!(
+            answered(fork),
+            Answer {
+                told: vec![FORKED.into()],
+                ..Answer::none()
+            }
+        );
+    }
+}
