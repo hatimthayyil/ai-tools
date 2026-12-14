@@ -58,7 +58,7 @@ pub const NOT_ATTACHED: u8 = 3;
 /// What the help of `ai thread hook` says of its input, output and exit code.
 const HOOK_HELP: &str = "The harness's hook gives the event as one JSON object on stdin; ai answers in that harness's hook output format, warnings included, and prints nothing when it has nothing to say. It exits 0 whenever it could read the event, a failure inside it told in the answer, and 1 when it could not, the reason on stderr.
 
-claude: the ai plugin's events, in Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view and the instructions for its handoff), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact), and previous_session_id for a session that goes on from another, as after a /clear, a fold's or the user's own, which the plugin tells. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.handoff, for Fold, the instructions for the handoff; hookSpecificOutput.thread, the thread the session is attached to after the event; hookSpecificOutput.told, lines for the user beside what failed, such as a warning that an earlier commit of ~/ai failed, which other commands print on stderr.";
+claude: the ai plugin's events, in Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view and the instructions for its handoff), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact), and previous_session_id for a session that goes on from another, as after a /clear, a fold's or the user's own, which the plugin tells. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.instructions, for Fold, the instructions for the handoff; hookSpecificOutput.thread, the thread the session is attached to after the event; hookSpecificOutput.told, lines for the user beside what failed, such as a warning that an earlier commit of ~/ai failed, which other commands print on stderr.";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -1956,8 +1956,9 @@ fn hook(
 /// - a new start: synced, and the thread's view, its lines built first ([`viewed`]);
 /// - any other start, and a turn's end: synced ([`sync_into`]);
 /// - the end: synced, then a backup run if the settings ask for one ([`ended`]);
-/// - a fold: as a new start, and the instructions for its handoff ([`harness::hook::handoff`])
-///   whatever else the answer holds, attached or not, failed or not.
+/// - a fold: as a new start, and the instructions for its handoff
+///   ([`harness::hook::instructions`]) whatever else the answer holds, attached or not, failed
+///   or not.
 ///
 /// Each but a sync asks for the store's commit ([`When::Later`]), as `ai thread hook <h> <what>`;
 /// a sync tells of a failed one. A commit ai could not ask for is told in the answer beside what
@@ -1967,10 +1968,10 @@ fn hook(
 /// answer's `told`: a harness shows what a hook answers, and not always its stderr.
 fn answer(homes: &Homes, cwd: &Path, h: Harness, format: &dyn Hook, event: &Event) -> Answer {
     let (acted, told) = gather(|| act(homes, cwd, h, event));
-    let handoff = (event.kind == Kind::Fold).then(|| harness::hook::handoff(format));
+    let instructions = (event.kind == Kind::Fold).then(|| harness::hook::instructions(format));
     Answer {
         told,
-        handoff,
+        instructions,
         ..acted
     }
 }
@@ -2765,7 +2766,7 @@ mod tests {
         assert_eq!(
             answered(Kind::Fold),
             Answer {
-                handoff: Some(harness::hook::handoff(hook)),
+                instructions: Some(harness::hook::instructions(hook)),
                 ..Answer::none()
             }
         );

@@ -100,7 +100,7 @@ type HookEvent = {
  * failed, for the user, a line or more; and `told`, its warnings, which `heard` logs. A failure
  * beside a thread left the event done, as a commit of `~/ai` ai could not ask for does.
  */
-type Answer = { thread?: string; view?: string; handoff?: string; failed?: string; told?: string[] }
+type Answer = { thread?: string; view?: string; instructions?: string; failed?: string; told?: string[] }
 
 const HOOK = ['thread', 'hook', 'claude']
 
@@ -181,9 +181,9 @@ function answered(stdout: string): Answer {
     const specific = isObject(a) ? (a.hookSpecificOutput ?? {}) : undefined
     if (isObject(a) && isObject(specific)) {
       const { systemMessage: failed } = a
-      const { additionalContext: view, handoff, thread, told } = specific
-      if (isText(failed) && isText(view) && isText(handoff) && isText(thread) && isLines(told)) {
-        return { thread, view, handoff, failed, told }
+      const { additionalContext: view, instructions, thread, told } = specific
+      if (isText(failed) && isText(view) && isText(instructions) && isText(thread) && isLines(told)) {
+        return { thread, view, instructions, failed, told }
       }
     }
   } catch {
@@ -478,7 +478,7 @@ function keep($: EngineInterface, old: string, id: string, path: string | undefi
 }
 
 /** A session whose thread's view `ai thread hook claude` built for a fold: its id, its `ai` arguments, whether it is attached, and the instructions for its handoff ai answered with. */
-type Built = { old: string; args: string[]; isAttached: boolean; handoff?: string }
+type Built = { old: string; args: string[]; isAttached: boolean; instructions?: string }
 
 /**
  * Builds the thread's view of the session once its transcript is flushed, writing the lines it
@@ -496,7 +496,7 @@ async function build($: EngineInterface, cancelled: AbortSignal): Promise<Built 
   if (ready.failed !== undefined) $.ui.log(ready.failed)
   if (isAttached && (ready.view ?? '') === '') return { failed: 'Not folded: the thread holds nothing yet.' }
   if (!isAttached && (await isWithheld($))) return { failed: WITHHELD }
-  return { old, args: sessionArgs(old, path), isAttached, handoff: ready.handoff }
+  return { old, args: sessionArgs(old, path), isAttached, instructions: ready.instructions }
 }
 
 /**
@@ -888,7 +888,7 @@ export const register: Register = on => {
     const built = await build($, next.signal)
     return 'failed' in built
       ? { text: await handBack($, built.failed, direction) }
-      : request($, direction, built.isAttached, built.handoff)
+      : request($, direction, built.isAttached, built.instructions)
   })
 
   on('turn.complete', async ($, e, next) => {

@@ -18,7 +18,7 @@
 //! - `systemMessage`: what failed, for the user;
 //! - `hookSpecificOutput.hookEventName`: the input's;
 //! - `hookSpecificOutput.additionalContext`: the thread's view, for the model;
-//! - `hookSpecificOutput.handoff`: ai's own, for `Fold` alone: the instructions for the fold's
+//! - `hookSpecificOutput.instructions`: ai's own, for `Fold` alone: the instructions for the fold's
 //!   handoff, for the model, which `/fold` leaves it as the command's context; this harness's
 //!   opening, [`OPENING`], before what every harness's fold asks for;
 //! - `hookSpecificOutput.thread`: ai's own: the thread the session is attached to after the
@@ -39,7 +39,7 @@ use crate::harness::{
 };
 
 /// How `/fold` asks for the handoff, where the direction is, and that a new session goes on:
-/// the opening of the instructions for its handoff ([`crate::harness::hook::handoff`]).
+/// the opening of the instructions for its handoff ([`crate::harness::hook::instructions`]).
 const OPENING: &str = include_str!("fold.txt");
 
 /// Claude Code's hook input, as far as ai reads it.
@@ -93,8 +93,8 @@ impl Hook for Claude {
         if let Some(context) = &answer.context {
             specific.insert("additionalContext".into(), json!(context));
         }
-        if let Some(handoff) = &answer.handoff {
-            specific.insert("handoff".into(), json!(handoff));
+        if let Some(instructions) = &answer.instructions {
+            specific.insert("instructions".into(), json!(instructions));
         }
         if let Some(thread) = &answer.thread {
             specific.insert("thread".into(), json!(thread));
@@ -241,14 +241,14 @@ mod tests {
             }}))
         );
         let instructed = Answer {
-            handoff: Some("Write the handoff.\n".into()),
+            instructions: Some("Write the handoff.\n".into()),
             ..Answer::none()
         };
         assert_eq!(
             answer(instructed),
             Some(json!({"hookSpecificOutput": {
                 "hookEventName": "Fold",
-                "handoff": "Write the handoff.\n",
+                "instructions": "Write the handoff.\n",
             }}))
         );
         assert_eq!(
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_folds_handoff_opens_with_fold_and_its_direction_then_asks_what_every_harness_does() {
-        let text = crate::harness::hook::handoff(&Claude);
+        let text = crate::harness::hook::instructions(&Claude);
         assert!(text.starts_with("Salam. The user ran /fold."), "{text}");
         let (opening, rest) = text.split_once("\n\n").unwrap();
         assert!(opening.contains("What\nfollows \"Next:\" in their message"));

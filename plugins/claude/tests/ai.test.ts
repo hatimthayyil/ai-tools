@@ -72,16 +72,16 @@ const goingOn = (path?: string): Sent => ({
 })
 /** What `ai thread hook claude` answers: `answer` as JSON on a line, nothing for none. */
 const said = (answer?: object): Answer => [0, answer === undefined ? '' : `${JSON.stringify(answer)}\n`, '']
-/** The instructions for the handoff ai answers a fold with, `handoff`, none for ''. */
-const instructed = (event: Sent, handoff = INSTRUCTIONS) =>
-  event.hook_event_name === 'Fold' && handoff !== '' ? { handoff } : {}
+/** The instructions for the handoff ai answers a fold with, `instructions`, none for ''. */
+const instructed = (event: Sent, instructions = INSTRUCTIONS) =>
+  event.hook_event_name === 'Fold' && instructions !== '' ? { instructions } : {}
 /**
  * What `ai thread hook claude` answers `event` of a session attached to thread dev: the thread,
- * with `view` for a fold or a new start, and for a fold the instructions for its handoff, `handoff`.
+ * with `view` for a fold or a new start, and for a fold the instructions for its handoff, `instructions`.
  */
-function onDev(event: Sent, view = VIEW, handoff = INSTRUCTIONS): Answer {
+function onDev(event: Sent, view = VIEW, instructions = INSTRUCTIONS): Answer {
   const viewed = (event.hook_event_name === 'Fold' || event.source === 'startup') && view !== ''
-  const thread = { hookEventName: event.hook_event_name, thread: 'dev', ...instructed(event, handoff) }
+  const thread = { hookEventName: event.hook_event_name, thread: 'dev', ...instructed(event, instructions) }
   return said({ hookSpecificOutput: viewed ? { ...thread, additionalContext: view } : thread })
 }
 /** `onDev`'s answer to `event`, with `told`, ai's warnings, beside it. */
@@ -304,8 +304,8 @@ const carried = views
 
 /** What `ai thread hook claude` answers `event` of a session attached to no thread: nothing, but for a fold the instructions for its handoff. */
 function onNone(event: Sent): Answer {
-  const handoff = instructed(event)
-  return 'handoff' in handoff ? said({ hookSpecificOutput: { hookEventName: event.hook_event_name, ...handoff } }) : said()
+  const given = instructed(event)
+  return 'instructions' in given ? said({ hookSpecificOutput: { hookEventName: event.hook_event_name, ...given } }) : said()
 }
 
 /** `ai` answering as for a session attached to no thread: the memory's view alone. */

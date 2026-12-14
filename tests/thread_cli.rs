@@ -528,8 +528,8 @@ fn no_thread(o: Output) {
 }
 
 /// The instructions for a fold's handoff that ai answers Claude Code's `Fold` with.
-fn handoff() -> String {
-    hook::handoff(Harness::Claude.adapter().hook().unwrap())
+fn instructions() -> String {
+    hook::instructions(Harness::Claude.adapter().hook().unwrap())
 }
 
 /// The answer to a fold of a session attached to no thread: the instructions for its handoff,
@@ -537,7 +537,7 @@ fn handoff() -> String {
 fn instructed(o: Output) {
     assert_eq!(
         answer(&o),
-        json!({"hookSpecificOutput": {"hookEventName": "Fold", "handoff": handoff()}})
+        json!({"hookSpecificOutput": {"hookEventName": "Fold", "instructions": instructions()}})
     );
 }
 
@@ -1147,8 +1147,12 @@ fn a_commit_ai_cannot_ask_for_is_told_beside_what_the_event_did() {
             "{a}"
         );
         assert_eq!(specific["additionalContext"].is_string(), viewed, "{a}");
-        let instructions = (name == "Fold").then(handoff);
-        assert_eq!(specific["handoff"].as_str(), instructions.as_deref(), "{a}");
+        let instructed = (name == "Fold").then(instructions);
+        assert_eq!(
+            specific["instructions"].as_str(),
+            instructed.as_deref(),
+            "{a}"
+        );
         let failed = a["systemMessage"].as_str().unwrap_or_default();
         assert!(failed.starts_with(uncommitted), "{a}");
     };
@@ -4449,7 +4453,7 @@ fn a_failed_line_stops_compaction_and_a_new_session() {
         answer(&s.hook(event("Fold", "s-1"))),
         json!({
             "systemMessage": format!("ai could not build the thread's view: {why}"),
-            "hookSpecificOutput": {"hookEventName": "Fold", "handoff": handoff()},
+            "hookSpecificOutput": {"hookEventName": "Fold", "instructions": instructions()},
         }),
         "a failed fold still has its instructions"
     );
