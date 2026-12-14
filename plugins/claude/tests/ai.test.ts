@@ -41,14 +41,53 @@ const current = { id: SESSION }
 
 type Answer = [exitCode: number, stdout: string, stderr: string]
 type World = ReturnType<typeof engine>
+/** What `ai thread hook claude` was sent on its stdin: Claude Code's hook input, or the plugin's own `Fold`. */
+type Sent = {
+  hook_event_name: string
+  session_id: string
+  transcript_path?: string
+  source?: string
+  previous_session_id?: string
+}
+/** A run of `ai`: its arguments, then for `ai thread hook claude` the event it was sent. */
+type Call = readonly (string | Sent)[]
 
-const sub = (args: readonly string[]) => (args[0] === 'thread' ? args[1] : args[0])
+const sub = (args: Call) => (args[0] === 'thread' ? args[1] : args[0])
+/** The event a run of `ai thread hook claude` was sent; undefined for any other run. */
+const sentOf = (args: Call) => args.find((a): a is Sent => typeof a !== 'string')
+/** The run of `ai thread hook claude` that sent `event`. */
+const hooked = (event: Sent): Call => ['ai', 'thread', 'hook', 'claude', event]
+/** `/fold`'s event for session `SESSION`, of its transcript once the plugin saw it start. */
+const FOLD: Sent = { hook_event_name: 'Fold', session_id: SESSION, transcript_path: TRANSCRIPT }
+const FOLD_BY_ID: Sent = { hook_event_name: 'Fold', session_id: SESSION }
+/** The start of a new session of a thread, as Claude Code tells it. */
+const STARTUP: Sent = { hook_event_name: 'SessionStart', session_id: SESSION, transcript_path: TRANSCRIPT, source: 'startup' }
+/** The start of `NEXT`, which a fold's `/clear` began, going on from `SESSION`; of transcript `path` when the plugin saw it. */
+const goingOn = (path?: string): Sent => ({
+  hook_event_name: 'SessionStart',
+  session_id: NEXT,
+  ...(path === undefined ? {} : { transcript_path: path }),
+  source: 'clear',
+  previous_session_id: SESSION,
+})
+/** What `ai thread hook claude` answers: `answer` as JSON on a line, nothing for none. */
+const said = (answer?: object): Answer => [0, answer === undefined ? '' : `${JSON.stringify(answer)}\n`, '']
+/** What `ai thread hook claude` answers `event` of a session attached to thread dev: the thread, with `view` for a fold or a new start. */
+function onDev(event: Sent, view = VIEW): Answer {
+  const viewed = (event.hook_event_name === 'Fold' || event.source === 'startup') && view !== ''
+  const thread = { hookEventName: event.hook_event_name, thread: 'dev' }
+  return said({ hookSpecificOutput: viewed ? { ...thread, additionalContext: view } : thread })
+}
 /** What `ai thread pair-name` says of thread dev, which has no pair. */
 const NO_PAIR: Answer = [1, '', 'Thread dev has no pair. Create it: ai thread new dev.pair\n']
-const views = (args: readonly string[]): Answer =>
-  sub(args) === 'pair-name' ? NO_PAIR : [0, sub(args) === 'view' ? WOKE : VIEW, '']
+/** `ai` answering as for a session attached to thread dev: its views, and the next session attached where it is. */
+const views = (args: Call): Answer => {
+  const event = sentOf(args)
+  if (event !== undefined) return onDev(event)
+  return sub(args) === 'pair-name' ? NO_PAIR : [0, sub(args) === 'view' ? WOKE : VIEW, '']
+}
 /** How `/fold` looks up the other side of the session `args` name: without `--running`. */
-const lookup = (args: readonly string[]) => ['ai', 'thread', 'pair-name', ...args]
+const lookup = (args: readonly string[]): Call => ['ai', 'thread', 'pair-name', ...args]
 
 function run($: Engine, command: string, args: string) {
   return $.command.run({
@@ -82,7 +121,7 @@ function selecting(on: On) {
   return selection
 }
 
-function engine(on: On, answer: (args: readonly string[]) => Answer) {
+function engine(on: On, answer: (args: Call) => Answer) {
   const clock = mock.clock(on)
   const reads: string[] = []
   const submits: { text: string; context?: readonly string[]; origin: PromptOrigin }[] = []
@@ -101,9 +140,12 @@ function engine(on: On, answer: (args: readonly string[]) => Answer) {
   })
   on('turn.start', async (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', async (_$, e) => ({ text: e.answer }))
-  const calls: (readonly string[])[] = []
-  const spawns: (readonly string[])[] = []
-  const killed: (readonly string[])[] = []
+  const calls: Call[] = []
+  /** Each `$.process.run`'s `timeoutMs`, in the order of the runs. */
+  const limits: (number | undefined)[] = []
+  const running = { fails: false }
+  const spawns: Call[] = []
+  const killed: Call[] = []
   const spawning = { hangs: false }
   const compacts: string[] = []
   const logs: string[] = []
@@ -113,20 +155,25 @@ function engine(on: On, answer: (args: readonly string[]) => Answer) {
   on('classic.Stop', async () => ({}))
   on('session.end', async (_$, e) => ({ sessionId: e.sessionId }))
   on('process.run', async (_$, e) => {
-    calls.push(e.argv)
-    const [exitCode, stdout, stderr] = answer(e.argv.slice(1))
+    const argv: Call = e.init?.stdin === undefined ? e.argv : [...e.argv, JSON.parse(e.init.stdin) as Sent]
+    calls.push(argv)
+    limits.push(e.init?.timeoutMs)
+    // The kit skips a hook that throws, so the run finds no implementation and rejects, as a run past its limit does.
+    if (running.fails) throw new Error('timed out')
+    const [exitCode, stdout, stderr] = answer(argv.slice(1))
     return { value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('process.spawn', async function* (_$, e, next) {
-    calls.push(e.argv)
-    spawns.push(e.argv)
+    const argv: Call = e.input === undefined ? e.argv : [...e.argv, JSON.parse(e.input) as Sent]
+    calls.push(argv)
+    spawns.push(argv)
     if (spawning.hangs) {
       await new Promise<void>(stopped => next.signal.addEventListener('abort', stopped, { once: true }))
-      killed.push(e.argv)
+      killed.push(argv)
       // As in the engine, a stream closed mid-read ends without a result.
       return { value: undefined as never }
     }
-    const [code, stdout, stderr] = answer(e.argv.slice(1))
+    const [code, stdout, stderr] = answer(argv.slice(1))
     if (stdout !== '') yield { stream: 'stdout' as const, text: stdout }
     if (stderr !== '') yield { stream: 'stderr' as const, text: stderr }
     return { value: { code, signal: null } }
@@ -157,6 +204,8 @@ function engine(on: On, answer: (args: readonly string[]) => Answer) {
   return {
     clock,
     calls,
+    limits,
+    running,
     spawns,
     killed,
     spawning,
@@ -173,14 +222,14 @@ function engine(on: On, answer: (args: readonly string[]) => Answer) {
 }
 
 /** `ai thread attach`, `detach` and `session-name` answering as for thread dev of project repo. */
-const attaching = (args: readonly string[]): Answer =>
+const attaching = (args: Call): Answer =>
   sub(args) === 'attach'
     ? [0, 'Attached to dev.\n', '']
     : sub(args) === 'detach'
       ? [0, 'Detached from dev.\n', '']
       : sub(args) === 'session-name'
         ? [0, 'repo.dev\n', '']
-        : [0, VIEW, '']
+        : views(args)
 
 function start($: Engine, source: 'startup' | 'resume' | 'clear' = 'startup') {
   return $.classic.SessionStart({ source, session_id: SESSION, transcript_path: TRANSCRIPT })
@@ -234,12 +283,12 @@ async function folded($: Engine, world: World, end: Ended = WROTE, direction = '
   return logged
 }
 
-/** `ai` answering as for a session attached to thread dev: its views, and `carry-session` attaching the next one. */
-const carried = (args: readonly string[]): Answer =>
-  sub(args) === 'carry-session' ? [0, 'Attached to dev.\n', ''] : views(args)
+/** `ai` answering as for a session attached to thread dev: its views, and the session a fold starts attached where it is. */
+const carried = views
 
 /** `ai` answering as for a session attached to no thread: the memory's view alone. */
-const unattached = (args: readonly string[]): Answer => (sub(args) === 'view' ? [0, WOKE, ''] : [UNATTACHED, '', ''])
+const unattached = (args: Call): Answer =>
+  sub(args) === 'view' ? [0, WOKE, ''] : sentOf(args) !== undefined ? said() : [UNATTACHED, '', '']
 
 /**
  * Answers `/clear` by starting session `clear.starts`, unless `clear.fails`, and a row the
@@ -292,7 +341,7 @@ test('/fold builds the view once the transcript is flushed, leaves the model the
   const asked = await ran
   expect(asked.text).toBe(ASKING)
   expect(asked.context).toEqual([INSTRUCTIONS])
-  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS], lookup(ALL_ARGS)])
+  expect(world.calls).toEqual([hooked(FOLD), lookup(ALL_ARGS)])
   expect(world.reads).toHaveLength(1)
   expect(world.reads[0]).toMatch(/\/prompts\/fold\.txt$/)
   expect(world.submits).toEqual([{ text: REQUEST, context: undefined, origin: OWN }])
@@ -316,8 +365,8 @@ test('/fold, once the handoff is written, builds the view again once the transcr
   expect((await ended).text).toBe(HANDOFF)
   expect(world.logs).toEqual(['Folding.'])
   expect(world.spawns).toEqual([
-    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
-    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    hooked(FOLD),
+    hooked(FOLD),
   ])
   await world.clock.advance(0)
   expect(cleared.order).toEqual([
@@ -329,11 +378,11 @@ test('/fold, once the handoff is written, builds the view again once the transcr
   expect((await fold($)).text).toBe('Not folded: a fold is under way.')
   await world.clock.advance(FLUSH_MS)
   expect(world.calls).toEqual([
-    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    hooked(FOLD),
     lookup(ALL_ARGS),
-    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    hooked(FOLD),
     ['ai', 'view', '--whole', ...ALL_ARGS],
-    ['ai', 'thread', 'carry-session', '--from', SESSION, '--harness', 'claude', '--session', NEXT],
+    hooked(goingOn()),
   ])
   expect(world.logs).toEqual([
     'Folding.',
@@ -353,10 +402,9 @@ test('/fold attaches the new session by its transcript once its start names it, 
   expect((await $.classic.SessionStart(next)).additionalContext).toEqual([PROJECT])
   await $.session.end({ reason: 'clear', sessionId: SESSION, resume: { id: SESSION } })
   await world.clock.advance(FLUSH_MS)
-  const args = ['--harness', 'claude', '--session', NEXT, '--transcript', '/t/s2.jsonl']
   expect(world.calls.slice(4)).toEqual([
-    ['ai', 'thread', 'end-session', ...SESSION_ARGS],
-    ['ai', 'thread', 'carry-session', '--from', SESSION, ...args],
+    hooked({ hook_event_name: 'SessionEnd', session_id: SESSION }),
+    hooked(goingOn('/t/s2.jsonl')),
   ])
 })
 
@@ -365,18 +413,18 @@ test('/fold in an attached session needs no session start: ai finds the transcri
   const cleared = clearing(on, world)
   expect(await carriedOn($, world)).toBe('Folding.')
   expect(world.calls).toEqual([
-    ['ai', 'thread', 'compact-session', ...SESSION_ARGS],
+    hooked(FOLD_BY_ID),
     lookup(SESSION_ARGS),
-    ['ai', 'thread', 'compact-session', ...SESSION_ARGS],
+    hooked(FOLD_BY_ID),
     ['ai', 'view', '--whole', ...SESSION_ARGS],
-    ['ai', 'thread', 'carry-session', '--from', SESSION, '--harness', 'claude', '--session', NEXT],
+    hooked(goingOn()),
   ])
   expect(cleared.rows).toEqual([WOKE])
 })
 
 test('/fold says what failed, and what the session holds: the clear, the view or the attach', async ($, on) => {
-  let attach: Answer = [0, 'Attached to dev.\n', '']
-  const world = engine(on, args => (sub(args) === 'carry-session' ? attach : views(args)))
+  let attach = onDev(goingOn())
+  const world = engine(on, args => (sentOf(args)?.previous_session_id !== undefined ? attach : views(args)))
   const cleared = clearing(on, world)
   await start($, 'resume')
 
@@ -388,14 +436,14 @@ test('/fold says what failed, and what the session holds: the clear, the view or
   expect(await carriedOn($, world)).toBe('Folding.')
   expect(world.logs.pop()).toBe('Not folded: /clear started no new session, so this session is as it was.')
   expect(cleared.rows).toEqual([])
-  expect(world.calls.map(argv => sub(argv.slice(1)))).toEqual([
-    'compact-session',
+  expect(world.calls.map(argv => sentOf(argv)?.hook_event_name ?? sub(argv.slice(1)))).toEqual([
+    'Fold',
     'pair-name',
-    'compact-session',
+    'Fold',
     'view',
-    'compact-session',
+    'Fold',
     'pair-name',
-    'compact-session',
+    'Fold',
     'view',
   ])
 
@@ -409,20 +457,45 @@ test('/fold says what failed, and what the session holds: the clear, the view or
 
   cleared.append.deny = undefined
   cleared.clear.starts = 's3'
-  attach = [1, '', 'Cannot lock the threads.\n']
+  attach = said({ systemMessage: 'ai could not attach this session where session s1 is: Cannot lock the threads.' })
   expect(await carriedOn($, world)).toBe('Folding.')
   expect(world.logs.pop()).toBe(
-    "Folded into a new session, which is attached to no thread: ai thread carry-session failed. Cannot lock the threads. It holds your memory's view and the thread's. Attach it with /ai attach <name>.",
+    "Folded into a new session, which is attached to no thread: ai could not attach this session where session s1 is: Cannot lock the threads. It holds your memory's view and the thread's. Attach it with /ai attach <name>.",
   )
   cleared.clear.starts = 's4'
-  attach = [UNATTACHED, '', '']
+  attach = said()
   expect(await carriedOn($, world)).toBe('Folding.')
   expect(world.logs.pop()).toBe(
-    "Folded into a new session, which is attached to no thread: ai thread carry-session failed. Session s3 is attached to none now. It holds your memory's view and the thread's. Attach it with /ai attach <name>.",
+    "Folded into a new session, which is attached to no thread: Session s3 is attached to none now. It holds your memory's view and the thread's. Attach it with /ai attach <name>.",
   )
   expect(cleared.rows).toEqual([WOKE, WOKE])
   expect(world.logs).toEqual([])
   expect(world.compacts).toEqual([])
+})
+
+test('what ai says failed beside a thread, as a commit it could not ask for, is logged, and the start and the fold go on', async ($, on) => {
+  const uncommitted =
+    'ai could not ask for the commit of ~/ai, so what it wrote for this event waits for the next commit: Cannot start ai commit.'
+  const world = engine(on, args => {
+    const [code, stdout, stderr] = views(args)
+    if (sentOf(args) === undefined) return [code, stdout, stderr]
+    return said({ ...(JSON.parse(stdout) as object), systemMessage: uncommitted })
+  })
+  const cleared = clearing(on, world)
+  expect((await start($)).additionalContext).toEqual([PROJECT, VIEW])
+  expect((await ask($, world)).text).toBe(ASKING)
+  await handOff($, world)
+  await world.clock.advance(0)
+  await world.clock.advance(FLUSH_MS)
+  expect(cleared.rows).toEqual([WOKE])
+  expect(world.logs).toEqual([
+    uncommitted,
+    uncommitted,
+    uncommitted,
+    'Folding.',
+    "Folded into a new session. Attached to dev. It holds your memory's view and the thread's.",
+    uncommitted,
+  ])
 })
 
 /** A plugin above ai's that cancels a `/fold` 5 s in, as Esc does, and logs what ai's run beneath answered. */
@@ -455,7 +528,7 @@ test('a /clear of your own carries nothing into the new session', async ($, on) 
 })
 
 test(
-  'cancelling /fold stops ai thread compact-session and asks for no handoff',
+  'cancelling /fold stops ai thread hook and asks for no handoff',
   { plugins: [CANCELLING] },
   async ($, on) => {
     const world = engine(on, views)
@@ -463,14 +536,14 @@ test(
     await start($, 'resume')
     const ran = fold($)
     await world.clock.advance(FLUSH_MS)
-    expect(world.spawns).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
+    expect(world.spawns).toEqual([hooked(FOLD)])
     expect(world.killed).toEqual([])
     await world.clock.advance(5_000)
     expect((await ran).text).toBe('Cancelled.')
     await world.clock.advance(0)
     expect(world.logs).toEqual(['beneath: Not folded: cancelled.'])
-    expect(world.killed).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
-    expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
+    expect(world.killed).toEqual([hooked(FOLD)])
+    expect(world.calls).toEqual([hooked(FOLD)])
     expect(world.reads).toEqual([])
     expect(world.submits).toEqual([])
     expect(world.compacts).toEqual([])
@@ -489,13 +562,13 @@ test('/compact and auto-compaction stay Claude Code’s, without ai thread', asy
 
 test('/fold in an unattached session compacts it into the memory and the handoff, once', async ($, on) => {
   const MEMORY = '# Memory\n\nYou are awake.\n'
-  const world = engine(on, args => (sub(args) === 'view' ? [0, MEMORY, ''] : [3, '', '']))
+  const world = engine(on, args => (sub(args) === 'view' ? [0, MEMORY, ''] : said()))
   const cleared = clearing(on, world)
   await start($, 'resume')
   expect(await carriedOn($, world)).toBe('Folding.')
   expect(world.calls).toEqual([
-    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
-    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    hooked(FOLD),
+    hooked(FOLD),
     ['ai', 'view', '--whole', ...ALL_ARGS],
   ])
   expect(world.compacts).toEqual(['/compact'])
@@ -510,17 +583,21 @@ test('/fold in an unattached session compacts it into the memory and the handoff
 })
 
 test('/fold folds nothing and says why when ai fails or the thread is empty; a build that fails first asks for no handoff', async ($, on) => {
-  let answer: Answer = [1, '', 'Failed 12: empty reply\n']
+  let answer = said({ systemMessage: "ai could not build the thread's view: Failed 12: empty reply" })
   const world = engine(on, args => (sub(args) === 'view' ? [1, '', 'memory locked\n'] : answer))
   await start($, 'resume')
-  expect(await folded($, world)).toBe('Not folded: Failed 12: empty reply')
+  expect(await folded($, world)).toBe("Not folded: ai could not build the thread's view: Failed 12: empty reply")
+  answer = [2, '', "error: unrecognized subcommand 'hook'\n"]
+  expect(await folded($, world)).toBe("Not folded: ai thread hook failed: error: unrecognized subcommand 'hook'")
+  answer = [0, '{"hookSpecificOutput":', '']
+  expect(await folded($, world)).toBe('Not folded: ai thread hook answered what the plugin cannot read: {"hookSpecificOutput":')
   expect(world.submits).toEqual([])
-  answer = [3, '', '']
+  answer = said()
   expect(await folded($, world)).toBe('Not folded: memory locked')
-  answer = [0, '', '']
+  answer = onDev(FOLD, '')
   expect(await folded($, world)).toBe('Not folded: the thread holds nothing yet.')
   expect(world.submits).toHaveLength(1)
-  answer = [0, VIEW, '']
+  answer = onDev(FOLD)
   expect(await folded($, world)).toBe('Not folded: memory locked')
   expect(world.compacts).toEqual([])
   expect(await compact($)).toEqual(NATIVE)
@@ -528,30 +605,35 @@ test('/fold folds nothing and says why when ai fails or the thread is empty; a b
 })
 
 test('a new session of a thread starts with its view', async ($, on) => {
-  const world = engine(on, () => [0, VIEW, ''])
+  const world = engine(on, views)
   const result = await start($)
   expect(result.additionalContext).toEqual([PROJECT, VIEW])
-  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
+  expect(world.calls).toEqual([hooked(STARTUP)])
+  expect(world.logs).toEqual([])
 })
 
 test('a resumed, cleared, unattached or empty session starts as it would', async ($, on) => {
-  let answer: Answer = [0, VIEW, '']
+  let answer = onDev(STARTUP)
   const world = engine(on, () => answer)
   expect((await start($, 'resume')).additionalContext).toEqual([PROJECT])
   expect((await start($, 'clear')).additionalContext).toEqual([PROJECT])
   expect(world.calls).toEqual([])
-  answer = [3, '', '']
+  answer = said()
   expect((await start($)).additionalContext).toEqual([PROJECT])
-  answer = [0, '', '']
+  answer = onDev(STARTUP, '')
   expect((await start($)).additionalContext).toEqual([PROJECT])
-  expect(world.calls.length).toBe(2)
+  expect(world.calls).toEqual([hooked(STARTUP), hooked(STARTUP)])
   expect(world.logs).toEqual([])
 })
 
 test('a failed seed starts without the view and says why', async ($, on) => {
-  const world = engine(on, () => [1, '', 'no claude on PATH\n'])
+  const failed = "ai could not build the thread's view, so this session starts without it: no claude on PATH"
+  let answer = said({ systemMessage: failed })
+  const world = engine(on, () => answer)
   expect((await start($)).additionalContext).toEqual([PROJECT])
-  expect(world.logs).toEqual(["ai thread compact-session failed; starting without the thread's view. no claude on PATH"])
+  answer = [1, '', "Cannot read the hook's input.\n"]
+  expect((await start($)).additionalContext).toEqual([PROJECT])
+  expect(world.logs).toEqual([failed, "ai thread hook failed: Cannot read the hook's input."])
 })
 
 const CWD = '/repo'
@@ -672,7 +754,7 @@ test('a handoff turn that is stopped, refused, fails or writes nothing folds not
     'Not folded: the handoff turn failed, so this session is as it was.',
     'Not folded: the handoff turn ended with no answer, so this session is as it was.',
   ])
-  expect(world.calls).toEqual(Array(4).fill([['ai', 'thread', 'compact-session', ...ALL_ARGS], lookup(ALL_ARGS)]).flat())
+  expect(world.calls).toEqual(Array(4).fill([hooked(FOLD), lookup(ALL_ARGS)]).flat())
   expect(world.logs).toEqual([])
   expect(await carriedOn($, world)).toBe('Folding.')
 })
@@ -718,7 +800,7 @@ test('a turn other than the handoff’s folds nothing', async ($, on) => {
   await $.turn.start({ text: REQUEST, turnId: 'a1', agentId: 'a1' })
   await $.turn.complete({ turnId: 'a1', agentId: 'a1', durationMs: 1, isAborted: false, answer: 'Done.', reason: 'answer' })
   await world.clock.advance(FLUSH_MS)
-  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS], lookup(ALL_ARGS)])
+  expect(world.calls).toEqual([hooked(FOLD), lookup(ALL_ARGS)])
   expect(world.logs).toEqual([])
 })
 
@@ -738,8 +820,8 @@ test('/fold with a direction asks for a handoff aimed at it, then starts the new
 })
 
 test('a direction the new session cannot start on is left in the prompt box, and says why', async ($, on) => {
-  let attach: Answer = [0, 'Attached to dev.\n', '']
-  const world = engine(on, args => (sub(args) === 'carry-session' ? attach : views(args)))
+  let attach = onDev(goingOn())
+  const world = engine(on, args => (sentOf(args)?.previous_session_id !== undefined ? attach : views(args)))
   const cleared = clearing(on, world)
   const fills = box(on)
   await start($, 'resume')
@@ -755,7 +837,7 @@ test('a direction the new session cannot start on is left in the prompt box, and
   expect(world.logs.splice(0)[1]).toBe('Not started on your direction: it is attached to no thread. Your direction is in the prompt box.')
 
   cleared.clear.starts = 's4'
-  attach = [0, 'Attached to dev.\n', '']
+  attach = onDev(goingOn())
   expect(await folded($, world, WROTE, DIRECTION)).toBe('Folding.')
   world.submitting.drop = 'a Stop stands'
   await world.clock.advance(FLUSH_MS)
@@ -782,19 +864,18 @@ test('a direction left where no prompt box takes it is named in the log', async 
 const BACK = 'Your direction is in the prompt box.'
 
 test('a /fold whose first build fails hands its direction back; a bare one fills nothing', async ($, on) => {
-  const world = engine(on, () => [1, '', 'Cannot commit ~/ai/projects/repo: index.lock exists\n'])
+  const why = "ai could not build the thread's view: Cannot commit ~/ai/projects/repo: index.lock exists"
+  const world = engine(on, () => said({ systemMessage: why }))
   const fills = box(on)
   await start($, 'resume')
-  expect((await ask($, world, ` ${DIRECTION} `)).text).toBe(
-    `Not folded: Cannot commit ~/ai/projects/repo: index.lock exists. ${BACK}`,
-  )
-  expect((await ask($, world)).text).toBe('Not folded: Cannot commit ~/ai/projects/repo: index.lock exists')
+  expect((await ask($, world, ` ${DIRECTION} `)).text).toBe(`Not folded: ${why}. ${BACK}`)
+  expect((await ask($, world)).text).toBe(`Not folded: ${why}`)
   expect(fills).toEqual([{ text: DIRECTION, mode: 'replace' }])
   expect(world.submits).toEqual([])
 })
 
 test('a direction handed back goes after what you typed since, and is written out whole where no box takes it', async ($, on) => {
-  const world = engine(on, () => [1, '', 'Failed.\n'])
+  const world = engine(on, () => said({ systemMessage: 'Failed.' }))
   const filling = { takes: true }
   const fills = box(on, () => (filling.takes ? { isFilled: true } : { isFilled: false, refusal: 'dialog' }), {
     text: 'my own draft',
@@ -933,7 +1014,7 @@ test('/ai attach and detach run ai thread with the session and show its answer',
   expect((await ai($, 'attach')).text).toMatch(/^Usage/)
   expect((await ai($, 'fold')).text).toMatch(/^Usage/)
   expect(world.calls).toEqual([
-    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    hooked(STARTUP),
     ['ai', 'thread', 'attach', 'dev', ...ALL_ARGS],
     ['ai', 'thread', 'session-name', 'dev'],
     ['ai', 'thread', 'detach', ...ALL_ARGS],
@@ -976,7 +1057,7 @@ test('/ai attach renames nothing when attaching or naming fails, and says why', 
   await world.clock.advance(0)
   expect(world.renames).toEqual([])
   expect(world.calls).toEqual([
-    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    hooked(STARTUP),
     ['ai', 'thread', 'attach', 'taken', ...ALL_ARGS],
     ['ai', 'thread', 'attach', 'dev', ...ALL_ARGS],
     ['ai', 'thread', 'session-name', 'dev'],
@@ -1115,7 +1196,7 @@ test('/ai new creates the thread, then attaches the session to it; a failed new 
   expect((await ai($, 'new taken')).text).toBe('Thread taken already exists in this project.')
   expect((await ai($, 'new')).text).toMatch(/^Usage/)
   expect(world.calls).toEqual([
-    ['ai', 'thread', 'compact-session', ...ALL_ARGS],
+    hooked(STARTUP),
     ['ai', 'thread', 'new', 'dev'],
     ['ai', 'thread', 'attach', 'dev', ...ALL_ARGS],
     ['ai', 'thread', 'session-name', 'dev'],
@@ -1257,26 +1338,27 @@ test('/fold in an unattached session folds nothing and says why when the plugin 
   expect(await folded($, world)).toMatch(
     /^Not folded: this session is attached to no thread, so a fold compacts it, and the ai plugin never saw this session start/,
   )
-  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...SESSION_ARGS]])
+  expect(world.calls).toEqual([hooked(FOLD_BY_ID)])
   expect(world.compacts).toEqual([])
   expect(await compact($)).toEqual(NATIVE)
 })
 
 test('turn end syncs once the transcript is flushed, and only a real failure is shown', async ($, on) => {
-  let answer: Answer = [3, '', '']
+  const STOP: Sent = { hook_event_name: 'Stop', session_id: SESSION, transcript_path: TRANSCRIPT }
+  const failed = "ai could not copy this session's new entries into its thread: store locked"
+  let answer = said()
   const world = engine(on, () => answer)
   await stop($)
   await world.clock.advance(FLUSH_MS - 1)
   expect(world.calls).toEqual([])
   await world.clock.advance(1)
-  answer = [1, '', 'store locked\n']
-  await stop($)
-  await world.clock.advance(FLUSH_MS)
-  expect(world.calls).toEqual([
-    ['ai', 'thread', 'sync-session', ...ALL_ARGS],
-    ['ai', 'thread', 'sync-session', ...ALL_ARGS],
-  ])
-  expect(world.logs).toEqual(['ai thread sync-session failed: store locked'])
+  for (const next of [onDev(STOP), said({ systemMessage: failed }), [2, '', "error: unrecognized subcommand 'hook'\n"] as Answer]) {
+    answer = next
+    await stop($)
+    await world.clock.advance(FLUSH_MS)
+  }
+  expect(world.calls).toEqual(Array(4).fill(hooked(STOP)))
+  expect(world.logs).toEqual([failed, "ai thread hook failed: error: unrecognized subcommand 'hook'"])
 })
 
 test('an ai thread command that goes through shows what it warned of', async ($, on) => {
@@ -1291,20 +1373,79 @@ test('an ai thread command that goes through shows what it warned of', async ($,
 })
 
 test('a session syncs and commits as it ends, and only a real failure is shown', async ($, on) => {
-  let answer: Answer = [0, '', '']
+  const END: Sent = { hook_event_name: 'SessionEnd', session_id: SESSION, transcript_path: TRANSCRIPT }
+  const failed = "ai could not copy this session's last entries into its thread: Cannot lock the threads."
+  let answer = onDev(END)
   const world = engine(on, () => answer)
   await start($, 'resume')
   await $.session.end({ reason: 'prompt_input_exit', sessionId: SESSION, resume: { id: SESSION } })
-  answer = [3, '', '']
+  answer = said()
   await $.session.end({ reason: 'clear', sessionId: SESSION, resume: { id: SESSION } })
-  answer = [1, '', 'Cannot commit .ai: locked\n']
+  answer = said({ systemMessage: failed })
   await $.session.end({ reason: 'other', sessionId: SESSION, resume: { id: SESSION } })
-  expect(world.calls).toEqual([
-    ['ai', 'thread', 'end-session', ...ALL_ARGS],
-    ['ai', 'thread', 'end-session', ...ALL_ARGS],
-    ['ai', 'thread', 'end-session', ...ALL_ARGS],
+  expect(world.calls).toEqual(Array(3).fill(hooked(END)))
+  expect(world.logs).toEqual([failed])
+})
+
+test('what ai thread hook warned of at a new start and in /fold is logged, each time, and both go on', async ($, on) => {
+  const gone = 'Thread dev: /t/s-1.jsonl is gone; this thread read 8B of it.'
+  const world = engine(on, args => {
+    const [code, stdout, stderr] = views(args)
+    return sentOf(args) === undefined ? [code, stdout, stderr] : [code, stdout, `${gone}\n`]
+  })
+  const cleared = clearing(on, world)
+  expect((await start($)).additionalContext).toEqual([PROJECT, VIEW])
+  expect(world.logs).toEqual([gone])
+  expect((await ask($, world)).text).toBe(ASKING)
+  await handOff($, world)
+  await world.clock.advance(0)
+  await world.clock.advance(FLUSH_MS)
+  expect(cleared.rows).toEqual([WOKE])
+  expect(world.logs).toEqual([
+    gone,
+    gone,
+    gone,
+    'Folding.',
+    gone,
+    "Folded into a new session. Attached to dev. It holds your memory's view and the thread's.",
   ])
-  expect(world.logs).toEqual(['ai thread end-session failed: Cannot commit .ai: locked'])
+})
+
+test('ai thread hook has 30 s at a turn end and the end, and ten minutes for a fold’s attach; only a view it builds has no limit', async ($, on) => {
+  const world = engine(on, carried)
+  clearing(on, world)
+  await start($, 'resume')
+  await stop($)
+  await world.clock.advance(FLUSH_MS)
+  expect(await carriedOn($, world)).toBe('Folding.')
+  await $.session.end({ reason: 'other', sessionId: SESSION, resume: { id: SESSION } })
+  const end: Sent = { hook_event_name: 'SessionEnd', session_id: SESSION, transcript_path: TRANSCRIPT }
+  expect(world.calls).toEqual([
+    hooked({ hook_event_name: 'Stop', session_id: SESSION, transcript_path: TRANSCRIPT }),
+    hooked(FOLD),
+    lookup(ALL_ARGS),
+    hooked(FOLD),
+    ['ai', 'view', '--whole', ...ALL_ARGS],
+    hooked(goingOn()),
+    hooked(end),
+  ])
+  expect(world.spawns).toEqual([hooked(FOLD), hooked(FOLD)])
+  expect(world.limits).toEqual([undefined, undefined, undefined, 600_000, undefined])
+})
+
+test('a fold’s attach that ai does not finish in time is logged, and the next /fold goes on', async ($, on) => {
+  const world = engine(on, carried)
+  clearing(on, world)
+  await start($, 'resume')
+  expect(await folded($, world)).toBe('Folding.')
+  world.running.fails = true
+  await world.clock.advance(FLUSH_MS)
+  expect(world.logs).toHaveLength(1)
+  expect(world.logs.pop()).toMatch(
+    /^Folded into a new session, which is attached to no thread: ai thread hook failed: .+ It holds your memory's view and the thread's\. Attach it with \/ai attach <name>\.$/s,
+  )
+  world.running.fails = false
+  expect((await ask($, world)).text).toBe(ASKING)
 })
 
 /** The other side of thread dev, its pair: what `ai thread pair-name` prints for it. */
@@ -1317,7 +1458,7 @@ const MODEL: SessionSendInput['origin'] = { kind: 'model' }
 /** `ai thread pair-name` answering with `other`, its session running unless `running` is false. */
 const pairs =
   (other: { thread: string; name: string }, running = true) =>
-  (args: readonly string[]): Answer =>
+  (args: Call): Answer =>
     sub(args) !== 'pair-name'
       ? views(args)
       : args.includes('--running')
@@ -1507,7 +1648,7 @@ test('/fold in a thread with a pair asks where the exchange with the pair stands
   expect(asked.context).toEqual([`${INSTRUCTIONS}\nThe exchange with \`dev.pair\`; \`dev.pair\` answers.\n`])
   expect(world.reads).toHaveLength(2)
   expect(world.reads[1]).toMatch(/\/prompts\/fold-thread\.txt$/)
-  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS], lookup(ALL_ARGS)])
+  expect(world.calls).toEqual([hooked(FOLD), lookup(ALL_ARGS)])
   await world.clock.advance(0)
   expect(world.submits).toEqual([{ text: REQUEST, context: undefined, origin: OWN }])
   expect(world.logs).toEqual([])
@@ -1542,13 +1683,13 @@ test('/fold in a thread with no pair, or in a session with no thread, leaves the
   await start($, 'resume')
   const asked = await ask($, world)
   expect(asked.context).toEqual([INSTRUCTIONS])
-  expect(world.calls).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS], lookup(ALL_ARGS)])
+  expect(world.calls).toEqual([hooked(FOLD), lookup(ALL_ARGS)])
   attached = false
   const alone = await ask($, world)
   expect(alone.text).toBe(ASKING)
   expect(alone.context).toEqual([INSTRUCTIONS])
   // ai says there is no thread, so there is no pair to look up.
-  expect(world.calls.slice(2)).toEqual([['ai', 'thread', 'compact-session', ...ALL_ARGS]])
+  expect(world.calls.slice(2)).toEqual([hooked(FOLD)])
   expect(world.reads).toHaveLength(2)
   expect(world.logs).toEqual([])
 })

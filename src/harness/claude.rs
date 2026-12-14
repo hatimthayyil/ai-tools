@@ -2,6 +2,7 @@
 //! in it it keeps a session's transcript and how to read one ([`read`]), the sessions it runs
 //! on this machine, the names it keeps, and how it starts and resumes a session.
 
+mod hook;
 mod read;
 
 use std::{
@@ -18,7 +19,7 @@ use serde_json::Value;
 
 use crate::{
     command,
-    harness::{Adapter, Env, Launch, Launcher, Naming, Start, Started, last_model},
+    harness::{Adapter, Env, Launch, Launcher, Naming, Start, Started, hook::Hook, last_model},
     thread::model::{Item, Transcript},
 };
 
@@ -127,6 +128,11 @@ impl Adapter for Claude {
     }
 
     fn launcher(&self) -> Option<&dyn Launcher> {
+        Some(self)
+    }
+
+    /// The ai plugin's hooks, [`hook`].
+    fn hook(&self) -> Option<&dyn Hook> {
         Some(self)
     }
 }

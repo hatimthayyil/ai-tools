@@ -273,6 +273,32 @@ done
             .unwrap()
     }
 
+    /// `ai thread hook claude` run in the repository with `event` on stdin, as the plugin runs
+    /// it.
+    fn hook(&self, event: Value) -> Output {
+        self.hook_at(&self.repo(), event)
+    }
+
+    /// `ai thread hook claude` run in `dir` with `event` on stdin.
+    fn hook_at(&self, dir: &Path, event: Value) -> Output {
+        self.hook_child(dir, event).wait_with_output().unwrap()
+    }
+
+    /// `ai thread hook claude` started in `dir`, `event` written to its stdin, which is then
+    /// closed.
+    fn hook_child(&self, dir: &Path, event: Value) -> std::process::Child {
+        let mut c = self.cmd(dir);
+        c.args(["hook", "claude"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(format!("{event}\n").as_bytes()).unwrap();
+        drop(stdin);
+        child
+    }
+
     /// `ai thread args` run inside session `session`, as its Bash tool runs it.
     fn ai_in(&self, session: &str, args: &[&str]) -> Output {
         self.ai_at(&self.repo(), session, args)
@@ -446,6 +472,89 @@ fn unattached(o: Output) {
     assert_eq!((stdout(&o).as_str(), stderr(&o).as_str()), ("", ""));
 }
 
+/// Exit 0, nothing on stderr, and what `ai thread sync` says of a sync.
+fn synced(o: Output) {
+    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{}", stdout(&o));
+    let said = Regex::new(
+        r"^(Copied \d+ new items? into thread \S+|Thread \S+ already holds all of this session)\.\n$",
+    )
+    .unwrap();
+    assert!(said.is_match(&stdout(&o)), "{}", stdout(&o));
+}
+
+/// Claude Code's hook input for event `name` of session `session`, as the plugin sends it.
+fn event(name: &str, session: &str) -> Value {
+    json!({"hook_event_name": name, "session_id": session})
+}
+
+/// The input of a start of session `session`, as `source` says.
+fn started(session: &str, source: &str) -> Value {
+    json!({"hook_event_name": "SessionStart", "session_id": session, "source": source})
+}
+
+/// The input of the start of session `session` that a fold's `/clear` began after `from`.
+fn going_on(session: &str, from: &str) -> Value {
+    let mut e = started(session, "clear");
+    e["previous_session_id"] = json!(from);
+    e
+}
+
+/// `e` with its transcript, `path`.
+fn at(mut e: Value, path: &Path) -> Value {
+    e["transcript_path"] = json!(path);
+    e
+}
+
+/// The answer of `ai thread hook`: exit 0, nothing on stderr, and the JSON it printed, null for
+/// nothing.
+fn answer(o: &Output) -> Value {
+    assert_eq!((code(o), stderr(o).as_str()), (0, ""), "{}", stdout(o));
+    let out = stdout(o);
+    if out.is_empty() {
+        return Value::Null;
+    }
+    assert!(
+        out.ends_with("}\n") && out.matches('\n').count() == 1,
+        "{out}"
+    );
+    serde_json::from_str(&out).unwrap()
+}
+
+/// The answer to an event of a session attached to no thread, or that ai did nothing for:
+/// nothing at all.
+fn no_thread(o: Output) {
+    assert_eq!(answer(&o), Value::Null);
+}
+
+/// The answer to event `name` of a session attached to `thread`, with nothing else.
+fn on_thread(o: Output, name: &str, thread: &str) {
+    assert_eq!(
+        answer(&o),
+        json!({"hookSpecificOutput": {"hookEventName": name, "thread": thread}})
+    );
+}
+
+/// The answer to an event ai failed at: `said`, and nothing else.
+fn hook_failed(o: Output, said: &str) {
+    assert_eq!(answer(&o), json!({"systemMessage": said}));
+}
+
+/// The view an answer to event `name` of a session attached to `thread` carries.
+fn view_of(o: &Output, name: &str, thread: &str) -> String {
+    let a = answer(o);
+    let specific = &a["hookSpecificOutput"];
+    assert_eq!(
+        (
+            &specific["hookEventName"],
+            &specific["thread"],
+            &a["systemMessage"]
+        ),
+        (&json!(name), &json!(thread), &Value::Null),
+        "{a}"
+    );
+    specific["additionalContext"].as_str().unwrap().to_string()
+}
+
 fn fixture(name: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude");
     fs::read_to_string(p.join(name)).unwrap()
@@ -526,15 +635,73 @@ fn section(view: &str, title: &str) -> Vec<String> {
 }
 
 #[test]
-fn plumbing_for_an_unattached_session_exits_3_silently() {
+fn a_hook_of_an_unattached_session_answers_nothing() {
     let s = Sandbox::new();
-    let flags = ["--harness", "claude", "--session", "s-1"];
-    for cmd in [&["sync-session"][..], &["compact-session"]] {
-        unattached(s.ai(&[cmd, &flags[..]].concat()));
-        unattached(s.ai_in("s-1", cmd));
-        unattached(s.ai(cmd));
+    s.transcript("s-1", &talk(1, |_| "hello".into()));
+    let events = [
+        started("s-1", "startup"),
+        started("s-1", "resume"),
+        started("s-1", "compact"),
+        started("s-1", "clear"),
+        event("Stop", "s-1"),
+        event("SessionEnd", "s-1"),
+        event("Fold", "s-1"),
+    ];
+    for e in &events {
+        no_thread(s.hook(e.clone()));
+        no_thread(s.hook_at(&s.root.join("out"), e.clone()));
     }
-    unattached(s.outside(&["sync-session", "--harness", "claude", "--session", "s-1"]));
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    for e in events {
+        no_thread(s.hook(e));
+    }
+    assert!(s.store().attached("claude", "s-1").unwrap().is_none());
+}
+
+#[test]
+fn a_hook_that_cannot_read_its_event_exits_1_saying_why() {
+    let s = Sandbox::new();
+    let mut c = s.cmd(&s.repo());
+    let o = c
+        .args(["hook", "claude"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    fails(
+        o,
+        "Cannot read the hook's input as Claude Code's hook JSON. EOF while parsing a value at line 1 column 0\n",
+    );
+    for (e, err) in [
+        (
+            json!({"hook_event_name": "Stop"}),
+            "Cannot read the hook's input as Claude Code's hook JSON. missing field `session_id` at line 1 column 26\n",
+        ),
+        (
+            event("UserPromptSubmit", "s-1"),
+            "'UserPromptSubmit' is not a hook event ai answers for Claude Code.\n",
+        ),
+        (
+            event("SessionStart", "s-1"),
+            "The hook's SessionStart input has no source.\n",
+        ),
+    ] {
+        fails(s.hook(e), err);
+    }
+    fails(
+        {
+            let mut c = s.cmd(&s.repo());
+            c.args(["hook", "codex"])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap()
+        },
+        "ai answers no hook of codex yet.\n",
+    );
+    let o = s.ai(&["hook", "pi"]);
+    assert_eq!(code(&o), 2, "{}", stderr(&o));
 }
 
 #[test]
@@ -629,23 +796,16 @@ fn plumbing_is_hidden_from_help_and_the_harness_flag_is_shown() {
     let s = Sandbox::new();
     let help = stdout(&s.ai(&["--help"]));
     for cmd in [
-        "resume", "list", "view", "attach", "detach", "zoom", "build",
+        "resume", "list", "view", "attach", "detach", "sync", "zoom", "build",
     ] {
         assert!(help.contains(&format!("\n  {cmd} ")), "{cmd}: {help}");
     }
-    for cmd in [
-        "sync-session",
-        "compact-session",
-        "end-session",
-        "carry-session",
-        "session-name",
-        "pair-name",
-        "nap",
-        "claude",
-    ] {
+    for cmd in ["hook", "session-name", "pair-name", "nap", "claude"] {
         assert!(!help.contains(cmd), "{cmd}: {help}");
     }
-    for cmd in ["list", "view", "attach", "detach", "zoom", "grep", "build"] {
+    for cmd in [
+        "list", "view", "attach", "detach", "sync", "zoom", "grep", "build",
+    ] {
         let help = stdout(&s.ai(&[cmd, "--help"]));
         assert!(help.contains("--harness <HARNESS>"), "{cmd}: {help}");
         for flag in ["--session", "--transcript"] {
@@ -676,19 +836,23 @@ fn attach_sync_and_detach() {
     let n = t.snapshot().unwrap().len().unwrap();
     assert!(n > 0, "the transcript is found from the session id");
     let path = s.transcript("s-1", &all);
+    let o = s.ai(&[
+        "sync",
+        "--harness",
+        "claude",
+        "--session",
+        "s-1",
+        "--transcript",
+        path.to_str().unwrap(),
+    ]);
+    let m = t.snapshot().unwrap().len().unwrap();
+    assert!(m > n);
+    ok(o, &format!("Copied {} new items into thread dev.\n", m - n));
+    on_thread(s.hook(at(event("Stop", "s-1"), &path)), "Stop", "dev");
     ok(
-        s.ai(&[
-            "sync-session",
-            "--harness",
-            "claude",
-            "--session",
-            "s-1",
-            "--transcript",
-            path.to_str().unwrap(),
-        ]),
-        "",
+        s.ai_in("s-1", &["sync"]),
+        "Thread dev already holds all of this session.\n",
     );
-    assert!(t.snapshot().unwrap().len().unwrap() > n);
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     ok(
         s.ai(&["new", "other"]),
@@ -705,8 +869,13 @@ fn attach_sync_and_detach() {
         s.ai_in("s-1", &["detach"]),
         "This session is not attached to a thread.\n",
     );
+    fails(
+        s.ai_in("s-1", &["sync"]),
+        "This session is not attached to a thread.\n",
+    );
+    no_thread(s.hook(event("Stop", "s-1")));
 
-    for cmd in ["attach", "detach"] {
+    for cmd in ["attach", "detach", "sync"] {
         let args = [cmd, "dev"];
         fails(
             s.ai(&args[..usize::from(cmd == "attach") + 1]),
@@ -719,6 +888,9 @@ fn attach_sync_and_detach() {
     let o = s.outside(&["attach", "dev", "--harness", "claude", "--session", "s-1"]);
     assert_eq!(code(&o), 1);
     assert!(stderr(&o).starts_with("Not in a project"));
+    let o = s.outside(&["sync", "--harness", "claude", "--session", "s-1"]);
+    assert_eq!(code(&o), 1);
+    assert!(stderr(&o).starts_with("Not in a project"), "{}", stderr(&o));
 }
 
 /// A transcript's first row as `/fold` leaves it: the view the plugin appended, in a session
@@ -734,7 +906,7 @@ fn view_row(dir: &Path) -> String {
 }
 
 #[test]
-fn carry_session_attaches_a_session_where_the_one_before_it_ends() {
+fn a_start_after_another_session_attaches_it_where_that_one_ends() {
     const AGENT: &str = "a1b2c3d4e5f6a7b8c";
     let s = Sandbox::new();
     let all = ran_in(&fixture("subagent.jsonl"), &s.repo());
@@ -760,10 +932,7 @@ fn carry_session_attaches_a_session_where_the_one_before_it_ends() {
     agent("s-1", lines[..4].concat());
     agent("s-2", lines[4..].concat());
     s.transcript("s-2", &view_row(&s.repo()));
-    ok(
-        s.ai_in("s-2", &["carry-session", "--from", "s-1"]),
-        "Attached to dev.\n",
-    );
+    on_thread(s.hook(going_on("s-2", "s-1")), "SessionStart", "dev");
     let t = s.store().thread("dev").unwrap();
     let snap = t.snapshot().unwrap();
     let binding = |id: &str| snap.binding("claude", id).unwrap().unwrap();
@@ -803,8 +972,8 @@ fn carry_session_attaches_a_session_where_the_one_before_it_ends() {
     );
     assert!(snap.agent("claude", AGENT).unwrap().unwrap().call.is_some());
     let mark = snap.mark();
-    ok(s.ai_in("s-2", &["sync-session"]), "");
-    ok(s.ai_in("s-1", &["sync-session"]), "");
+    synced(s.ai_in("s-2", &["sync"]));
+    synced(s.ai_in("s-1", &["sync"]));
     assert_eq!(t.snapshot().unwrap().mark(), mark, "a sync adds nothing");
     assert_eq!(
         t.snapshot().unwrap().agent_items("claude", AGENT).unwrap(),
@@ -821,7 +990,7 @@ fn carry_session_attaches_a_session_where_the_one_before_it_ends() {
         .replace("\"u0\"", "\"n0\"")
         .replace("\"parentUuid\":null", "\"parentUuid\":\"v1\"");
     s.transcript("s-2", &(view_row(&s.repo()) + &ran_in(&turn, &s.repo())));
-    ok(s.ai_in("s-2", &["sync-session"]), "");
+    synced(s.ai_in("s-2", &["sync"]));
     let snap = t.snapshot().unwrap();
     let first = snap
         .heads()
@@ -834,10 +1003,7 @@ fn carry_session_attaches_a_session_where_the_one_before_it_ends() {
         "the view is no item: the first message hangs on the session before"
     );
 
-    ok(
-        s.ai_in("s-5", &["carry-session", "--from", "s-1"]),
-        "Attached to dev.\n",
-    );
+    on_thread(s.hook(going_on("s-5", "s-1")), "SessionStart", "dev");
     let snap = t.snapshot().unwrap();
     assert_ne!(before.tip, snap.graft().unwrap());
     assert_eq!(
@@ -845,47 +1011,34 @@ fn carry_session_attaches_a_session_where_the_one_before_it_ends() {
         before.tip,
         "from that session's branch, not the thread's newest item"
     );
-    ok(
-        s.ai_in("s-2", &["carry-session", "--from", "s-1"]),
-        "Attached to dev.\n",
-    );
+    on_thread(s.hook(going_on("s-2", "s-1")), "SessionStart", "dev");
     assert_eq!(
         t.snapshot().unwrap().binding("claude", "s-2").unwrap(),
         snap.binding("claude", "s-2").unwrap(),
         "carried again, a session stays where it is"
     );
-    unattached(s.ai_in("s-3", &["carry-session", "--from", "s-8"]));
+    no_thread(s.hook(going_on("s-3", "s-8")));
+    no_thread(s.hook(going_on("s-3", "")));
+    no_thread(s.hook(started("s-3", "clear")));
     assert!(s.store().attached("claude", "s-3").unwrap().is_none());
-    unattached(s.outside(&[
-        "carry-session",
-        "--from",
-        "s-1",
-        "--harness",
-        "claude",
-        "--session",
-        "s-3",
-    ]));
-    fails(
-        s.ai(&["carry-session", "--from", "s-1"]),
-        "No session: run this inside a session, or pass --harness and --session.\n",
-    );
-    fails(
-        s.ai_in("s-1", &["carry-session", "--from", "s-1"]),
-        "Session claude s-1 cannot go on from itself.\n",
+    no_thread(s.hook_at(&s.root.join("out"), going_on("s-3", "s-1")));
+    hook_failed(
+        s.hook(going_on("s-1", "s-1")),
+        "ai could not attach this session where session s-1 is: Session claude s-1 cannot go on from itself.",
     );
     ok(
         s.ai(&["new", "other"]),
         "Created thread other. Start it: ai thread resume other\n",
     );
     ok(s.ai_in("s-4", &["attach", "other"]), "Attached to other.\n");
-    fails(
-        s.ai_in("s-4", &["carry-session", "--from", "s-1"]),
-        "Session claude s-4 is attached to other. Run ai thread detach --harness claude --session s-4 before attaching to dev.\n",
+    hook_failed(
+        s.hook(going_on("s-4", "s-1")),
+        "ai could not attach this session where session s-1 is: Session claude s-4 is attached to other. Run ai thread detach --harness claude --session s-4 before attaching to dev.",
     );
 }
 
 #[test]
-fn compact_session_syncs_and_prints_the_view() {
+fn a_fold_syncs_and_answers_with_the_view() {
     let s = Sandbox::new();
     let all = fixture("interject.jsonl");
     let first: String = all.split_inclusive('\n').take(14).collect();
@@ -898,22 +1051,16 @@ fn compact_session_syncs_and_prints_the_view() {
     s.transcript("s-1", &all);
     let ends = turn_ends(&s, "dev");
     s.line("dev", 1, ends[0], "user asked to run the tests; two failed");
-    let o = s.ai(&["compact-session", "--harness", "claude", "--session", "s-1"]);
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
-    let view = stdout(&o);
+    let view = view_of(&s.hook(event("Fold", "s-1")), "Fold", "dev");
     assert!(view.starts_with("# Thread `dev`\n\nThis is the thread `dev`"));
     assert!(view.contains("`ai thread zoom 8+4`"));
     let ends = turn_ends(&s, "dev");
-    assert_eq!(
-        ends.len(),
-        4,
-        "compact-session synced the rest of the transcript"
-    );
+    assert_eq!(ends.len(), 4, "the fold synced the rest of the transcript");
     let list = section(&view, "Turns");
     assert_eq!(list[0], "0.0|user: Run the tests and fix what fails.");
     assert!(
         list[1].starts_with("0.1+3|ai: Running the tests. tool Bash: "),
-        "compact-session built the recent turns' work lines, free, without ids: {list:#?}"
+        "the fold built the recent turns' work lines, free, without ids: {list:#?}"
     );
     assert_eq!(list[2], "1.0|user: Skip the network tests.");
     assert!(list[3].starts_with("1.1+6|ai: Skipping the network tests. tool Bash: "));
@@ -936,10 +1083,52 @@ fn compact_session_syncs_and_prints_the_view() {
         "under its number: {view}"
     );
     assert_eq!(view.matches("\n## ").count(), 1, "one list: {view}");
+    let start = s.hook(started("s-1", "startup"));
+    assert_eq!(
+        view_of(&start, "SessionStart", "dev"),
+        view,
+        "a new start reads the same"
+    );
 }
 
 #[test]
-fn compact_session_fails_with_its_reason() {
+fn a_commit_ai_cannot_ask_for_is_told_beside_what_the_event_did() {
+    let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["memory", "init"])), 0);
+    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
+    ok(
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    let queue = s.homes().repo.join(".git/ai-queue");
+    if queue.exists() {
+        fs::remove_dir_all(&queue).unwrap();
+    }
+    fs::write(&queue, "").unwrap();
+    let uncommitted = "ai could not ask for the commit of ~/ai, so what it wrote for this event \
+                       waits for the next commit: ";
+    let told = |o: Output, name: &str, viewed: bool| {
+        let a = answer(&o);
+        let specific = &a["hookSpecificOutput"];
+        assert_eq!(
+            (&specific["hookEventName"], &specific["thread"]),
+            (&json!(name), &json!("dev")),
+            "{a}"
+        );
+        assert_eq!(specific["additionalContext"].is_string(), viewed, "{a}");
+        let failed = a["systemMessage"].as_str().unwrap_or_default();
+        assert!(failed.starts_with(uncommitted), "{a}");
+    };
+    told(s.hook(started("s-1", "startup")), "SessionStart", true);
+    told(s.hook(event("Fold", "s-1")), "Fold", true);
+    told(s.hook(going_on("s-2", "s-1")), "SessionStart", false);
+    assert!(s.store().attached("claude", "s-2").unwrap().is_some());
+    told(s.hook(event("SessionEnd", "s-1")), "SessionEnd", false);
+}
+
+#[test]
+fn a_sync_fails_with_its_reason() {
     let s = Sandbox::new();
     let path = s.root.join("out/p-1.jsonl");
     let p = path.to_str().unwrap();
@@ -958,7 +1147,7 @@ fn compact_session_fails_with_its_reason() {
     });
     fs::write(&path, format!("{old}\n")).unwrap();
     fails(
-        s.ai(&[&["compact-session"][..], &flags].concat()),
+        s.ai(&[&["sync"][..], &flags].concat()),
         &format!(
             "Cannot read codex session p-1: Codex 0.150.0 started it, and ai reads Codex sessions \
              started by 0.177.0 or later, which label where each part of a message came from: \
@@ -1117,10 +1306,7 @@ fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
         &["zoom", "-t", "dev", "0"],
         &["build"],
         &["build", "-t", "dev", "0"],
-        &["sync-session"],
-        &["compact-session"],
-        &["end-session"],
-        &["carry-session", "--from", "s-0"],
+        &["sync"],
         &["pair-name"],
     ] {
         fails(both(cmd), BOTH);
@@ -1312,13 +1498,13 @@ fn a_codex_session_attached_to_a_thread_is_synced_and_read() {
     // Codex resumes the session and writes on in the same file, half of a line at first.
     let half = lines[8..12].concat() + &lines[12][..lines[12].len() / 2];
     fs::write(&path, lines[..8].concat() + &half).unwrap();
-    ok(s.ai_codex(&["sync-session"]), "");
+    synced(s.ai_codex(&["sync"]));
     ok(
         s.ai(&["zoom", "-t", "dev", "1"]),
         "1.0|user: Now tag the release.\n",
     );
     fs::write(&path, &text).unwrap();
-    ok(s.ai_codex(&["sync-session"]), "");
+    synced(s.ai_codex(&["sync"]));
 
     // The thread holds the session's turns: these runs name no session and no Codex home.
     let second = "1.0|user: Now tag the release.\n1.1|ai: Tagging.\n1.2|ai: Tagged v1.2.0.\n";
@@ -1365,7 +1551,7 @@ fn a_codex_session_taken_back_to_an_earlier_message_is_not_synced_from_its_old_f
         "Created thread dev. Start it: ai thread resume dev\n",
     );
     ok(s.ai_codex(&["attach", "dev"]), "Attached to dev.\n");
-    ok(s.ai_codex(&["sync-session"]), "");
+    synced(s.ai_codex(&["sync"]));
 
     let day = s.codex_home().join("sessions/2026/12/13");
     fs::create_dir_all(&day).unwrap();
@@ -1392,8 +1578,8 @@ fn a_codex_session_taken_back_to_an_earlier_message_is_not_synced_from_its_old_f
     // The sync is told of no transcript and no Codex home: it reads the path the thread
     // keeps, the file the session began in.
     let flags = ["--harness", "codex", "--session", CODEX_SESSION];
-    fails(s.ai(&[&["sync-session"][..], &flags].concat()), &refused);
-    fails(s.ai_codex(&["sync-session"]), &refused);
+    fails(s.ai(&[&["sync"][..], &flags].concat()), &refused);
+    fails(s.ai_codex(&["sync"]), &refused);
     ok(
         s.ai(&["zoom", "-t", "dev", "1"]),
         "1.0|user: Now tag the release.\n1.1|ai: Tagging.\n1.2|ai: Tagged v1.2.0.\n",
@@ -1942,9 +2128,7 @@ fn view_prints_a_thread_in_parts_from_one_state() {
     for i in 0..6 {
         s.line("long-one", 3, ends[4 * i + 3], &text(i));
     }
-    let o = s.ai(&["compact-session", "--harness", "claude", "--session", "s-2"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
-    let view = stdout(&o);
+    let view = view_of(&s.hook(event("Fold", "s-2")), "Fold", "long-one");
     assert!(
         view.len() > 2 * 20_000 && view.len() < 3 * 19_000,
         "{}",
@@ -1960,7 +2144,7 @@ fn view_prints_a_thread_in_parts_from_one_state() {
     );
     let mut parts = body.to_string();
     s.transcript("s-2", &talk(101, ask));
-    ok(s.ai_in("s-2", &["sync-session"]), "");
+    synced(s.ai_in("s-2", &["sync"]));
     assert_ne!(
         paged(&s, Some("s-2"), &["thread", "view"]),
         view,
@@ -2127,7 +2311,7 @@ fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
     }
     drop(writing);
 
-    ok(s.ai_in("s-1", &["sync-session"]), "");
+    synced(s.ai_in("s-1", &["sync"]));
     let synced = stdout(&s.ai_in("s-1", &["view"]));
     assert_eq!(
         section(&synced, "Turns")[4..],
@@ -2141,14 +2325,13 @@ fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
     );
     assert_eq!(lines(&s), 0, "view writes no line");
 
-    let o = s.ai(&["compact-session", "--harness", "claude", "--session", "s-1"]);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let o = s.hook(event("Fold", "s-1"));
     assert_eq!(
         lines(&s),
         3,
-        "compact-session writes the lines its view needs: the recent turns' work lines"
+        "a fold writes the lines its view needs: the recent turns' work lines"
     );
-    let view = stdout(&o);
+    let view = view_of(&o, "Fold", "dev");
     assert!(
         !section(&view, "Turns")
             .iter()
@@ -2683,16 +2866,13 @@ fn resuming_a_new_thread_binds_a_new_session_and_starts_claude() {
         b.transcript
     );
     assert_eq!((b.graft, b.tip), (None, None));
-    ok(
-        s.ai(&["compact-session", "--harness", "claude", "--session", id]),
-        "",
-    );
+    on_thread(s.hook(started(id, "startup")), "SessionStart", "dev");
     ok(s.ai_in(id, &["view"]), "Thread dev holds nothing yet.\n");
 
     fs::create_dir_all(want.parent().unwrap()).unwrap();
     fs::write(&want, fixture("plain.jsonl")).unwrap();
-    unattached(s.ai_in("other", &["sync-session"]));
-    ok(s.ai_in(id, &["sync-session"]), "");
+    no_thread(s.hook(event("Stop", "other")));
+    synced(s.ai_in(id, &["sync"]));
     fs::remove_file(&want).unwrap();
     let o = s.ai(&["resume", "dev"]);
     assert_eq!(
@@ -2726,15 +2906,7 @@ fn resuming_a_new_thread_binds_a_new_session_and_starts_claude() {
         Some(3),
         "a new session hangs on the thread's newest item"
     );
-    let o = s.ai(&[
-        "compact-session",
-        "--harness",
-        "claude",
-        "--session",
-        second,
-    ]);
-    let seed = stdout(&o);
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let seed = view_of(&s.hook(started(second, "startup")), "SessionStart", "dev");
     assert!(seed.starts_with("# Thread `dev`"), "{seed}");
     assert!(
         section(&seed, "Turns")
@@ -2874,20 +3046,7 @@ fn a_session_synced_with_a_transcript_path_that_names_no_file_still_resumes() {
     // Resumed from a worktree, Claude Code names at the session's start the file the session
     // would have in the worktree's folder, while it goes on writing the one it ran in.
     let absent = s.project(&s.repo().join("worktree")).join("s-1.jsonl");
-    let o = s
-        .cmd(&s.repo())
-        .args([
-            "sync-session",
-            "--harness",
-            "claude",
-            "--session",
-            "s-1",
-            "--transcript",
-        ])
-        .arg(&absent)
-        .output()
-        .unwrap();
-    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
+    on_thread(s.hook(at(event("Stop", "s-1"), &absent)), "Stop", "dev");
     assert!(real.is_file() && !absent.exists());
 
     ok(s.ai(&["resume", "dev"]), "");
@@ -2921,7 +3080,7 @@ fn meta_rewritten_shorter() -> (Sandbox, PathBuf, String, PathBuf) {
     );
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     fs::write(&meta, first.replace('}', ",\"status\":\"running\"}")).unwrap();
-    ok(s.ai_in("s-1", &["sync-session"]), "");
+    synced(s.ai_in("s-1", &["sync"]));
     fs::write(&meta, &first).unwrap();
     (s, transcript, text, meta)
 }
@@ -3232,7 +3391,7 @@ fn resume_goes_on_in_the_newest_sessions_harness_until_harness_names_another() {
 
     // Once it holds a turn, the new session is the newest.
     s.transcript(id, &ran_in(&talk(1, |_| "on".into()), &s.repo()));
-    ok(s.ai_in(id, &["sync-session"]), "");
+    synced(s.ai_in(id, &["sync"]));
     for args in [
         &["resume", "dev"][..],
         &["resume", "dev", "--harness", "claude"],
@@ -3510,7 +3669,7 @@ fn a_mistake_in_any_threads_table_stops_the_commands_that_read_them_alone() {
         format!("{project}\n[summariser]\nmodle = \"haiku\"\n\n[threads.qa]\nworktree = \"\"\n");
     fs::write(&toml, &text).unwrap();
     ok(s.ai_in("s-1", &["view"]), &view);
-    ok(s.ai_in("s-1", &["sync-session"]), "");
+    synced(s.ai_in("s-1", &["sync"]));
     let alone = s.top(Some("s-1"), &["view", "--whole"]);
     assert_eq!(
         (code(&alone), stderr(&alone).as_str()),
@@ -3653,7 +3812,7 @@ fn a_thread_runs_in_its_worktree_with_its_instructions() {
 
     fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     fs::write(&transcript, ran_in(&fixture("plain.jsonl"), &wt)).unwrap();
-    ok(s.ai_at(&wt, &session, &["sync-session"]), "");
+    synced(s.ai_at(&wt, &session, &["sync"]));
     ok(s.ai(&["resume", "dev"]), "");
     assert_eq!(
         s.argv(),
@@ -4221,9 +4380,14 @@ fn a_failed_line_stops_compaction_and_a_new_session() {
     let failed = "Cannot build the view of thread dev: 1 line failed.\n\
                   Failed 0: claude: overloaded\n\
                   Write them, then try again: ai thread build -t dev\n";
-    fails(
-        s.ai(&["compact-session", "--harness", "claude", "--session", "s-1"]),
-        failed,
+    let why = failed.trim_end();
+    hook_failed(
+        s.hook(event("Fold", "s-1")),
+        &format!("ai could not build the thread's view: {why}"),
+    );
+    hook_failed(
+        s.hook(started("s-1", "startup")),
+        &format!("ai could not build the thread's view, so this session starts without it: {why}"),
     );
     fails(
         s.ai(&["resume", "dev"]),
@@ -4265,7 +4429,7 @@ fn exits_within(mut child: std::process::Child, secs: u64) -> i32 {
 }
 
 #[test]
-fn a_killed_compact_session_stops_its_calls_and_the_next_goes_on() {
+fn a_killed_fold_stops_its_calls_and_the_next_goes_on() {
     let s = Sandbox::new();
     s.fake_compactor("0");
     let tag = |k| if k == 1 { "SLOW" } else { "ok" };
@@ -4278,14 +4442,7 @@ fn a_killed_compact_session_stops_its_calls_and_the_next_goes_on() {
     let ends = turn_ends(&s, "dev");
     let (hang, pid) = (s.root.join("out/hang"), s.root.join("out/slow.pid"));
     fs::write(&hang, "").unwrap();
-    let compact = || {
-        s.cmd(&s.repo())
-            .args(["compact-session", "--harness", "claude", "--session", "s-1"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap()
-    };
+    let compact = || s.hook_child(&s.repo(), event("Fold", "s-1"));
     let child = compact();
     let deadline = Instant::now() + Duration::from_secs(20);
     while !(pid.exists() && s.has_line("dev", 1, ends[0])) {
@@ -4298,10 +4455,7 @@ fn a_killed_compact_session_stops_its_calls_and_the_next_goes_on() {
     assert_eq!(exits_within(child, 5), -1, "ended by the signal");
     let deadline = Instant::now() + Duration::from_secs(5);
     while running(slow) {
-        assert!(
-            Instant::now() < deadline,
-            "the call outlived compact-session"
-        );
+        assert!(Instant::now() < deadline, "the call outlived the fold");
         thread::sleep(Duration::from_millis(20));
     }
     assert!(s.has_line("dev", 1, ends[0]), "a written line stays");
@@ -4482,7 +4636,7 @@ fn a_turns_sync_waits_for_the_next_event_to_be_committed() {
     let events = log();
 
     turns(3);
-    ok(s.ai_in("s-1", &["sync-session"]), "");
+    synced(s.ai_in("s-1", &["sync"]));
     assert!(
         s.ai(&["build", "-t", "dev", "--background"])
             .status
@@ -4495,21 +4649,24 @@ fn a_turns_sync_waits_for_the_next_event_to_be_committed() {
         "a turn's sync and the background summariser commit nothing"
     );
     assert!(!clean(), "what they wrote waits on disk");
-    ok(s.ai_in("s-1", &["end-session"]), "");
+    on_thread(s.hook(event("SessionEnd", "s-1")), "SessionEnd", "dev");
     until("the session's end to be committed", || log() != events);
-    assert_eq!(log(), format!("ai thread end-session\n{events}"));
+    assert_eq!(log(), format!("ai thread hook claude end\n{events}"));
     until("its committer to end", || !repo::committing(&ai).unwrap());
     assert!(clean(), "the next event commits it");
 
     let top = || log().lines().next().unwrap().to_string();
     for (n, args, msg) in [
-        (6, &["compact-session"][..], "ai thread compact-session"),
+        (6, &["hook"][..], "ai thread hook claude fold"),
         (7, &["build"], "ai thread build"),
         (8, &["detach"], "ai thread detach"),
     ] {
         turns(n);
-        ok(s.ai_in("s-1", &["sync-session"]), "");
-        let o = s.ai_in("s-1", args);
+        synced(s.ai_in("s-1", &["sync"]));
+        let o = match args {
+            ["hook"] => s.hook(event("Fold", "s-1")),
+            args => s.ai_in("s-1", args),
+        };
         assert!(o.status.success(), "{msg}: {}", stderr(&o));
         until(msg, || top() == msg);
         until("its committer to end", || !repo::committing(&ai).unwrap());
@@ -4552,17 +4709,21 @@ fn attached_dev(s: &Sandbox) -> PathBuf {
     s.homes().repo
 }
 
-/// `ai thread end-session` for session `s-1`, started as the leader of a process group of its
-/// own, as Claude Code starts a hook.
+/// `ai thread hook claude` for the end of session `s-1`, started as the leader of a process
+/// group of its own, as Claude Code starts a hook.
 fn end_session_hook(s: &Sandbox) -> std::process::Child {
-    s.cmd(&s.repo())
-        .env("CLAUDE_CODE_SESSION_ID", "s-1")
-        .arg("end-session")
+    let mut c = s.cmd(&s.repo());
+    c.env("CLAUDE_CODE_SESSION_ID", "s-1")
+        .args(["hook", "claude"])
         .process_group(0)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+        .stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let e = event("SessionEnd", "s-1");
+    stdin.write_all(format!("{e}\n").as_bytes()).unwrap();
+    child
 }
 
 /// Sends `sig` to process group `pgid`; the error if it reached no process.
@@ -4635,7 +4796,7 @@ fn a_hooks_commit_is_made_outside_its_processes_so_ending_them_leaves_no_lock() 
 
     fs::remove_file(&held).unwrap();
     until("the committer's commit", || log() != before);
-    assert_eq!(log(), format!("ai thread end-session\n{before}"));
+    assert_eq!(log(), format!("ai thread hook claude end\n{before}"));
     until("the committer to end", || !repo::committing(&ai).unwrap());
     assert_eq!(git_locks(&ai), Vec::<String>::new());
     assert_eq!(git(&ai, &["status", "--porcelain"]), "");
@@ -4678,7 +4839,7 @@ fn a_hook_killed_mid_run_leaves_no_lock_and_the_next_event_commits_what_it_wrote
     let o = end_session_hook(&s).wait_with_output().unwrap();
     assert_eq!((code(&o), stderr(&o).as_str()), (0, ""));
     until("the next event's commit", || log() != before);
-    assert_eq!(log(), format!("ai thread end-session\n{before}"));
+    assert_eq!(log(), format!("ai thread hook claude end\n{before}"));
     until("the committer to end", || !repo::committing(&ai).unwrap());
     assert_eq!(git(&ai, &["status", "--porcelain"]), "");
     assert_eq!(turn_ends(&s, "dev").len(), 3);
@@ -4691,7 +4852,7 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
     let stale = branch_lock(&ai);
     fs::write(&stale, "").unwrap();
     s.transcript("s-1", &talk(3, |k| format!("ask {k}")));
-    ok(s.ai_in("s-1", &["end-session"]), "");
+    on_thread(s.hook(event("SessionEnd", "s-1")), "SessionEnd", "dev");
     until("the committer's failure", || {
         repo::failed(&ai).unwrap().is_some()
     });
@@ -4715,8 +4876,9 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
     assert!(stdout(&list).starts_with("dev  "), "{}", stdout(&list));
     told(&list);
     s.transcript("s-1", &talk(4, |k| format!("ask {k}")));
-    let o = s.ai_in("s-1", &["end-session"]);
+    let o = s.hook(event("SessionEnd", "s-1"));
     assert_eq!(code(&o), 0);
+    assert!(stdout(&o).contains("\"thread\":\"dev\""), "{}", stdout(&o));
     told(&o);
     let o = s.top(None, &["commit"]);
     assert_eq!(code(&o), 1);
@@ -4731,7 +4893,7 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
     until("the committers to end", || !repo::committing(&ai).unwrap());
     assert_eq!(
         git(&ai, &["log", "-1", "--format=%s"]),
-        "ai thread end-session\n"
+        "ai thread hook claude end\n"
     );
     assert_eq!(git(&ai, &["status", "--porcelain"]), "");
     assert_eq!(repo::failed(&ai).unwrap(), None);
@@ -5278,7 +5440,7 @@ fn rename_moves_a_thread_and_keeps_its_sessions_attached() {
          \x20 claude  s-1  attached  2026-10-14 10:00  this session\n",
     );
     s.transcript("s-1", &talk(3, |k| format!("ask {k}")));
-    ok(s.ai_in("s-1", &["sync-session"]), "");
+    synced(s.ai_in("s-1", &["sync"]));
     assert_eq!(turn_ends(&s, "reviewer").len(), 3);
 
     let ai = s.homes().repo;
@@ -5427,7 +5589,7 @@ fn remove_takes_a_thread_out_and_its_restore_command_brings_it_back() {
     s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let transcript = s.transcript("s-1", &talk(3, |k| format!("ask {k}")));
-    ok(s.ai_in("s-1", &["sync-session"]), "");
+    synced(s.ai_in("s-1", &["sync"]));
     assert_eq!(turn_ends(&s, "dev").len(), 3);
     let bytes = fs::read(&transcript).unwrap();
 
@@ -5449,7 +5611,7 @@ fn remove_takes_a_thread_out_and_its_restore_command_brings_it_back() {
     let tree = git(&ai, &["ls-tree", "-r", "--name-only", "HEAD"]);
     assert!(!tree.contains("/threads/dev/"), "{tree}");
     ok(s.ai(&["list"]), "two  0 turns  -\n");
-    unattached(s.ai_in("s-1", &["sync-session"]));
+    no_thread(s.hook(event("Stop", "s-1")));
     assert_eq!(
         fs::read(&transcript).unwrap(),
         bytes,
@@ -5461,7 +5623,7 @@ fn remove_takes_a_thread_out_and_its_restore_command_brings_it_back() {
         git(&ai, &["log", "-1", "--format=%s"]),
         "ai thread restore dev\n"
     );
-    ok(s.ai_in("s-1", &["sync-session"]), "");
+    synced(s.ai_in("s-1", &["sync"]));
     assert_eq!(turn_ends(&s, "dev").len(), 3);
     let list = stdout(&s.ai_in("s-1", &["list"]));
     assert!(
@@ -5647,7 +5809,7 @@ fn move_takes_a_thread_to_another_project_where_its_session_resumes() {
             && list.contains("main  0 turns  -\n"),
         "{list}"
     );
-    unattached(s.ai_in("s-1", &["sync-session"]));
+    no_thread(s.hook(event("Stop", "s-1")));
     assert_eq!(
         fs::read(&transcript).unwrap(),
         bytes,
@@ -5681,7 +5843,7 @@ fn move_takes_a_thread_to_another_project_where_its_session_resumes() {
         .unwrap()
         .write_all(turn.as_bytes())
         .unwrap();
-    ok(s.ai_at(&other, "s-1", &["sync-session"]), "");
+    synced(s.ai_at(&other, "s-1", &["sync"]));
     let list = stdout(&s.cmd(&other).args(["list"]).output().unwrap());
     assert!(list.starts_with("dev   3 turns  "), "{list}");
 }
@@ -6100,10 +6262,8 @@ fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
     insta::assert_snapshot!("pair_view_empty", empty);
     ok(s.ai(&["resume", "coding.pair"]), "");
     let id = s.argv()[1].clone();
-    ok(
-        s.ai(&["compact-session", "--harness", "claude", "--session", &id]),
-        &empty,
-    );
+    let start = s.hook(started(&id, "startup"));
+    assert_eq!(view_of(&start, "SessionStart", "coding.pair"), empty);
     let whole = stdout(&s.top(Some(&id), &["view", "--whole"]));
     assert!(whole.contains(&format!("\n{empty}")), "{whole}");
 
@@ -6297,7 +6457,7 @@ fn list_tells_the_files_a_session_read_that_no_longer_hold_it() {
     let gone = s.transcript("s-2", &talk(1, |_| "brief".into()));
     ok(s.ai_in("s-2", &["attach", "dev"]), "Attached to dev.\n");
     fs::remove_file(&gone).unwrap();
-    let o = s.ai_in("s-2", &["sync-session"]);
+    let o = s.ai_in("s-2", &["sync"]);
     assert_eq!(code(&o), 0);
     assert!(
         stderr(&o).starts_with(&format!(
@@ -6494,7 +6654,7 @@ fn restore_refuses_while_a_thread_has_the_name_and_keeps_that_thread_whole() {
     assert_eq!(turn_ends(&s, "dev").len(), 5);
     assert_eq!(git(&ai, &["log", "--format=%H"]), before);
     s.transcript("s-2", &talk(6, |k| format!("later {k}")));
-    ok(s.ai_in("s-2", &["sync-session"]), "");
+    synced(s.ai_in("s-2", &["sync"]));
     assert_eq!(turn_ends(&s, "dev").len(), 6);
 
     ok(
@@ -6504,8 +6664,8 @@ fn restore_refuses_while_a_thread_has_the_name_and_keeps_that_thread_whole() {
     ok(restore(&s, &removed), "Restored thread dev.\n");
     assert_eq!(turn_ends(&s, "dev").len(), 2);
     assert_eq!(turn_ends(&s, "newer").len(), 6);
-    ok(s.ai_in("s-1", &["sync-session"]), "");
-    ok(s.ai_in("s-2", &["sync-session"]), "");
+    synced(s.ai_in("s-1", &["sync"]));
+    synced(s.ai_in("s-2", &["sync"]));
 }
 
 #[test]
@@ -6532,7 +6692,7 @@ fn restore_leaves_a_session_attached_elsewhere_where_it_is() {
             "Session claude s-1 is attached to two now, so dev holds it detached.\n"
         )
     );
-    ok(s.ai_in("s-1", &["sync-session"]), "");
+    synced(s.ai_in("s-1", &["sync"]));
     ok(s.ai_in("s-1", &["detach"]), "Detached from two.\n");
 }
 
@@ -6590,7 +6750,7 @@ fn restore_brings_back_every_file_in_the_folders_a_thread_holds() {
     assert!(!dir.exists());
     ok(restore(&s, &removed), "Restored thread dev.\n");
     assert_eq!(files(&dir), before);
-    ok(s.ai_in("s-1", &["sync-session"]), "");
+    synced(s.ai_in("s-1", &["sync"]));
 }
 
 #[test]
@@ -6611,13 +6771,15 @@ fn detach_clears_a_session_that_two_threads_hold_attached() {
     )
     .unwrap();
 
-    fails(
-        s.ai_in("s-1", &["sync-session"]),
-        "Session claude s-1 is attached to dev and two. Detach it, which detaches it from each \
-         (ai thread detach --harness claude --session s-1), then attach it to one.\n",
+    let two = "Session claude s-1 is attached to dev and two. Detach it, which detaches it from \
+               each (ai thread detach --harness claude --session s-1), then attach it to one.";
+    fails(s.ai_in("s-1", &["sync"]), &format!("{two}\n"));
+    hook_failed(
+        s.hook(event("Stop", "s-1")),
+        &format!("ai could not copy this session's new entries into its thread: {two}"),
     );
     ok(s.ai_in("s-1", &["detach"]), "Detached from dev and two.\n");
-    unattached(s.ai_in("s-1", &["sync-session"]));
+    no_thread(s.hook(event("Stop", "s-1")));
     ok(s.ai_in("s-1", &["attach", "two"]), "Attached to two.\n");
 }
 
@@ -6740,6 +6902,22 @@ impl Sandbox {
         let committer = self.homes().repo.join(".git/ai-committer.lock");
         let held = ai_tools::file::lock(&committer).unwrap();
         let o = self.traced_output(dir, session, args);
+        drop(held);
+        self.traced_run(dir, None, &["commit"]);
+        stdout(&o)
+    }
+
+    /// [`Sandbox::traced_later`] for `ai thread hook claude` with `event` on stdin.
+    fn traced_hook(&self, dir: &Path, event: Value) -> String {
+        let committer = self.homes().repo.join(".git/ai-committer.lock");
+        let held = ai_tools::file::lock(&committer).unwrap();
+        let input = self.root.join("event.json");
+        fs::write(&input, format!("{event}\n")).unwrap();
+        let mut c = self.bin(dir);
+        c.args(["thread", "hook", "claude"])
+            .stdin(File::open(&input).unwrap());
+        let o = ends(c, &format!("ai thread hook claude with {event}"));
+        assert!(o.status.success(), "{event}: {}", common::text(&o));
         drop(held);
         self.traced_run(dir, None, &["commit"]);
         stdout(&o)
@@ -6939,9 +7117,7 @@ fn store_trace_of_a_project_and_its_threads() {
     .unwrap();
     let run = |session: Option<&str>, args: &[&str]| s.traced_run(&repo, session, args);
     let thread = |session: Option<&str>, args: &[&str]| run(session, &[&["thread"], args].concat());
-    let hook = |session: &str, args: &[&str]| {
-        s.traced_later(&repo, Some(session), &[&["thread"], args].concat())
-    };
+    let hook = |e: Value| s.traced_hook(&repo, e);
     let ask = |k: usize| match k % 2 {
         0 => long("ok", k),
         _ => format!("question {k}"),
@@ -6952,22 +7128,22 @@ fn store_trace_of_a_project_and_its_threads() {
     thread(None, &["new", "dev"]);
     thread(Some("s-1"), &["attach", "dev"]);
     s.transcript("s-1", &talk(4, ask));
-    thread(Some("s-1"), &["sync-session"]);
+    thread(Some("s-1"), &["sync"]);
     insta::assert_snapshot!("store_trace_threads_synced", trace.now());
 
     thread(None, &["build", "-t", "dev"]);
     s.transcript("s-1", &talk(6, ask));
-    hook("s-1", &["compact-session"]);
+    hook(event("Fold", "s-1"));
     thread(None, &["build", "-t", "dev", "0", "--rebuild"]);
     thread(None, &["build", "-t", "dev", "--rebuild"]);
     let turn = talk(1, |_| "go on".into())
         .replace("\"u0\"", "\"n0\"")
         .replace("\"a0\"", "\"m0\"");
     s.transcript("s-2", &turn);
-    hook("s-2", &["carry-session", "--from", "s-1"]);
+    hook(going_on("s-2", "s-1"));
     thread(Some("s-2"), &["detach"]);
     s.transcript("s-1", &talk(7, ask));
-    hook("s-1", &["end-session"]);
+    hook(event("SessionEnd", "s-1"));
     thread(None, &["rename", "dev", "main"]);
 
     s.transcript("s-3", &talk(2, |k| format!("side question {k}")));

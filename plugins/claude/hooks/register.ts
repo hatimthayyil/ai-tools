@@ -60,9 +60,10 @@ const SPECIAL = /[\n\r;&|<>()$`\\*?[\]{}~#!]/
 
 type Ran = { exitCode: number; stdout: string; stderr: string }
 
-async function ai($: EngineInterface, args: string[], timeoutMs?: number): Promise<Ran> {
+/** Runs `ai args`, `stdin` written to it when given, killed past `timeoutMs` (30 s when absent). */
+async function ai($: EngineInterface, args: string[], timeoutMs?: number, stdin?: string): Promise<Ran> {
   try {
-    return await $.process.run(['ai', ...args], { timeoutMs })
+    return await $.process.run(['ai', ...args], { timeoutMs, stdin })
   } catch (err) {
     return { exitCode: -1, stdout: '', stderr: String(err) }
   }
@@ -76,22 +77,100 @@ async function thread($: EngineInterface, args: string[], timeoutMs?: number): P
   return ran
 }
 
-async function compactSession($: EngineInterface, args: string[], cancelled?: AbortSignal): Promise<Ran> {
+/**
+ * An event `ai thread hook claude` reads: one of Claude Code's hooks, as its handler got it, or
+ * `Fold`, the plugin's own, which asks for the thread's view. `previous_session_id` names the
+ * session a new one goes on from.
+ */
+type HookEvent = {
+  hook_event_name: 'SessionStart' | 'Stop' | 'SessionEnd' | 'Fold'
+  session_id: string
+  transcript_path?: string
+  source?: 'startup' | 'resume' | 'clear' | 'compact'
+  previous_session_id?: string
+}
+
+/**
+ * What `ai thread hook claude` answered: the thread the session is attached to after the event,
+ * none for no thread; the thread's view; and what failed, for the user, a line or more. A
+ * failure beside a thread left the event done, as a commit of `~/ai` ai could not ask for does.
+ */
+type Answer = { thread?: string; view?: string; failed?: string }
+
+const HOOK = ['thread', 'hook', 'claude']
+
+/** What `ai thread hook claude` reads on its stdin for `event`. */
+const input = (event: HookEvent) => `${JSON.stringify(event)}\n`
+
+/**
+ * Sends `event` to `ai thread hook claude` on its stdin and reads its answer, as `heard` does.
+ * The run is killed past `timeoutMs`, 30 s when absent, and the answer then says so.
+ */
+async function hook($: EngineInterface, event: HookEvent, timeoutMs?: number): Promise<Answer> {
+  return heard($, await ai($, HOOK, timeoutMs, input(event)))
+}
+
+/**
+ * As `hook`, for an event answered with the thread's view, which ai builds first, writing the
+ * lines it needs however long they take: spawned, so it runs with no time limit, and `cancelled`
+ * ends it.
+ */
+async function viewHook($: EngineInterface, event: HookEvent, cancelled?: AbortSignal): Promise<Answer> {
   const out = { stdout: '', stderr: '' }
-  const child = $.process.spawn({ argv: ['ai', 'thread', 'compact-session', ...args] })
+  const child = $.process.spawn({ argv: ['ai', ...HOOK], input: input(event) })
   const pieces: AsyncIterator<unknown> = child
   const stop = () => void pieces.return?.().catch(() => undefined)
   cancelled?.addEventListener('abort', stop, { once: true })
+  let exitCode: number
   try {
     for await (const { stream, text } of child) out[stream] += text
     // A stream closed mid-read resolves `result` with undefined, not the rejection HookStream documents.
-    if (cancelled?.aborted) return { exitCode: -1, ...out }
-    return { exitCode: (await child.result).code ?? -1, ...out }
+    if (cancelled?.aborted) return { failed: 'cancelled.' }
+    exitCode = (await child.result).code ?? -1
   } catch (err) {
-    return { exitCode: -1, stdout: out.stdout, stderr: String(err) }
+    exitCode = -1
+    out.stderr = String(err)
   } finally {
     cancelled?.removeEventListener('abort', stop)
   }
+  return heard($, { exitCode, ...out })
+}
+
+/**
+ * What a run of `ai thread hook claude`, `ran`, answered: a JSON object, or nothing. A run that
+ * failed, or answered what the plugin cannot read, answers why; a warning ai wrote on stderr is
+ * logged.
+ */
+function heard($: EngineInterface, ran: Ran): Answer {
+  const said = ran.stderr.trim()
+  if (ran.exitCode !== 0) return { failed: `ai thread hook failed: ${said || `ai exited with code ${ran.exitCode}.`}` }
+  if (said !== '') $.ui.log(said)
+  return answered(ran.stdout)
+}
+
+/** The answer `ai thread hook claude` printed, `stdout`. */
+function answered(stdout: string): Answer {
+  if (stdout.trim() === '') return {}
+  const isObject = (v: unknown): v is Record<string, unknown> =>
+    typeof v === 'object' && v !== null && !Array.isArray(v)
+  const isText = (v: unknown): v is string | undefined => v === undefined || typeof v === 'string'
+  try {
+    const a: unknown = JSON.parse(stdout)
+    const specific = isObject(a) ? (a.hookSpecificOutput ?? {}) : undefined
+    if (isObject(a) && isObject(specific)) {
+      const { systemMessage: failed } = a
+      const { additionalContext: view, thread } = specific
+      if (isText(failed) && isText(view) && isText(thread)) return { thread, view, failed }
+    }
+  } catch {
+    // Answered below.
+  }
+  return { failed: `ai thread hook answered what the plugin cannot read: ${stdout.trim()}` }
+}
+
+/** The event of session `id`, of transcript `path` when known, called `name`. */
+function eventOf(name: HookEvent['hook_event_name'], id: string, path: string | undefined): HookEvent {
+  return { hook_event_name: name, session_id: id, ...(path === undefined ? {} : { transcript_path: path }) }
 }
 
 function sessionArgs(id: string, path: string | undefined): string[] {
@@ -109,19 +188,10 @@ async function session($: EngineInterface): Promise<string[]> {
   return sessionArgs(id, await transcriptOf($, id))
 }
 
-async function view($: EngineInterface, args: string[], fallback: string): Promise<string | undefined> {
-  const ran = await compactSession($, args)
-  if (ran.exitCode === 0 && ran.stdout !== '') return ran.stdout
-  if (ran.exitCode !== 0 && ran.exitCode !== NOT_ATTACHED) {
-    $.ui.log(`ai thread compact-session failed; ${fallback}. ${ran.stderr.trim()}`)
-  }
-  return undefined
-}
-
-/** Syncs or ends the session, logging why it failed. */
-async function sync($: EngineInterface, command: 'sync-session' | 'end-session', args: string[]): Promise<void> {
-  const ran = await thread($, [command, ...args])
-  if (ran.exitCode !== 0 && ran.exitCode !== NOT_ATTACHED) $.ui.log(`ai thread ${command} failed: ${ran.stderr.trim()}`)
+/** Sends `event`, a turn's end or the session's, with the 30 s limit, logging what failed. */
+async function sync($: EngineInterface, event: HookEvent): Promise<void> {
+  const { failed } = await hook($, event)
+  if (failed !== undefined) $.ui.log(failed)
 }
 
 function outcome(ran: Ran): string {
@@ -257,8 +327,8 @@ async function begin($: EngineInterface, direction: string, unready?: string): P
 /**
  * Carries the thread of session `old` into a new session: `/clear`, then `view` as the new
  * session's first row, before a notification that waited can start a turn there, then, once
- * both transcripts are flushed, the new session attached where `old` is, and started on
- * `direction`. `/clear` keeps the session's name. Logs what happened: what failed, and what the
+ * both transcripts are flushed, the new session attached where `old` is, ai killed past
+ * `LONG_MS`, and started on `direction`. `/clear` keeps the session's name. Logs what happened: what failed, and what the
  * session holds.
  */
 async function carry($: EngineInterface, old: string, view: string, direction: string): Promise<void> {
@@ -281,43 +351,50 @@ async function carry($: EngineInterface, old: string, view: string, direction: s
     unseen = String(err)
   }
   await $.clock.sleep(FLUSH_MS)
-  const args = ['carry-session', '--from', old, ...sessionArgs(id, await transcriptOf($, id))]
-  const carried = await thread($, args, LONG_MS)
+  const start: HookEvent = {
+    ...eventOf('SessionStart', id, await transcriptOf($, id)),
+    source: 'clear',
+    previous_session_id: old,
+  }
+  const carried = await hook($, start, LONG_MS)
   const holds =
     unseen === undefined
       ? "It holds your memory's view and the thread's."
       : `It holds no view, which was refused (${unseen}): have Claude run ai view.`
-  if (carried.exitCode === 0) {
-    $.ui.log(`Folded into a new session. ${carried.stdout.trim()} ${holds}`)
+  if (carried.thread !== undefined) {
+    $.ui.log(`Folded into a new session. Attached to ${carried.thread}. ${holds}`)
+    if (carried.failed !== undefined) $.ui.log(carried.failed)
   } else {
-    const why = carried.exitCode === NOT_ATTACHED ? `Session ${old} is attached to none now.` : carried.stderr.trim()
+    const why = carried.failed ?? `Session ${old} is attached to none now.`
     $.ui.log(
-      `Folded into a new session, which is attached to no thread: ai thread carry-session failed. ${why} ${holds} Attach it with /ai attach <name>.`,
+      `Folded into a new session, which is attached to no thread: ${why} ${holds} Attach it with /ai attach <name>.`,
     )
   }
   const unready =
-    unseen !== undefined ? 'the new session holds no view' : carried.exitCode !== 0 ? 'it is attached to no thread' : undefined
+    unseen !== undefined ? 'the new session holds no view' : carried.thread === undefined ? 'it is attached to no thread' : undefined
   await begin($, direction, unready)
 }
 
-/** A session whose thread's view `ai thread compact-session` built: its id, its `ai` arguments, and whether it is attached. */
+/** A session whose thread's view `ai thread hook claude` built for a fold: its id, its `ai` arguments, and whether it is attached. */
 type Built = { old: string; args: string[]; isAttached: boolean }
 
 /**
  * Builds the thread's view of the session once its transcript is flushed, writing the lines it
- * needs, however long they take. Returns the session as built, or why it folds nothing.
+ * needs, however long they take. Returns the session as built, or why it folds nothing. What ai
+ * says failed beside a thread, which left the view built, is logged.
  */
 async function build($: EngineInterface, cancelled: AbortSignal): Promise<Built | { failed: string }> {
   await $.clock.sleep(FLUSH_MS)
   const old = await $.session.id()
-  const args = sessionArgs(old, await transcriptOf($, old))
-  const ready = await compactSession($, args, cancelled)
+  const path = await transcriptOf($, old)
+  const ready = await viewHook($, eventOf('Fold', old, path), cancelled)
   if (cancelled.aborted) return { failed: 'Not folded: cancelled.' }
-  if (ready.exitCode !== 0 && ready.exitCode !== NOT_ATTACHED) return { failed: `Not folded: ${outcome(ready)}` }
-  if (ready.exitCode === 0 && ready.stdout === '') return { failed: 'Not folded: the thread holds nothing yet.' }
-  const isAttached = ready.exitCode === 0
+  const isAttached = ready.thread !== undefined
+  if (ready.failed !== undefined && !isAttached) return { failed: `Not folded: ${ready.failed}` }
+  if (ready.failed !== undefined) $.ui.log(ready.failed)
+  if (isAttached && (ready.view ?? '') === '') return { failed: 'Not folded: the thread holds nothing yet.' }
   if (!isAttached && (await isWithheld($))) return { failed: WITHHELD }
-  return { old, args, isAttached }
+  return { old, args: sessionArgs(old, path), isAttached }
 }
 
 /**
@@ -659,9 +736,11 @@ export const register: Register = on => {
     await $.state.set(transcript, { session: e.session_id, path: e.transcript_path })
     const started = await next(e)
     if (e.source !== 'startup') return started
-    const seed = await view($, sessionArgs(e.session_id, e.transcript_path), "starting without the thread's view")
-    if (seed === undefined) return started
-    return { ...started, additionalContext: [...(started.additionalContext ?? []), seed] }
+    const event = eventOf('SessionStart', e.session_id, e.transcript_path)
+    const { view, failed } = await viewHook($, { ...event, source: e.source })
+    if (failed !== undefined) $.ui.log(failed)
+    if (view === undefined || view === '') return started
+    return { ...started, additionalContext: [...(started.additionalContext ?? []), view] }
   })
 
   on('session.compact', async ($, e, next) => {
@@ -678,14 +757,14 @@ export const register: Register = on => {
   })
 
   on('classic.Stop', async ($, e, next) => {
-    const args = sessionArgs(e.session_id, e.transcript_path)
-    $.clock.after(FLUSH_MS, () => sync($, 'sync-session', args))
+    const event = eventOf('Stop', e.session_id, e.transcript_path)
+    $.clock.after(FLUSH_MS, () => sync($, event))
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
     const ended = await next(e)
-    await sync($, 'end-session', sessionArgs(e.sessionId, await transcriptOf($, e.sessionId)))
+    await sync($, eventOf('SessionEnd', e.sessionId, await transcriptOf($, e.sessionId)))
     return ended
   })
 

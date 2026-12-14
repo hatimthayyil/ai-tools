@@ -5,7 +5,7 @@ use std::{
     cmp::Reverse,
     collections::BTreeMap,
     env, fs,
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal, Read, Write},
     ops::Range,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -26,7 +26,10 @@ use crate::{
     backup, error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
-    harness::{self, Harness, Launch, Launcher},
+    harness::{
+        self, Harness, Launch, Launcher,
+        hook::{Answer, Began, Event, Kind},
+    },
     page,
     progress::{About, Mode, Past, Progress},
     project::Project,
@@ -49,8 +52,13 @@ use crate::{
     },
 };
 
-/// The exit code of plumbing for a session attached to no thread; it prints nothing.
+/// The exit code of `ai thread pair-name` for a session attached to no thread; it prints nothing.
 pub const NOT_ATTACHED: u8 = 3;
+
+/// What the help of `ai thread hook` says of its input, output and exit code.
+const HOOK_HELP: &str = "The harness's hook gives the event as one JSON object on stdin; ai answers in that harness's hook output format, and prints nothing when it has nothing to say. It exits 0 whenever it could read the event, a failure inside it told in the answer, and 1 when it could not, the reason on stderr.
+
+claude: the ai plugin's events, in Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact), and previous_session_id for a session that goes on from another, as after a fold's /clear. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.thread, the thread the session is attached to after the event.";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -146,6 +154,14 @@ enum Command {
         #[command(flatten)]
         session: Session,
     },
+    #[command(
+        about = "copy this session's new entries into its thread, as the end of each turn does.",
+        after_help = "Run it before a view where you need the turn in progress: a view holds a session's turn once the turn has ended and the session is synced."
+    )]
+    Sync {
+        #[command(flatten)]
+        session: Session,
+    },
     #[command(about = "open a line of the view, or any turn, item or range.")]
     Zoom {
         #[command(flatten)]
@@ -183,41 +199,12 @@ enum Command {
     Backup,
     #[command(
         hide = true,
-        about = "plumbing: copy this session's new entries into its thread."
+        about = "plumbing: act on an event of a harness's session, read from its hook's JSON on stdin, and answer in its hook format.",
+        after_help = HOOK_HELP
     )]
-    SyncSession {
-        #[command(flatten)]
-        session: Session,
-    },
-    #[command(
-        hide = true,
-        about = "plumbing: sync, then print the view this session folds to; fails if a line it needs cannot be written."
-    )]
-    CompactSession {
-        #[command(flatten)]
-        session: Session,
-    },
-    #[command(
-        hide = true,
-        about = "plumbing: copy the ended session's last entries into its thread, then ask for the store to be committed."
-    )]
-    EndSession {
-        #[command(flatten)]
-        session: Session,
-    },
-    #[command(
-        hide = true,
-        about = "plumbing: attach this session to the thread session --from is attached to, after that session's last entries; a new binding goes on from its branch."
-    )]
-    CarrySession {
-        #[arg(
-            long,
-            value_name = "SESSION",
-            help = "the session this one goes on from"
-        )]
-        from: String,
-        #[command(flatten)]
-        session: Session,
+    Hook {
+        #[arg(help = "the harness whose hook runs it", add = ArgValueCandidates::new(complete::harnesses))]
+        harness: Harness,
     },
     #[command(
         hide = true,
@@ -401,7 +388,7 @@ fn harness_help() -> String {
 pub const THREAD_HELP: &str = "the thread [default: the one this session is attached to, else the project's only thread, else one you pick on a terminal]";
 
 /// What the help of `ai view` and `ai thread view` says of the session's turn in progress.
-pub const VIEW_HELP: &str = "A view only reads: a session's turn is in its thread once the turn ends, when the session is synced.";
+pub const VIEW_HELP: &str = "A view only reads: a session's turn is in its thread once the turn ends, when the session is synced; ai thread sync syncs it sooner.";
 
 /// The thread a command reads, by `-t`, as [`pick`] resolves it.
 #[derive(Args, Debug)]
@@ -561,9 +548,9 @@ impl Cli {
     /// Runs in `cwd` on `homes`, printing to `out`; views, zooms and searches print whole on a
     /// `terminal`.
     /// Events commit the store: creating, renaming, moving or removing a thread, attaching,
-    /// detaching, resuming, a build but the background summariser's, a compaction and a session's
-    /// end. A turn's sync leaves what it wrote for the next event's commit. The events
-    /// Claude Code's hooks run (a compaction, a carry, a session's end) only ask for their commit
+    /// detaching, resuming, a build but the background summariser's, and the hook events of
+    /// [`hook`] that write more than a sync. A sync, at a turn's end or by `ai thread sync`,
+    /// leaves what it wrote for the next event's commit. The hook events only ask for their commit
     /// ([`When::Later`]); every other command tells of a failed one.
     pub fn run(
         self,
@@ -591,10 +578,7 @@ impl Cli {
                 Some(name) => (format!("ai thread build {name}"), When::Now),
                 None => ("ai thread build".into(), When::Now),
             },
-            Command::CompactSession { .. } => ("ai thread compact-session".into(), When::Later),
-            Command::EndSession { .. } => ("ai thread end-session".into(), When::Later),
-            Command::CarrySession { .. } => ("ai thread carry-session".into(), When::Later),
-            Command::Resume(_) | Command::Backup | Command::Move { .. } => {
+            Command::Resume(_) | Command::Backup | Command::Move { .. } | Command::Hook { .. } => {
                 return command.dispatch(homes, cwd, out, terminal);
             }
             Command::List { .. }
@@ -602,7 +586,7 @@ impl Cli {
             | Command::Zoom { .. }
             | Command::Grep { .. }
             | Command::Build(_)
-            | Command::SyncSession { .. }
+            | Command::Sync { .. }
             | Command::SessionName { .. }
             | Command::PairName { .. } => {
                 tell_failed(homes);
@@ -666,12 +650,8 @@ impl Command {
             ),
             Command::Build(a) => build_cmd(homes, cwd, out, a),
             Command::Backup => super::backup::check(homes, out, &mut io::stderr()),
-            Command::SyncSession { session } => sync_session(homes, cwd, session),
-            Command::EndSession { session } => end_session(homes, cwd, session),
-            Command::CarrySession { from, session } => {
-                carry_session(homes, cwd, out, &from, session)
-            }
-            Command::CompactSession { session } => compact_session(homes, cwd, out, session),
+            Command::Sync { session } => sync(homes, cwd, out, session),
+            Command::Hook { harness } => hook(homes, cwd, out, harness, &mut io::stdin().lock()),
             Command::SessionName { name } => session_name(homes, cwd, out, &name),
             Command::PairName {
                 name,
@@ -1842,12 +1822,32 @@ fn detach(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<
     Ok(ExitCode::SUCCESS)
 }
 
-fn sync_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
+/// `ai thread sync`: copies session `s`'s new entries into its thread, as [`sync_into`] does, and
+/// says how many it copied. An error outside a session, outside a project, and for a session
+/// attached to no thread.
+fn sync(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
     let Some(c) = s.current()? else {
-        return not_attached();
+        bail!("No session: run this inside a session, or pass --harness and --session.");
     };
+    Project::require(homes, cwd)?;
+    match sync_into(homes, cwd, c)? {
+        None => bail!("This session is not attached to a thread."),
+        Some((thread, 0)) => writeln!(out, "Thread {thread} already holds all of this session.")?,
+        Some((thread, n)) => writeln!(
+            out,
+            "Copied {} into thread {thread}.",
+            plural(n, "new item")
+        )?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Copies session `c`'s new entries into its thread in `homes`, then starts the thread's
+/// background summariser if that added any: the thread and how many items it added. `None`
+/// outside a project, and while the session is attached to no thread.
+fn sync_into(homes: &Homes, cwd: &Path, c: Current) -> Result<Option<(String, u64)>> {
     let Some(store) = Store::find_in(homes, cwd)? else {
-        return not_attached();
+        return Ok(None);
     };
     let sync = write::Sync {
         harness: c.harness.name().into(),
@@ -1855,43 +1855,131 @@ fn sync_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
         transcript: c.transcript,
     };
     match sync.apply(&store)? {
-        Synced::NotAttached => not_attached(),
+        Synced::NotAttached => Ok(None),
         Synced::Attached { thread, added } => {
             if !added.is_empty() {
                 start_summariser(homes, cwd, &thread)?;
             }
-            Ok(ExitCode::SUCCESS)
+            let n = added.items.end - added.items.start + added.agent_items;
+            Ok(Some((thread, n)))
         }
     }
 }
 
-/// Syncs session `s` a last time, then starts a backup run if the settings ask for one at a
-/// session's end, attached or not; a run that can't start is told, and the sync's outcome stands.
-fn end_session(homes: &Homes, cwd: &Path, s: Session) -> Result<ExitCode> {
-    let synced = sync_session(homes, cwd, s);
-    if let Err(e) = backup::at_session_end(homes) {
-        eprintln!(
-            "The session's end started no backup run: {}",
-            error::line(&e)
-        );
-    }
-    synced
-}
-
-/// Attaches session `s` to the thread session `from` is attached to, as [`write::Carry`] does;
-/// outside a project, or while `from` is attached to no thread, it is not attached.
-fn carry_session(
+/// `ai thread hook <h>`: reads an event from `input` as harness `h`'s hook gives it, acts on it
+/// ([`answer`]), and prints the answer in `h`'s hook format. An error, and so exit 1, only when
+/// ai answers no hook of `h` or `input` is not an event it reads; a failure inside is told in the
+/// answer.
+fn hook(
     homes: &Homes,
     cwd: &Path,
     out: &mut dyn Write,
-    from: &str,
-    s: Session,
+    h: Harness,
+    input: &mut dyn Read,
 ) -> Result<ExitCode> {
-    let Some(c) = s.current()? else {
-        bail!("No session: run this inside a session, or pass --harness and --session.");
+    let Some(format) = h.adapter().hook() else {
+        bail!("ai answers no hook of {h} yet.");
     };
+    let mut bytes = Vec::new();
+    input
+        .read_to_end(&mut bytes)
+        .context("Cannot read the hook's input from stdin.")?;
+    let event = format.event(&bytes)?;
+    let answer = answer(homes, cwd, h, &event);
+    write!(out, "{}", format.answer(&event, &answer)?)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What ai does for `event` of a session of harness `h` in `homes`, and its answer, a failure
+/// told there in words for the event:
+///
+/// - a start after another session of the same window: attached where that one is ([`carry`]);
+/// - a new start: synced, and the thread's view, its lines built first ([`viewed`]);
+/// - any other start, and a turn's end: synced ([`sync_into`]);
+/// - the end: synced, then a backup run if the settings ask for one ([`ended`]);
+/// - a fold: as a new start.
+///
+/// Each but a sync asks for the store's commit ([`When::Later`]), as `ai thread hook <h> <what>`;
+/// a sync tells of a failed one. A commit ai could not ask for is told in the answer beside what
+/// the event did.
+fn answer(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
+    let c = Current {
+        harness: h,
+        session: event.session.clone(),
+        transcript: event.transcript.clone(),
+    };
+    let later = |what: &str, op: &dyn Fn(Current) -> Result<Answer>| -> Result<Answer> {
+        let commit = write::Commit {
+            msg: format!("ai thread hook {h} {what}"),
+            when: When::Later,
+        };
+        let mut acted = None;
+        let asked = committing(homes, cwd, commit, || {
+            acted = Some(op(c.clone()));
+            Ok(())
+        });
+        let Some(acted) = acted else {
+            // `committing` runs `op` unless the store cannot be read first.
+            return Err(asked.err().unwrap_or_else(|| anyhow!("ai did nothing.")));
+        };
+        match (acted, asked) {
+            (acted, Ok(())) => acted,
+            (Ok(mut done), Err(e)) => {
+                done.failed = Some(format!(
+                    "ai could not ask for the commit of ~/ai, so what it wrote for this event \
+                     waits for the next commit: {}",
+                    error::line(&e)
+                ));
+                Ok(done)
+            }
+            (Err(e), Err(c)) => {
+                eprintln!("{}", error::line(&c));
+                Err(e)
+            }
+        }
+    };
+    let (said, acted) = match &event.kind {
+        Kind::Start {
+            after: Some(from), ..
+        } => (
+            format!("ai could not attach this session where session {from} is"),
+            later(&format!("start after {from}"), &|c| {
+                carry(homes, cwd, c, from)
+            }),
+        ),
+        Kind::Start {
+            how: Began::New,
+            after: None,
+        } => (
+            "ai could not build the thread's view, so this session starts without it".into(),
+            later("start", &|c| viewed(homes, cwd, c)),
+        ),
+        Kind::Start { .. } | Kind::TurnEnd => {
+            tell_failed(homes);
+            let synced = sync_into(homes, cwd, c.clone());
+            (
+                "ai could not copy this session's new entries into its thread".into(),
+                synced.map(|s| s.map_or_else(Answer::none, |(t, _)| Answer::attached(t))),
+            )
+        }
+        Kind::End => (
+            "ai could not copy this session's last entries into its thread".into(),
+            later("end", &|c| ended(homes, cwd, c)),
+        ),
+        Kind::Fold => (
+            "ai could not build the thread's view".into(),
+            later("fold", &|c| viewed(homes, cwd, c)),
+        ),
+    };
+    acted.unwrap_or_else(|e| Answer::failed(format!("{said}: {}", error::line(&e))))
+}
+
+/// Attaches session `c` to the thread session `from` is attached to, as [`write::Carry`] does,
+/// then starts the thread's background summariser if that added anything. Attached to none
+/// outside a project, or while `from` is attached to no thread.
+fn carry(homes: &Homes, cwd: &Path, c: Current, from: &str) -> Result<Answer> {
     let Some(store) = Store::find_in(homes, cwd)? else {
-        return not_attached();
+        return Ok(Answer::none());
     };
     let carry = write::Carry {
         transcript: c.transcript(cwd),
@@ -1900,22 +1988,42 @@ fn carry_session(
         to: c.session,
     };
     let Some(a) = carry.apply(&store)? else {
-        return not_attached();
+        return Ok(Answer::none());
     };
-    writeln!(out, "Attached to {}.", a.thread)?;
     if !a.added.is_empty() {
         start_summariser(homes, cwd, &a.thread)?;
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(Answer::attached(a.thread))
 }
 
-/// Session `s`, synced, with its threads in `homes` and the thread it is attached to; `None`
-/// outside a session or a project, or for an unattached session.
-fn synced(homes: &Homes, cwd: &Path, s: Session) -> Result<Option<(Store, Thread, Current)>> {
-    match s.current()? {
-        Some(c) => synced_session(homes, cwd, c),
-        None => Ok(None),
+/// Session `c` synced, the lines its thread's view needs built however long they take, then the
+/// view; none for a session whose branch holds no item yet, unless the view has a role to tell
+/// ([`view_in`]). An error, and no view, if a line it needs is not written.
+fn viewed(homes: &Homes, cwd: &Path, c: Current) -> Result<Answer> {
+    let Some((store, t, c)) = synced_session(homes, cwd, c)? else {
+        return Ok(Answer::none());
+    };
+    let counts = counts(&store)?;
+    let snap = ready(&store, &t, |s| read_branch(s, Some(&c), counts))?;
+    let view = view_in(&store, &t, &snap, Some(&c), counts)?;
+    Ok(Answer {
+        context: view.map(|v| v.concat()),
+        ..Answer::attached(t.name().into())
+    })
+}
+
+/// Syncs session `c` a last time, then starts a backup run if the settings ask for one at a
+/// session's end, attached or not; a run that can't start is told on stderr, and the sync's
+/// outcome stands.
+fn ended(homes: &Homes, cwd: &Path, c: Current) -> Result<Answer> {
+    let synced = sync_into(homes, cwd, c);
+    if let Err(e) = backup::at_session_end(homes) {
+        eprintln!(
+            "The session's end started no backup run: {}",
+            error::line(&e)
+        );
     }
+    Ok(synced?.map_or_else(Answer::none, |(t, _)| Answer::attached(t)))
 }
 
 /// Session `c`, synced, with its threads in `homes` and the thread it is attached to; `None`
@@ -1939,21 +2047,6 @@ fn synced_session(
     Ok(store
         .attached(c.harness.name(), &c.session)?
         .map(|(t, _)| (store, t, c)))
-}
-
-/// Sync, the lines the view needs built however long they take, then the view; nothing for a
-/// session whose branch holds no item yet, unless the view has a role to tell ([`view_in`]). An
-/// error, and no view, if a line it needs is not written.
-fn compact_session(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<ExitCode> {
-    let Some((store, t, c)) = synced(homes, cwd, s)? else {
-        return not_attached();
-    };
-    let counts = counts(&store)?;
-    let snap = ready(&store, &t, |s| read_branch(s, Some(&c), counts))?;
-    if let Some(view) = view_in(&store, &t, &snap, Some(&c), counts)? {
-        write!(out, "{}", view.concat())?;
-    }
-    Ok(ExitCode::SUCCESS)
 }
 
 /// What `ai view` prints after the memory: the project's threads, then one thread's view.

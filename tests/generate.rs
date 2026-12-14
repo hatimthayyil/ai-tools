@@ -42,7 +42,7 @@ fn completions_print_a_script_that_asks_the_ai_on_path_with_no_environment() {
             !script.contains(env!("CARGO_BIN_EXE_ai")),
             "{shell}: {script}"
         );
-        for command in ["thread", "memory", "notes", "sync-session"] {
+        for command in ["thread", "memory", "notes", "pair-name"] {
             assert!(!script.contains(command), "{shell}: {command}: {script}");
         }
     }
@@ -154,12 +154,14 @@ fn completion_offers_the_names_without_their_descriptions_when_the_tables_are_ma
 fn completion_offers_visible_commands_and_not_hidden_ones() {
     let p = Project::new();
     let offered = p.offered(&["thread", ""]);
+    for visible in ["view\t", "sync\t"] {
+        assert!(
+            offered.iter().any(|c| c.starts_with(visible)),
+            "{visible}: {offered:?}"
+        );
+    }
     assert!(
-        offered.iter().any(|c| c.starts_with("view\t")),
-        "{offered:?}"
-    );
-    assert!(
-        !offered.iter().any(|c| c.starts_with("sync-session")),
+        !offered.iter().any(|c| c.starts_with("hook")),
         "{offered:?}"
     );
 }
@@ -297,11 +299,7 @@ fn man_writes_a_page_for_each_visible_command_with_no_environment() {
             "{name}"
         );
     }
-    for hidden in [
-        "ai-man.1",
-        "ai-thread-sync-session.1",
-        "ai-memory-prompt-hook.1",
-    ] {
+    for hidden in ["ai-man.1", "ai-thread-hook.1", "ai-memory-prompt-hook.1"] {
         assert!(!names.iter().any(|n| n == hidden), "{hidden}: {names:?}");
     }
 }
