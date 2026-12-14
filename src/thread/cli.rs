@@ -1478,8 +1478,9 @@ fn pair_name(
 
 /// A new session of `h`, which `launcher` starts, attached to thread `name` and named by its
 /// address in a harness whose sessions ai names, in its worktree with its instructions, bound
-/// with its transcript, once the lines its view needs are written. `notice`, if given, is said
-/// once the harness has made the session known.
+/// with its transcript when the harness names it before the session writes it, once the lines
+/// its view needs are written. `notice`, if given, is said once the harness has made the session
+/// known.
 fn launch(
     homes: &Homes,
     cwd: &Path,
@@ -1516,7 +1517,7 @@ fn launch(
         thread: name.into(),
         harness: h.name().into(),
         session: start.session.session,
-        transcript: Some(start.session.transcript),
+        transcript: start.session.transcript,
     }
     .apply(&store)?;
     exec(&store, name, start.command)
