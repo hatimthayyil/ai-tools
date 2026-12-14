@@ -128,7 +128,7 @@
                 test -f $out/share/ai/plugins/.claude-plugin/marketplace.json
                 test -f $out/share/ai/plugins/claude/.claude-plugin/plugin.json
                 test -f $out/share/ai/plugins/claude/prompts/recall.txt
-                test -f $out/share/ai/plugins/claude/prompts/fold.txt
+                test -f $out/share/ai/plugins/claude/prompts/fold-pair.txt
                 test -f $out/share/ai/plugins/.agents/plugins/marketplace.json
                 test -f $out/share/ai/plugins/codex/.codex-plugin/plugin.json
               '';
