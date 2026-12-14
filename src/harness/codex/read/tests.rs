@@ -1386,7 +1386,7 @@ fn the_testers_own_sessions_read() {
         let Some(name) = super::super::Name::parse(name) else {
             continue;
         };
-        match Codex.items(name.session, path) {
+        match Harness::Codex.adapter().items(name.session, path) {
             Ok(_) => read += 1,
             Err(e) if e.to_string().starts_with("Cannot read codex session") => refused += 1,
             Err(e) => failed.push(e.to_string()),

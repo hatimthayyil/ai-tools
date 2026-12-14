@@ -25,7 +25,7 @@ use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    harness::{Codex, Harness, capture_at, whole},
+    harness::{Harness, capture_at, whole},
     thread::model::{Item, Kind, Marker, SourceId, Transcript},
 };
 
@@ -536,7 +536,7 @@ impl Rollout<'_> {
     /// The id of the item the record of `ordinal` makes.
     fn id(&self, ordinal: u64) -> SourceId {
         SourceId {
-            harness: Codex.name().into(),
+            harness: Harness::Codex.name().into(),
             session: self.session.into(),
             entry: self.entry(ordinal),
         }
