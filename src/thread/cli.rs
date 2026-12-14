@@ -2734,7 +2734,8 @@ mod tests {
             }),
             kind,
         };
-        answer(&homes, dir.path(), Harness::Claude, &event)
+        let hook = Harness::Claude.adapter().hook().unwrap();
+        answer(&homes, dir.path(), Harness::Claude, hook, &event)
     }
 
     #[test]
@@ -2750,5 +2751,18 @@ mod tests {
                 ..Answer::none()
             }
         );
+    }
+
+    #[test]
+    fn a_fold_is_answered_with_the_instructions_for_its_handoff_on_no_thread_too() {
+        let hook = Harness::Claude.adapter().hook().unwrap();
+        assert_eq!(
+            answered(Kind::Fold),
+            Answer {
+                handoff: Some(harness::hook::handoff(hook)),
+                ..Answer::none()
+            }
+        );
+        assert_eq!(answered(Kind::TurnEnd), Answer::none(), "only a fold");
     }
 }
