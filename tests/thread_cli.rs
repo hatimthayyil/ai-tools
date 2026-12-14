@@ -529,7 +529,7 @@ fn no_thread(o: Output) {
 
 /// The instructions for a fold's handoff that ai answers Claude Code's `Fold` with.
 fn instructions() -> String {
-    hook::instructions(Harness::Claude.adapter().hook().unwrap())
+    hook::instructions(Harness::Claude.adapter().hook().unwrap(), false)
 }
 
 /// The answer to a fold of a session attached to no thread: the instructions for its handoff,

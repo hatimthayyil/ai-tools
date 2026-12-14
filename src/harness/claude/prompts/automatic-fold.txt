@@ -1,0 +1,7 @@
+Salam. The context window is nearly full, so ai folds this session
+now; the user did not ask for this fold. Write the final message of
+this session: a handoff to the session that goes on after the fold.
+That session starts from your memory's view and this thread's, and
+this message ends the thread's newest turn, which the view shows word
+for word. There is no direction: the new session waits for the
+user's next message.
