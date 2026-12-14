@@ -2,6 +2,8 @@
 //! [`Adapter`] is everything ai asks of one: the variables it sets in the sessions it runs, where
 //! it keeps their transcripts and how to read them, which of its sessions run and what they are
 //! named, and how it starts and resumes a session. Each harness answers in its own module.
+//! [`detect`] tells which harness's session runs this process, from what each reads of the
+//! environment.
 
 mod claude;
 mod codex;
@@ -33,7 +35,7 @@ pub enum Harness {
 }
 
 impl Harness {
-    /// Every harness, in the order the environment is read when it names more than one.
+    /// Every harness, in the order they are asked and listed.
     pub(crate) const ALL: [Harness; 2] = [Harness::Claude, Harness::Codex];
 
     /// Its name in the store and on the command line.
@@ -86,6 +88,9 @@ pub trait Adapter {
     /// The id of its session that runs this process, read through `var`.
     fn session(&self, var: Env) -> Option<String>;
 
+    /// The variable [`Adapter::session`] reads the id from.
+    fn session_var(&self) -> &'static str;
+
     /// The transcript of `session` under the folder `var` names for the harness, one started in
     /// `cwd` first; `None` when there is none.
     fn transcript(&self, var: Env, session: &str, cwd: &Path) -> Option<PathBuf>;
@@ -135,6 +140,49 @@ pub trait Adapter {
 
 /// How a harness reads the environment: a variable's value by its name, `None` when it is unset.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The session that runs this process, as the environment tells it through `var`: the one
+/// harness that names a session ([`Adapter::session`]), with the session's id; `None` when no
+/// harness names one. When more than one does, as when a session of one harness is started
+/// inside a session of another, nothing tells which of them runs this process, and that is the
+/// error.
+pub fn detect(var: Env) -> Result<Option<(Harness, String)>, Several> {
+    let mut named: Vec<(Harness, String)> = Harness::ALL
+        .into_iter()
+        .filter_map(|h| Some((h, h.adapter().session(var)?)))
+        .collect();
+    match named.len() {
+        0 | 1 => Ok(named.pop()),
+        _ => Err(Several(named.into_iter().map(|(h, _)| h).collect())),
+    }
+}
+
+/// The harnesses whose sessions the environment names at once, more than one: why [`detect`]
+/// tells no session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Several(Vec<Harness>);
+
+impl Several {
+    /// The harnesses, in the order of [`Harness::ALL`].
+    pub fn harnesses(&self) -> &[Harness] {
+        &self.0
+    }
+}
+
+/// It prints as a sentence: the variables that are set, and what they leave untold.
+impl fmt::Display for Several {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let vars: Vec<&str> = self.0.iter().map(|h| h.adapter().session_var()).collect();
+        write!(
+            f,
+            "Both {} are set, as when one harness's session is started inside the other's, so ai \
+             cannot tell which session runs this command.",
+            vars.join(" and ")
+        )
+    }
+}
+
+impl std::error::Error for Several {}
 
 /// How ai names the sessions of a harness whose sessions it names. A session goes by its thread's
 /// address, the name other sessions send it messages by: one ai starts or resumes is given it
@@ -278,6 +326,35 @@ mod tests {
         assert_eq!(
             "pi".parse::<Harness>().unwrap_err().to_string(),
             "'pi' is not a harness ai knows: claude or codex."
+        );
+    }
+
+    #[test]
+    fn the_session_is_the_one_the_environment_names_and_none_when_it_names_two() {
+        let detect = |pairs: &[(&str, &str)]| {
+            detect(&|k| {
+                let found = pairs.iter().find(|(n, _)| *n == k);
+                found.map(|(_, v)| v.to_string())
+            })
+        };
+        let claude = ("CLAUDE_CODE_SESSION_ID", "s-1");
+        let codex = ("CODEX_THREAD_ID", "c-1");
+        assert_eq!(detect(&[]), Ok(None));
+        assert_eq!(detect(&[("CLAUDECODE", "1")]), Ok(None), "no session");
+        assert_eq!(detect(&[claude]), Ok(Some((Harness::Claude, "s-1".into()))));
+        assert_eq!(detect(&[codex]), Ok(Some((Harness::Codex, "c-1".into()))));
+        assert_eq!(
+            detect(&[claude, ("CODEX_THREAD_ID", "")]),
+            Ok(Some((Harness::Claude, "s-1".into()))),
+            "a variable set to nothing names no session"
+        );
+        let both = detect(&[codex, claude]).unwrap_err();
+        assert_eq!(both.harnesses(), Harness::ALL);
+        assert_eq!(
+            both.to_string(),
+            "Both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set, as when one harness's \
+             session is started inside the other's, so ai cannot tell which session runs this \
+             command."
         );
     }
 
