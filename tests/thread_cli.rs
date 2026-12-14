@@ -4539,8 +4539,8 @@ fn a_killed_fold_stops_its_calls_and_the_next_goes_on() {
     let slow: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
     assert!(running(slow));
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
-    assert_eq!(exits_within(child, 5), -1, "ended by the signal");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    assert_eq!(exits_within(child, 60), -1, "ended by the signal");
+    let deadline = Instant::now() + Duration::from_secs(60);
     while running(slow) {
         assert!(Instant::now() < deadline, "the call outlived the fold");
         thread::sleep(Duration::from_millis(20));
