@@ -64,8 +64,12 @@ pub trait Harness: Sync {
     /// if the harness would cut it.
     fn session_name<'a>(&self, address: &'a str) -> Result<&'a str>;
 
-    /// Its sessions that run on this machine, by id, each with its name if it has one. The
-    /// harness is asked under ai's own environment, and under each of `configs`, the
+    /// What the user types in a running session of the harness to name it `address`; `None`
+    /// for a harness whose sessions ai gives no name.
+    fn renaming(&self, address: &str) -> Option<String>;
+
+    /// Its sessions that run on this machine, by id, each with its name if the harness tells
+    /// one. The harness is asked under ai's own environment, and under each of `configs`, the
     /// configuration folders its sessions were started under.
     fn running(&self, configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>>;
 
@@ -180,6 +184,11 @@ fn capture_at(
         );
     }
     Ok(())
+}
+
+/// `bytes` up to its last newline: a last line without one is still being written.
+fn whole(bytes: &[u8]) -> &[u8] {
+    &bytes[..memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1)]
 }
 
 /// How far back from a transcript's end [`last_model`] looks first.

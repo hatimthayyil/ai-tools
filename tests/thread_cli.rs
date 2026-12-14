@@ -940,10 +940,18 @@ fn compact_session_fails_with_its_reason() {
         s.ai(&[&["attach", "dev"][..], &flags].concat()),
         "Attached to dev.\n",
     );
-    fs::write(&path, "{}\n").unwrap();
+    let old = json!({
+        "timestamp": "2026-12-12T10:00:00.000Z", "ordinal": 0, "type": "session_meta",
+        "payload": {"id": "p-1", "cli_version": "0.150.0", "history_mode": "paginated"},
+    });
+    fs::write(&path, format!("{old}\n")).unwrap();
     fails(
         s.ai(&[&["compact-session"][..], &flags].concat()),
-        "ai thread cannot read codex sessions.\n",
+        &format!(
+            "Cannot read codex session p-1: Codex 0.150.0 started it, and ai reads Codex sessions \
+             started by 0.177.0 or later, which label where each part of a message came from: \
+             {p}.\n"
+        ),
     );
     let o = s.ai(&["attach", "dev", "--harness", "pi", "--session", "p-2"]);
     assert_eq!(code(&o), 2, "a harness ai does not know: {}", stderr(&o));
@@ -951,6 +959,277 @@ fn compact_session_fails_with_its_reason() {
         stderr(&o).contains("'pi' is not a harness ai knows: claude or codex."),
         "{}",
         stderr(&o)
+    );
+}
+
+/// The id of the Codex session that the files of `tests/fixtures/codex` are of.
+const CODEX_SESSION: &str = "0199c0de-0001-7000-8000-00000000c0de";
+
+/// The text of a rollout file of [`CODEX_SESSION`] in `tests/fixtures/codex`.
+fn codex_fixture(name: &str) -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex");
+    fs::read_to_string(p.join(name)).unwrap()
+}
+
+impl Sandbox {
+    /// The sandbox's Codex home, which `ai` is told of only through [`Sandbox::ai_codex`].
+    fn codex_home(&self) -> PathBuf {
+        self.root.join("codex")
+    }
+
+    /// Writes `text` as the rollout file of [`CODEX_SESSION`], where Codex keeps a session
+    /// begun on 12 December 2026.
+    fn rollout(&self, text: &str) -> PathBuf {
+        let day = self.codex_home().join("sessions/2026/12/12");
+        fs::create_dir_all(&day).unwrap();
+        let p = day.join(format!("rollout-2026-12-12T10-00-00-{CODEX_SESSION}.jsonl"));
+        fs::write(&p, text).unwrap();
+        p
+    }
+
+    /// `ai thread args` for [`CODEX_SESSION`], run in the repository with `CODEX_HOME` set to
+    /// the sandbox's Codex home.
+    fn ai_codex(&self, args: &[&str]) -> Output {
+        self.cmd(&self.repo())
+            .env("CODEX_HOME", self.codex_home())
+            .args(args)
+            .args(["--harness", "codex", "--session", CODEX_SESSION])
+            .output()
+            .unwrap()
+    }
+}
+
+/// A file opened as Codex opens a lock file, and locked as it locks one.
+fn codex_lock(path: &Path) -> File {
+    let file = File::options().read(true).write(true).open(path).unwrap();
+    file.try_lock().unwrap();
+    file
+}
+
+/// `rename` tells of the sessions ai names, and ai names no Codex session.
+#[test]
+fn remove_refuses_while_an_attached_codex_session_runs_and_rename_says_nothing_of_it() {
+    let s = Sandbox::new();
+    s.rollout(&codex_fixture("plain.jsonl"));
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_codex(&["attach", "dev"]), "Attached to dev.\n");
+    let locks = s.codex_home().join("thread-writer-locks");
+    fs::create_dir_all(&locks).unwrap();
+    let coordination = locks.join(".coordination.lock");
+    let session = locks.join(format!("{CODEX_SESSION}.lock"));
+    fs::write(&coordination, "").unwrap();
+    fs::write(&session, "").unwrap();
+
+    // These runs are told of no Codex home: the session's is known from where its rollout
+    // file sits, kept when the session was attached.
+    let open = codex_lock(&session);
+    fails(
+        s.ai(&["remove", "dev"]),
+        &format!(
+            "Thread dev's session codex {CODEX_SESSION} is running. End it, then try again.\n"
+        ),
+    );
+    ok(
+        s.ai(&["rename", "dev", "reviewer"]),
+        "Renamed thread dev to reviewer.\n",
+    );
+
+    let asking = codex_lock(&coordination);
+    fails(
+        s.ai(&["remove", "reviewer"]),
+        &format!(
+            "Cannot tell whether thread reviewer's sessions are running: another process has \
+             held Codex's lock {} for 2s.\n",
+            coordination.display()
+        ),
+    );
+    // A Claude Code session of the thread runs too. Codex cannot tell, as its lock is held:
+    // a rename still tells what Claude Code told, and a removal is refused.
+    s.transcript("s-1", &talk(1, |k| format!("ask {k}")));
+    ok(
+        s.ai_in("s-1", &["attach", "reviewer"]),
+        "Attached to reviewer.\n",
+    );
+    fs::write(
+        s.root.join("out/agents.json"),
+        r#"[{"sessionId":"s-1","name":"repo.reviewer"}]"#,
+    )
+    .unwrap();
+    // Codex's coordination lock is held, so a rename that asked Codex would wait for it and
+    // then say on stderr that it cannot tell. The exact stderr is how this test sees that it
+    // did not ask.
+    let o = s.ai(&["rename", "reviewer", "dev"]);
+    assert_eq!(
+        (code(&o), stdout(&o).as_str(), stderr(&o).as_str()),
+        (
+            0,
+            "Renamed thread reviewer to dev.\n",
+            "Session claude s-1 still runs as repo.reviewer. Name it again there: /rename \
+             repo.dev\n"
+        )
+    );
+    fails(
+        s.ai(&["remove", "dev"]),
+        &format!(
+            "Cannot tell whether thread dev's sessions are running: another process has held \
+             Codex's lock {} for 2s.\n",
+            coordination.display()
+        ),
+    );
+    ok(
+        s.ai(&["rename", "dev", "reviewer"]),
+        "Renamed thread dev to reviewer.\n",
+    );
+    drop(asking);
+    fails(
+        s.ai(&["remove", "reviewer"]),
+        &format!(
+            "Thread reviewer's sessions claude s-1 (repo.reviewer), codex {CODEX_SESSION} are \
+             running. End them, then try again.\n"
+        ),
+    );
+    fs::write(s.root.join("out/agents.json"), "[]").unwrap();
+    fails(
+        s.ai(&["remove", "reviewer"]),
+        &format!(
+            "Thread reviewer's session codex {CODEX_SESSION} is running. End it, then try \
+             again.\n"
+        ),
+    );
+
+    drop(open);
+    let o = s.ai(&["remove", "reviewer"]);
+    assert_eq!(
+        code(&o),
+        0,
+        "a lock file nobody holds says nothing: {}",
+        stderr(&o)
+    );
+    assert!(stdout(&o).starts_with("Removed thread reviewer. Restore it: "));
+    assert!(session.exists(), "and ai removes none");
+}
+
+/// `resume.jsonl` holds two turns of one Codex session, which was resumed between them; its
+/// first eight lines are the first turn. Each turn has a message a hook injected before the
+/// prompt, which is no part of the conversation.
+#[test]
+fn a_codex_session_attached_to_a_thread_is_synced_and_read() {
+    let s = Sandbox::new();
+    let text = codex_fixture("resume.jsonl");
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let path = s.rollout(&lines[..8].concat());
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_codex(&["attach", "dev"]), "Attached to dev.\n");
+    let first = "0.0|user: Add a changelog entry.\n0.1|ai: Added it under Unreleased.\n";
+    ok(s.ai_codex(&["zoom", "0"]), first);
+    let list = stdout(&s.ai_codex(&["list"]));
+    assert!(list.starts_with("dev  1 turn  "), "{list}");
+    assert!(
+        list.contains(&format!("\n  codex  {CODEX_SESSION}  attached  ")),
+        "{list}"
+    );
+
+    // Codex resumes the session and writes on in the same file, half of a line at first.
+    let half = lines[8..12].concat() + &lines[12][..lines[12].len() / 2];
+    fs::write(&path, lines[..8].concat() + &half).unwrap();
+    ok(s.ai_codex(&["sync-session"]), "");
+    ok(
+        s.ai(&["zoom", "-t", "dev", "1"]),
+        "1.0|user: Now tag the release.\n",
+    );
+    fs::write(&path, &text).unwrap();
+    ok(s.ai_codex(&["sync-session"]), "");
+
+    // The thread holds the session's turns: these runs name no session and no Codex home.
+    let second = "1.0|user: Now tag the release.\n1.1|ai: Tagging.\n1.2|ai: Tagged v1.2.0.\n";
+    ok(s.ai(&["zoom", "-t", "dev", "0"]), first);
+    ok(s.ai(&["zoom", "-t", "dev", "1"]), second);
+    let view = stdout(&s.ai(&["view", "dev"]));
+    assert!(view.starts_with("# Thread `dev`\n"), "{view}");
+    assert_eq!(
+        section(&view, "Turns"),
+        [
+            "0.0|user: Add a changelog entry.",
+            "0.1|ai: Added it under Unreleased.",
+            "1.0|user: Now tag the release.",
+            "1.1|ai: Tagging.",
+            "1.2|ai: Tagged v1.2.0.",
+        ]
+    );
+    ok(
+        s.ai(&["grep", "-t", "dev", "-i", "tagged"]),
+        "1.2|ai: Tagged v1.2.0.\n1 match.\n",
+    );
+    ok(
+        s.ai(&["grep", "-t", "dev", "changelog"]),
+        "0.0|user: Add a changelog entry.\n1 match.\n",
+    );
+    let injected = s.ai(&["grep", "-t", "dev", "awake"]);
+    assert_eq!(
+        (code(&injected), stdout(&injected).as_str()),
+        (1, "No match.\n"),
+        "what a hook injected is not in the thread"
+    );
+    let list = stdout(&s.ai(&["list"]));
+    assert!(list.starts_with("dev  2 turns  "), "{list}");
+}
+
+/// Codex leaves the file a session began in as it was, and the session goes on in a new file,
+/// named with a rollout id, in the folder of the day it was taken back.
+#[test]
+fn a_codex_session_taken_back_to_an_earlier_message_is_not_synced_from_its_old_file() {
+    let s = Sandbox::new();
+    let began = s.rollout(&codex_fixture("resume.jsonl"));
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_codex(&["attach", "dev"]), "Attached to dev.\n");
+    ok(s.ai_codex(&["sync-session"]), "");
+
+    let day = s.codex_home().join("sessions/2026/12/13");
+    fs::create_dir_all(&day).unwrap();
+    let on = day.join(format!(
+        "rollout-2026-12-13T09-00-00-{CODEX_SESSION}_0199c0de-0002-7000-8000-00000000c0de.jsonl"
+    ));
+    let first = json!({
+        "timestamp": "2026-12-13T09:00:00.000Z", "ordinal": 8, "type": "session_meta",
+        "payload": {
+            "id": CODEX_SESSION, "session_id": CODEX_SESSION, "cwd": "/work/app",
+            "cli_version": "0.177.3", "source": "cli", "history_mode": "paginated",
+            "history_base": {
+                "thread_id": CODEX_SESSION, "end_ordinal_exclusive": 8, "end_byte_offset": 2600,
+            },
+        },
+    });
+    fs::write(&on, format!("{first}\n")).unwrap();
+    let refused = format!(
+        "Cannot read codex session {CODEX_SESSION}: it was taken back to an earlier message and \
+         goes on in {}, and ai does not read such a session yet: {}.\n",
+        on.display(),
+        began.display()
+    );
+    // The sync is told of no transcript and no Codex home: it reads the path the thread
+    // keeps, the file the session began in.
+    let flags = ["--harness", "codex", "--session", CODEX_SESSION];
+    fails(s.ai(&[&["sync-session"][..], &flags].concat()), &refused);
+    fails(s.ai_codex(&["sync-session"]), &refused);
+    ok(
+        s.ai(&["zoom", "-t", "dev", "1"]),
+        "1.0|user: Now tag the release.\n1.1|ai: Tagging.\n1.2|ai: Tagged v1.2.0.\n",
+    );
+    let again = stderr(&s.ai_codex(&["attach", "dev"]));
+    assert!(
+        again.starts_with(&format!(
+            "Cannot read codex session {CODEX_SESSION}: it continues session {CODEX_SESSION} "
+        )),
+        "found by its name, the file it goes on in is refused by its first record: {again}"
     );
 }
 
