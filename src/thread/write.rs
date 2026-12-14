@@ -1025,7 +1025,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_sync_finishing_last_preserves_newer_progress() {
+    fn a_newer_sync_waits_for_an_older_one_and_the_thread_keeps_its_progress() {
         let dir = tempfile::TempDir::new().unwrap();
         let store = init(dir.path(), &["dev"]);
         let all = plain();
@@ -1061,6 +1061,9 @@ mod tests {
             let store = open(&path);
             sync("claude", "s-1", None).apply(&store).unwrap()
         });
+        // The newer sync waits for the session's lock, which the older holds while it reads: the
+        // older cannot finish after it and set the session back to what it read.
+        waiting_for(&store.session_file("claude", "s-1"), 1);
         resume.send(()).unwrap();
         older.join().unwrap();
         newer.join().unwrap();
