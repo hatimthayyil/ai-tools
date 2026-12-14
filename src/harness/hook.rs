@@ -19,19 +19,23 @@ pub trait Hook {
     fn answer(&self, event: &Event, answer: &Answer) -> Result<String>;
 
     /// The opening of the instructions for a fold's handoff ([`instructions`]), a paragraph or
-    /// more ending in a newline: how the user asked for the fold in this harness, where their
-    /// direction is, and where the work goes on once the handoff is written.
-    fn fold_opening(&self) -> &'static str;
+    /// more ending in a newline. For a fold the user asked for: how they asked for it in this
+    /// harness, where their direction is, and where the work goes on once the handoff is
+    /// written. For an `automatic` fold, one ai starts at the end of the turn that reaches
+    /// `[thread] fold-at`: that the context window is nearly full, so ai folds now, that there
+    /// is no direction, and where the work goes on.
+    fn fold_opening(&self, automatic: bool) -> &'static str;
 }
 
 /// The instructions for a fold's handoff that are the same in every harness: what to write, in
 /// which parts, how to cite it, and how to aim it at a direction.
 const COMMON: &str = include_str!("prompts/fold.txt");
 
-/// The instructions for a fold's handoff in the harness `hook` answers for: its opening, a blank
-/// line, then what every harness's fold asks for.
-pub fn instructions(hook: &dyn Hook) -> String {
-    format!("{}\n{COMMON}", hook.fold_opening())
+/// The instructions for a fold's handoff in the harness `hook` answers for, for a fold the user
+/// asked for or an `automatic` one: its opening ([`Hook::fold_opening`]), a blank line, then
+/// what every harness's fold asks for.
+pub fn instructions(hook: &dyn Hook, automatic: bool) -> String {
+    format!("{}\n{COMMON}", hook.fold_opening(automatic))
 }
 
 /// An event of a harness's session.
@@ -72,7 +76,8 @@ pub enum Kind {
     /// It started, as `how` says. `after` is the session before it in the same window, when the
     /// hook tells it: this one goes on from that one.
     Start { how: Began, after: Option<String> },
-    /// A turn of it ended.
+    /// A turn of it ended. ai's answer may ask the harness to fold the session now
+    /// ([`Answer::instructions`]).
     TurnEnd,
     /// It ended.
     End,
@@ -104,8 +109,18 @@ pub struct Answer {
     pub thread: Option<String>,
     /// Text for the model: the thread's view.
     pub context: Option<String>,
-    /// Text for the model: the instructions for a fold's handoff ([`instructions`]), in every
-    /// answer to a fold, attached or not, failed or not.
+    /// Text for the model: the instructions for a fold's handoff ([`instructions`]).
+    ///
+    /// - In an answer to a fold ([`Kind::Fold`]): always, attached or not, failed or not, with
+    ///   the opening for a fold the user asked for.
+    /// - In an answer to a turn's end ([`Kind::TurnEnd`]): "fold now". The session's context
+    ///   reached `[thread] fold-at` in that turn, with `auto-fold` on
+    ///   ([`crate::thread::Table::folds`]), so the harness is to have the model write the
+    ///   handoff from these instructions, which open as an automatic fold's, then fold the
+    ///   session as its own fold does. Absent, the session goes on. How the harness carries
+    ///   this out is its own, such as by blocking the turn's end with the instructions, or by
+    ///   running its fold once the turn is over. ai asks for it in no answer yet.
+    /// - In any other answer: absent.
     pub instructions: Option<String>,
     /// Lines for the user beside what failed, each once: warnings, such as that an earlier
     /// commit of `~/ai` failed or that a file a thread read is gone, which a command other than
