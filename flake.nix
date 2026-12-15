@@ -165,12 +165,17 @@
             cargo-machete ${src}
             touch $out
           '';
+
+          # The desktop app: its own Cargo workspace under app/, built apart from the CLI, so that
+          # the CLI's derivations take neither Zig nor libghostty-vt as inputs.
+          app = import ./nix/app.nix { inherit pkgs craneLib; };
         in
         {
           packages = {
             inherit ai;
             default = ai;
-          };
+          }
+          // app.packages;
           checks = {
             inherit
               tests
@@ -178,7 +183,8 @@
               clippy
               machete
               ;
-          };
+          }
+          // app.checks;
         };
     in
     {
