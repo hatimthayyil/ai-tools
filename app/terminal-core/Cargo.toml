@@ -10,6 +10,14 @@ publish.workspace = true
 
 [dependencies]
 libghostty-vt.workspace = true
+# Directly, for its links metadata: the build script reads the library's version.h through
+# DEP_GHOSTTY_VT_INCLUDE.
+libghostty-vt-sys.workspace = true
+
+[build-dependencies]
+# For the binding's header version (VT_VERSION_*), which the build script compares with the
+# library's.
+libghostty-vt-sys.workspace = true
 
 [lints]
 workspace = true
