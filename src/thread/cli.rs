@@ -1240,6 +1240,16 @@ struct Live {
     name: Option<String>,
 }
 
+impl Live {
+    /// How a message names it: its harness, its id, then its name in brackets if it has one.
+    fn label(&self, harness: Harness) -> String {
+        match &self.name {
+            Some(name) => format!("{harness} {} ({name})", self.session),
+            None => format!("{harness} {}", self.session),
+        }
+    }
+}
+
 /// What one harness told of a thread's sessions: those that run on this machine, or why it
 /// cannot tell.
 type Told = (Harness, Result<Vec<Live>>);
@@ -1317,11 +1327,8 @@ fn running_in(
 /// An error naming each of `sessions` of thread `name` that runs on this machine.
 fn refuse_running(store: &Store, name: &str, sessions: &[(String, String)]) -> Result<()> {
     let running: Vec<String> = running_in(store, name, sessions)?
-        .into_iter()
-        .map(|(harness, live)| match live.name {
-            Some(name) => format!("{harness} {} ({name})", live.session),
-            None => format!("{harness} {}", live.session),
-        })
+        .iter()
+        .map(|(harness, live)| live.label(*harness))
         .collect();
     match running.as_slice() {
         [] => Ok(()),
@@ -1563,10 +1570,13 @@ fn launch(
 /// resumes where a new one would start ([`worktree`]), which Claude Code finds it from by its
 /// id. A new one when the thread has none, when `new` asks for one, or when `harness` names
 /// another harness than the newest session's, which it says: an older session of `harness` is
-/// not continued, as it lacks every turn since. A session that can't be resumed is
-/// refused, saying why and what can be done: with `restore`, its files that no longer hold what
-/// the thread read are first put back from the backup. Either way the session is named by the
-/// thread's address, in a harness whose sessions ai names.
+/// not continued, as it lacks every turn since. A session that runs on this machine is refused
+/// before anything is restored or attached, naming it and the folder its transcript records,
+/// and saying `--new` starts another; one whose harness fails to tell whether it runs is
+/// resumed, saying so. A session that can't be resumed is refused, saying why and what can be
+/// done: with `restore`, its files that no longer hold what the thread read are first put back
+/// from the backup. Either way the session is named by the thread's address, in a harness whose
+/// sessions ai names.
 ///
 /// The harness is `harness`, else the newest session's, else, for a thread with none,
 /// [`Table::first_harness`]'s; with none of them it is refused, naming `ai init`. A newest
@@ -1660,6 +1670,27 @@ fn resume(
         }
         _ => return launch(homes, cwd, h, launcher, name, args, None),
     };
+    // Refused before anything is restored or attached: a second process on one session. A
+    // harness that cannot tell lets it go on, as it did before ai asked.
+    match running_in(&store, name, &[(b.harness.clone(), b.session.clone())]) {
+        Ok(live) => {
+            if let Some((_, live)) = live.first() {
+                let ran = (b.transcript.as_deref())
+                    .filter(|p| p.is_file())
+                    .and_then(|p| h.adapter().ran_in(p).ok().flatten())
+                    .map(|d| format!(" in {}", file::pretty(&d)))
+                    .unwrap_or_default();
+                eprintln!(
+                    "Cannot resume {name}: session {} is running{ran}. Go to it, or end it, \
+                     then try again.",
+                    live.label(h)
+                );
+                eprintln!("Start a new session instead: ai thread resume {name} --new");
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Err(e) => eprintln!("{} Resuming session {} anyway.", error::line(&e), b.session),
+    }
     let title = title(&store, h, name)?;
     let host = backup::host()?;
     let versions = t.snapshot()?.versions()?;
