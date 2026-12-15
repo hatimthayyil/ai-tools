@@ -1,0 +1,15 @@
+[package]
+name = "terminal-core"
+version = "0.1.0"
+description = "The terminal emulator core of the ai-tools desktop app, over libghostty-vt"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+libghostty-vt.workspace = true
+
+[lints]
+workspace = true
