@@ -1,0 +1,23 @@
+# The desktop app's workspace. It is separate from the CLI's manifest at the repository root, with
+# its own Cargo.lock, so the CLI's dependencies and build do not change with the app's.
+[workspace]
+members = ["terminal-core"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/hatimthayyil/ai-tools"
+rust-version = "1.96"
+publish = false
+
+[workspace.dependencies]
+# libghostty-rs at main of 2026-12-11, generated from the libghostty-vt 1.1.0 headers. The crates.io
+# release (0.2.2) predates the 1.0 ABI. Without the `vendored` feature the binding links the
+# library that pkg-config finds (nix/libghostty-vt.nix), so Cargo never runs Zig.
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640" }
+libghostty-vt-sys = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

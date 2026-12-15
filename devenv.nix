@@ -6,6 +6,18 @@
   ...
 }:
 
+let
+  # libghostty-vt for the desktop app's workspace (app/), from the nixpkgs that flake.lock pins, so
+  # that the shell and the flake share one build of it rather than one per Zig. Its dev output
+  # holds the static archive, headers and pkg-config files: 9 MB with its closure, no Zig.
+  flakeLock = lib.importJSON ./flake.lock;
+  flakePkgs = import (builtins.fetchTree flakeLock.nodes.${flakeLock.nodes.root.inputs.nixpkgs}.locked) {
+    inherit (pkgs.stdenv.hostPlatform) system;
+    config = { };
+    overlays = [ ];
+  };
+  libghostty-vt = flakePkgs.callPackage ./nix/libghostty-vt.nix { };
+in
 {
   # https://devenv.sh/basics/
   # env.GREET = "devenv";
@@ -17,6 +29,9 @@
     pkgs.cargo-machete
     pkgs.git-cliff
     pkgs.restic
+    # `cargo build` and `cargo test` in app/ link the library pkg-config finds here.
+    pkgs.pkg-config
+    libghostty-vt.dev
   ];
 
   # https://devenv.sh/languages/

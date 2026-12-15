@@ -11,6 +11,7 @@ devenv.local.yaml
 
 # Rust
 /target
+/app/target
 
 # ai, one user's: the link to private settings, and the private store
 /ai.local.toml
