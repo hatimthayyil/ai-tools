@@ -16,6 +16,7 @@ publish = false
 # release (0.2.2) predates the 1.0 ABI. Without the `vendored` feature the binding links the
 # library that pkg-config finds (nix/libghostty-vt.nix), so Cargo never runs Zig.
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640" }
+libghostty-vt-sys = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

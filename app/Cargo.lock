@@ -89,6 +89,7 @@ name = "terminal-core"
 version = "0.1.0"
 dependencies = [
  "libghostty-vt",
+ "libghostty-vt-sys",
 ]
 
 [[package]]

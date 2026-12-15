@@ -35,6 +35,9 @@ use vt::{
     screen::CellWide,
 };
 
+#[cfg(test)]
+mod version;
+
 /// The size of the screen in cells, and of one cell in pixels.
 ///
 /// The pixel size is only reported to programs that ask for it (`CSI 14 t`, `CSI 16 t`). Zero
