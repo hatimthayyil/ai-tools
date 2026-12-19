@@ -271,8 +271,13 @@ async function isWithheld($: EngineInterface): Promise<boolean> {
  */
 let folding = false
 
-/** Whether `carry`'s own `/clear` is running: the session it starts is the fold's, carried on with the view, not kept (`keep`). */
-let clearing = false
+/**
+ * The sessions a fold's own `/clear` ended, until the start of the session that takes each
+ * one's place has been read: that session is the fold's, carried on with the view by `carry`,
+ * not kept (`keep`). Its start may come after `/clear` has returned, so a flag set only while
+ * `/clear` runs would not tell it from the user's.
+ */
+const folded = new Set<string>()
 
 /**
  * The session a `/clear` just ended, as its `session.end` names it, until the start of the
@@ -410,16 +415,18 @@ async function goOn($: EngineInterface, old: string, id: string, path: string | 
  * the session holds.
  */
 async function carry($: EngineInterface, old: string, view: string, direction: string): Promise<void> {
-  clearing = true
+  // The session the `/clear` ends: not always `old`, when a `/clear` of the user's came between.
+  const ending = await $.session.id()
+  folded.add(ending)
   try {
     await $.command.run({ command: 'clear' })
   } catch (err) {
+    folded.delete(ending)
     $.ui.log(await handBack($, `Not folded: /clear failed, so this session is as it was. ${String(err)}`, direction))
     return
-  } finally {
-    clearing = false
   }
   const id = await $.session.id()
+  if (id === ending) folded.delete(ending)
   if (id === old) {
     $.ui.log(await handBack($, 'Not folded: /clear started no new session, so this session is as it was.', direction))
     return
@@ -871,9 +878,9 @@ export const register: Register = on => {
     cleared = undefined
     await $.state.set(transcript, { session: e.session_id, path: e.transcript_path })
     const started = await next(e)
-    // A fold's own /clear is carried on by `carry`, with the view.
-    if (e.source === 'clear' && !clearing && ended !== undefined && ended !== e.session_id) {
-      keep($, ended, e.session_id, e.transcript_path)
+    if (e.source === 'clear' && ended !== undefined && ended !== e.session_id) {
+      // A fold's own /clear is carried on by `carry`, with the view, whenever its start comes.
+      if (!folded.delete(ended)) keep($, ended, e.session_id, e.transcript_path)
     }
     if (e.source !== 'startup') return started
     const event = eventOf('SessionStart', e.session_id, e.transcript_path)
