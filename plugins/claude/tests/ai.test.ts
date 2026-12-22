@@ -29,9 +29,9 @@ const ASKING = 'Writing a handoff. The fold follows it.'
 const HANDOFF = 'Where things stand: KIWI-9.'
 const HANDOFF_TURN = 'h1'
 const OWN: PromptOrigin = { kind: 'plugin', name: 'ai', asUser: true }
-/** The instructions of `/brief-me` and `/pair`, by file, standing for the plugin's own. */
+/** The instructions of `/catch-me-up` and `/pair`, by file, standing for the plugin's own. */
 const PROMPTS: Record<string, string> = {
-  'brief-me.txt': 'Brief the user.\n',
+  'catch-me-up.txt': 'Brief the user.\n',
   'pair-brief.txt': 'Brief `{pair}`; `{pair}` checks.\n',
   'pair-critique.txt': 'Critique for `{thread}`; `{thread}` checks.\n',
   'fold-thread.txt': 'The exchange with `{pair}`; `{pair}` answers.\n',
@@ -114,7 +114,7 @@ const ai = ($: Engine, args: string) => run($, 'ai', args)
 const fold = ($: Engine, args = '') => run($, 'fold', args)
 const reply = ($: Engine, args = '') => run($, 'reply', args)
 const recall = ($: Engine, args: string) => run($, 'recall', args)
-const briefMe = ($: Engine, args = '') => run($, 'brief-me', args)
+const catchMeUp = ($: Engine, args = '') => run($, 'catch-me-up', args)
 
 /** The prompt box, holding `typed.text` as the draft, answering each `$.prompt.fill` with `answer`'s result. */
 function box(on: On, answer: () => PromptFillResult = () => ({ isFilled: true }), typed = { text: '' }) {
@@ -867,7 +867,7 @@ test('a session starts with automatic compaction off', async ($, on) => {
   const unset = coming(on)
   expect(await come($)).toEqual({ cwd: CWD })
   expect(unset.sets).toEqual([OFF])
-  expect(unset.commands).toEqual(['fold', 'ai', 'recall', 'brief-me', 'pair', 'reply'])
+  expect(unset.commands).toEqual(['fold', 'ai', 'recall', 'catch-me-up', 'pair', 'reply'])
   expect(world.logs).toEqual([])
 })
 
@@ -884,7 +884,7 @@ test('a session whose settings turn automatic compaction on keeps it', async ($,
   const kept = coming(on, true)
   expect(await come($)).toEqual({ cwd: CWD })
   expect(kept.sets).toEqual([])
-  expect(kept.commands).toEqual(['fold', 'ai', 'recall', 'brief-me', 'pair', 'reply'])
+  expect(kept.commands).toEqual(['fold', 'ai', 'recall', 'catch-me-up', 'pair', 'reply'])
   expect(world.logs).toEqual([])
 })
 
@@ -893,7 +893,7 @@ test('a session the engine keeps automatic compaction on in says why, and starts
   const held = coming(on, undefined, () => ({ value: { deny: 'your organization manages this variable' } }))
   expect(await come($)).toEqual({ cwd: CWD })
   expect(held.sets).toEqual([OFF])
-  expect(held.commands).toEqual(['fold', 'ai', 'recall', 'brief-me', 'pair', 'reply'])
+  expect(held.commands).toEqual(['fold', 'ai', 'recall', 'catch-me-up', 'pair', 'reply'])
   expect(world.logs).toEqual(['Automatic compaction stays on: your organization manages this variable'])
 })
 
@@ -901,7 +901,7 @@ test('a refused switch for automatic compaction says why, and the session starts
   const world = engine(on, views)
   const refused = coming(on, undefined, () => ({ deny: 'not from a plugin' }))
   expect(await come($)).toEqual({ cwd: CWD })
-  expect(refused.commands).toEqual(['fold', 'ai', 'recall', 'brief-me', 'pair', 'reply'])
+  expect(refused.commands).toEqual(['fold', 'ai', 'recall', 'catch-me-up', 'pair', 'reply'])
   expect(world.logs.length).toBe(1)
   expect(world.logs[0]).toMatch(/^Automatic compaction stays on: .*not from a plugin/)
 })
@@ -911,7 +911,7 @@ test('a session whose settings cannot be read keeps automatic compaction on, say
   const unread = coming(on, { fails: true })
   expect(await come($)).toEqual({ cwd: CWD })
   expect(unread.sets).toEqual([])
-  expect(unread.commands).toEqual(['fold', 'ai', 'recall', 'brief-me', 'pair', 'reply'])
+  expect(unread.commands).toEqual(['fold', 'ai', 'recall', 'catch-me-up', 'pair', 'reply'])
   expect(world.logs.length).toBe(1)
   expect(world.logs[0]).toMatch(/^Automatic compaction stays on: ./)
 })
@@ -1675,19 +1675,19 @@ test('a fold’s attach that ai does not finish in time is logged, and the next 
   expect((await ask($, world)).text).toBe(ASKING)
 })
 
-test('/brief-me leaves the model the instructions for a brief, then asks for it in your words, in this session', async ($, on) => {
+test('/catch-me-up leaves the model the instructions for a brief, then asks for it in your words, in this session', async ($, on) => {
   const world = engine(on, unattached)
   const got = recalling(on, world)
   const sent = sending(on)
-  const ran = await briefMe($)
+  const ran = await catchMeUp($)
   expect(ran.text).toBe('Writing a brief of what you missed.')
   expect(ran.context).toEqual(['Brief the user.\n'])
   expect(world.reads).toHaveLength(1)
-  expect(world.reads[0]).toMatch(/\/prompts\/brief-me\.txt$/)
+  expect(world.reads[0]).toMatch(/\/prompts\/catch-me-up\.txt$/)
   // The request waits until the command has returned.
   expect(world.submits).toEqual([])
   await world.clock.advance(0)
-  expect(world.submits).toEqual([{ text: 'Brief me on what I missed.', context: undefined, origin: OWN }])
+  expect(world.submits).toEqual([{ text: 'Catch me up on what I missed.', context: undefined, origin: OWN }])
   // It asks ai for no thread or pair, starts no agent and sends nothing.
   expect(world.calls).toEqual([])
   expect(got.prompts).toEqual([])
@@ -1695,19 +1695,19 @@ test('/brief-me leaves the model the instructions for a brief, then asks for it 
   expect(world.logs).toEqual([])
 })
 
-test('/brief-me with a direction passes it on after the request', async ($, on) => {
+test('/catch-me-up with a direction passes it on after the request', async ($, on) => {
   const world = engine(on, views)
-  const ran = await briefMe($, ' since yesterday, $& and all ')
+  const ran = await catchMeUp($, ' since yesterday, $& and all ')
   expect(ran.context).toEqual(['Brief the user.\n'])
   await world.clock.advance(0)
-  expect(world.submits.map(s => s.text)).toEqual(['Brief me on what I missed. Direction: since yesterday, $& and all'])
+  expect(world.submits.map(s => s.text)).toEqual(['Catch me up on what I missed. Direction: since yesterday, $& and all'])
 })
 
-test('/brief-me that cannot read its instructions says why and asks for nothing', async ($, on) => {
+test('/catch-me-up that cannot read its instructions says why and asks for nothing', async ($, on) => {
   const world = engine(on, views)
   world.reading.fails = true
-  const ran = await briefMe($, 'since yesterday')
-  expect(ran.text).toMatch(/^Not briefing: ./)
+  const ran = await catchMeUp($, 'since yesterday')
+  expect(ran.text).toMatch(/^Not catching you up: ./)
   expect(ran.context).toBeUndefined()
   await world.clock.advance(0)
   expect(world.submits).toEqual([])
@@ -1716,9 +1716,9 @@ test('/brief-me that cannot read its instructions says why and asks for nothing'
 test('a refused request for a brief says why', async ($, on) => {
   const world = engine(on, views)
   world.submitting.drop = 'a Stop stands'
-  await briefMe($)
+  await catchMeUp($)
   await world.clock.advance(0)
-  expect(world.logs).toEqual(['Not briefing: the request for the brief was refused (a Stop stands).'])
+  expect(world.logs).toEqual(['Not catching you up: the request for the brief was refused (a Stop stands).'])
 })
 
 /** The other side of thread dev, its pair: what `ai thread pair-name` prints for it. */

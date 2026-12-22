@@ -28,8 +28,8 @@ const UNWRITTEN: Record<TurnCompleteReason, string> = {
 const WITHHELD =
   'Not folded: this session is attached to no thread, so a fold compacts it, and the ai plugin never saw this session start, so it would not see the compaction either: Claude Code would write its own summary. Where an organization manages Claude Code, only plugins its managed settings install see these events.'
 const STAYS_ON = 'Automatic compaction stays on'
-/** What `/brief-me` sends the session as the user's words, before its direction, once the command has left the model the instructions for the brief. */
-const BRIEF_REQUEST = 'Brief me on what I missed.'
+/** What `/catch-me-up` sends the session as the user's words, before its direction, once the command has left the model the instructions for the brief. */
+const CATCH_UP_REQUEST = 'Catch me up on what I missed.'
 const RECALL_USAGE = 'Usage: /recall <message>'
 const RELAY =
   "/recall started a read-only fork on the user's message. When its brief arrives, show it to the user whole and wait for their review. Then write the whole brief again with their corrections, and note nothing from it they have not approved."
@@ -669,20 +669,20 @@ async function recall($: EngineInterface, direction: string): Promise<CommandRun
 
 /**
  * Asks the session to brief the user on what they missed, aimed at `direction`. The command
- * leaves the model the instructions, then `BRIEF_REQUEST`, with `Direction:` and the direction
+ * leaves the model the instructions, then `CATCH_UP_REQUEST`, with `Direction:` and the direction
  * after it, goes in as the user's words once the command has returned. The brief is the answer
  * to that turn, in the main conversation, so the user can answer its items there.
  */
-async function briefMe($: EngineInterface, direction: string): Promise<CommandRunResult> {
+async function catchMeUp($: EngineInterface, direction: string): Promise<CommandRunResult> {
   let instructions: string
   try {
-    instructions = await $.fs.read(`${$.plugin.root}/prompts/brief-me.txt`)
+    instructions = await $.fs.read(`${$.plugin.root}/prompts/catch-me-up.txt`)
   } catch (err) {
-    return { text: `Not briefing: ${String(err)}` }
+    return { text: `Not catching you up: ${String(err)}` }
   }
   $.clock.after(0, async () => {
-    const refused = await send($, direction === '' ? BRIEF_REQUEST : `${BRIEF_REQUEST} Direction: ${direction}`)
-    if (refused !== undefined) $.ui.log(`Not briefing: the request for the brief was refused (${refused}).`)
+    const refused = await send($, direction === '' ? CATCH_UP_REQUEST : `${CATCH_UP_REQUEST} Direction: ${direction}`)
+    if (refused !== undefined) $.ui.log(`Not catching you up: the request for the brief was refused (${refused}).`)
   })
   return { text: 'Writing a brief of what you missed.', context: [instructions] }
 }
@@ -845,9 +845,9 @@ export const register: Register = on => {
       argumentHint: '<message>',
     })
     await $.command.register({
-      name: 'brief-me',
+      name: 'catch-me-up',
       description:
-        'ai: have Claude brief you on what happened since your last message, aimed at your direction when you give one: events, state, pending questions, and numbered open items to answer',
+        'ai: have Claude catch you up on what happened since your last message, aimed at your direction when you give one: what the thread is working towards and where it stands, what happened, and numbered open items to answer, each with a recommendation',
       argumentHint: '[direction]',
     })
     await $.command.register({
@@ -956,7 +956,7 @@ export const register: Register = on => {
     return direction === '' ? { text: RECALL_USAGE } : recall($, direction)
   })
 
-  on('command.run', { command: 'brief-me' }, async ($, e) => briefMe($, e.args.trim()))
+  on('command.run', { command: 'catch-me-up' }, async ($, e) => catchMeUp($, e.args.trim()))
 
   on('command.run', { command: 'pair' }, async ($, e) => pair($, e.args.trim()))
 
