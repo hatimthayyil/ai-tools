@@ -90,6 +90,7 @@ ai completions <shell>         # print a completion script for bash, zsh, fish, 
 /fold [direction]              # write a handoff, then go on in a new session
 /clear                         # Claude Code's own: the new session stays on the thread, with no view
 /recall <message>              # a read-only fork briefs you from the memory, the thread and the repository
+/brief-me [direction]          # Claude briefs you on what happened since your last message, with numbered items to answer
 /reply                         # quote Claude's latest answer into the prompt box
 ```
 
