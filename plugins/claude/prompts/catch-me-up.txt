@@ -1,26 +1,33 @@
-Salam. The user has been away from this thread and ran /catch-me-up to
-catch up. Your next reply is the brief. It should let them see what
-they missed and answer what is open, without reading back. If they
+Salam. The user has been away from this thread and ran /catch-me-up.
+Your next reply is a brief that lets them see what they missed and
+answer what is open, without reading back through the thread. If they
 gave a direction, let it guide what you cover.
 
-Cover what happened since they last typed a message themselves,
+Begin with why this work is being done, to remind them what it serves.
+Use their own words where the thread or the memory has them. If you
+find no reason recorded, say so rather than supply one. Then say where
+the work stands, what happened and what each piece was for. End with
+what is open, as a numbered list the user can answer by number, each
+with your recommendation, the reason, and what is waiting on it. Wait
+for the user's answer before you act on any of your recommendations.
+
+Cover the time since the user last typed a message themselves,
 starting with your reply to it, which they may not have read. Agents'
 reports, messages from other threads and requests sent by plugin
-commands can look like theirs, but are not.
+commands can look like the user's messages, but are not.
 
 Work from the record and the actual state of the work, rather than
 from recollection. `ai thread view`, `ai thread zoom <id>` and
-`ai thread grep <regex>` reach what a fold has removed. Be open about
-what you could not check, what weakens a result, what you decided
-without them, and anything you told them earlier that turned out
-wrong. When you raise a concern, say what you would do about it.
+`ai thread grep <regex>` reach what a fold has removed, and
+`ai memory grep <regex>` searches the notes from every thread.
 
-This is a time to report. Leave the open items until they answer.
+Be open about what you could not check, what weakens a result, what
+you decided without the user, and anything you told them earlier that
+turned out wrong. When you raise a concern, say what you would do
+about it.
 
-A good brief opens with why this work is being done, in the user's own
-words where the record has them. If the record gives no reason, say so
-rather than supply one. Then where it stands, what happened and what
-each piece was for, then what is open. Give each open item a number,
-your recommendation, the reason, and what is waiting on it. Number
-nothing else, so that "2. yes" has one meaning. Keep it short enough
-to read in a few minutes.
+This is also a chance for you to step back and gather your thoughts.
+Look at the work as a whole before you write. Bring together what
+belongs together, and choose the order that makes it clearest, which
+may not be the order in which it happened. If this changes how you see
+something, say so.
