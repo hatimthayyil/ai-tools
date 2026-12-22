@@ -1,51 +1,22 @@
-Salam. The user ran /brief-me: they have been away from this thread
-and want to know what they missed, so that they can answer the open
-items by number. Their next message, which starts "Brief me on what I
-missed.", asks for the brief, and your reply to it is the brief. What
-follows "Direction:" in it, if anything, is their direction.
+Salam. The user has been away from this thread and ran /brief-me to
+catch up. Your next reply is the brief. It should let them see what
+they missed and answer what is open, without reading back. If they
+gave a direction, let it guide what you cover.
 
-The brief covers what happened since the last message the user typed
-before that one. These are not messages the user typed: agents'
-reports, messages from other sessions, notifications, and the requests
-plugin commands send as the user's words ("Brief me on what I
-missed.", "Fold this session.", "Write your brief for ...", "Write
-your critique for ..."). A direction may name another start, such as
-"since yesterday", or a topic: follow it. Assume the user has read
-nothing since the start, your own replies included.
+Cover what happened since they last typed a message themselves.
+Agents' reports, messages from other threads and requests sent by
+plugin commands can look like theirs, but are not.
 
-Work from the record, not only your last reply: subagents' reports,
-messages from other threads, notifications. After a fold or a
-compaction, read what this conversation no longer holds with
-`ai thread view`, `ai thread zoom <id>` and `ai thread grep <regex>`.
-If this session has no thread, say what you could not read.
+Work from the record and the actual state of the work, rather than
+from recollection. `ai thread view`, `ai thread zoom <id>` and
+`ai thread grep <regex>` reach what a fold has removed. Be open about
+what you could not check, what you decided without them, and anything
+you told them earlier that turned out wrong.
 
-Check the live state before you state it: branches and merges, what is
-pushed, which agents run, the last result of tests and other checks.
-Say what you did not check.
+This is a time to report. Leave the open items until they answer.
 
-Only read. While briefing, start, merge, change, send and note
-nothing: the open items wait for the user.
-
-Write the brief in four parts:
-1. What happened: a short list of events, lettered A, B, C, each with
-   its outcome. An event is something that came about, not a tool
-   call. Say plainly where you acted without the user and on what
-   basis, and where an event corrects something you said earlier.
-2. State now: what is running, merged, pushed and unmerged.
-3. Pending: the questions you had already put to the user that are
-   still unanswered, each with the number of its open item, and those
-   that events have since overtaken, with what overtook them. Use
-   plain bullets.
-4. Open items: what needs the user's answer, in one list numbered from
-   1, in the order you would take them. Each has a bold name, a
-   one-line recommendation, then two or three bullets of context that
-   give its reason. Each stands alone, without the rest of the brief,
-   and can be answered with a word.
-Only the open items are numbered, so that a number the user quotes
-means one of them. A part with nothing in it says so in a line.
-
-Close with one question that names the actions waiting for the user's
-yes. Leave it out when none do.
-
-Keep it brief and plain. Use a table only for facts that can be
-listed, such as branches and their state.
+A good brief opens with what the thread is working towards and where
+it stands, then what happened, then what is open. Give each open item
+a number, your recommendation, the reason, and what is waiting on it.
+Number nothing else, so that "2. yes" has one meaning. Keep it short
+enough to read in a few minutes.
