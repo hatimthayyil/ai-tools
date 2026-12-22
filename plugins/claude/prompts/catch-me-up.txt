@@ -3,20 +3,24 @@ catch up. Your next reply is the brief. It should let them see what
 they missed and answer what is open, without reading back. If they
 gave a direction, let it guide what you cover.
 
-Cover what happened since they last typed a message themselves.
-Agents' reports, messages from other threads and requests sent by
-plugin commands can look like theirs, but are not.
+Cover what happened since they last typed a message themselves,
+starting with your reply to it, which they may not have read. Agents'
+reports, messages from other threads and requests sent by plugin
+commands can look like theirs, but are not.
 
 Work from the record and the actual state of the work, rather than
 from recollection. `ai thread view`, `ai thread zoom <id>` and
 `ai thread grep <regex>` reach what a fold has removed. Be open about
-what you could not check, what you decided without them, and anything
-you told them earlier that turned out wrong.
+what you could not check, what weakens a result, what you decided
+without them, and anything you told them earlier that turned out
+wrong. When you raise a concern, say what you would do about it.
 
 This is a time to report. Leave the open items until they answer.
 
-A good brief opens with what the thread is working towards and where
-it stands, then what happened, then what is open. Give each open item
-a number, your recommendation, the reason, and what is waiting on it.
-Number nothing else, so that "2. yes" has one meaning. Keep it short
-enough to read in a few minutes.
+A good brief opens with why this work is being done, in the user's own
+words where the record has them. If the record gives no reason, say so
+rather than supply one. Then where it stands, what happened and what
+each piece was for, then what is open. Give each open item a number,
+your recommendation, the reason, and what is waiting on it. Number
+nothing else, so that "2. yes" has one meaning. Keep it short enough
+to read in a few minutes.
