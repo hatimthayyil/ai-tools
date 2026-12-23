@@ -10,6 +10,7 @@ import type {
 import type { AiPair, AiRecall } from '../types'
 
 const NOT_ATTACHED = 3
+const NO_PAIR = 4
 const LONG_MS = 600_000
 const FLUSH_MS = 1_100
 const USAGE = 'Usage: /ai new <name> | /ai attach <name> | /ai detach'
@@ -974,7 +975,7 @@ export const register: Register = on => {
       const other = named.stdout.trim()
       return e.to.trim() === other ? { isDelivered: false, reason: viaPair(other) } : next(e)
     }
-    if (named.exitCode === NOT_ATTACHED || named.stderr.includes('has no pair')) return next(e)
+    if (named.exitCode === NOT_ATTACHED || named.exitCode === NO_PAIR) return next(e)
     return {
       isDelivered: false,
       reason: `ai: the pair guard could not tell this thread's pair, so it refuses what the model sends. ${outcome(named)}`,
