@@ -694,6 +694,28 @@ test("a /clear of your own while a fold builds the view is kept, and the fold's 
   ])
 })
 
+test("a fold's own /clear whose start arrives after the /clear has returned is not kept, and a /clear of your own after it is", async ($, on) => {
+  const ai = tracking()
+  const world = engine(on, ai.answer)
+  clearing(on, world)
+  await start($, 'resume')
+  expect(await carriedOn($, world)).toBe('Folding.')
+  expect(world.logs).toEqual([
+    "Folded into a new session. Attached to dev. It holds your memory's view and the thread's.",
+  ])
+  // The fold's own, told only now: the end of s1 and the start of s2, after `/clear` has returned.
+  await clearTo($, SESSION, NEXT)
+  await world.clock.advance(FLUSH_MS)
+  expect(goneOn(world)).toHaveLength(1)
+  expect(world.logs).toHaveLength(1)
+  // Yours, from s2: kept, as the fold's was not.
+  await clearTo($, NEXT, 's3')
+  await world.clock.advance(FLUSH_MS)
+  expect(goneOn(world)).toHaveLength(2)
+  expect(ai.on.get('s3')).toBe('dev')
+  expect(world.logs.slice(1)).toEqual([KEPT])
+})
+
 test('/ai attach, new or detach in the new session before its keep drops the keep: you said where it goes', async ($, on) => {
   const world = engine(on, args => (sub(args) === 'new' ? [0, '', ''] : attaching(args)))
   await start($, 'resume')
