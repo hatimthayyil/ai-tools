@@ -7239,8 +7239,9 @@ impl Trace<'_> {
     }
 
     /// `text` with the sandbox's root, the machine's name, ids made at random, times and
-    /// stamps the clock gave during the run, process ids and durations replaced. A stamp of
-    /// `stamps` becomes its place among them, so that what names one stamp still names it.
+    /// stamps the clock gave during the run, process ids, durations and the bytes a build
+    /// printed replaced. A stamp of `stamps` becomes its place among them, so that what names
+    /// one stamp still names it.
     fn redact(&self, text: &str, stamps: &[String]) -> String {
         let root = self.sandbox.root.display().to_string();
         let text = text
@@ -7274,9 +7275,14 @@ impl Trace<'_> {
         let text = Regex::new(r"\bpid=\d+")
             .unwrap()
             .replace_all(&text, "pid=[PID]");
-        Regex::new(r"\bsecs=\d+(\.\d+)?")
+        let text = Regex::new(r"\bsecs=\d+(\.\d+)?")
             .unwrap()
-            .replace_all(&text, "secs=[SECS]")
+            .replace_all(&text, "secs=[SECS]");
+        // A build prints how long it took, so the usage log's count of its bytes varies. The
+        // other commands' counts are exact.
+        Regex::new(r#"("cmd":"build",.*"bytes":)\d+"#)
+            .unwrap()
+            .replace_all(&text, "${1}[BYTES]")
             .into_owned()
     }
 }
