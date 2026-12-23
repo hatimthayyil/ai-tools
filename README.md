@@ -102,6 +102,8 @@ repository = "s3:https://s3.example.com/bucket/ai"
 password-command = "pass show backup/ai"
 ```
 
+Claude Code, started by `ai resume`, keeps its temporary files in the project's `.ai/tmp`, and with them what agents write there for you to read. git ignores that folder, and ai never empties it. To keep them elsewhere, set `CLAUDE_CODE_TMPDIR` under `env` in `~/.claude/settings.json`.
+
 ## Commands
 
 ```sh
