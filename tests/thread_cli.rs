@@ -24,7 +24,7 @@ use ai_tools::{
     repo,
     settings_file::Homes,
     summariser::Who,
-    thread::{Key, Line, LineKind, NOT_ATTACHED, Store, Tree, turns, write::PutLines},
+    thread::{Key, Line, LineKind, NO_PAIR, NOT_ATTACHED, Store, Tree, turns, write::PutLines},
     view,
 };
 use clap::Parser;
@@ -465,6 +465,11 @@ fn fails_with(o: Output, status: i32, err: &str) {
         (code(&o), stdout(&o).as_str(), stderr(&o).as_str()),
         (status, "", err)
     );
+}
+
+/// Exit 4 with this message.
+fn unpaired(o: Output, err: &str) {
+    fails_with(o, i32::from(NO_PAIR), err);
 }
 
 /// Exit 3, nothing printed.
@@ -1391,7 +1396,7 @@ fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
     let o = both(&["build", "-t", "dev", "--dry-run"]);
     assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{}", stdout(&o));
     ok(both(&["build", "-t", "dev", "--background"]), "");
-    fails(
+    unpaired(
         both(&["pair-name", "dev"]),
         "Thread dev has no pair. Create it: ai thread new dev.pair\n",
     );
@@ -6514,18 +6519,19 @@ fn a_pair_without_a_description_is_listed_as_its_parent_s() {
 
 /// `pair-name` prints the name of the other side's sessions: a thread's pair's, a pair's
 /// thread's; with `--running`, JSON that also says whether one of them runs. A thread with no
-/// pair, or a child that is no pair, fails, saying why; an unattached session, unnamed, exits 3.
+/// pair, or a child that is no pair, exits 4, saying why, which the plugin goes by; an unattached
+/// session, unnamed, exits 3.
 #[test]
 fn pair_name_names_the_other_side_s_sessions() {
     let s = Sandbox::new();
     for name in ["coding", "coding.x"] {
         assert_eq!(code(&s.ai(&["new", name])), 0, "{name}");
     }
-    fails(
+    unpaired(
         s.ai(&["pair-name", "coding"]),
         "Thread coding has no pair. Create it: ai thread new coding.pair\n",
     );
-    fails(
+    unpaired(
         s.ai(&["pair-name", "coding.x"]),
         "Thread coding.x has no pair: it is a child thread, and not a pair itself.\n",
     );
@@ -6599,6 +6605,19 @@ fn pair_name_names_the_other_side_s_sessions() {
         s.ai_in("s-1", &["pair-name", "--running"]),
         &format!("{pair}\n"),
     );
+
+    // As the plugin asks: of the session's own thread, unnamed.
+    s.transcript("s-3", &talk(1, |k| format!("look {k}")));
+    ok(
+        s.ai_in("s-3", &["attach", "coding.x"]),
+        "Attached to coding.x.\n",
+    );
+    for args in [&["pair-name"][..], &["pair-name", "--running"]] {
+        unpaired(
+            s.ai_in("s-3", args),
+            "Thread coding.x has no pair: it is a child thread, and not a pair itself.\n",
+        );
+    }
 }
 
 #[test]

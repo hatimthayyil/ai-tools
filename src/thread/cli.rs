@@ -4,7 +4,7 @@
 use std::{
     cmp::Reverse,
     collections::BTreeMap,
-    env, fs,
+    env, fmt, fs,
     io::{self, IsTerminal, Read, Write},
     ops::Range,
     os::unix::process::CommandExt,
@@ -54,6 +54,22 @@ use crate::{
 
 /// The exit code of `ai thread pair-name` for a session attached to no thread; it prints nothing.
 pub const NOT_ATTACHED: u8 = 3;
+
+/// The exit code of `ai thread pair-name` for a thread with no other side ([`NoPair`]).
+pub const NO_PAIR: u8 = 4;
+
+/// The error of `ai thread pair-name` for a thread with no other side, holding why. `ai` exits
+/// with [`NO_PAIR`] on it, so a caller tells this case without reading the message.
+#[derive(Debug)]
+pub struct NoPair(String);
+
+impl fmt::Display for NoPair {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoPair {}
 
 /// What the help of `ai thread hook` says of its input, output and exit code.
 const HOOK_HELP: &str = "The harness's hook gives the event as one JSON object on stdin; ai answers in that harness's hook output format, warnings included, and prints nothing when it has nothing to say. It exits 0 whenever it could read the event, a failure inside it told in the answer, and 1 when it could not, the reason on stderr.
@@ -222,7 +238,7 @@ enum Command {
     #[command(
         hide = true,
         about = "plumbing: print the name of the Claude Code sessions of the thread's other side: a thread's pair, <thread>.pair, or a pair's thread.",
-        after_help = "With --running, one line of JSON: {\"thread\": <the other side>, \"name\": <its sessions' name>, \"running\": <whether one of its sessions runs on this machine>}. Exits 3, printing nothing, when no thread is named and the session is attached to none."
+        after_help = "With --running, one line of JSON: {\"thread\": <the other side>, \"name\": <its sessions' name>, \"running\": <whether one of its sessions runs on this machine>}. Exits 3, printing nothing, when no thread is named and the session is attached to none; exits 4, the reason on stderr, when the thread has no other side."
     )]
     PairName {
         #[arg(
@@ -1430,8 +1446,9 @@ fn session_name(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> R
 /// one session `s` is attached to: its pair's, or, for a pair, its thread's. With `running`, one
 /// line of JSON that also says whether one of that side's attached sessions runs on this
 /// machine, as [`refuse_running`] tells. [`NOT_ATTACHED`] when no thread is named and the
-/// session is attached to none. The name is Claude Code's, as [`session_name`]'s is: its plugin
-/// sends the other side a message by it, and only a Claude Code session goes by a name.
+/// session is attached to none, and the error [`NoPair`] when the thread has no other side. The
+/// name is Claude Code's, as [`session_name`]'s is: its plugin sends the other side a message by
+/// it, and only a Claude Code session goes by a name.
 fn pair_name(
     homes: &Homes,
     cwd: &Path,
@@ -1459,10 +1476,12 @@ fn pair_name(
     let other = match (paired(&name), pair(&name)) {
         (Some(thread), _) => thread.to_string(),
         (None, Some(p)) if store.thread(&p)?.exists()? => p,
-        (None, Some(p)) => bail!("Thread {name} has no pair. Create it: ai thread new {p}"),
-        (None, None) => {
-            bail!("Thread {name} has no pair: it is a child thread, and not a pair itself.")
-        }
+        (None, Some(p)) => bail!(NoPair(format!(
+            "Thread {name} has no pair. Create it: ai thread new {p}"
+        ))),
+        (None, None) => bail!(NoPair(format!(
+            "Thread {name} has no pair: it is a child thread, and not a pair itself."
+        ))),
     };
     let address = titled(&store, Harness::Claude, &other)?;
     if !running {
