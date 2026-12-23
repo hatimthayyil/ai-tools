@@ -485,7 +485,8 @@ fn a_line_is_asked_for_more_words_as_the_ai_s_words_and_calls_grow() {
             .iter()
             .find(|t| t.contains(&format!("|user: task {k}\n")))
             .unwrap();
-        let ruler = format!("For scale only, this meaningless filler is exactly {n} words:\n");
+        let ruler =
+            format!("This is how long {n} words is. The text is filler and means nothing:\n");
         assert!(task.starts_with(&ruler), "{task}");
         assert!(task.contains(verb), "{task}");
         assert!(task.contains(&format!(" into one line of at most {n} words.")));

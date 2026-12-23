@@ -44,7 +44,7 @@ pub struct Who {
 pub fn ruler(words: usize) -> String {
     let filler: Vec<&str> = SCALE.split_whitespace().cycle().take(words).collect();
     format!(
-        "For scale only, this meaningless filler is exactly {words} words:\n{}\n\n",
+        "This is how long {words} words is. The text is filler and means nothing:\n{}\n\n",
         filler.join(" ")
     )
 }
@@ -55,7 +55,7 @@ pub(super) fn retry_text(line: &str, target: usize) -> String {
     let words = line.split_whitespace().count();
     let want = (words * target * 73 / 10 / line.chars().count()).clamp(1, target);
     format!(
-        "That line is {words} words, too long. Rewrite it whole, as one complete line of at most {want} words: shorten the minor items, never cut it off."
+        "That came to {words} words, which is too long to save. Write it again in at most {want} words. Say less about each subject before you drop any, and keep the meaning of what stays."
     )
 }
 
@@ -141,24 +141,28 @@ mod tests {
     fn retries_ask_for_the_target_in_words() {
         let r = retry_text(&"word ".repeat(104), WORDS);
         assert!(r.starts_with(
-            "That line is 104 words, too long. Rewrite it whole, as one complete line of at most 50 words:"
+            "That came to 104 words, which is too long to save. Write it again in at most 50 words."
         ));
-        assert!(r.ends_with("never cut it off.") && !r.contains("bytes"));
+        assert!(r.ends_with("keep the meaning of what stays.") && !r.contains("bytes"));
         let dense = retry_text("0123456789ab ".repeat(45).trim_end(), WORDS);
-        assert!(dense.contains("at most 28 words"), "{dense}");
+        assert!(dense.contains("at most 28 words."), "{dense}");
         let long = retry_text(&"word ".repeat(300), 150);
-        assert!(long.contains("at most 150 words"), "{long}");
+        assert!(long.contains("at most 150 words."), "{long}");
     }
 
     #[test]
     fn the_ruler_is_as_long_as_the_target() {
         assert_eq!(
             ruler(WORDS),
-            format!("For scale only, this meaningless filler is exactly 50 words:\n{SCALE}\n\n")
+            format!(
+                "This is how long 50 words is. The text is filler and means nothing:\n{SCALE}\n\n"
+            )
         );
         let r = ruler(120);
         let filler = r.lines().nth(1).unwrap();
-        assert!(r.starts_with("For scale only, this meaningless filler is exactly 120 words:\n"));
+        assert!(
+            r.starts_with("This is how long 120 words is. The text is filler and means nothing:\n")
+        );
         assert!(filler.starts_with(SCALE) && filler.split_whitespace().count() == 120);
     }
 }

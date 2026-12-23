@@ -281,7 +281,7 @@ impl Fake {
 fn tag(step: &str) -> String {
     let re = Regex::new(r"\n\w+: message (\d+) ").unwrap();
     match re.captures(step) {
-        Some(c) if step.contains("Compress this message") => format!("m{}", &c[1]),
+        Some(c) if step.contains("Here is one long text.") => format!("m{}", &c[1]),
         _ => "join".into(),
     }
 }
@@ -316,7 +316,9 @@ impl Backend for Model {
     }
 
     fn open(&self, system: &str) -> Result<Box<dyn Conversation>> {
-        assert!(system.starts_with("Salam. Your task is to write one line of a shared memory."));
+        assert!(
+            system.starts_with("Salam. Your task is to combine two short texts into one summary.")
+        );
         self.0.calls.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(FakeConv {
             fake: self.0.clone(),
@@ -344,7 +346,7 @@ impl Conversation for FakeConv {
             f.log.lock().unwrap().push(tag(&self.step));
         } else {
             assert_eq!(message.len(), 1);
-            assert!(message[0].text.ends_with("never cut it off."));
+            assert!(message[0].text.ends_with("keep the meaning of what stays."));
         }
         self.attempt += 1;
         let now = f.running.fetch_add(1, Ordering::SeqCst) + 1;
