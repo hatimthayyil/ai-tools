@@ -23,6 +23,7 @@ const ALL_ARGS = [...SESSION_ARGS, '--transcript', TRANSCRIPT]
 const FLUSH_MS = 1_100
 const NEXT = 's2'
 const UNATTACHED = 3
+const UNPAIRED = 4
 const INSTRUCTIONS = 'Write the handoff.\n'
 const REQUEST = 'Fold this session.'
 const ASKING = 'Writing a handoff. The fold follows it.'
@@ -91,7 +92,7 @@ function toldOnDev(event: Sent, told: string[]): string {
   return `${JSON.stringify({ hookSpecificOutput: { ...hookSpecificOutput, told } })}\n`
 }
 /** What `ai thread pair-name` says of thread dev, which has no pair. */
-const NO_PAIR: Answer = [1, '', 'Thread dev has no pair. Create it: ai thread new dev.pair\n']
+const NO_PAIR: Answer = [UNPAIRED, '', 'Thread dev has no pair. Create it: ai thread new dev.pair\n']
 /** `ai` answering as for a session attached to thread dev: its views, and the next session attached where it is. */
 const views = (args: Call): Answer => {
   const event = sentOf(args)
@@ -1792,7 +1793,7 @@ test('/pair in a session with no thread, or a thread with no pair, shows what ai
   const world = engine(on, () => answer)
   const sent = sending(on)
   expect((await pairCommand($)).text).toBe('This session is not attached to a thread. Attach it with /ai attach <name>.')
-  answer = [1, '', 'Thread dev has no pair. Create it: ai thread new dev.pair\n']
+  answer = NO_PAIR
   expect((await pairCommand($, 'the fix')).text).toBe('Thread dev has no pair. Create it: ai thread new dev.pair')
   answer = [1, '', 'Thread gone does not exist.\n']
   expect((await pairCommand($)).text).toBe('Thread gone does not exist.')
@@ -1924,7 +1925,7 @@ test('the pair guard lets the model send where there is no pair, and refuses whe
   engine(on, () => answer)
   const sent = sending(on)
   expect((await modelSends($, 'repo.dev.pair')).isDelivered).toBe(true)
-  answer = [1, '', 'Thread dev has no pair. Create it: ai thread new dev.pair\n']
+  answer = NO_PAIR
   expect((await modelSends($, 'repo.dev.pair')).isDelivered).toBe(true)
   answer = [1, '', 'Cannot open the store: locked\n']
   const locked = await modelSends($, 'repo.other')
@@ -1933,6 +1934,16 @@ test('the pair guard lets the model send where there is no pair, and refuses whe
     reason: "ai: the pair guard could not tell this thread's pair, so it refuses what the model sends. Cannot open the store: locked",
   })
   expect(sent).toHaveLength(2)
+})
+
+test('the pair guard tells that there is no pair by the exit code, whatever ai says', async ($, on) => {
+  let answer: Answer = [UNPAIRED, '', 'Reworded.\n']
+  engine(on, () => answer)
+  const sent = sending(on)
+  expect((await modelSends($, 'repo.other')).isDelivered).toBe(true)
+  answer = [1, '', NO_PAIR[2]]
+  expect((await modelSends($, 'repo.other')).isDelivered).toBe(false)
+  expect(sent).toHaveLength(1)
 })
 
 test('/fold in a thread with a pair asks where the exchange with the pair stands, without asking whether the pair runs', async ($, on) => {
