@@ -4405,11 +4405,12 @@ fn build_off_a_terminal_prints_its_plan_each_line_and_its_end() {
         "
         )
     });
-    let past = s.ai_in("s-1", &["build", "--rebuild"]);
-    assert!(
-        stdout(&past).contains("\nAbout $0.0000 and 0s, at the average of the last 2 calls.\n"),
-        "{}",
-        stdout(&past)
+    // The estimate's time comes from how long those calls took, so it varies with the load.
+    let past = stdout(&s.ai_in("s-1", &["build", "--rebuild"]));
+    let estimate = past.lines().find(|l| l.starts_with("About "));
+    common::snapshot!(
+        estimate.unwrap_or(&past),
+        @"About $0.0000 and [DURATION], at the average of the last 2 calls."
     );
 }
 
