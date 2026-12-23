@@ -221,6 +221,8 @@ pub struct Launch<'a> {
     pub instructions: Option<&'a str>,
     /// The user's arguments for the harness, last, so that theirs win.
     pub args: &'a [String],
+    /// The folder for its temporary files; `None` leaves them where its environment says.
+    pub tmp: Option<&'a Path>,
 }
 
 /// A session about to run: the command that runs it, and the session to attach before it does.

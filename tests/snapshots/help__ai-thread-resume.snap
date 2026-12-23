@@ -27,7 +27,8 @@ worktree when ai.toml's [threads.<name>] names one, after writing the summary li
 if one fails, the harness does not start. Either way it gets the thread's instructions, and in
 Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder
 in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your
-own after -- wins.
+own after -- wins. Claude Code keeps its temporary files in .ai/tmp of the project's main checkout,
+which git ignores and ai never empties, unless your own Claude Code settings set CLAUDE_CODE_TMPDIR.
 
 The harness is the one --harness names, else that of the thread's newest session; a thread with no
 session starts in the one [thread] harness names in ai.toml, the project's over your own, and is

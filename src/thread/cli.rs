@@ -294,7 +294,7 @@ struct Build {
 #[derive(Args, Debug)]
 #[command(
     about = "continue the thread's newest session, in its harness; start one if it has none.",
-    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, the harness does not start. Either way it gets the thread's instructions, and in Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins.\n\nThe harness is the one --harness names, else that of the thread's newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the project's over your own, and is refused while none names one: ai init sets it in yours. With --harness, a thread whose newest session is another harness's gets a new session in the harness named, which starts from the thread's view, and ai says so: an older session of that harness is not continued, as it holds none of the thread's turns since. --new starts a session in the harness the same order gives. ai cannot start or continue a Codex session yet, and says so when one is chosen."
+    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, the harness does not start. Either way it gets the thread's instructions, and in Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins. Claude Code keeps its temporary files in .ai/tmp of the project's main checkout, which git ignores and ai never empties, unless your own Claude Code settings set CLAUDE_CODE_TMPDIR.\n\nThe harness is the one --harness names, else that of the thread's newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the project's over your own, and is refused while none names one: ai init sets it in yours. With --harness, a thread whose newest session is another harness's gets a new session in the harness named, which starts from the thread's view, and ai says so: an older session of that harness is not continued, as it holds none of the thread's turns since. --new starts a session in the harness the same order gives. ai cannot start or continue a Codex session yet, and says so when one is chosen."
 )]
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"), add = ArgValueCandidates::new(complete::threads))]
@@ -1399,6 +1399,22 @@ fn worktree(store: &Store, cwd: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// The folder a session that runs in `dir`, in a checkout of `store`'s project, keeps its
+/// temporary files in ([`Project::tmp`]). `None` where it cannot be made, which is told: the
+/// session starts all the same, and keeps them where its environment says.
+fn tmp(store: &Store, dir: &Path) -> Option<PathBuf> {
+    match Project::require(store.homes(), dir).and_then(|p| p.tmp()) {
+        Ok(tmp) => Some(tmp),
+        Err(e) => {
+            tell(format!(
+                "Cannot keep the session's temporary files in the project's .ai/tmp: {}",
+                error::line(&e)
+            ));
+            None
+        }
+    }
+}
+
 /// The name of thread `name`'s sessions of `h`, its address: see [`Store::address`]. `None` for
 /// a harness whose sessions ai gives no name ([`crate::harness::Adapter::naming`]).
 fn title(store: &Store, h: Harness, name: &str) -> Result<Option<String>> {
@@ -1513,11 +1529,13 @@ fn launch(
     let instructions = instructions(&store, name)?;
     let title = title(&store, h, name)?;
     let counts = counts(&store)?;
+    let tmp = tmp(&store, &dir);
     let launch = Launch {
         dir: &dir,
         name: title.as_deref(),
         instructions: instructions.as_deref(),
         args,
+        tmp: tmp.as_deref(),
     };
     // Asked before the view is built, which writes to the store: the harness only makes the
     // session known, so a build that then fails leaves nothing of it behind.
@@ -1687,11 +1705,13 @@ fn resume(
                     worktree(&store, cwd, name)?
                 };
                 let instructions = instructions(&store, name)?;
+                let tmp = tmp(&store, &dir);
                 let launch = Launch {
                     dir: &dir,
                     name: title.as_deref(),
                     instructions: instructions.as_deref(),
                     args,
+                    tmp: tmp.as_deref(),
                 };
                 let command = launcher.resume(&b.session, &launch)?;
                 write::Attach {

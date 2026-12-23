@@ -13,11 +13,10 @@ devenv.local.yaml
 /target
 /app/target
 
-# ai, one user's: the link to private settings, and private working data (research notes, the
-# private store). `ai init` adds `/.ai/local/` back where no line names it.
+# ai, one user's: the link to private settings, and the files that come out of working on the
+# project with agents
 /ai.local.toml
 /.ai/
-/.ai/local/
 
 # Claude Code
 /.claude/
