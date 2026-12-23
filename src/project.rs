@@ -1,6 +1,7 @@
 use std::{
     fs,
     io::{self, Write},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     str::FromStr,
     sync::atomic::{AtomicBool, Ordering},
@@ -216,6 +217,25 @@ impl Project {
         Ok(self.held(homes)?.map(|f| f.join(FILE)))
     }
 
+    /// The folder its sessions keep their temporary files in: [`TMP`] in its home, so every
+    /// checkout's sessions share it, made if missing, for the user alone. A `.gitignore` in it
+    /// keeps all it holds out of git, whatever the project's own names, and out of a repository
+    /// the user keeps in `.ai`.
+    pub fn tmp(&self) -> Result<PathBuf> {
+        let dir = self.home.join(TMP);
+        let ai = dir.parent().unwrap_or(&dir);
+        fs::create_dir_all(ai).at(ai)?;
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+            made => made.at(&dir)?,
+        }
+        let ignore = dir.join(".gitignore");
+        if !ignore.exists() {
+            file::replace(&ignore, b"*\n")?;
+        }
+        Ok(dir)
+    }
+
     /// Where ai 0.17 kept this project's threads or private settings, while they await the
     /// [converter](CONVERTER): its home's [`OLD_STORE`] holds threads or settings and `homes.repo`
     /// holds no folder of the project. Once the project holds a folder, what [`OLD_STORE`] still
@@ -323,6 +343,9 @@ fn name_of(dir: &Path, name: Option<String>) -> String {
 /// Where ai 0.17 kept a project's threads and private settings, in its [home](Project::home); now
 /// the project's private working data alone.
 pub const OLD_STORE: &str = ".ai/local";
+
+/// The temporary files of a project's sessions, in its [home](Project::home).
+const TMP: &str = ".ai/tmp";
 
 /// The command that converts what ai 0.17 kept in [`OLD_STORE`] to the project's folder of `~/ai`.
 pub const CONVERTER: &str = "ai convert";

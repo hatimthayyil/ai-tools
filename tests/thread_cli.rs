@@ -111,8 +111,8 @@ impl Sandbox {
         p
     }
 
-    /// A `claude` that records its arguments, one per line, in `out/argv`, and its working
-    /// directory in `out/cwd`; as `claude agents`, it answers as [`AGENTS`] says.
+    /// A `claude` that records its arguments, one per line, in `out/argv`, its working directory
+    /// in `out/cwd`, and the folder it is given for temporary files in `out/tmp`; as `claude agents`, it answers as [`AGENTS`] says.
     fn fake_claude(&self) {
         let path = std::env::var("PATH").unwrap();
         let bash = std::env::split_paths(&path)
@@ -122,11 +122,12 @@ impl Sandbox {
         let src = self.root.join("claude.sh");
         let out = self.root.join("out");
         let body = format!(
-            "#!{}\n{}\nprintf '%s\\n' \"$@\" > {}\npwd > {}\n",
+            "#!{}\n{}\nprintf '%s\\n' \"$@\" > {}\npwd > {}\necho \"$CLAUDE_CODE_TMPDIR\" > {}\n",
             bash.display(),
             agents(&out),
             out.join("argv").display(),
-            out.join("cwd").display()
+            out.join("cwd").display(),
+            out.join("tmp").display()
         );
         fs::write(&src, body).unwrap();
         let dst = self.root.join("bin/claude");
@@ -229,6 +230,14 @@ done
     /// The directory the fake `claude` was last run in.
     fn claude_dir(&self) -> PathBuf {
         let p = self.root.join("out/cwd");
+        let dir = fs::read_to_string(&p).unwrap().trim_end().into();
+        fs::remove_file(p).unwrap();
+        dir
+    }
+
+    /// The folder the fake `claude` was last given for its temporary files.
+    fn claude_tmp(&self) -> PathBuf {
+        let p = self.root.join("out/tmp");
         let dir = fs::read_to_string(&p).unwrap().trim_end().into();
         fs::remove_file(p).unwrap();
         dir
@@ -5000,6 +5009,82 @@ fn a_failed_commit_is_told_by_every_command_until_one_succeeds() {
         s.top(None, &["commit"]),
         "Nothing waits to be committed to ~/ai.\n",
     );
+}
+
+/// A session ai starts or resumes keeps its temporary files in `.ai/tmp` of the project's main
+/// checkout, whatever the environment names and whichever checkout it runs in. The folder is the
+/// user's alone, and git shows nothing of it, neither the project's, whose `.gitignore` names no
+/// `.ai`, nor that of a repository the user keeps in `.ai`.
+#[test]
+fn every_checkouts_sessions_keep_their_temporary_files_in_the_projects_ai_tmp_out_of_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    fs::write(s.repo().join(".gitignore"), "/ai.local.toml\n").unwrap();
+    git(&s.repo(), &["init", "-q"]);
+    git(&s.repo(), &["add", "."]);
+    git(&s.repo(), &["commit", "-qm", "init"]);
+    let wt = s.root.join("wt");
+    git(&s.repo(), &["worktree", "add", "-q", wt.to_str().unwrap()]);
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let tmp = s.repo().join(".ai/tmp");
+    let given = |dir: &Path, args: &[&str]| {
+        let mut c = s.cmd(dir);
+        c.env("CLAUDE_CODE_TMPDIR", s.root.join("out/shared"));
+        ok(c.args(args).output().unwrap(), "");
+        (s.argv()[0].clone(), s.claude_tmp())
+    };
+
+    assert_eq!(
+        given(&wt, &["resume", "dev"]),
+        ("--session-id".into(), tmp.clone())
+    );
+    assert!(!wt.join(".ai").exists());
+    let mode = fs::metadata(&tmp).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    fs::write(tmp.join("report.md"), "Done.").unwrap();
+    assert_eq!(git(&s.repo(), &["status", "--porcelain"]), "");
+
+    git(&s.repo().join(".ai"), &["init", "-q"]);
+    s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    assert_eq!(
+        given(&s.repo(), &["resume", "dev"]),
+        ("--resume".into(), tmp.clone())
+    );
+    assert_eq!(git(&s.repo().join(".ai"), &["status", "--porcelain"]), "");
+}
+
+/// Where the project's folder for temporary files can't be made, ai says why, and Claude Code
+/// starts all the same, its temporary files where the environment puts them.
+#[test]
+fn a_session_starts_with_the_environments_temporary_folder_when_the_projects_cannot_be_made() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let tmp = s.repo().join(".ai/tmp");
+    fs::create_dir(tmp.parent().unwrap()).unwrap();
+    fs::write(&tmp, "a file of the user's").unwrap();
+    let shared = s.root.join("out/shared");
+    let mut c = s.cmd(&s.repo());
+    c.env("CLAUDE_CODE_TMPDIR", &shared);
+    let o = c.args(["resume", "dev"]).output().unwrap();
+    assert_eq!(
+        (code(&o), stderr(&o)),
+        (
+            0,
+            format!(
+                "Cannot keep the session's temporary files in the project's .ai/tmp: {}: File \
+                 exists.\n",
+                tmp.display()
+            )
+        )
+    );
+    assert_eq!(s.claude_tmp(), shared);
 }
 
 #[test]

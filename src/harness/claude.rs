@@ -39,6 +39,10 @@ const MARKER: &str = "CLAUDECODE";
 /// fails.
 const AGENTS_LIMIT: Duration = Duration::from_secs(60);
 
+/// The variable that names the folder Claude Code keeps its temporary files in. It reads it from
+/// the environment it starts in or from the user's own settings, never from a project's.
+const TMPDIR: &str = "CLAUDE_CODE_TMPDIR";
+
 /// The most characters Claude Code keeps of a session's name, from `--name` or `/rename`.
 const NAME_MAX: usize = 200;
 
@@ -297,7 +301,7 @@ fn ran_in(path: &Path) -> Option<PathBuf> {
 
 /// `claude` in `launch`'s folder with `first`, the session's name if it is given one, the
 /// thread's instructions as an added system prompt, then the launcher's arguments, last so that
-/// a `--name` among them wins.
+/// a `--name` among them wins; its temporary files in `launch`'s folder for them, if it has one.
 fn command(first: [&str; 2], launch: &Launch) -> Command {
     let mut claude = Command::new("claude");
     claude.args(first);
@@ -309,6 +313,9 @@ fn command(first: [&str; 2], launch: &Launch) -> Command {
         claude.args(["--append-system-prompt", text]);
     }
     claude.args(launch.args).current_dir(launch.dir);
+    if let Some(tmp) = launch.tmp {
+        claude.env(TMPDIR, tmp);
+    }
     claude
 }
 
@@ -386,6 +393,7 @@ mod tests {
                 name,
                 instructions: Some("Be brief."),
                 args: &["--model".to_string()],
+                tmp: None,
             };
             let claude = command(["--resume", "s-1"], &launch);
             assert_eq!(claude.get_current_dir(), Some(Path::new("/r")));
@@ -409,6 +417,7 @@ mod tests {
             name: Some("p.dev"),
             instructions: None,
             args: &[],
+            tmp: None,
         };
         let start = Claude
             .start(&|k| (k == CONFIG_DIR).then(|| "/c".to_string()), &launch)
