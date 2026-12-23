@@ -111,16 +111,6 @@ impl Message {
             String::new()
         }
     }
-
-    /// `YYYY-MM-DD HH:MM` in the time zone `tz`.
-    pub fn time_in(&self, tz: &TimeZone) -> String {
-        let at = DateTime::strptime(TS, &self.ts)
-            .and_then(|dt| dt.to_zoned(TimeZone::UTC))
-            .expect("a decoded timestamp");
-        at.with_time_zone(tz.clone())
-            .strftime("%Y-%m-%d %H:%M")
-            .to_string()
-    }
 }
 
 /// The time now, as a time stamp.
@@ -156,7 +146,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_message_shows_as_its_label_and_time() {
+    fn a_message_shows_as_its_label() {
         let m = Message {
             ts: "20261003T142233Z".into(),
             ..Message::new(Kind::Tool, "line one\n\nline two\n")
@@ -169,9 +159,6 @@ mod tests {
         };
         assert_eq!(note.label(), "line one\n\nline two\n");
         assert_eq!(note.line(), "line one  line two ");
-        let tz = TimeZone::fixed(jiff::tz::offset(-15));
-        assert_eq!(m.time_in(&tz), "2026-10-02 23:22");
-        assert_eq!(m.time_in(&TimeZone::UTC), "2026-10-03 14:22");
         assert_eq!(field("feature/a b\tc"), "feature/a_b_c");
     }
 
