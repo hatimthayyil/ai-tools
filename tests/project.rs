@@ -165,34 +165,64 @@ fn init_makes_a_project_only_where_one_can_be() {
 }
 
 #[test]
-fn init_ignores_the_link_once() {
+fn init_ignores_the_link_and_the_private_folder_once() {
     let s = Sandbox::new();
     let ignore = s.work().join(".gitignore");
     ok(&s.ai(&s.work(), &["init"]));
     assert_eq!(
         fs::read_to_string(&ignore).unwrap(),
-        "/ai.local.toml\n/.ai/local/\n"
+        "/ai.local.toml\n/.ai/\n"
     );
     ok(&s.ai(&s.work(), &["init"]));
     assert_eq!(
         fs::read_to_string(&ignore).unwrap(),
-        "/ai.local.toml\n/.ai/local/\n"
+        "/ai.local.toml\n/.ai/\n"
     );
 
     for (before, after) in [
-        ("/target", "/target\n/ai.local.toml\n/.ai/local/\n"),
-        ("/target\n", "/target\n/ai.local.toml\n/.ai/local/\n"),
-        ("ai.local.toml\n.ai/local\n", "ai.local.toml\n.ai/local\n"),
+        ("/target", "/target\n/ai.local.toml\n/.ai/\n"),
+        ("/target\n", "/target\n/ai.local.toml\n/.ai/\n"),
+        ("ai.local.toml\n.ai\n", "ai.local.toml\n.ai\n"),
         (
             "/ai.local.toml/\n/.ai/local/\n",
-            "/ai.local.toml/\n/.ai/local/\n",
+            "/ai.local.toml/\n/.ai/local/\n/.ai/\n",
         ),
-        ("/.ai/\n", "/.ai/\n/ai.local.toml\n/.ai/local/\n"),
+        ("/.ai/\n", "/.ai/\n/ai.local.toml\n"),
     ] {
         fs::write(&ignore, before).unwrap();
         ok(&s.ai(&s.work(), &["init"]));
         assert_eq!(fs::read_to_string(&ignore).unwrap(), after, "{before:?}");
     }
+}
+
+/// A project whose git tracks a file in `.ai` keeps the folder in git's sight, and `ai init` says
+/// so.
+#[test]
+fn init_does_not_ignore_an_ai_folder_git_tracks_files_in() {
+    let s = Sandbox::new();
+    let ai = s.work().join(".ai");
+    fs::create_dir(&ai).unwrap();
+    fs::write(ai.join("rules.md"), "Be brief.").unwrap();
+    let added = common::isolated("git", &s.root)
+        .current_dir(s.work())
+        .args(["add", ".ai/rules.md"])
+        .output()
+        .unwrap();
+    ok(&added);
+    let o = s.ai(&s.work(), &["init"]);
+    ok(&o);
+    assert_eq!(
+        stderr(&o),
+        format!(
+            "git tracks files in {}/, so ai init does not add /.ai/ to .gitignore. What else is \
+             put there shows in git status, except in .ai/tmp, which ignores its own.\n",
+            ai.display()
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(s.work().join(".gitignore")).unwrap(),
+        "/ai.local.toml\n"
+    );
 }
 
 #[test]

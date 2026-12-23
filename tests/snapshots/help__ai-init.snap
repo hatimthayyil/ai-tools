@@ -25,5 +25,7 @@ terminal, it asks, offering the harnesses ai can start that are on PATH; else th
 harness the file names already is kept, unless --harness names another.
 
 3. Project: makes this directory a project, minting its id into its ai.toml, and links its private
-settings in ~/ai. It does so only in the top directory of a git checkout, or one holding an ai.toml,
-and never in your home directory, ~/ai or ~/.ai; elsewhere the step is skipped.
+settings in ~/ai. It adds that link and .ai/, the folder for files that come out of working on the
+project with agents, to .gitignore, but not .ai/ where git tracks files in it. It does so only in
+the top directory of a git checkout, or one holding an ai.toml, and never in your home directory,
+~/ai or ~/.ai; elsewhere the step is skipped.

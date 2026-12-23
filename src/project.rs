@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use gix::bstr::ByteSlice;
 use mti::prelude::*;
 use serde::{Deserialize, Deserializer, de::Error as _};
 use toml_edit::DocumentMut;
@@ -145,8 +146,8 @@ impl Project {
 
     /// The project at `dir`, minting an id into its `ai.toml` when it has none, keeping the
     /// file's other keys and its comments; its [folder](Claim) in `homes.repo` claimed, its
-    /// private settings made there and linked from its `ai.local.toml`, that link in its
-    /// `.gitignore`. Refuses first what [`Project::check_init`] refuses.
+    /// private settings made there and linked from its `ai.local.toml`, that link and
+    /// [`PRIVATE`] in its `.gitignore`. Refuses first what [`Project::check_init`] refuses.
     pub fn init_in(dir: &Path, homes: &Homes) -> Result<Project> {
         Project::check_init(dir, homes)?;
         let p = dir.join(FILE);
@@ -340,9 +341,12 @@ fn name_of(dir: &Path, name: Option<String>) -> String {
     })
 }
 
-/// Where ai 0.17 kept a project's threads and private settings, in its [home](Project::home); now
-/// the project's private working data alone.
+/// Where ai 0.17 kept a project's threads and private settings, in its [home](Project::home).
 pub const OLD_STORE: &str = ".ai/local";
+
+/// What working on the project with agents leaves in it that is no part of it, the user's own to
+/// keep: their notes and reports, and [`TMP`].
+const PRIVATE: &str = ".ai/";
 
 /// The temporary files of a project's sessions, in its [home](Project::home).
 const TMP: &str = ".ai/tmp";
@@ -440,21 +444,29 @@ fn mint(p: &Path) -> Result<Project> {
     Project::at(p)?.context("ai init wrote no project id.")
 }
 
-/// What a project keeps out of git: the link to its private settings, and its private working
-/// data.
-const UNTRACKED: [&str; 2] = [LOCAL, ".ai/local/"];
+/// What a project keeps out of git: the link to its private settings, and [`PRIVATE`].
+const UNTRACKED: [&str; 2] = [LOCAL, PRIVATE];
 
 /// Adds each of [`UNTRACKED`] to the `.gitignore` in `dir` as `/<name>`, unless a line there
-/// already names it, with or without its slashes.
+/// already names it, with or without its slashes. A project whose git tracks files in [`PRIVATE`]
+/// keeps them there on purpose: that folder is left as it is, and the user told.
 fn ignore_untracked(dir: &Path) -> Result<()> {
     let p = dir.join(".gitignore");
     let mut text = read_or_empty(&p)?;
     let bare = |l: &str| l.trim().trim_matches('/').to_string();
     let have: Vec<String> = text.lines().map(bare).collect();
-    let missing: Vec<&str> = UNTRACKED
+    let mut missing: Vec<&str> = UNTRACKED
         .into_iter()
         .filter(|n| !have.contains(&bare(n)))
         .collect();
+    if missing.contains(&PRIVATE) && tracks(dir, PRIVATE)? {
+        missing.retain(|n| n != &PRIVATE);
+        tell(format!(
+            "git tracks files in {}, so ai init does not add /{PRIVATE} to .gitignore. What \
+             else is put there shows in git status, except in {TMP}, which ignores its own.",
+            pretty(&dir.join(PRIVATE))
+        ));
+    }
     if missing.is_empty() {
         return Ok(());
     }
@@ -467,6 +479,32 @@ fn ignore_untracked(dir: &Path) -> Result<()> {
         text.push('\n');
     }
     file::replace(&p, text.as_bytes())
+}
+
+/// Whether the git repository `dir` is in, if any, tracks a file in the folder `name` of `dir`, or
+/// that folder as a submodule.
+fn tracks(dir: &Path, name: &str) -> Result<bool> {
+    let Ok(repo) = gix::discover(dir) else {
+        return Ok(false);
+    };
+    let Some(tree) = repo.workdir() else {
+        return Ok(false);
+    };
+    let tree = fs::canonicalize(tree).at(tree)?;
+    let Ok(at) = fs::canonicalize(dir)
+        .at(dir)?
+        .strip_prefix(&tree)
+        .map(|d| d.join(name))
+    else {
+        return Ok(false);
+    };
+    let at = gix::path::into_bstr(at);
+    let index = repo
+        .index_or_empty()
+        .with_context(|| format!("Cannot read the git index of {}.", pretty(&tree)))?;
+    Ok(index
+        .entry_closest_to_directory_or_directory(at.trim_end_with(|c| c == '/').as_bstr())
+        .is_some())
 }
 
 /// The file at `p`, or nothing when there is none.
