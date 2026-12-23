@@ -293,7 +293,7 @@ pub fn ensurable(dir: &Path) -> Result<()> {
     match fs::read_dir(dir).map(|mut entries| entries.next().is_some()) {
         Ok(true) => bail!(
             "{} holds files but is not a git repository. Make it one (git init {}) or move it \
-             aside: ai keeps its threads there.",
+             aside: ai keeps its memory and threads there.",
             pretty(dir),
             dir.display()
         ),

@@ -570,7 +570,7 @@ fn note(
     Ok(ExitCode::SUCCESS)
 }
 
-/// The compactor's lock is taken: another summariser or chat is building, and will see the new messages.
+/// The compactor's lock is taken: another summariser is building, and will see the new messages.
 const BUSY: &str = "A compactor is already running; it will build these too.";
 
 /// Whether a node can be built now in the tree `build` writes.

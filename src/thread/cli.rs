@@ -2,7 +2,6 @@
 //! which packs `~/ai` as `[store] gc-threshold` says.
 
 use std::{
-    cmp::Reverse,
     collections::BTreeMap,
     env, fmt, fs,
     io::{self, IsTerminal, Read, Write},
@@ -745,8 +744,7 @@ fn choose(store: &Store, session: bool, usage: &str) -> Result<Thread> {
         1 => return Ok(threads.remove(0)),
         _ => {}
     }
-    let mut infos = store.list()?;
-    infos.sort_by_key(|t| Reverse(t.newest.as_ref().map(|h| h.ts)));
+    let infos = store.list()?;
     let rows = table(&rows(&infos, None), plain);
     if io::stdin().is_terminal() && io::stderr().is_terminal() {
         let Some(i) = prompt::select("Which thread?", &rows)? else {

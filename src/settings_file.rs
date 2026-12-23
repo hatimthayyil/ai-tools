@@ -45,11 +45,11 @@ pub fn check_link(home: &Path, private: &Path) -> Result<()> {
     }
 }
 
-/// Where `ai` keeps one user's stores. `repo` is the user's git repository, `~/ai`: every
-/// thread and each project's private settings, what a new machine needs. `machine` is `~/.ai`:
-/// what belongs to this machine and never goes in git, such as locks, logs, the settings and the
-/// backup. `home` is the user's home, which holds each harness's folder by default, and both
-/// others unless [`HOME_VAR`] moves them.
+/// Where `ai` keeps one user's stores. `repo` is the user's git repository, `~/ai`: the
+/// memory, every thread and each project's private settings, what a new machine needs. `machine`
+/// is `~/.ai`: what belongs to this machine and never goes in git, such as locks, logs, the
+/// settings and the backup. `home` is the user's home, which holds each harness's folder by
+/// default, and both others unless [`HOME_VAR`] moves them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Homes {
     pub repo: PathBuf,

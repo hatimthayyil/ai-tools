@@ -31,10 +31,6 @@ impl Topic {
         self.0.is_empty()
     }
 
-    pub fn depth(&self) -> usize {
-        self.0.len()
-    }
-
     /// Its last slug; empty for the root.
     pub fn name(&self) -> &str {
         self.0.last().map_or("", String::as_str)

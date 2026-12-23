@@ -290,14 +290,13 @@ fn ensure(homes: &Homes, cfg: &Config, repo: &Repo, out: &mut dyn Write) -> Resu
     if keyless {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).context("Cannot make the repository's key.")?;
-        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let mut f = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&key)
             .at(&key)?;
-        writeln!(f, "{hex}").at(&key)?;
+        writeln!(f, "{}", file::hex(&bytes)).at(&key)?;
         f.sync_all().at(&key)?;
     }
     restic::init(repo, None)?;
