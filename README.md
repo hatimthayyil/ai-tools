@@ -2,7 +2,12 @@
 
 `ai` is a command-line tool for people who work with AI coding agents over many sessions. It gives agents a memory that lasts, keeps each conversation whole across sessions, and backs up the transcripts.
 
-It keeps its data as plain files in `~/ai`, a git repository of your own. Claude Code is the only harness supported for now.
+Threads run in Claude Code for now. A Codex session can be attached to a thread by hand, but `ai` cannot start or continue one yet.
+
+`ai` keeps its data in two folders:
+
+- `~/ai` holds the memory, the threads and each project's private settings, as plain files in a git repository. `ai` makes the commits and does not push them.
+- `~/.ai` holds what belongs to this machine: your settings in `ai.toml`, logs, and the backup with its encryption key.
 
 ## Features
 
@@ -16,15 +21,29 @@ A thread is a named, long-running conversation in a project, such as `main` or `
 
 ### Backup
 
-`ai backup` backs up the transcripts of Claude Code, Codex, pi, DSH, Gemini, opencode and Hermes with [restic](https://restic.net). It keeps every snapshot, so a transcript can be restored after a harness rewrites or deletes it. A remote repository is optional and receives a copy of every snapshot.
+`ai backup` backs up the transcripts of Claude Code, Codex, pi, DSH (DeepSeek Harness), Gemini, opencode and Hermes with [restic](https://restic.net). It keeps every snapshot, so a transcript can be restored after a harness rewrites or deletes it. A remote repository is optional and receives a copy of every snapshot.
+
+`ai thread resume <name> --restore` puts back the files of a thread's newest session, then continues it. Other transcripts are restored with restic itself. The local repository is encrypted, and its password is in `~/.ai/backup.key` unless you set another. Keep a copy of that file elsewhere: the backup cannot be read without it.
+
+## Needs
+
+- git 2.36 or newer.
+- [Claude Code](https://code.claude.com), for threads and, by default, for writing the summaries of the memory and the threads. Claude Sonnet writes them in the background, through `claude -p`, which uses your own Claude allowance. [Settings](#settings) shows how to use another model.
+- [restic](https://restic.net), for `ai backup` only.
+
+The Nix package brings git and restic; your own on `PATH` are used first.
 
 ## Install
 
+With cargo, which also needs a C compiler:
+
 ```sh
-cargo install ai-tools
+cargo install --git https://github.com/hatimthayyil/ai-tools ai-tools --locked
 ```
 
-or with Nix:
+The `ai-tools` on crates.io is an old version, 0.6.3, without most of what is described here.
+
+Or with Nix:
 
 ```sh
 nix profile add github:hatimthayyil/ai-tools
@@ -37,14 +56,51 @@ programs.ai-tools.enable = true;
 services.ai-tools.backup.enable = true;
 ```
 
-`ai thread` needs the Claude Code plugin, which the Nix package ships in `<prefix>/share/ai/plugins`, where `<prefix>` is where the package is installed, such as `~/.nix-profile`:
+Threads also need the Claude Code plugin. The Nix package ships it in `<prefix>/share/ai/plugins`, where `<prefix>` is where the package is installed, such as `~/.nix-profile`:
 
 ```sh
 claude plugin marketplace add <prefix>/share/ai/plugins
 claude plugin install ai@ai
 ```
 
-The same folder holds a plugin for Codex, `plugins/codex`, which `.agents/plugins/marketplace.json` offers to Codex in place of the Claude Code plugin. It holds only its manifest for now, so there is nothing to install yet.
+cargo does not install the plugin, so take it from a clone of this repository. Claude Code reads it from there: keep the clone, and update it when you update `ai`.
+
+```sh
+git clone https://github.com/hatimthayyil/ai-tools
+claude plugin marketplace add ./ai-tools/plugins
+claude plugin install ai@ai
+```
+
+The plugin turns off Claude Code's automatic compaction, so run `/fold` before the context fills. To keep automatic compaction, set `"autoCompactEnabled": true` in Claude Code's `settings.json`.
+
+## First steps
+
+1. In the top directory of a project, a git checkout, run `ai init`. It creates your memory, asks which harness (the program your agent runs in) threads start in, and makes the directory a project by writing an `ai.toml` there.
+
+2. The first time, `ai init` also prints a block of instructions. Paste it at the top of your agent's `AGENTS.md` or `CLAUDE.md`; `~/.claude/CLAUDE.md` covers Claude Code in every project. It tells the agent how to read the memory and what to note.
+
+3. Create a thread, and open Claude Code on it:
+
+   ```sh
+   ai thread new main
+   ai resume main
+   ```
+
+4. Work as usual. Each turn is recorded in the thread as it ends. Run `/fold` when the context is nearly full, and `ai resume main` to come back later.
+
+## Settings
+
+Your settings are in `~/.ai/ai.toml`. For example, to have another provider's model write the summaries, and to copy each backup to a remote repository:
+
+```toml
+[summariser]
+backend = "api"
+model = "deepseek/deepseek-flash"  # <provider>/<model>; its key is read from DEEPSEEK_API_KEY
+
+[backup.remote]
+repository = "s3:https://s3.example.com/bucket/ai"
+password-command = "pass show backup/ai"
+```
 
 ## Commands
 
@@ -91,6 +147,7 @@ ai completions <shell>         # print a completion script for bash, zsh, fish, 
 /clear                         # Claude Code's own: the new session stays on the thread, with no view
 /recall <message>              # a read-only fork briefs you from the memory, the thread and the repository
 /catch-me-up [direction]       # Claude catches you up on what happened since your last message, with numbered items to answer
+/pair [direction]              # send a brief to the thread's pair, <name>.pair, which checks its work; in the pair, send its critique back
 /reply                         # quote Claude's latest answer into the prompt box
 ```
 
