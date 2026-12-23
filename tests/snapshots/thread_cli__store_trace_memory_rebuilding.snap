@@ -33,7 +33,7 @@ TRACE0
 {"ts":"[TIME]","cmd":"import","args":["[ROOT]/out/import.txt"],"ok":true,"lines":1,"bytes":26,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
 {"ts":"[TIME]","cmd":"note","args":[],"ok":true,"lines":1,"bytes":12,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
 {"ts":"[TIME]","cmd":"note","args":[],"ok":true,"lines":1,"bytes":12,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
-{"ts":"[TIME]","cmd":"build","args":[],"ok":true,"lines":14,"bytes":648,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
+{"ts":"[TIME]","cmd":"build","args":[],"ok":true,"lines":14,"bytes":[BYTES],"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
 {"ts":"[TIME]","cmd":"tree","args":["rebuild"],"ok":true,"lines":1,"bytes":96,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
 === .ai/memory/write.lock
 === ai/.git/

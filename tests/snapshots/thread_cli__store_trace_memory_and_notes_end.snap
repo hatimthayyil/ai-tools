@@ -50,9 +50,9 @@ TRACE0
 {"ts":"[TIME]","cmd":"import","args":["[ROOT]/out/import.txt"],"ok":true,"lines":1,"bytes":26,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
 {"ts":"[TIME]","cmd":"note","args":[],"ok":true,"lines":1,"bytes":12,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
 {"ts":"[TIME]","cmd":"note","args":[],"ok":true,"lines":1,"bytes":12,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
-{"ts":"[TIME]","cmd":"build","args":[],"ok":true,"lines":14,"bytes":648,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
+{"ts":"[TIME]","cmd":"build","args":[],"ok":true,"lines":14,"bytes":[BYTES],"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
 {"ts":"[TIME]","cmd":"tree","args":["rebuild"],"ok":true,"lines":1,"bytes":96,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
-{"ts":"[TIME]","cmd":"build","args":[],"ok":true,"lines":15,"bytes":750,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
+{"ts":"[TIME]","cmd":"build","args":[],"ok":true,"lines":15,"bytes":[BYTES],"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
 {"ts":"[TIME]","cmd":"tree","args":["use","2"],"ok":true,"lines":1,"bytes":19,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
 {"ts":"[TIME]","cmd":"tree","args":["drop","1"],"ok":true,"lines":1,"bytes":16,"agent":"-","model":"-","session":"-","repo":"-","branch":"-"}
 === .ai/memory/write.lock
