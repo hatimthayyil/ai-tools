@@ -142,7 +142,10 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(e) if ai_tools::error::broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
-            let code = ai_tools::grep::status(&e);
+            let code = match e.is::<ai_tools::thread::NoPair>() {
+                true => ExitCode::from(ai_tools::thread::NO_PAIR),
+                false => ai_tools::grep::status(&e),
+            };
             report(e);
             code
         }
