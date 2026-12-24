@@ -8,6 +8,7 @@
 use std::{
     ffi::OsStr,
     fs,
+    os::unix::process::{CommandExt, ExitStatusExt},
     path::Path,
     process::{Command, Output},
     thread,
@@ -113,6 +114,26 @@ pub fn ended(root: &Path) {
         }
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Runs `c`, an `ai`, under a limit of 0 bytes on the files it writes, which kills it at the first
+/// byte it writes to one: a file it makes empty and then writes is left empty.
+pub fn killed_writing(c: &mut Command) {
+    // SAFETY: setrlimit is async-signal-safe, and the closure touches no other state.
+    unsafe {
+        c.pre_exec(|| {
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &none) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let killed = c.output().unwrap();
+    assert_eq!(killed.status.signal(), Some(libc::SIGXFSZ));
 }
 
 pub fn stdout(o: &Output) -> String {

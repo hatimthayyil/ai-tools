@@ -2377,30 +2377,12 @@ fn parallel_first_inits_open_one_memory() {
 /// init sets the memory up.
 #[test]
 fn an_init_killed_writing_the_format_file_leaves_a_memory_the_next_one_sets_up() {
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
-
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let homes = Homes::at(&root.join("home"));
     fs::create_dir_all(&homes.home).unwrap();
     repo::ensure(&homes.repo).unwrap();
-    let mut c = common::ai(&root);
-    c.args(["init"]);
-    // SAFETY: setrlimit is async-signal-safe, and the closure touches no other state.
-    unsafe {
-        c.pre_exec(|| {
-            let none = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &none) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let killed = c.output().unwrap();
-    assert_eq!(killed.status.signal(), Some(libc::SIGXFSZ));
+    common::killed_writing(common::ai(&root).args(["init"]));
 
     let o = common::ai(&root).args(["init"]).output().unwrap();
     let said = common::text(&o);
