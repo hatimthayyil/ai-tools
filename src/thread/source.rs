@@ -17,7 +17,10 @@ use crate::{
     harness::Harness,
     jsonl,
     settings_file::Homes,
-    thread::record::Pointer,
+    thread::{
+        record::Pointer,
+        store::{unknown, unreadable},
+    },
 };
 
 /// `p` where it really sits: its folder's links resolved. While its folder doesn't exist, `p`
@@ -104,7 +107,7 @@ pub(super) fn decode(thread: &str, sources: &[u8]) -> Result<Vec<Version>> {
     for (i, l) in jsonl::lines(sources).enumerate() {
         pointers.push(
             jsonl::decode(l)
-                .with_context(|| format!("Thread {thread}: source record {} is corrupt", i + 1))?,
+                .map_err(|e| unreadable(thread, &format!("source record {}", i + 1), e))?,
         );
     }
     versions(thread, pointers)
@@ -136,10 +139,12 @@ pub(super) fn hashes(bytes: &[u8], old: Option<&Want>) -> (bool, String) {
 /// appending to it: such a file holds what the thread read of it while it is there. An error
 /// naming the file for a harness ai does not know, whose files no thread reads.
 pub fn rewritten(v: &Version) -> Result<bool> {
-    let harness = v
-        .harness
-        .parse::<Harness>()
-        .with_context(|| format!("The source record of {}", pretty(&v.read.path)))?;
+    let harness = v.harness.parse::<Harness>().map_err(|_| {
+        unknown(
+            &format!("The source record of {}", pretty(&v.read.path)),
+            &format!("the harness '{}'", v.harness),
+        )
+    })?;
     Ok(harness.adapter().rewrites(&v.read.path))
 }
 
@@ -254,11 +259,11 @@ mod tests {
         let meta = "/c/projects/-p/s-1/subagents/agent-a.meta.json";
         assert!(rewritten(&version("claude", meta)).unwrap());
         assert!(!rewritten(&version("claude", "/c/projects/-p/s-1.jsonl")).unwrap());
-        let e = rewritten(&version("pi", "/out/p-1.jsonl")).unwrap_err();
+        let e = rewritten(&version("gemini", "/out/p-1.jsonl")).unwrap_err();
         assert_eq!(
             error::line(&e),
-            "The source record of /out/p-1.jsonl: 'pi' is not a harness ai knows: claude or \
-             codex."
+            "The source record of /out/p-1.jsonl holds the harness 'gemini', which this ai does \
+             not know: a newer ai may have written it, or the record is corrupt."
         );
     }
 }
