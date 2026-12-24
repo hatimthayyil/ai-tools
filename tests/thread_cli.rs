@@ -3717,6 +3717,35 @@ fn a_session_is_named_by_its_threads_address() {
     ok(s.ai(&["session-name", "dev"]), "renamed.dev\n");
 }
 
+/// The folders of `projects/` the last commit of `~/ai` holds.
+fn committed_projects(s: &Sandbox) -> String {
+    common::committed(&s.homes().repo);
+    git(
+        &s.homes().repo,
+        &["ls-tree", "--name-only", "HEAD", "projects/"],
+    )
+}
+
+/// A folder of a project that the last commit of `~/ai` holds and the disk does not may be another
+/// computer's, fetched and not written yet, or away for a moment: `ai` commits the project's folder
+/// that is there, and never the removal of the other.
+#[test]
+fn a_project_folder_missing_from_disk_stays_in_the_last_commit() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    assert_eq!(committed_projects(&s), "projects/repo\n");
+    let projects = s.homes().repo.join("projects");
+    fs::rename(projects.join("repo"), projects.join("renamed")).unwrap();
+    ok(
+        s.ai(&["new", "docs"]),
+        "Created thread docs. Start it: ai thread resume docs\n",
+    );
+    assert_eq!(committed_projects(&s), "projects/renamed\nprojects/repo\n");
+}
+
 /// A project's folder an earlier ai named with a dot: every command that reads its threads, from
 /// a checkout, by an address or across `~/ai`, refuses it and says how to rename it, and once
 /// renamed as it says, the threads are read again.
