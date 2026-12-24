@@ -1588,9 +1588,10 @@ fn launch(
 ///
 /// The newest session is the one furthest along the thread, of any harness, by its newest
 /// item, else by the item it goes on from, and of two as far, the one attached last: a session
-/// `/fold` started comes before the one it took over from. A session with no item and no
-/// transcript holds nothing to continue, and is passed over: a thread with only such sessions
-/// is as one with none.
+/// `/fold` started comes before the one it took over from. A session with no item, and no
+/// transcript or one that records no folder it ran in, as one Claude Code has only titled, holds
+/// nothing to continue, and is passed over: a thread with only such sessions is as one with none.
+/// One with such a transcript that runs is not: the user is told to go to it.
 fn resume(
     homes: &Homes,
     cwd: &Path,
@@ -1602,12 +1603,25 @@ fn resume(
 ) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
-    let newest = t
+    let is_file = |b: &Binding| b.transcript.as_deref().is_some_and(Path::is_file);
+    let far = |b: &Binding| (b.tip.or(b.graft), b.attached);
+    let (held, empty): (Vec<Binding>, Vec<Binding>) = t
         .snapshot()?
         .bindings()?
         .into_iter()
-        .filter(|b| b.tip.is_some() || b.transcript.as_deref().is_some_and(Path::is_file))
-        .max_by_key(|b| (b.tip.or(b.graft), b.attached));
+        .filter(|b| b.tip.is_some() || is_file(b))
+        .partition(|b| b.tip.is_some() || has_begun(b));
+    let newest = held.into_iter().max_by_key(far);
+    let later = empty
+        .into_iter()
+        .filter(|b| newest.as_ref().is_none_or(|n| far(b) > far(n)))
+        .max_by_key(far);
+    // One the harness cannot tell of is passed over, as one that does not run.
+    let runs = |b: &Binding| {
+        let live = running_in(&store, name, &[(b.harness.clone(), b.session.clone())]);
+        live.is_ok_and(|live| !live.is_empty())
+    };
+    let newest = later.filter(|b| !new && runs(b)).or(newest);
     let h = match (harness, &newest) {
         (Some(h), _) => h,
         (None, Some(b)) => b.harness.parse().map_err(|_| {
@@ -1778,6 +1792,16 @@ fn resume(
     }
     eprintln!("Start a new session instead: ai thread resume {name} --new");
     Ok(ExitCode::FAILURE)
+}
+
+/// Whether the transcript of session `b` holds something said in it: its harness records the
+/// folder the session ran in with the first. A transcript the harness cannot read, or of a
+/// harness ai does not know, is taken to.
+fn has_begun(b: &Binding) -> bool {
+    match (b.harness.parse::<Harness>(), &b.transcript) {
+        (Ok(h), Some(p)) => !matches!(h.adapter().ran_in(p), Ok(None)),
+        _ => true,
+    }
 }
 
 /// How file `v` of session `session` no longer holds what the thread read of it.

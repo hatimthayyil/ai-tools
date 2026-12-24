@@ -1337,6 +1337,51 @@ fn a_thread_that_cannot_be_read_is_told_and_stops_no_move_on_another() {
 }
 
 #[test]
+fn a_session_moved_to_the_background_and_never_used_leaves_the_first_to_resume() {
+    let [first, second] = MOVED;
+    let s = Sandbox::new();
+    s.transcript(first, &before_move(&s));
+    ok(
+        s.ai_in(first, &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in(first, &["attach", "dev"]), "Attached to dev.\n");
+    let titled = format!(
+        "{}\n{}\n",
+        json!({"type": "ai-title", "aiTitle": "Callers", "sessionId": second}),
+        json!({"type": "agent-name", "agentName": "repo.dev", "sessionId": second}),
+    );
+    let path = s.transcript(second, &titled);
+    on_thread(
+        s.hook(at(started(second, "fork"), &path)),
+        "SessionStart",
+        "dev",
+    );
+    let agents = s.root.join("out/agents.json");
+    fs::create_dir_all(s.root.join("out")).unwrap();
+    fs::write(&agents, json!([{"sessionId": second}]).to_string()).unwrap();
+    fails(
+        s.ai(&["resume", "dev"]),
+        &format!(
+            "Cannot resume dev: session claude {second} is running. Go to it, or end it, then \
+             try again.\nStart a new session instead: ai thread resume dev --new\n"
+        ),
+    );
+    fs::write(&agents, "[]").unwrap();
+    ok(s.ai(&["resume", "dev"]), "");
+    assert_eq!(s.argv(), ["--resume", first, "--name=repo.dev"]);
+
+    let after = ran_in(&fixture("moved/after.jsonl"), &s.repo());
+    s.transcript(second, &(titled + &after));
+    ok(s.ai(&["resume", "dev"]), "");
+    assert_eq!(
+        s.argv(),
+        ["--resume", second, "--name=repo.dev"],
+        "once used, the second goes on"
+    );
+}
+
+#[test]
 fn a_session_moved_to_the_background_from_no_thread_is_on_none() {
     let [first, second] = MOVED;
     let s = Sandbox::new();
