@@ -2,10 +2,11 @@
 source: tests/git_status.rs
 expression: "render(&status(fixture(\"worktree\")), &facts)"
 ---
-Uncommitted changes:
+Uncommitted changes in the main checkout at /home/u/repo:
   modified base2.txt
   renamed to moved.txt
-  added wt2.txt, in worktree feat-wt
+Uncommitted changes in worktree feat-wt:
+  added wt2.txt
 
 Branch feat/empty, no commits
 

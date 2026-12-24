@@ -126,6 +126,8 @@ pub struct WorktreeBase {
 pub struct Facts {
     /// The target's name, as `origin/main`.
     pub target: String,
+    /// The main worktree's folder.
+    pub main: PathBuf,
     /// Whether the main worktree's HEAD is detached.
     pub detached: bool,
     /// What git tells of each linked worktree, by the worktree's name.
@@ -222,8 +224,9 @@ fn holder(id: &str, status: &Status) -> String {
     id.chars().take(7).collect()
 }
 
-/// The uncommitted changes: the main worktree's, assigned ones naming their stack, conflicted
-/// files, then each linked worktree's; or one line saying there are none.
+/// The uncommitted changes under the checkout each is in, since `but` finds a file by its path
+/// only in the checkout it runs in: the main worktree's, assigned ones naming their stack, then
+/// each linked worktree's, conflicted files last; or one line saying there are none in any.
 fn uncommitted(out: &mut String, status: &Status, facts: &Facts) {
     let mut lines = Vec::new();
     for c in &status.uncommitted_changes {
@@ -244,26 +247,32 @@ fn uncommitted(out: &mut String, status: &Status, facts: &Facts) {
     for p in &status.conflicted_files {
         lines.push(format!("conflicted {}", path(p)));
     }
+    let main = format!(
+        "the main checkout at {}",
+        path(&facts.main.to_string_lossy())
+    );
+    let mut checkouts = vec![(main, lines)];
     for w in &status.worktrees {
-        for c in &w.uncommitted_changes {
-            lines.push(format!("{}, in worktree {}", change(c), w.name));
-        }
+        let mut lines: Vec<String> = w.uncommitted_changes.iter().map(change).collect();
         for p in facts
             .worktrees
             .get(&w.name)
             .iter()
             .flat_map(|l| &l.conflicted)
         {
-            lines.push(format!("conflicted {}, in worktree {}", path(p), w.name));
+            lines.push(format!("conflicted {}", path(p)));
         }
+        checkouts.push((format!("worktree {}", w.name), lines));
     }
-    if lines.is_empty() {
+    checkouts.retain(|(_, lines)| !lines.is_empty());
+    if checkouts.is_empty() {
         out.push_str("No uncommitted changes.\n");
-        return;
     }
-    out.push_str("Uncommitted changes:\n");
-    for l in lines {
-        let _ = writeln!(out, "  {l}");
+    for (checkout, lines) in checkouts {
+        let _ = writeln!(out, "Uncommitted changes in {checkout}:");
+        for l in lines {
+            let _ = writeln!(out, "  {l}");
+        }
     }
 }
 

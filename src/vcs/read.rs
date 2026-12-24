@@ -111,9 +111,10 @@ fn said(stderr: &[u8], stdout: &[u8]) -> String {
     }
 }
 
-/// What git tells of `status` in `repo`: the target's name, whether the main worktree's HEAD is
-/// detached, and the linked worktrees' folders and conflicted files. Fails if the JSON leaves out
-/// how the target stands for another reason than the one [`Status::upstream_state`] gives.
+/// What git tells of `status` in `repo`: the target's name, the main worktree's folder and whether
+/// its HEAD is detached, and the linked worktrees' folders and conflicted files. Fails if the JSON
+/// leaves out how the target stands for another reason than the one [`Status::upstream_state`]
+/// gives.
 pub fn facts(repo: &gix::Repository, status: &Status) -> Result<Facts> {
     let main = repo.main_repo()?;
     let head = main.head()?;
@@ -122,6 +123,7 @@ pub fn facts(repo: &gix::Repository, status: &Status) -> Result<Facts> {
     }
     Ok(Facts {
         target: target(repo)?,
+        main: main.workdir().unwrap_or(main.git_dir()).to_path_buf(),
         detached: head.is_detached(),
         worktrees: worktrees(repo, status)?,
     })

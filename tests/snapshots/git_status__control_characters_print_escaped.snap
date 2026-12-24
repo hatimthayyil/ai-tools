@@ -2,7 +2,7 @@
 source: tests/git_status.rs
 expression: "render(&status(fixture(\"control-characters\")), &target())"
 ---
-Uncommitted changes:
+Uncommitted changes in the main checkout at /home/u/repo:
   added "new\nline.txt"
 
 Branch feat/a:

@@ -31,6 +31,7 @@ fn status(json: Value) -> Status {
 fn target() -> Facts {
     Facts {
         target: "origin/main".to_string(),
+        main: PathBuf::from("/home/u/repo"),
         ..Facts::default()
     }
 }
@@ -140,7 +141,7 @@ fn commits_no_branch_holds_are_on_no_branch() {
 fn a_branch_without_commits_is_not_compared_with_the_target() {
     assert_eq!(
         render(&status(fixture("unborn")), &target()),
-        "Uncommitted changes:\n  added u.txt\n\nTarget origin/main, not compared: the branch \
+        "Uncommitted changes in the main checkout at /home/u/repo:\n  added u.txt\n\nTarget origin/main, not compared: the branch \
          checked out has no commits.\n"
     );
 }
@@ -149,6 +150,21 @@ fn a_branch_without_commits_is_not_compared_with_the_target() {
 #[test]
 fn control_characters_print_escaped() {
     insta::assert_snapshot!(render(&status(fixture("control-characters")), &target()));
+}
+
+/// base.txt is changed in the main checkout and in feat-w. `but commit base.txt` commits the one of
+/// the checkout it runs in, whichever branch it is told to put it on.
+#[test]
+fn a_file_changed_in_two_checkouts_is_listed_under_each() {
+    let facts = with_worktrees(&["feat-w"]);
+    let text = render(&status(fixture("same-file-in-two-checkouts")), &facts);
+    assert!(
+        text.starts_with(
+            "Uncommitted changes in the main checkout at /home/u/repo:\n  modified base.txt\n\
+             Uncommitted changes in worktree feat-w:\n  modified base.txt\n\n"
+        ),
+        "{text}"
+    );
 }
 
 /// `but` 0.23.5's CLI cannot assign a change to a stack, so this moves the recorded change into
@@ -160,7 +176,7 @@ fn a_change_assigned_to_a_stack_names_it() {
     json["stacks"][2]["assignedChanges"] = json!([change]);
     let text = render(&status(json), &target());
     assert!(text.starts_with(
-        "Uncommitted changes:\n  modified base2.txt, assigned to the stack of feat/a2\n"
+        "Uncommitted changes in the main checkout at /home/u/repo:\n  modified base2.txt, assigned to the stack of feat/a2\n"
     ));
 }
 
@@ -207,7 +223,9 @@ fn a_kind_of_change_ai_does_not_know_prints_as_but_names_it() {
     json["uncommittedChanges"][0]["changeType"] = json!("typeChanged");
     let text = render(&status(json), &target());
     assert!(
-        text.starts_with("Uncommitted changes:\n  typeChanged base2.txt\n"),
+        text.starts_with(
+            "Uncommitted changes in the main checkout at /home/u/repo:\n  typeChanged base2.txt\n"
+        ),
         "{text}"
     );
 }
@@ -379,11 +397,29 @@ fn a_conflicted_file_of_a_worktree_is_read_from_git() {
     assert_eq!(text.matches("base.txt").count(), 1, "{text}");
     assert!(
         text.starts_with(
-            "Uncommitted changes:\n  added d.txt, in worktree feat-w\n  conflicted base.txt, in \
-             worktree feat-w\n"
+            "Uncommitted changes in worktree feat-w:\n  added d.txt\n  conflicted base.txt\n\n"
         ),
         "{text}"
     );
+}
+
+/// The main checkout is named by its own folder, also from inside a linked worktree.
+#[test]
+fn the_main_checkout_is_named_from_a_linked_worktree_too() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    r.git(&["worktree", "add", "-q", "-b", "feat/w", "../feat-w"]);
+    r.but_prints(&fixture("same-file-in-two-checkouts"));
+    let main = r.dir().canonicalize().unwrap();
+    let head = format!(
+        "Uncommitted changes in the main checkout at {}:\n",
+        main.display()
+    );
+    for dir in [r.dir(), r.tmp.path().join("feat-w")] {
+        let text = common::ok(&r.status_in(&dir));
+        assert!(text.starts_with(&head), "{text}");
+    }
 }
 
 #[test]

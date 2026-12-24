@@ -2,7 +2,7 @@
 source: tests/git_status.rs
 expression: "render(&status(fixture(\"integration\")), &target())"
 ---
-Uncommitted changes:
+Uncommitted changes in the main checkout at /home/u/repo:
   modified base2.txt
 
 Branch feat/c:
