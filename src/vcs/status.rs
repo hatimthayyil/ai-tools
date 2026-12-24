@@ -11,7 +11,7 @@
 
 use std::{borrow::Cow, collections::HashMap, fmt::Write, path::PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 
 /// The part of what `but status --json` prints that the output uses. Other fields are ignored;
 /// one of these that is missing or of another type fails the read.
@@ -71,7 +71,18 @@ pub struct Branch {
     /// Its full name; empty for commits no branch holds, as on a detached HEAD.
     pub name: String,
     pub commits: Vec<Commit>,
+    /// The commits only its remote has, without those `but` takes for other versions of commits here:
+    /// older ones, from before a rewrite here, or newer ones, rewritten elsewhere. Always empty for
+    /// a branch of a linked worktree, whatever its remote has.
+    pub upstream_commits: Vec<IgnoredAny>,
+    /// `but`'s word for how the branch stands to its remote. [`FORCE`] is the one read here.
+    pub branch_status: String,
 }
+
+/// The [`Branch::branch_status`] of a branch whose remote has commits it lacks, whether pushed by
+/// others, rewritten here or rewritten elsewhere, and whether or not the branch has commits of its
+/// own to push.
+const FORCE: &str = "unpushedCommitsRequiringForce";
 
 /// A commit as `but` gives it. `conflicted` is null where `but` doesn't tell.
 #[derive(Debug, Deserialize)]
@@ -318,17 +329,17 @@ fn branches(out: &mut String, indent: &str, branches: &[Branch], detached: bool)
             Some(below) => format!(", stacked on {}", name(below)),
             None => String::new(),
         };
-        let end = if b.commits.is_empty() {
-            ", no commits"
-        } else {
-            ":"
+        let (none, end) = match b.commits.is_empty() {
+            true => (", no commits", ""),
+            false => ("", ":"),
         };
+        let remote = remote(b);
         let title = match b.name.as_str() {
             "" if detached => "No branch (detached HEAD)".to_string(),
             "" => "No branch".to_string(),
             name => format!("Branch {name}"),
         };
-        let _ = writeln!(out, "{indent}{title}{on}{end}");
+        let _ = writeln!(out, "{indent}{title}{on}{none}{remote}{end}");
         for c in &b.commits {
             let conflicted = if c.conflicted == Some(true) {
                 " (conflicted)"
@@ -342,6 +353,19 @@ fn branches(out: &mut String, indent: &str, branches: &[Branch], detached: bool)
                 subject(&c.message)
             );
         }
+    }
+}
+
+/// What only the remote of `b` has, for its header, or nothing if `but` tells of nothing. Where
+/// `but` lists no commits ([`Branch::upstream_commits`]), its [`FORCE`] still tells that there are
+/// some.
+fn remote(b: &Branch) -> String {
+    match b.upstream_commits.len() {
+        0 if b.branch_status == FORCE => ", with commits only on its remote, new or from \
+             before a rewrite (but's JSON does not tell which)"
+            .to_string(),
+        0 => String::new(),
+        n => format!(", {} only on its remote", commits(n as u64)),
     }
 }
 

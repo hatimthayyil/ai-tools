@@ -1,0 +1,18 @@
+---
+source: tests/git_status.rs
+expression: "render(&status(fixture(\"commits-on-remotes\")), &facts)"
+---
+No uncommitted changes.
+
+Branch feat/b:
+  zvmm b first
+
+Branch feat/a, 2 commits only on its remote:
+  npym a second
+  wnok a first
+
+Worktree feat-w at /home/u/.gitbutler-worktrees/repo/feat-w:
+  Branch feat/w, with commits only on its remote, new or from before a rewrite (but's JSON does not tell which):
+    yzvs w first
+
+Target origin/main, up to date.

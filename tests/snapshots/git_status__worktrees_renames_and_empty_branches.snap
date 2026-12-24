@@ -10,7 +10,7 @@ Uncommitted changes in worktree feat-wt:
 
 Branch feat/empty, no commits
 
-Branch feat/c:
+Branch feat/c, 1 commit only on its remote:
   uzpn c second
   lsnp c first
 

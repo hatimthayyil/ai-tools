@@ -153,6 +153,43 @@ fn a_branch_without_commits_is_not_compared_with_the_target() {
     );
 }
 
+/// Two commits were pushed to feat/a and two to feat/w, which a linked worktree has checked out,
+/// from another clone, and fetched. `but` gives those of feat/a alone.
+#[test]
+fn commits_only_on_a_remote_are_told() {
+    let facts = with_worktrees(&["feat-w"]);
+    insta::assert_snapshot!(render(&status(fixture("commits-on-remotes")), &facts));
+}
+
+/// Someone amended the second commit of feat/a and pushed it with force. `but` takes the amended
+/// commit for a version of the one here and lists nothing, though it holds work missing here.
+#[test]
+fn a_commit_amended_on_the_remote_is_told() {
+    let text = render(&status(fixture("commit-amended-on-the-remote")), &target());
+    assert!(
+        text.contains(
+            "\nBranch feat/a, with commits only on its remote, new or from before a rewrite \
+             (but's JSON does not tell which):\n"
+        ),
+        "{text}"
+    );
+}
+
+/// A branch without commits here says both.
+#[test]
+fn commits_only_on_the_remote_of_an_empty_branch_are_told() {
+    let mut json = fixture("commits-on-remotes");
+    let branch = &mut json["stacks"][1]["branches"][0];
+    assert_eq!(branch["name"], "feat/a");
+    branch["commits"] = json!([]);
+    branch["upstreamCommits"].as_array_mut().unwrap().pop();
+    let text = render(&status(json), &target());
+    assert!(
+        text.contains("\nBranch feat/a, no commits, 1 commit only on its remote\n"),
+        "{text}"
+    );
+}
+
 /// A newline in a file's name, and an escape sequence and a carriage return in a subject.
 #[test]
 fn control_characters_print_escaped() {

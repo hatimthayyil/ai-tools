@@ -31,7 +31,9 @@ enum Command {
                       name and uncommitted files their path, as but's commands take them. but \
                       finds a file by its path only in the checkout it runs in, so run it in the \
                       one the file is listed under: the main checkout or the worktree's folder. \
-                      While \
+                      Commits only on a branch's remote are counted where but's JSON lists them. It \
+                      leaves out other versions of the branch's commits, and those of a worktree's \
+                      branch, and does not tell whether branch and remote have diverged. While \
                       but resolve has a commit's conflicts to resolve, shows its files instead."
     )]
     Status,
