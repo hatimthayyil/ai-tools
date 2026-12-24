@@ -221,7 +221,7 @@ fn a_file_changed_in_two_checkouts_is_listed_under_each() {
     );
 }
 
-/// `but` 0.23.5's CLI cannot assign a change to a stack, so this moves the recorded change into
+/// `but` 0.23.6's CLI cannot assign a change to a stack, so this moves the recorded change into
 /// a stack's `assignedChanges`, where the GitButler app puts it.
 #[test]
 fn a_change_assigned_to_a_stack_names_it() {

@@ -4,7 +4,7 @@
 //! `but`'s JSON gives the uncommitted changes, the stacks with their branches and commits, the
 //! linked worktrees and how far behind the target the workspace is. git gives what the JSON
 //! leaves out, as the target's name and each linked worktree's folder ([`Facts`]). [`render`] writes
-//! the two as plain ASCII lines, the structure carried by indentation and words, with the
+//! the two as plain lines, the structure carried by indentation and words, with the
 //! identifiers `but`'s commands take: a path for an uncommitted file, a full name for a branch
 //! and `but`'s short id for a commit. While `but resolve` has a conflicted commit checked out,
 //! the JSON gives that commit's files in place of all this, and [`render_resolution`] writes them.
@@ -26,7 +26,8 @@ pub struct Status {
     pub conflicted_files: Vec<String>,
     /// The stacks of the workspace, each a block of its own.
     pub stacks: Vec<Stack>,
-    /// The linked worktrees `but` made. Printed only when there are some.
+    /// The linked worktrees `but` lists, also those made with `git worktree add`. Printed only when
+    /// there are some.
     #[serde(default)]
     pub worktrees: Vec<Worktree>,
     /// The target as last fetched; null while the checkout's branch has no commits.
@@ -104,7 +105,7 @@ pub struct Upstream {
     pub behind: u64,
 }
 
-/// A linked worktree `but` made, with the branches it has checked out.
+/// A linked worktree `but` lists, with the branches it has checked out.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Worktree {

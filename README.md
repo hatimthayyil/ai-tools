@@ -138,6 +138,7 @@ ai backup check                # have restic check the repositories
 
 # Projects and the rest
 ai view                        # the whole memory, the project's threads, then the thread's view
+ai git status                  # the GitButler workspace in plain text, from but status --json
 ai page <view>:<part>          # print one part of a long output
 ai commit                      # commit what waits to be committed to ~/ai
 ai convert                     # move what an earlier ai kept elsewhere into ~/ai
