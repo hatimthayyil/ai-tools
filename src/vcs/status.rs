@@ -28,8 +28,9 @@ pub struct Status {
     /// The linked worktrees `but` made. Printed only when there are some.
     #[serde(default)]
     pub worktrees: Vec<Worktree>,
-    /// The target as last fetched.
-    pub upstream_state: Upstream,
+    /// The target as last fetched; null while the checkout's branch has no commits.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub upstream_state: Option<Upstream>,
 }
 
 /// An uncommitted change to a file.
@@ -56,6 +57,7 @@ pub struct Stack {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Branch {
+    /// Its full name; empty for commits no branch holds, as on a detached HEAD.
     pub name: String,
     pub commits: Vec<Commit>,
 }
@@ -65,6 +67,7 @@ pub struct Branch {
 #[serde(rename_all = "camelCase")]
 pub struct Commit {
     pub cli_id: String,
+    pub commit_id: String,
     pub message: String,
     #[serde(deserialize_with = "Option::deserialize")]
     pub conflicted: Option<bool>,
@@ -82,10 +85,15 @@ pub struct Upstream {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Worktree {
+    /// Its name in git, the folder of `.git/worktrees` that is its own.
     pub name: String,
-    /// The ref of the branch it has checked out, as `refs/heads/feat/x`.
-    pub reference: String,
-    pub base: WorktreeBase,
+    /// The ref of the branch it has checked out, as `refs/heads/feat/x`; null while its HEAD is
+    /// detached, as during a rebase.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub reference: Option<String>,
+    /// Null when `but` finds no history it has in common with the workspace or the target.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub base: Option<WorktreeBase>,
     pub uncommitted_changes: Vec<Change>,
     pub branches: Vec<Branch>,
 }
@@ -94,8 +102,12 @@ pub struct Worktree {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeBase {
-    /// How many commits the target has that the worktree's base lacks.
-    pub behind: u64,
+    pub commit_id: String,
+    /// Whether the commit is one of a stack's or of another worktree's, not one of the target's.
+    pub in_workspace: bool,
+    /// How many commits the target has that the worktree's base lacks. Absent when the base is in
+    /// the workspace, and when the target's remote-tracking branch doesn't exist.
+    pub behind: Option<u64>,
 }
 
 /// What git tells that `but status --json` doesn't.
@@ -103,7 +115,9 @@ pub struct WorktreeBase {
 pub struct Facts {
     /// The target's name, as `origin/main`.
     pub target: String,
-    /// Each linked worktree's folder, by the ref of the branch it has checked out.
+    /// Whether the main worktree's HEAD is detached.
+    pub detached: bool,
+    /// Each linked worktree's folder, by the worktree's name.
     pub worktrees: HashMap<String, PathBuf>,
 }
 
@@ -114,25 +128,50 @@ pub fn render(status: &Status, facts: &Facts) -> String {
     uncommitted(&mut out, status);
     for stack in &status.stacks {
         out.push('\n');
-        branches(&mut out, "", &stack.branches);
+        branches(&mut out, "", &stack.branches, facts.detached);
     }
     for w in &status.worktrees {
         out.push('\n');
         let at = facts
             .worktrees
-            .get(&w.reference)
+            .get(&w.name)
             .map(|p| format!(" at {}", p.display()))
             .unwrap_or_default();
-        let behind = match w.base.behind {
-            0 => String::new(),
-            n => format!(", {} behind {}", commits(n), facts.target),
-        };
-        let _ = writeln!(out, "Worktree {}{at}{behind}:", w.name);
-        branches(&mut out, "  ", &w.branches);
+        let base = base(w, status, facts);
+        let _ = writeln!(out, "Worktree {}{at}{base}:", w.name);
+        branches(&mut out, "  ", &w.branches, w.reference.is_none());
     }
     out.push('\n');
     target(&mut out, status, facts);
     out
+}
+
+/// What the worktree `w` sits on, for its header: the commit, if a branch of the workspace or of
+/// another worktree holds it, else how far behind the target it is, if it is.
+fn base(w: &Worktree, status: &Status, facts: &Facts) -> String {
+    let target = &facts.target;
+    match &w.base {
+        None => format!(", no history found in common with {target}"),
+        Some(b) if b.in_workspace => format!(", on commit {}", holder(&b.commit_id, status)),
+        Some(b) => match b.behind {
+            None => format!(", not compared with {target}"),
+            Some(0) => String::new(),
+            Some(n) => format!(", {} behind {target}", commits(n)),
+        },
+    }
+}
+
+/// The commit with the full id `id` as `but`'s id and the branch that holds it. `but` can leave
+/// that branch out of its JSON; the commit is then named by the start of its full id alone.
+fn holder(id: &str, status: &Status) -> String {
+    let stacks = status.stacks.iter().flat_map(|s| &s.branches);
+    let worktrees = status.worktrees.iter().flat_map(|w| &w.branches);
+    for b in stacks.chain(worktrees) {
+        if let Some(c) = b.commits.iter().find(|c| c.commit_id == id) {
+            return format!("{} of {}", c.cli_id, name(b));
+        }
+    }
+    id.chars().take(7).collect()
 }
 
 /// The uncommitted changes: the main worktree's, assigned ones naming their stack, conflicted
@@ -150,7 +189,7 @@ fn uncommitted(out: &mut String, status: &Status) {
             lines.push(format!(
                 "{}, assigned to the stack of {}",
                 change(c),
-                top.name
+                name(top)
             ));
         }
     }
@@ -184,12 +223,21 @@ fn change(c: &Change) -> String {
     format!("{kind} {}", c.file_path)
 }
 
+/// How a line that isn't the branch's own calls a branch.
+fn name(b: &Branch) -> &str {
+    match b.name.as_str() {
+        "" => "no branch",
+        name => name,
+    }
+}
+
 /// The branches of a stack, the top one first, each saying which branch it is stacked on, if one.
+/// Commits no branch holds print as `No branch`, which says so when it is for a `detached` HEAD.
 /// Each line starts with `indent`.
-fn branches(out: &mut String, indent: &str, branches: &[Branch]) {
+fn branches(out: &mut String, indent: &str, branches: &[Branch], detached: bool) {
     for (i, b) in branches.iter().enumerate() {
         let on = match branches.get(i + 1) {
-            Some(below) => format!(", stacked on {}", below.name),
+            Some(below) => format!(", stacked on {}", name(below)),
             None => String::new(),
         };
         let end = if b.commits.is_empty() {
@@ -197,7 +245,12 @@ fn branches(out: &mut String, indent: &str, branches: &[Branch]) {
         } else {
             ":"
         };
-        let _ = writeln!(out, "{indent}Branch {}{on}{end}", b.name);
+        let title = match b.name.as_str() {
+            "" if detached => "No branch (detached HEAD)".to_string(),
+            "" => "No branch".to_string(),
+            name => format!("Branch {name}"),
+        };
+        let _ = writeln!(out, "{indent}{title}{on}{end}");
         for c in &b.commits {
             let conflicted = if c.conflicted == Some(true) {
                 " (conflicted)"
@@ -216,9 +269,10 @@ fn branches(out: &mut String, indent: &str, branches: &[Branch]) {
 
 /// The target's line: its name and how far behind it the workspace is.
 fn target(out: &mut String, status: &Status, facts: &Facts) {
-    let behind = match status.upstream_state.behind {
-        0 => "up to date".to_string(),
-        n => format!("{} behind", commits(n)),
+    let behind = match status.upstream_state.as_ref().map(|u| u.behind) {
+        None => "not compared: the branch checked out has no commits".to_string(),
+        Some(0) => "up to date".to_string(),
+        Some(n) => format!("{} behind", commits(n)),
     };
     let _ = writeln!(out, "Target {}, {behind}.", facts.target);
 }

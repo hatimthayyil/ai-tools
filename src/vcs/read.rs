@@ -89,22 +89,20 @@ fn said(stderr: &[u8], stdout: &[u8]) -> String {
     }
 }
 
-/// What git tells of `status` in `repo`: the target's name and the linked worktrees' folders.
+/// What git tells of `status` in `repo`: the target's name, whether the main worktree's HEAD is
+/// detached, and the linked worktrees' folders. Fails if the JSON leaves out how the target stands
+/// for another reason than the one [`Status::upstream_state`] gives.
 pub fn facts(repo: &gix::Repository, status: &Status) -> Result<Facts> {
-    let facts = Facts {
-        target: target(repo)?,
-        worktrees: worktrees(repo)?,
-    };
-    for w in &status.worktrees {
-        if !facts.worktrees.contains_key(&w.reference) {
-            bail!(
-                "but lists worktree {} on {}, but git has no worktree with it checked out.",
-                w.name,
-                w.reference
-            );
-        }
+    let main = repo.main_repo()?;
+    let head = main.head()?;
+    if status.upstream_state.is_none() && !head.is_unborn() {
+        bail!("but status --json does not say how far behind the target the workspace is.");
     }
-    Ok(facts)
+    Ok(Facts {
+        target: target(repo)?,
+        detached: head.is_detached(),
+        worktrees: worktrees(repo, status)?,
+    })
 }
 
 /// The target's name: the branch `but` targets, as the remote-tracking branch it tracks if it
@@ -131,15 +129,25 @@ fn target(repo: &gix::Repository) -> Result<String> {
     })
 }
 
-/// The folder of each linked worktree, by the ref of the branch it has checked out.
-fn worktrees(repo: &gix::Repository) -> Result<HashMap<String, PathBuf>> {
+/// The folder of each linked worktree `status` lists, by its name. The others are not read, so one
+/// whose files under `.git/worktrees` are damaged, which `but` leaves out, does no harm.
+fn worktrees(repo: &gix::Repository, status: &Status) -> Result<HashMap<String, PathBuf>> {
+    let known = repo.worktrees()?;
     let mut out = HashMap::new();
-    for proxy in repo.worktrees()? {
-        let dir = proxy.base()?;
-        let wt = proxy.into_repo_with_possibly_inaccessible_worktree()?;
-        if let Some(head) = wt.head_name()? {
-            out.insert(head.as_bstr().to_str_lossy().into_owned(), dir);
-        }
+    for w in &status.worktrees {
+        let proxy = known
+            .iter()
+            .find(|p| p.id().to_str_lossy() == w.name.as_str())
+            .with_context(|| {
+                format!(
+                    "but lists worktree {}, but git has no worktree of that name.",
+                    w.name
+                )
+            })?;
+        let dir = proxy
+            .base()
+            .with_context(|| format!("Cannot read where worktree {} is.", w.name))?;
+        out.insert(w.name.clone(), dir);
     }
     Ok(out)
 }

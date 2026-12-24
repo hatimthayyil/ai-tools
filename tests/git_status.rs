@@ -4,7 +4,6 @@
 //! No test runs the real `but`.
 
 use std::{
-    collections::HashMap,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -36,6 +35,18 @@ fn target() -> Facts {
     }
 }
 
+/// [`target`]'s facts with the folder `but` gives each of `worktrees`.
+fn with_worktrees(worktrees: &[&str]) -> Facts {
+    let folders = Path::new("/home/u/.gitbutler-worktrees/repo");
+    Facts {
+        worktrees: worktrees
+            .iter()
+            .map(|w| (w.to_string(), folders.join(w)))
+            .collect(),
+        ..target()
+    }
+}
+
 /// A stack a1 <- a2 and parallel stacks b and c, one modified file.
 #[test]
 fn stacks_and_parallel_branches() {
@@ -58,12 +69,74 @@ fn a_conflicted_file_is_an_uncommitted_change() {
 /// A linked worktree with a commit and an added file; a renamed file; an empty branch.
 #[test]
 fn worktrees_renames_and_empty_branches() {
-    let mut facts = target();
-    facts.worktrees = HashMap::from([(
-        "refs/heads/feat/wt".to_string(),
-        PathBuf::from("/home/u/.gitbutler-worktrees/repo/feat-wt"),
-    )]);
+    let facts = with_worktrees(&["feat-wt"]);
     insta::assert_snapshot!(render(&status(fixture("worktree")), &facts));
+}
+
+/// feat/on-a starts from a commit of feat/a, and feat/on-wt from one of feat/on-a, which another
+/// worktree has checked out; neither has a distance to the target. `unrelated` was made with
+/// `git worktree add --orphan`, so `but` gives it no base.
+#[test]
+fn a_worktree_says_what_it_sits_on() {
+    let facts = with_worktrees(&["feat-on-a", "feat-on-wt", "unrelated"]);
+    insta::assert_snapshot!(render(&status(fixture("worktree-bases")), &facts));
+}
+
+/// feat/a's ref was deleted with git, so `but` leaves its stack out of the JSON, but not the
+/// worktree on it.
+#[test]
+fn a_worktree_on_a_branch_but_leaves_out_names_the_commit() {
+    let facts = with_worktrees(&["feat-on-a"]);
+    let text = render(&status(fixture("worktree-on-a-lost-branch")), &facts);
+    assert!(
+        text.contains(
+            "\nWorktree feat-on-a at /home/u/.gitbutler-worktrees/repo/feat-on-a, on commit \
+             866dcfd:\n"
+        ),
+        "{text}"
+    );
+}
+
+/// The remote-tracking branch of the target was deleted, so `but` cannot count.
+#[test]
+fn a_worktree_but_does_not_compare_with_the_target_says_so() {
+    let facts = with_worktrees(&["feat-w"]);
+    let text = render(&status(fixture("no-remote-tracking-branch")), &facts);
+    assert!(
+        text.contains("/feat-w, not compared with origin/main:\n"),
+        "{text}"
+    );
+}
+
+/// A worktree whose branch is being rebased with git has a detached HEAD.
+#[test]
+fn a_worktree_with_a_detached_head_has_no_branch() {
+    let facts = with_worktrees(&["feat-w"]);
+    insta::assert_snapshot!(render(&status(fixture("worktree-rebasing")), &facts));
+}
+
+/// The main worktree's HEAD is detached at a commit made over feat/a.
+#[test]
+fn commits_on_a_detached_head_are_on_no_branch() {
+    let mut facts = target();
+    facts.detached = true;
+    insta::assert_snapshot!(render(&status(fixture("detached")), &facts));
+}
+
+/// Commits can be on no branch while HEAD is on one: feat/a's ref moved down with git.
+#[test]
+fn commits_no_branch_holds_are_on_no_branch() {
+    let text = render(&status(fixture("detached")), &target());
+    assert!(text.contains("\nNo branch, stacked on feat/a:\n"), "{text}");
+}
+
+#[test]
+fn a_branch_without_commits_is_not_compared_with_the_target() {
+    assert_eq!(
+        render(&status(fixture("unborn")), &target()),
+        "Uncommitted changes:\n  added u.txt\n\nTarget origin/main, not compared: the branch \
+         checked out has no commits.\n"
+    );
 }
 
 /// `but` 0.23.5's CLI cannot assign a change to a stack, so this moves the recorded change into
@@ -203,9 +276,14 @@ impl Repo {
 
     /// `ai git status` run in the repository, with the stand-in `but` first on PATH.
     fn status(&self) -> Output {
+        self.status_in(&self.dir())
+    }
+
+    /// [`Repo::status`] run in `dir`.
+    fn status_in(&self, dir: &Path) -> Output {
         common::ai(self.tmp.path())
             .args(["git", "status"])
-            .current_dir(self.dir())
+            .current_dir(dir)
             .env(
                 "PATH",
                 format!("{}:{}", self.bin().display(), common::path()),
@@ -228,6 +306,93 @@ fn the_target_is_named_from_git_config() {
         common::ok(&o).ends_with("\nTarget origin/main, up to date.\n"),
         "{}",
         common::text(&o)
+    );
+}
+
+/// What `but` lists as the worktree `name`, taken from a recording, with nothing on it.
+fn worktree(name: &str) -> Value {
+    let mut w = fixture("worktree")["worktrees"][0].take();
+    w["name"] = json!(name);
+    w
+}
+
+/// The folder comes from git by the worktree's name, so a detached one has its own too. A
+/// worktree whose files in `.git` are damaged, which `but` leaves out, does no harm.
+#[test]
+fn worktrees_are_found_in_git_by_name() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    for name in ["one", "damaged"] {
+        r.git(&["worktree", "add", "-q", "--detach", &format!("../{name}")]);
+    }
+    fs::write(r.dir().join(".git/worktrees/damaged/gitdir"), "").unwrap();
+    let mut json = fixture("stacks");
+    let mut one = worktree("one");
+    one["reference"] = json!(null);
+    json["worktrees"] = json!([one]);
+    r.but_prints(&json);
+    let text = common::ok(&r.status());
+    let at = r.tmp.path().canonicalize().unwrap().join("one");
+    assert!(
+        text.contains(&format!("\nWorktree one at {}:\n", at.display())),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_worktree_git_does_not_know_fails() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    let mut json = fixture("stacks");
+    json["worktrees"] = json!([worktree("gone")]);
+    r.but_prints(&json);
+    let o = r.status();
+    assert_eq!(common::code(&o), 1, "{}", common::text(&o));
+    assert_eq!(
+        common::stderr(&o),
+        "but lists worktree gone, but git has no worktree of that name.\n"
+    );
+}
+
+/// The JSON gives a detached HEAD's commits no branch name; git tells why. From a linked worktree
+/// too, it is the main worktree's HEAD that counts.
+#[test]
+fn a_detached_head_is_read_from_the_main_worktree() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    r.git(&["worktree", "add", "-q", "-b", "wt", "../wt"]);
+    r.but_prints(&fixture("detached"));
+    let said = "\nNo branch (detached HEAD), stacked on feat/a:\n";
+    let text = common::ok(&r.status());
+    assert!(!text.contains(said), "{text}");
+    r.git(&["checkout", "-q", "--detach"]);
+    for dir in [r.dir(), r.tmp.path().join("wt")] {
+        let text = common::ok(&r.status_in(&dir));
+        assert!(text.contains(said), "{text}");
+    }
+}
+
+/// `but` gives no upstream state while the branch checked out has no commits, and for that alone.
+#[test]
+fn no_upstream_state_on_a_branch_with_commits_fails() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    r.but_prints(&fixture("unborn"));
+    let o = r.status();
+    assert_eq!(common::code(&o), 1, "{}", common::text(&o));
+    assert_eq!(
+        common::stderr(&o),
+        "but status --json does not say how far behind the target the workspace is.\n"
+    );
+    r.git(&["checkout", "-q", "--orphan", "new"]);
+    let text = common::ok(&r.status());
+    assert!(
+        text.contains("the branch checked out has no commits"),
+        "{text}"
     );
 }
 
@@ -315,6 +480,28 @@ fn json_missing_a_field_ai_uses_fails_and_prints_nothing() {
     );
     assert!(e.contains("missing field `message`"), "{e}");
     assert_eq!(common::stdout(&o), "");
+}
+
+/// A field that can be null but is never left out fails when it is missing.
+#[test]
+fn json_missing_a_field_that_can_be_null_fails() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    for (at, field) in [
+        ("", "upstreamState"),
+        ("/worktrees/0", "reference"),
+        ("/worktrees/0", "base"),
+    ] {
+        let mut json = fixture("worktree");
+        let object = json.pointer_mut(at).unwrap().as_object_mut().unwrap();
+        object.remove(field).unwrap();
+        r.but_prints(&json);
+        let o = r.status();
+        assert_eq!(common::code(&o), 1, "{}", common::text(&o));
+        let e = common::stderr(&o);
+        assert!(e.contains(&format!("missing field `{field}`")), "{e}");
+    }
 }
 
 /// A field `ai` uses that has another type fails the same way.

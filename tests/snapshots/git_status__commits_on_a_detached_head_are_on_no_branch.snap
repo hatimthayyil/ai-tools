@@ -1,0 +1,13 @@
+---
+source: tests/git_status.rs
+expression: "render(&status(fixture(\"detached\")), &facts)"
+---
+No uncommitted changes.
+
+No branch (detached HEAD), stacked on feat/a:
+  kxvk own
+Branch feat/a:
+  klur a second
+  orxy a first
+
+Target origin/main, up to date.
