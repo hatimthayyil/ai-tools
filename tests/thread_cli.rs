@@ -3746,6 +3746,134 @@ fn a_project_folder_missing_from_disk_stays_in_the_last_commit() {
     assert_eq!(committed_projects(&s), "projects/renamed\nprojects/repo\n");
 }
 
+/// Runs the command that ends `refusal`, as the user would paste it into a shell.
+fn paste(s: &Sandbox, refusal: &str) {
+    let (_, command) = refusal.split_once("The command: ").expect(refusal);
+    let mut c = common::isolated("sh", &s.root);
+    for role in ["AUTHOR", "COMMITTER"] {
+        c.env(format!("GIT_{role}_NAME"), "t")
+            .env(format!("GIT_{role}_EMAIL"), "t@t");
+    }
+    let o = c.args(["-c", command]).output().unwrap();
+    assert!(o.status.success(), "{command}\n{}", common::text(&o));
+}
+
+/// Writes `text` to `rel` in `~/ai`, making its directory.
+fn put(s: &Sandbox, rel: &str, text: &str) {
+    let p = s.homes().repo.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// The names of the project's threads on a second computer: with its own clone of `~/ai` and of the
+/// project, in a directory `name`.
+fn cloned_threads(s: &Sandbox, name: &str) -> Vec<String> {
+    let home = s.root.join("second");
+    let repo = home.join("work").join(name);
+    fs::create_dir_all(&repo).unwrap();
+    fs::copy(s.repo().join("ai.toml"), repo.join("ai.toml")).unwrap();
+    git(&s.root, &["clone", "-q", "home/ai", "second/ai"]);
+    let o = s
+        .cmd(&repo)
+        .arg("list")
+        .env("HOME", &home)
+        .env("AI_HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{}", stdout(&o));
+    let threads = Store::find_in(&Homes::at(&home), &repo).unwrap().unwrap();
+    let threads = threads.threads().unwrap();
+    threads.iter().map(|t| t.name().to_string()).collect()
+}
+
+/// Two folders that hold one project's id, with a thread `dev` each, made one as the refusal says:
+/// every thread is the project's, there and in a second clone of `~/ai`, and nothing else that
+/// waits in `~/ai` is committed. So whether both folders are committed, as when two computers made
+/// one each, or one is a copy no commit holds.
+#[test]
+fn two_folders_of_a_project_are_made_one_as_the_refusal_says() {
+    for committed in [true, false] {
+        let s = Sandbox::new();
+        ok(
+            s.ai(&["new", "dev"]),
+            "Created thread dev. Start it: ai thread resume dev\n",
+        );
+        put(&s, "projects/repo/threads/dev/items.jsonl", "");
+        put(&s, "projects/repo/ai.toml", "[memory.view]\nlines = 9\n");
+        for file in ["id", "format"] {
+            let text = fs::read_to_string(s.homes().repo.join("projects/repo").join(file));
+            put(&s, &format!("projects/copy/{file}"), &text.unwrap());
+        }
+        for thread in ["dev", "dev.pair", "docs"] {
+            put(
+                &s,
+                &format!("projects/copy/threads/{thread}/items.jsonl"),
+                "",
+            );
+        }
+        put(&s, "projects/copy/ai.toml", "");
+        common::committed(&s.homes().repo);
+        let paths: &[&Path] = match committed {
+            true => &[Path::new("projects")],
+            false => &[Path::new("projects/repo")],
+        };
+        repo::commit_paths(&s.homes().repo, paths, "ai", "two").unwrap();
+        put(&s, "projects/else/staged", "");
+        git(&s.homes().repo, &["add", "projects/else/staged"]);
+        put(&s, "projects/else/new", "");
+
+        let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
+        let refusal = stderr(&s.ai(&["list"]));
+        let gone = if committed { "projects/copy " } else { "" };
+        assert_eq!(
+            refusal,
+            format!(
+                "2 folders of ~/ai/projects hold the id of this project ({id}, at {}): \
+                 ~/ai/projects/copy, ~/ai/projects/repo. Make them one by hand, keeping \
+                 ~/ai/projects/repo. First bring ~/ai up to date on every computer that shares \
+                 it: a thread added there later to a folder you remove would not be found. Move \
+                 the threads in the others' threads/ into the kept one's, renaming one whose \
+                 name is taken, and its child threads with it (main to main-2, main.pair to \
+                 main-2.pair). Copy what you need of the others' private settings, ai.toml, into \
+                 the kept one's. Remove the others and commit with the command that ends this, \
+                 then run `ai init` in each checkout of the project, which links its private \
+                 settings there again. The command: git -C ~/ai add --all -- {gone}projects/repo \
+                 && git -C ~/ai commit --no-verify -m 'Make the folders of project repo one' -- \
+                 {gone}projects/repo\n",
+                s.repo().display()
+            )
+        );
+
+        let threads = |folder: &str| s.homes().repo.join("projects").join(folder).join("threads");
+        for (from, to) in [
+            ("dev", "dev-2"),
+            ("dev.pair", "dev-2.pair"),
+            ("docs", "docs"),
+        ] {
+            fs::rename(threads("copy").join(from), threads("repo").join(to)).unwrap();
+        }
+        fs::remove_dir_all(s.homes().repo.join("projects/copy")).unwrap();
+        paste(&s, &refusal);
+        let init = s.top(None, &["init"]);
+        assert_eq!(code(&init), 0, "{}", common::text(&init));
+        common::committed(&s.homes().repo);
+
+        assert_eq!(committed_projects(&s), "projects/repo\n");
+        assert_eq!(
+            git(&s.homes().repo, &["status", "--porcelain"]),
+            "A  projects/else/staged\n?? projects/else/new\n"
+        );
+        assert_eq!(
+            git(&s.homes().repo, &["show", "HEAD:projects/repo/ai.toml"]),
+            "[memory.view]\nlines = 9\n"
+        );
+        let all = ["dev", "dev-2", "dev-2.pair", "docs"];
+        let here = s.store().threads().unwrap();
+        assert_eq!(here.iter().map(|t| t.name()).collect::<Vec<_>>(), all);
+        assert_eq!(cloned_threads(&s, "clone"), all);
+    }
+}
+
 /// A project's folder an earlier ai named with a dot: every command that reads its threads, from
 /// a checkout, by an address or across `~/ai`, refuses it and says how to rename it, and once
 /// renamed as it says, the threads are read again.
