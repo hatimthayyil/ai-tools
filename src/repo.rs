@@ -26,6 +26,7 @@ use crate::{
     file::{self, AtPath, pretty},
     git, log,
     settings_file::Homes,
+    text::{quote, word},
 };
 
 const GIT: &str = ".git";
@@ -717,6 +718,26 @@ pub fn head_holding(dir: &Path, rel: &Path) -> Result<Option<ObjectId>> {
         .with_context(|| format!("{} is not UTF-8.", pretty(rel)))?;
     let tree = repo.find_commit(id)?.tree()?;
     Ok(tree.lookup_entry_by_path(rel)?.map(|_| id.detach()))
+}
+
+/// The command, for a shell, by which the user commits by hand what they did with a project's
+/// folders of the repository at `dir`: that `kept`, one they changed or renamed, is as it is now,
+/// and that each of `gone`, which they removed or renamed, is no more. `ai` never commits the
+/// removal of a folder by itself: one that is missing may only be not here yet, or for now. The
+/// command names those paths alone, so nothing else that waits there is committed with them; a path
+/// of `gone` the last commit does not hold is left out, since git refuses it.
+pub(crate) fn by_hand(dir: &Path, kept: &Path, gone: &[&Path], msg: &str) -> String {
+    let paths: Vec<String> = gone
+        .iter()
+        .filter(|p| matches!(head_holding(dir, p), Ok(Some(_))))
+        .chain([&kept])
+        .map(|p| word(&p.to_string_lossy()))
+        .collect();
+    let (git, paths) = (format!("git -C {}", pretty(dir)), paths.join(" "));
+    format!(
+        "{git} add --all -- {paths} && {git} commit --no-verify -m {} -- {paths}",
+        quote(msg)
+    )
 }
 
 /// Writes the files commit `commit` of the repository at `dir` holds under the directory `rel`,

@@ -3708,13 +3708,231 @@ fn a_session_is_named_by_its_threads_address() {
 
     let odd = s.homes().repo.join("projects/re po");
     fs::rename(&folder, &odd).unwrap();
-    fails(
-        s.ai(&["session-name", "dev"]),
-        "The project's folder ~/ai/projects/re po has a name a thread's address can't begin \
-         with: use letters, digits, '-' and '_'. Rename the folder; ai finds it by its id.\n",
+    let refusal = stderr(&s.ai(&["session-name", "dev"]));
+    assert!(
+        refusal.starts_with(
+            "The project's folder ~/ai/projects/re po has a name a thread's address can't begin \
+             with: use letters, digits, '-' and '_'. Rename "
+        ),
+        "{refusal}"
     );
     fs::rename(&odd, s.homes().repo.join("projects/renamed")).unwrap();
     ok(s.ai(&["session-name", "dev"]), "renamed.dev\n");
+}
+
+/// The folders of `projects/` the last commit of `~/ai` holds.
+fn committed_projects(s: &Sandbox) -> String {
+    common::committed(&s.homes().repo);
+    git(
+        &s.homes().repo,
+        &["ls-tree", "--name-only", "HEAD", "projects/"],
+    )
+}
+
+/// A folder of a project that the last commit of `~/ai` holds and the disk does not may be another
+/// computer's, fetched and not written yet, or away for a moment: `ai` commits the project's folder
+/// that is there, and never the removal of the other.
+#[test]
+fn a_project_folder_missing_from_disk_stays_in_the_last_commit() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    assert_eq!(committed_projects(&s), "projects/repo\n");
+    let projects = s.homes().repo.join("projects");
+    fs::rename(projects.join("repo"), projects.join("renamed")).unwrap();
+    ok(
+        s.ai(&["new", "docs"]),
+        "Created thread docs. Start it: ai thread resume docs\n",
+    );
+    assert_eq!(committed_projects(&s), "projects/renamed\nprojects/repo\n");
+}
+
+/// Runs the command that ends `refusal`, as the user would paste it into a shell.
+fn paste(s: &Sandbox, refusal: &str) {
+    let (_, command) = refusal.split_once("The command: ").expect(refusal);
+    let mut c = common::isolated("sh", &s.root);
+    for role in ["AUTHOR", "COMMITTER"] {
+        c.env(format!("GIT_{role}_NAME"), "t")
+            .env(format!("GIT_{role}_EMAIL"), "t@t");
+    }
+    let o = c.args(["-c", command]).output().unwrap();
+    assert!(o.status.success(), "{command}\n{}", common::text(&o));
+}
+
+/// Writes `text` to `rel` in `~/ai`, making its directory.
+fn put(s: &Sandbox, rel: &str, text: &str) {
+    let p = s.homes().repo.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// The names of the project's threads on a second computer: with its own clone of `~/ai` and of the
+/// project, in a directory `name`.
+fn cloned_threads(s: &Sandbox, name: &str) -> Vec<String> {
+    let home = s.root.join("second");
+    let repo = home.join("work").join(name);
+    fs::create_dir_all(&repo).unwrap();
+    fs::copy(s.repo().join("ai.toml"), repo.join("ai.toml")).unwrap();
+    git(&s.root, &["clone", "-q", "home/ai", "second/ai"]);
+    let o = s
+        .cmd(&repo)
+        .arg("list")
+        .env("HOME", &home)
+        .env("AI_HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{}", stdout(&o));
+    let threads = Store::find_in(&Homes::at(&home), &repo).unwrap().unwrap();
+    let threads = threads.threads().unwrap();
+    threads.iter().map(|t| t.name().to_string()).collect()
+}
+
+/// Two folders that hold one project's id, with a thread `dev` each, made one as the refusal says:
+/// every thread is the project's, there and in a second clone of `~/ai`, and nothing else that
+/// waits in `~/ai` is committed. So whether both folders are committed, as when two computers made
+/// one each, or one is a copy no commit holds.
+#[test]
+fn two_folders_of_a_project_are_made_one_as_the_refusal_says() {
+    for committed in [true, false] {
+        let s = Sandbox::new();
+        ok(
+            s.ai(&["new", "dev"]),
+            "Created thread dev. Start it: ai thread resume dev\n",
+        );
+        put(&s, "projects/repo/threads/dev/items.jsonl", "");
+        put(&s, "projects/repo/ai.toml", "[memory.view]\nlines = 9\n");
+        for file in ["id", "format"] {
+            let text = fs::read_to_string(s.homes().repo.join("projects/repo").join(file));
+            put(&s, &format!("projects/copy/{file}"), &text.unwrap());
+        }
+        for thread in ["dev", "dev.pair", "docs"] {
+            put(
+                &s,
+                &format!("projects/copy/threads/{thread}/items.jsonl"),
+                "",
+            );
+        }
+        put(&s, "projects/copy/ai.toml", "");
+        common::committed(&s.homes().repo);
+        let paths: &[&Path] = match committed {
+            true => &[Path::new("projects")],
+            false => &[Path::new("projects/repo")],
+        };
+        repo::commit_paths(&s.homes().repo, paths, "ai", "two").unwrap();
+        put(&s, "projects/else/staged", "");
+        git(&s.homes().repo, &["add", "projects/else/staged"]);
+        put(&s, "projects/else/new", "");
+
+        let id = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
+        let refusal = stderr(&s.ai(&["list"]));
+        let gone = if committed { "projects/copy " } else { "" };
+        assert_eq!(
+            refusal,
+            format!(
+                "2 folders of ~/ai/projects hold the id of this project ({id}, at {}): \
+                 ~/ai/projects/copy, ~/ai/projects/repo. Make them one by hand, keeping \
+                 ~/ai/projects/repo. First bring ~/ai up to date on every computer that shares \
+                 it: a thread added there later to a folder you remove would not be found. Move \
+                 the threads in the others' threads/ into the kept one's, renaming one whose \
+                 name is taken, and its child threads with it (main to main-2, main.pair to \
+                 main-2.pair). Copy what you need of the others' private settings, ai.toml, into \
+                 the kept one's. Remove the others and commit with the command that ends this, \
+                 then run `ai init` in each checkout of the project, which links its private \
+                 settings there again. The command: git -C ~/ai add --all -- {gone}projects/repo \
+                 && git -C ~/ai commit --no-verify -m 'Make the folders of project repo one' -- \
+                 {gone}projects/repo\n",
+                s.repo().display()
+            )
+        );
+
+        let threads = |folder: &str| s.homes().repo.join("projects").join(folder).join("threads");
+        for (from, to) in [
+            ("dev", "dev-2"),
+            ("dev.pair", "dev-2.pair"),
+            ("docs", "docs"),
+        ] {
+            fs::rename(threads("copy").join(from), threads("repo").join(to)).unwrap();
+        }
+        fs::remove_dir_all(s.homes().repo.join("projects/copy")).unwrap();
+        paste(&s, &refusal);
+        let init = s.top(None, &["init"]);
+        assert_eq!(code(&init), 0, "{}", common::text(&init));
+        common::committed(&s.homes().repo);
+
+        assert_eq!(committed_projects(&s), "projects/repo\n");
+        assert_eq!(
+            git(&s.homes().repo, &["status", "--porcelain"]),
+            "A  projects/else/staged\n?? projects/else/new\n"
+        );
+        assert_eq!(
+            git(&s.homes().repo, &["show", "HEAD:projects/repo/ai.toml"]),
+            "[memory.view]\nlines = 9\n"
+        );
+        let all = ["dev", "dev-2", "dev-2.pair", "docs"];
+        let here = s.store().threads().unwrap();
+        assert_eq!(here.iter().map(|t| t.name()).collect::<Vec<_>>(), all);
+        assert_eq!(cloned_threads(&s, "clone"), all);
+    }
+}
+
+/// A project's folder whose name no address can begin with, renamed as the refusal says: a second
+/// clone of `~/ai` gets the renamed folder alone, and nothing else that waits in `~/ai` is
+/// committed. So whether the last commit holds the folder under that name or not.
+#[test]
+fn a_project_folder_no_address_can_name_is_renamed_as_the_refusal_says() {
+    for committed in [true, false] {
+        let s = Sandbox::new();
+        let projects = s.homes().repo.join("projects");
+        fs::rename(projects.join("repo"), projects.join("re po")).unwrap();
+        fs::create_dir_all(projects.join("re-po")).unwrap();
+        ok(
+            s.ai(&["new", "dev"]),
+            "Created thread dev. Start it: ai thread resume dev\n",
+        );
+        put(&s, "projects/re po/threads/dev/items.jsonl", "");
+        common::committed(&s.homes().repo);
+        if committed {
+            let path = Path::new("projects/re po");
+            repo::commit_paths(&s.homes().repo, &[path], "ai", "odd").unwrap();
+        } else {
+            git(&s.homes().repo, &["rm", "-r", "-q", "--cached", "."]);
+            git(
+                &s.homes().repo,
+                &["commit", "-q", "--no-verify", "-m", "none"],
+            );
+        }
+        put(&s, "projects/else/new", "");
+
+        let refusal = stderr(&s.ai(&["session-name", "dev"]));
+        let old = if committed { "'projects/re po' " } else { "" };
+        assert_eq!(
+            refusal,
+            format!(
+                "The project's folder ~/ai/projects/re po has a name a thread's address can't \
+                 begin with: use letters, digits, '-' and '_'. Rename it by hand. First bring \
+                 ~/ai up to date on every computer that shares it: a thread added there later \
+                 under the old name would not be found. Then run the command that ends this, and \
+                 `ai init` in each checkout of the project, which links its private settings \
+                 there again; ai finds the folder by its id. The command: mv ~/ai/'projects/re \
+                 po' ~/ai/projects/re-po-2 && git -C ~/ai add --all -- {old}projects/re-po-2 && \
+                 git -C ~/ai commit --no-verify -m 'Rename project re po to re-po-2' -- \
+                 {old}projects/re-po-2\n"
+            )
+        );
+        paste(&s, &refusal);
+        let init = s.top(None, &["init"]);
+        assert_eq!(code(&init), 0, "{}", common::text(&init));
+        ok(s.ai(&["session-name", "dev"]), "re-po-2.dev\n");
+
+        assert_eq!(committed_projects(&s), "projects/re-po-2\n");
+        assert_eq!(
+            git(&s.homes().repo, &["status", "--porcelain", "projects"]),
+            "?? projects/else/\n"
+        );
+        assert_eq!(cloned_threads(&s, "clone"), ["dev"]);
+    }
 }
 
 /// A project's folder an earlier ai named with a dot: every command that reads its threads, from

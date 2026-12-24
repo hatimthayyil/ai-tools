@@ -487,3 +487,23 @@ fn a_store_ai_0_17_kept_is_refused_by_the_commands_that_open_it_alone() {
         "nothing claimed the project"
     );
 }
+
+/// Two folders of `~/ai/projects` holding one project's id split its threads and settings
+/// between them. Which of them the project would take depends on the order the directory lists
+/// them in, so it takes neither and names both.
+#[test]
+fn a_project_whose_id_two_folders_hold_is_refused() {
+    let s = Sandbox::new();
+    ok(&s.ai(&s.work(), &["init"]));
+    let projects = s.homes().repo.join("projects");
+    fs::create_dir_all(projects.join("copy")).unwrap();
+    fs::copy(projects.join("work/id"), projects.join("copy/id")).unwrap();
+    let p = Project::find(&s.homes(), &s.work()).unwrap().unwrap();
+    let e = format!("{:#}", p.held(&s.homes()).unwrap_err());
+    assert!(
+        e.contains(&format!("({}, at ", p.id)) && e.contains("copy") && e.contains("work"),
+        "{e}"
+    );
+    let out = fails(&s.ai(&s.work(), &["thread", "list"]));
+    assert!(out.contains(&p.id) && out.contains("copy"), "{out}");
+}
