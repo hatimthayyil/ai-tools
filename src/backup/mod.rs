@@ -2,10 +2,10 @@
 //!
 //! A run backs up each harness's folders ([`harness::HARNESSES`], under each harness's default
 //! folder) and the folders `[backup] extra-folders` names, each where it really sits, into the
-//! local repository as one snapshot of this machine ([`host`]). A harness's database goes in as a
-//! copy made first ([`db`]), never as the file its harness is writing. With `[backup.remote]`, the
-//! run then copies every snapshot the remote repository lacks into it. Nothing is ever forgotten
-//! or pruned.
+//! local repository as one snapshot of this machine ([`host`]). A harness's database, and each
+//! database of a folder of them, goes in as a copy made first ([`db`]), never as the file its
+//! harness is writing. With `[backup.remote]`, the run then copies every snapshot the remote
+//! repository lacks into it. Nothing is ever forgotten or pruned.
 //!
 //! What a reader took of a harness's file is read back from the file while it still holds it,
 //! else from the repositories ([`read`]); `ai thread backup` tells where the bytes every thread
@@ -148,12 +148,11 @@ impl State {
     }
 }
 
-/// A folder to back up, or a database to copy and back up.
+/// A place to back up: what stands there, or a database or a folder of them to copy first.
 struct Place {
     /// Where its harness or the settings name it.
     path: PathBuf,
-    /// Whether it is a database.
-    db: bool,
+    kind: Kind,
     /// Whether `[backup] extra-folders` names it.
     named: bool,
 }
@@ -165,13 +164,13 @@ fn places(homes: &Homes, cfg: &Config) -> Vec<Place> {
     let harnesses = HARNESSES.iter().flat_map(|h| {
         h.places.iter().map(|&(kind, rel)| Place {
             path: homes.home.join(h.default).join(rel),
-            db: kind == Kind::File,
+            kind,
             named: false,
         })
     });
     let named = cfg.extra_folders.iter().map(|f| Place {
         path: f.clone(),
-        db: false,
+        kind: Kind::Plain,
         named: true,
     });
     harnesses.chain(named).collect()
@@ -305,8 +304,8 @@ fn ensure(homes: &Homes, cfg: &Config, repo: &Repo, out: &mut dyn Write) -> Resu
 }
 
 /// The real paths a run backs up, the databases among the places copied first into the staging
-/// folder, which is one of the paths. A named folder that is missing and a database that can't
-/// be copied go to `problems`, and the rest goes on.
+/// folder, which is one of the paths. A named folder that is missing, a folder of databases that
+/// can't be listed and a database that can't be copied go to `problems`, and the rest goes on.
 fn gather(homes: &Homes, cfg: &Config, problems: &mut Vec<String>) -> Result<Vec<PathBuf>> {
     let staging = homes.machine.join(STAGING);
     let repository = real(&cfg.repository)?.unwrap_or_else(|| cfg.repository.clone());
@@ -329,14 +328,20 @@ fn gather(homes: &Homes, cfg: &Config, problems: &mut Vec<String>) -> Result<Vec
                 pretty(&cfg.repository)
             );
         }
-        match place.db {
-            false => {
+        let dbs = match place.kind {
+            Kind::Plain => {
                 paths.insert(at);
+                continue;
             }
-            true => {
-                if let Err(e) = db::stage(&staging, &at) {
-                    problems.push(error::line(&e));
-                }
+            Kind::Db => vec![at],
+            Kind::Dbs => db::in_dir(&at).unwrap_or_else(|e| {
+                problems.push(error::line(&e));
+                Vec::new()
+            }),
+        };
+        for db in dbs {
+            if let Err(e) = db::stage(&staging, &db) {
+                problems.push(error::line(&e));
             }
         }
     }
@@ -508,11 +513,17 @@ pub fn status(homes: &Homes, out: &mut dyn Write) -> Result<ExitCode> {
     writeln!(out, "Runs: {}", runs(every, watching, cfg.on_session_end))?;
     writeln!(out, "Backs up:")?;
     for place in places(homes, &cfg) {
-        let note = match (real(&place.path)?, place.db) {
+        let note = match (real(&place.path)?, place.kind) {
             (None, _) => " (missing)".to_owned(),
-            (Some(at), true) => format!(" (as its copy {})", pretty(&db::staged(&staging, &at))),
-            (Some(at), false) if at != place.path => format!(" (at {})", pretty(&at)),
-            (Some(_), false) => String::new(),
+            (Some(at), Kind::Db) => {
+                format!(" (as its copy {})", pretty(&db::staged(&staging, &at)))
+            }
+            (Some(at), Kind::Dbs) => format!(
+                " (its databases, as copies in {})",
+                pretty(&db::staged(&staging, &at))
+            ),
+            (Some(at), Kind::Plain) if at != place.path => format!(" (at {})", pretty(&at)),
+            (Some(_), Kind::Plain) => String::new(),
         };
         writeln!(out, "  {}{note}", pretty(&place.path))?;
     }
