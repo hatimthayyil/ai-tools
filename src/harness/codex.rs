@@ -72,6 +72,12 @@ impl Adapter for Codex {
         rollout(var, session)
     }
 
+    /// None: a Codex session named by hand attaches while its rollout file is not found, and
+    /// holds nothing until a sync finds it.
+    fn unfound(&self, _var: Env, _session: &str, _cwd: &Path) -> Option<String> {
+        None
+    }
+
     /// The model of the last turn in the rollout file at `path`.
     fn model(&self, path: &Path) -> Option<String> {
         last_model(path, r#""type":"turn_context""#, "/payload/model")

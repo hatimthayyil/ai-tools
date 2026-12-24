@@ -366,6 +366,35 @@ mod tests {
         assert!(serde_json::from_value::<Row>(unknown).is_err());
     }
 
+    /// Every marker as an item row stores it, which every machine sharing `~/ai` reads: a
+    /// marker an older ai does not know stops its reads of the thread, so a change here is a
+    /// change of the stored format, for the changelog's "Upgrading".
+    #[test]
+    fn markers_are_stored_as_they_were_written() {
+        let stored = |m: Marker| {
+            let row = serde_json::to_value(Row {
+                head: head(),
+                kind: Kind::Marker(m),
+                ends_turn: false,
+            })
+            .unwrap();
+            (row["kind"].clone(), row["content"].clone())
+        };
+        assert_eq!(
+            stored(Marker::Compaction),
+            (json!("marker"), json!("compaction"))
+        );
+        assert_eq!(stored(Marker::Summary), (json!("marker"), json!("summary")));
+        assert_eq!(
+            stored(Marker::Interrupt),
+            (json!("marker"), json!("interrupt"))
+        );
+        assert_eq!(
+            stored(Marker::Failed("429".into())),
+            (json!("marker"), json!({"failed": "429"}))
+        );
+    }
+
     #[test]
     fn missing_fields_fail_even_when_optional() {
         let fail = |v: serde_json::Value, field: &str| {

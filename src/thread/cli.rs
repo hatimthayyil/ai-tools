@@ -170,8 +170,8 @@ enum Command {
         session: Session,
     },
     #[command(
-        about = "copy this session's new entries into its thread, as the end of each turn does.",
-        after_help = "Run it before a view where you need the turn in progress: a view holds a session's turn once the turn has ended and the session is synced."
+        about = "copy this session's new entries into its thread.",
+        after_help = "The ai plugin for Claude Code also syncs a session at the end of each turn; ai syncs a Codex or Pi session by itself at no turn's end yet. Run it before a view that needs what the session wrote since its last sync: a view holds a session's entries once the session is synced."
     )]
     Sync {
         #[command(flatten)]
@@ -294,7 +294,7 @@ struct Build {
 #[derive(Args, Debug)]
 #[command(
     about = "continue the thread's newest session, in its harness; start one if it has none.",
-    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, the harness does not start. Either way it gets the thread's instructions, and in Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins. Claude Code keeps its temporary files in .ai/tmp of the project's main checkout, which git ignores and ai never empties, unless your own Claude Code settings set CLAUDE_CODE_TMPDIR.\n\nThe harness is the one --harness names, else that of the thread's newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the project's over your own, and is refused while none names one: ai init sets it in yours. With --harness, a thread whose newest session is another harness's gets a new session in the harness named, which starts from the thread's view, and ai says so: an older session of that harness is not continued, as it holds none of the thread's turns since. --new starts a session in the harness the same order gives. ai cannot start or continue a Codex session yet, and says so when one is chosen."
+    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, the harness does not start. Either way it gets the thread's instructions, and in Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins. Claude Code keeps its temporary files in .ai/tmp of the project's main checkout, which git ignores and ai never empties, unless your own Claude Code settings set CLAUDE_CODE_TMPDIR.\n\nThe harness is the one --harness names, else that of the thread's newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the project's over your own, and is refused while none names one: ai init sets it in yours. With --harness, a thread whose newest session is another harness's gets a new session in the harness named, which starts from the thread's view, and ai says so: an older session of that harness is not continued, as it holds none of the thread's turns since. --new starts a session in the harness the same order gives. ai cannot start or continue a Codex or Pi session yet, and says so when one is chosen."
 )]
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"), add = ArgValueCandidates::new(complete::threads))]
@@ -317,7 +317,7 @@ pub struct Resume {
 fn resume_harness_help() -> String {
     format!(
         "the harness to continue or start in, {} [default: the thread's newest session's, else thread.harness in ai.toml, which ai init sets]",
-        Harness::ALL.map(Harness::name).join(" or ")
+        Harness::names()
     )
 }
 
@@ -400,7 +400,7 @@ pub struct Session {
 fn harness_help() -> String {
     format!(
         "the harness this session runs in, {} [default: the one whose session the environment names]",
-        Harness::ALL.map(Harness::name).join(" or ")
+        Harness::names()
     )
 }
 
@@ -1913,13 +1913,39 @@ fn attach(
     name: &str,
     s: Session,
 ) -> Result<ExitCode> {
+    let by_hand = s.session.is_some();
     let Some(c) = s.current()? else {
         bail!("No session: run this inside a session, or pass --harness and --session.");
     };
     let store = Store::open_in(homes, cwd)?;
+    let transcript = c.transcript(cwd);
+    // A session named by hand whose file is found nowhere would attach holding nothing, and
+    // every sync would say it holds everything; unless the thread knows its file already. A
+    // harness whose session is attached before it writes its file tells no reason to refuse.
+    if by_hand && let Some(why) = c.harness.adapter().unfound(&var, &c.session, cwd) {
+        if let Some(p) = c.transcript.as_deref().filter(|p| !p.is_file()) {
+            bail!(
+                "Found no file at {}, which --transcript names as the file of {} session {}.",
+                p.display(),
+                c.harness,
+                c.session
+            );
+        }
+        let known = || -> Result<bool> {
+            Ok(store
+                .existing(name)?
+                .snapshot()?
+                .track(c.harness.name(), &c.session)?
+                .and_then(|t| t.transcript)
+                .is_some_and(|p| p.is_file()))
+        };
+        if transcript.is_none() && !known()? {
+            bail!("{why}");
+        }
+    }
     let a = write::Attach {
         thread: name.into(),
-        transcript: c.transcript(cwd),
+        transcript,
         harness: c.harness.name().into(),
         session: c.session,
     }

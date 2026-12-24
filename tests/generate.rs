@@ -190,7 +190,7 @@ fn completion_offers_every_harness_for_harness() {
         &["thread", "attach", "--harness", ""],
         &["view", "--harness", ""],
     ] {
-        assert_eq!(p.offered(words), ["claude", "codex"], "{words:?}");
+        assert_eq!(p.offered(words), ["claude", "codex", "pi"], "{words:?}");
     }
     assert_eq!(p.offered(&["thread", "list", "--harness", "co"]), ["codex"]);
 }

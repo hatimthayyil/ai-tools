@@ -1,4 +1,4 @@
-//! The agent harnesses ai works with, Claude Code and Codex. [`Harness`] is which one, and
+//! The agent harnesses ai works with, Claude Code, Codex and Pi. [`Harness`] is which one, and
 //! [`Adapter`] is everything ai asks of one: the variables it sets in the sessions it runs, where
 //! it keeps their transcripts and how to read them, which of its sessions run and what they are
 //! named, through its [`Launcher`] if ai can run its sessions, how it starts and resumes one,
@@ -10,6 +10,7 @@
 mod claude;
 mod codex;
 pub mod hook;
+mod pi;
 
 use std::{
     collections::BTreeMap,
@@ -23,7 +24,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-use self::{claude::Claude, codex::Codex, hook::Hook};
+use self::{claude::Claude, codex::Codex, hook::Hook, pi::Pi};
 use crate::thread::model::{Item, Transcript};
 
 /// A harness ai knows. Bindings, source records and the command line name it by
@@ -35,17 +36,30 @@ pub enum Harness {
     Claude,
     /// OpenAI's Codex CLI, `codex`.
     Codex,
+    /// Pi, `pi`.
+    Pi,
 }
 
 impl Harness {
     /// Every harness, in the order they are asked and listed.
-    pub(crate) const ALL: [Harness; 2] = [Harness::Claude, Harness::Codex];
+    pub(crate) const ALL: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Pi];
 
     /// Its name in the store and on the command line.
     pub const fn name(self) -> &'static str {
         match self {
             Harness::Claude => "claude",
             Harness::Codex => "codex",
+            Harness::Pi => "pi",
+        }
+    }
+
+    /// The name of every harness, as a sentence lists them: `claude, codex or pi`.
+    pub fn names() -> String {
+        let names = Harness::ALL.map(Harness::name);
+        match names.split_last() {
+            Some((last, [])) => last.to_string(),
+            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+            None => String::new(),
         }
     }
 
@@ -54,6 +68,7 @@ impl Harness {
         match self {
             Harness::Claude => &Claude,
             Harness::Codex => &Codex,
+            Harness::Pi => &Pi,
         }
     }
 }
@@ -72,10 +87,7 @@ impl FromStr for Harness {
     fn from_str(name: &str) -> Result<Harness> {
         match Harness::ALL.into_iter().find(|h| h.name() == name) {
             Some(h) => Ok(h),
-            None => bail!(
-                "'{name}' is not a harness ai knows: {}.",
-                Harness::ALL.map(Harness::name).join(" or ")
-            ),
+            None => bail!("'{name}' is not a harness ai knows: {}.", Harness::names()),
         }
     }
 }
@@ -97,6 +109,12 @@ pub trait Adapter {
     /// The transcript of `session` under the folder `var` names for the harness, one started in
     /// `cwd` first; `None` when there is none.
     fn transcript(&self, var: Env, session: &str, cwd: &Path) -> Option<PathBuf>;
+
+    /// Why `ai thread attach` refuses `session`, named by hand with `--session`, when
+    /// [`Adapter::transcript`] finds no file of it: where it looked, and that `--transcript`
+    /// names the file. `None` for a harness whose session is attached before it writes its
+    /// transcript, as the Claude Code plugin attaches one at its start.
+    fn unfound(&self, var: Env, session: &str, cwd: &Path) -> Option<String>;
 
     /// The model the session of the transcript at `path` last answered with; `None` when the
     /// transcript does not tell.
@@ -177,11 +195,18 @@ impl Several {
 impl fmt::Display for Several {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let vars: Vec<&str> = self.0.iter().map(|h| h.adapter().session_var()).collect();
+        let (set, other) = match &vars[..] {
+            [one, two] => (format!("Both {one} and {two} are"), "the other's"),
+            [rest @ .., last] => (
+                format!("{} and {last} are all", rest.join(", ")),
+                "another's",
+            ),
+            [] => ("No variable is".into(), "another's"),
+        };
         write!(
             f,
-            "Both {} are set, as when one harness's session is started inside the other's, so ai \
-             cannot tell which session runs this command.",
-            vars.join(" and ")
+            "{set} set, as when one harness's session is started inside {other}, so ai cannot \
+             tell which session runs this command."
         )
     }
 }
@@ -343,8 +368,8 @@ mod tests {
             assert_eq!(h.to_string(), h.name());
         }
         assert_eq!(
-            "pi".parse::<Harness>().unwrap_err().to_string(),
-            "'pi' is not a harness ai knows: claude or codex."
+            "gemini".parse::<Harness>().unwrap_err().to_string(),
+            "'gemini' is not a harness ai knows: claude, codex or pi."
         );
     }
 
@@ -358,44 +383,75 @@ mod tests {
         };
         let claude = ("CLAUDE_CODE_SESSION_ID", "s-1");
         let codex = ("CODEX_THREAD_ID", "c-1");
+        let pi = ("PI_SESSION_ID", "p-1");
         assert_eq!(detect(&[]), Ok(None));
         assert_eq!(detect(&[("CLAUDECODE", "1")]), Ok(None), "no session");
+        assert_eq!(
+            detect(&[("PI_CODING_AGENT", "true")]),
+            Ok(None),
+            "no session"
+        );
         assert_eq!(detect(&[claude]), Ok(Some((Harness::Claude, "s-1".into()))));
         assert_eq!(detect(&[codex]), Ok(Some((Harness::Codex, "c-1".into()))));
+        assert_eq!(detect(&[pi]), Ok(Some((Harness::Pi, "p-1".into()))));
         assert_eq!(
             detect(&[claude, ("CODEX_THREAD_ID", "")]),
             Ok(Some((Harness::Claude, "s-1".into()))),
             "a variable set to nothing names no session"
         );
+        assert_eq!(
+            detect(&[claude, ("PI_CODING_AGENT", "true")]),
+            Ok(Some((Harness::Claude, "s-1".into()))),
+            "Claude Code started by a command the user ran in Pi"
+        );
         let both = detect(&[codex, claude]).unwrap_err();
-        assert_eq!(both.harnesses(), Harness::ALL);
+        assert_eq!(both.harnesses(), [Harness::Claude, Harness::Codex]);
         assert_eq!(
             both.to_string(),
             "Both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set, as when one harness's \
              session is started inside the other's, so ai cannot tell which session runs this \
              command."
         );
+        let both = detect(&[pi, claude]).unwrap_err();
+        assert_eq!(both.harnesses(), [Harness::Claude, Harness::Pi]);
+        assert_eq!(
+            both.to_string(),
+            "Both CLAUDE_CODE_SESSION_ID and PI_SESSION_ID are set, as when one harness's \
+             session is started inside the other's, so ai cannot tell which session runs this \
+             command."
+        );
+        let all = detect(&[pi, codex, claude]).unwrap_err();
+        assert_eq!(all.harnesses(), Harness::ALL);
+        assert_eq!(
+            all.to_string(),
+            "CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID and PI_SESSION_ID are all set, as when one \
+             harness's session is started inside another's, so ai cannot tell which session runs \
+             this command."
+        );
     }
 
     #[test]
-    fn ai_names_the_sessions_of_claude_code_and_no_session_of_codex() {
+    fn ai_names_the_sessions_of_claude_code_and_no_session_of_codex_or_pi() {
         let typed = |h: Harness| h.adapter().naming().map(|n| n.renaming("p.dev"));
         assert_eq!(typed(Harness::Claude).as_deref(), Some("/rename p.dev"));
         assert_eq!(typed(Harness::Codex), None);
+        assert_eq!(typed(Harness::Pi), None);
     }
 
     #[test]
-    fn ai_starts_and_resumes_sessions_of_claude_code_and_no_session_of_codex() {
+    fn ai_starts_and_resumes_sessions_of_claude_code_and_no_session_of_codex_or_pi() {
         let runs = |h: Harness| h.adapter().launcher().is_some();
         assert!(runs(Harness::Claude));
         assert!(!runs(Harness::Codex));
+        assert!(!runs(Harness::Pi));
     }
 
     #[test]
-    fn ai_answers_the_hooks_of_claude_code_and_no_hook_of_codex() {
+    fn ai_answers_the_hooks_of_claude_code_and_no_hook_of_codex_or_pi() {
         let answers = |h: Harness| h.adapter().hook().is_some();
         assert!(answers(Harness::Claude));
         assert!(!answers(Harness::Codex));
+        assert!(!answers(Harness::Pi));
     }
 
     #[test]

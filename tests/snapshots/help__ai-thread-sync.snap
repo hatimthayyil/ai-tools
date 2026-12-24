@@ -2,14 +2,15 @@
 source: tests/help.rs
 expression: help
 ---
-copy this session's new entries into its thread, as the end of each turn does.
+copy this session's new entries into its thread.
 
 Usage: ai thread sync [OPTIONS]
 
 Options:
-      --harness <HARNESS>  the harness this session runs in, claude or codex [default: the one whose
-                           session the environment names]
+      --harness <HARNESS>  the harness this session runs in, claude, codex or pi [default: the one
+                           whose session the environment names]
   -h, --help               Print help
 
-Run it before a view where you need the turn in progress: a view holds a session's turn once the
-turn has ended and the session is synced.
+The ai plugin for Claude Code also syncs a session at the end of each turn; ai syncs a Codex or Pi
+session by itself at no turn's end yet. Run it before a view that needs what the session wrote since
+its last sync: a view holds a session's entries once the session is synced.

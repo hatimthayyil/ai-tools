@@ -670,8 +670,7 @@ impl Store {
 
 /// The changes of attachment in `bytes`, thread `name`'s attachments file.
 fn events(name: &str, bytes: &[u8]) -> Result<Vec<Event>> {
-    jsonl::decode_all(bytes)
-        .with_context(|| format!("Thread {name}: the attachments file is corrupt"))
+    jsonl::decode_all(bytes).map_err(|e| unreadable(name, "the attachments file", e))
 }
 
 /// What [`Store::still`] holds: the locks that keep a thread still, until dropped.
@@ -859,6 +858,29 @@ fn check_head(thread: &str, what: &str, i: u64, h: &Head) -> Result<()> {
     Ok(())
 }
 
+/// The error of record `what` of thread `thread` that decoding failed on with `e`: one that
+/// holds a kind this ai does not know says so ([`unknown`]); any other is corrupt.
+pub(super) fn unreadable(thread: &str, what: &str, e: anyhow::Error) -> anyhow::Error {
+    let said = format!("{e:#}");
+    let kind = said
+        .split_once("unknown variant `")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(kind, _)| kind);
+    match kind {
+        Some(kind) => unknown(&format!("Thread {thread}: {what}"), &format!("'{kind}'")),
+        None => e.context(format!("Thread {thread}: {what} is corrupt")),
+    }
+}
+
+/// The error of record `what`, which holds `kind`, a kind this ai does not know: as a newer ai
+/// writes, or as a corrupt record holds.
+pub(super) fn unknown(what: &str, kind: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{what} holds {kind}, which this ai does not know: a newer ai may have written it, or \
+         the record is corrupt."
+    )
+}
+
 /// The records of one item sequence, checked: positions are sequence numbers, parents earlier.
 fn decode_seq<T: serde::de::DeserializeOwned>(
     thread: &str,
@@ -869,8 +891,8 @@ fn decode_seq<T: serde::de::DeserializeOwned>(
     jsonl::lines(b)
         .enumerate()
         .map(|(i, l)| {
-            let r: T = jsonl::decode(l)
-                .with_context(|| format!("Thread {thread}: {what} {i} is corrupt"))?;
+            let r: T =
+                jsonl::decode(l).map_err(|e| unreadable(thread, &format!("{what} {i}"), e))?;
             check_head(thread, what, i as u64, head(&r))?;
             Ok(r)
         })
@@ -937,7 +959,7 @@ impl Snapshot {
             .enumerate()
             .map(|(i, l)| {
                 let t: Tag = jsonl::decode(l)
-                    .with_context(|| format!("Thread {}: item {i} is corrupt", self.name))?;
+                    .map_err(|e| unreadable(&self.name, &format!("item {i}"), e))?;
                 Ok(t.opens())
             })
             .collect()
@@ -950,7 +972,7 @@ impl Snapshot {
                 .nth(seq as usize)
                 .with_context(|| format!("No item {seq}."))?;
             let row: Row = jsonl::decode(line)
-                .with_context(|| format!("Thread {}: item {seq} is corrupt", self.name))?;
+                .map_err(|e| unreadable(&self.name, &format!("item {seq}"), e))?;
             check_head(&self.name, "item", seq, &row.head)?;
             Ok(row)
         };
@@ -1121,9 +1143,8 @@ impl Snapshot {
         let n = self.len()?;
         let mut out = BTreeMap::new();
         for (i, l) in jsonl::lines(&self.lines).enumerate() {
-            let op: LineOp = jsonl::decode(l).with_context(|| {
-                format!("Thread {}: line record {} is corrupt", self.name, i + 1)
-            })?;
+            let op: LineOp = jsonl::decode(l)
+                .map_err(|e| unreadable(&self.name, &format!("line record {}", i + 1), e))?;
             match op {
                 LineOp::Put { key, line } => {
                     if key.last >= n {
@@ -2490,6 +2511,51 @@ mod tests {
         assert_eq!(
             committed(&repo, &now.to_string(), Path::new("projects/b/format")).len(),
             1
+        );
+    }
+}
+
+#[cfg(test)]
+mod unknown {
+    use super::*;
+
+    /// An item row of kind `kind` and content `content`, as its line.
+    fn row(kind: &str, content: &str) -> Vec<u8> {
+        let head = r#""seq":0,"parent":null,"harness":"pi","session":"s","entry":"e""#;
+        let ts = r#""ts":"2026-12-14T10:00:00Z""#;
+        format!("{{{head},{ts},\"kind\":\"{kind}\",\"content\":{content}}}\n").into_bytes()
+    }
+
+    /// A kind or marker this ai does not know is told as one a newer ai may have written, or a
+    /// corrupt record holds.
+    #[test]
+    fn an_item_of_a_kind_this_ai_does_not_know_is_told_as_a_newer_ais() {
+        let said = |line: Vec<u8>| error::line(&items("dev", "item", &line).unwrap_err());
+        assert_eq!(
+            said(row("marker", r#"{"rewound":"x"}"#)),
+            "Thread dev: item 0 holds 'rewound', which this ai does not know: a newer ai may \
+             have written it, or the record is corrupt."
+        );
+        assert_eq!(
+            said(row("picture", r#""x""#)),
+            "Thread dev: item 0 holds 'picture', which this ai does not know: a newer ai may \
+             have written it, or the record is corrupt."
+        );
+        let corrupt = said(row("marker", "7"));
+        assert!(
+            corrupt.starts_with("Thread dev: item 0 is corrupt: "),
+            "{corrupt}"
+        );
+    }
+
+    /// So is an attachment of a state this ai does not know.
+    #[test]
+    fn an_attachment_of_a_state_this_ai_does_not_know_is_told_as_a_newer_ais() {
+        let line = r#"{"harness":"pi","session":"s","at":"2026-12-14T10:00:00Z","state":"paused"}"#;
+        assert_eq!(
+            error::line(&events("dev", line.as_bytes()).unwrap_err()),
+            "Thread dev: the attachments file holds 'paused', which this ai does not know: a \
+             newer ai may have written it, or the record is corrupt."
         );
     }
 }
