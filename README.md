@@ -21,7 +21,9 @@ A thread is a named, long-running conversation in a project, such as `main` or `
 
 ### Backup
 
-`ai backup` backs up the transcripts of Claude Code, Codex, pi, DSH (DeepSeek Harness), Gemini, opencode and Hermes with [restic](https://restic.net). It keeps every snapshot, so a transcript can be restored after a harness rewrites or deletes it. A remote repository is optional and receives a copy of every snapshot.
+`ai backup` backs up the transcripts of Claude Code, Codex, pi, DSH (DeepSeek Harness), Gemini, Antigravity, opencode and Hermes with [restic](https://restic.net). It keeps every snapshot, so a transcript can be restored after a harness rewrites or deletes it. A remote repository is optional and receives a copy of every snapshot.
+
+For Antigravity, both the `agy` CLI and the desktop app, it takes each conversation's logs, files and database, the list of conversations and the prompts typed in the CLI, and leaves out logins, settings, caches and binaries. A database that a harness writes in place is never read as a file: `ai` copies it with SQLite first and backs up the copy, which stays in `~/.ai/backup-staging`.
 
 `ai thread resume <name> --restore` puts back the files of a thread's newest session, then continues it. Other transcripts are restored with restic itself. The local repository is encrypted, and its password is in `~/.ai/backup.key` unless you set another. Keep a copy of that file elsewhere: the backup cannot be read without it.
 
