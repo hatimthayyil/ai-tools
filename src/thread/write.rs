@@ -1248,6 +1248,38 @@ mod tests {
         attach("dev", "claude", "s-1", None).apply(&store).unwrap();
     }
 
+    /// Two checkouts of one project, named by their directories, open its threads before any
+    /// folder is claimed for it: once one has claimed a folder under its name, the other makes no
+    /// thread in a folder under its own, which would hold no id and be found by no command.
+    #[test]
+    fn a_thread_is_made_in_no_folder_but_the_one_claimed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let homes = homes(dir.path());
+        let [one, two] = ["one", "two"].map(|name| {
+            let at = dir.path().join(name);
+            fs::create_dir(&at).unwrap();
+            let toml = "[project]\nid = \"project_01h455vb4pex5vsknk084sn02q\"\n";
+            fs::write(at.join("ai.toml"), toml).unwrap();
+            Store::find_in(&homes, &at).unwrap().unwrap()
+        });
+        create("dev").apply(&one).unwrap();
+        let Err(e) = create("docs").apply(&two) else {
+            panic!("a thread is made in a folder that holds no id");
+        };
+        let e = e.to_string();
+        assert!(
+            e.contains("projects/one") && e.contains("Run the command again"),
+            "{e}"
+        );
+        assert!(!two.dir().exists());
+
+        let two = Store::find_in(&homes, &dir.path().join("two"))
+            .unwrap()
+            .unwrap();
+        create("docs").apply(&two).unwrap();
+        assert!(one.thread("docs").unwrap().exists().unwrap());
+    }
+
     #[test]
     fn a_failed_catch_up_still_detaches() {
         let dir = tempfile::TempDir::new().unwrap();
