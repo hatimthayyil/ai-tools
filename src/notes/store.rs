@@ -247,7 +247,15 @@ impl Store {
         if self.exists() {
             return Ok(());
         }
-        if fs::read_dir(&self.dir).is_ok_and(|mut d| d.next().is_some()) {
+        self.create_missing()
+    }
+
+    /// Creates the repository, which [`Store::exists`] has just found missing, unless the notes'
+    /// folder holds files. Another process may have made it since, and its `.git` is then among
+    /// those files: the repository is looked for again, after the folder is read, since a
+    /// repository once made stays.
+    fn create_missing(&self) -> Result<()> {
+        if fs::read_dir(&self.dir).is_ok_and(|mut d| d.next().is_some()) && !self.exists() {
             bail!(
                 "{} holds files but no notes. Move the files elsewhere: ai keeps the notes there.",
                 pretty(&self.dir)
@@ -478,5 +486,15 @@ mod tests {
         );
         assert_eq!(Summary::parse(&text).unwrap(), s);
         assert!(Summary::parse("scope\n\ngist").is_err());
+    }
+
+    /// Another process makes the repository after this one finds it missing and before this one
+    /// looks for files in the folder: that `.git` is not someone's files.
+    #[test]
+    fn a_repository_made_since_the_check_is_not_refused() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let s = Store::of(&Homes::at(tmp.path()));
+        repo::create(s.dir()).unwrap();
+        s.create_missing().unwrap();
     }
 }
