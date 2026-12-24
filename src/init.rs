@@ -299,12 +299,10 @@ fn project_skipped(homes: &Homes, cwd: &Path) -> Result<Option<String>> {
 /// line.
 fn project_step(homes: &Homes, cwd: &Path) -> Result<String> {
     let at = pretty(cwd);
-    let toml = cwd.join(FILE);
-    let had = Project::at(&toml)?.is_some();
-    let p = Project::init_in(cwd, homes)?;
-    Ok(match had {
-        true => format!("Project: {}, {}, at {at}.", p.name, p.id),
-        false => format!("Project: made {at} the project {}, {}.", p.name, p.id),
+    let (p, new) = Project::init(cwd, homes)?;
+    Ok(match new {
+        false => format!("Project: {}, {}, at {at}.", p.name, p.id),
+        true => format!("Project: made {at} the project {}, {}.", p.name, p.id),
     })
 }
 

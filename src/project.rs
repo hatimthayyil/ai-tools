@@ -143,28 +143,43 @@ impl Project {
     /// private settings made there and linked from its `ai.local.toml`, that link and
     /// [`PRIVATE`] in its `.gitignore`. Refuses first what [`Project::check_init`] refuses.
     pub fn init_in(dir: &Path, homes: &Homes) -> Result<Project> {
+        Ok(Project::init(dir, homes)?.0)
+    }
+
+    /// [`Project::init_in`], and whether it minted the project's id: of inits at once in a new
+    /// project, one does. Whether there is an id, minting it and claiming the folder are one step
+    /// under `~/ai`'s commit lock, which a second init waits for, so it finds the id the first
+    /// minted. What refuses an init is looked for before too, so that a refused one writes nothing.
+    pub(crate) fn init(dir: &Path, homes: &Homes) -> Result<(Project, bool)> {
+        Project::ready(dir, homes)?;
+        repo::ensure(&homes.repo)?;
+        let _lock = repo::lock(&homes.repo)?;
+        let found = Project::ready(dir, homes)?;
+        let new = found.is_none();
+        let project = match found {
+            Some(project) => project,
+            None => mint(&dir.join(FILE))?,
+        };
+        ignore_untracked(dir)?;
+        claim(&project, homes)?;
+        Ok((project, new))
+    }
+
+    /// The project at `dir`, `None` while its `ai.toml` holds no id, once nothing would refuse
+    /// [`Project::init`] there. Nothing is written.
+    fn ready(dir: &Path, homes: &Homes) -> Result<Option<Project>> {
         Project::check_init(dir, homes)?;
         let p = dir.join(FILE);
         let found = Project::at(&p)?;
-        let at = home(dir)?;
-        if let Some(project) = &found {
-            project.refuse_unconverted(homes)?;
-        }
         let folder = match &found {
-            Some(project) => project.folder(homes)?,
+            Some(project) => {
+                project.refuse_unconverted(homes)?;
+                project.folder(homes)?
+            }
             None => unminted(dir, table(&p)?, homes)?,
         };
-        settings_file::check_link(&at, &folder.join(FILE))?;
-        let project = match found {
-            Some(project) => project,
-            None => mint(&p)?,
-        };
-        ignore_untracked(dir)?;
-        Claim {
-            project: project.clone(),
-        }
-        .apply(homes)?;
-        Ok(project)
+        settings_file::check_link(&home(dir)?, &folder.join(FILE))?;
+        Ok(found)
     }
 
     /// The folder of `projects/` in `homes.repo` that its id holds, whatever its name; `None`
@@ -294,18 +309,23 @@ pub struct Claim {
 impl Claim {
     /// Returns the folder.
     pub fn apply(self, homes: &Homes) -> Result<PathBuf> {
-        let project = &self.project;
         repo::ensure(&homes.repo)?;
         let _lock = repo::lock(&homes.repo)?;
-        let named = project.folder(homes)?;
-        fs::create_dir_all(&named).at(&named)?;
-        let id = format!("{}\n", project.id);
-        file::create_via(&repo::git_dir(&homes.repo), &named.join(ID), id.as_bytes())?;
-        let private = named.join(FILE);
-        file::create_new(&private)?;
-        link(&project.home.join(LOCAL), &private)?;
-        Ok(named)
+        claim(&self.project, homes)
     }
+}
+
+/// [`Claim::apply`] once `~/ai` is a git repository, whose commit lock the caller holds: taking it
+/// again here would wait for the caller for good.
+fn claim(project: &Project, homes: &Homes) -> Result<PathBuf> {
+    let named = project.folder(homes)?;
+    fs::create_dir_all(&named).at(&named)?;
+    let id = format!("{}\n", project.id);
+    file::create_via(&repo::git_dir(&homes.repo), &named.join(ID), id.as_bytes())?;
+    let private = named.join(FILE);
+    file::create_new(&private)?;
+    link(&project.home.join(LOCAL), &private)?;
+    Ok(named)
 }
 
 /// `projects/<name>` in `homes.repo`, for `whom`, a project that a look just now found to hold no
