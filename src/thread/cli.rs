@@ -45,6 +45,7 @@ use crate::{
         source::{self, Version},
         store::{Snapshot, Store, Thread, ThreadInfo, split_address},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
+        sync::Way,
         table::{Counts, DEFAULT_THREAD, Table},
         view::{Branch, role},
         write::{self, Synced, When},
@@ -73,7 +74,7 @@ impl std::error::Error for NoPair {}
 /// What the help of `ai thread hook` says of its input, output and exit code.
 const HOOK_HELP: &str = "The harness's hook gives the event as one JSON object on stdin; ai answers in that harness's hook output format, warnings included, and prints nothing when it has nothing to say. It exits 0 whenever it could read the event, a failure inside it told in the answer, and 1 when it could not, the reason on stderr.
 
-claude: the ai plugin's events, in Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view and the instructions for its handoff), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact), and previous_session_id for a session that goes on from another, as after a /clear, a fold's or the user's own, which the plugin tells. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.instructions, the instructions for the handoff: for Fold, and for Stop a request to fold now, which ai makes at no turn's end yet; hookSpecificOutput.thread, the thread the session is attached to after the event; hookSpecificOutput.told, lines for the user beside what failed, such as a warning that an earlier commit of ~/ai failed, which other commands print on stderr.";
+claude: the ai plugin's events, in Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view and the instructions for its handoff), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact, fork), and previous_session_id for a session that goes on from another, as after a /clear, a fold's or the user's own, which the plugin tells. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.instructions, the instructions for the handoff: for Fold, and for Stop a request to fold now, which ai makes at no turn's end yet; hookSpecificOutput.thread, the thread the session is attached to after the event; hookSpecificOutput.told, lines for the user beside what failed, such as a warning that an earlier commit of ~/ai failed, which other commands print on stderr.";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -2045,8 +2046,10 @@ fn hook(
 /// What ai does for `event` of a session of harness `h` in `homes`, whose hook `format` reads and
 /// writes, and its answer, a failure told there in words for the event:
 ///
-/// - a fork's start: nothing, as a fork is attached to no thread, which is told, after a failed
-///   commit as a sync tells it;
+/// - a fork's start: attached where the session that went on in it is, if one did ([`way_to`]),
+///   as one moved to the background does; else nothing, as a copy beside its original is attached
+///   to no thread, which is told, after a failed commit as a sync tells it. A thread that could
+///   not be looked in for that session is what failed;
 /// - a start after another session of the same window: attached where that one is ([`carry`]);
 /// - a new start: synced, and the thread's view, its lines built first ([`viewed`]);
 /// - any other start, and a turn's end: synced ([`sync_into`]);
@@ -2072,7 +2075,7 @@ fn answer(homes: &Homes, cwd: &Path, h: Harness, format: &dyn Hook, event: &Even
     }
 }
 
-/// What ai tells the user at a fork's start, which it attaches to no thread.
+/// What ai tells the user at the start of a fork it attaches to no thread.
 const FORKED: &str = "This session is a fork, which ai attaches to no thread.";
 
 /// What [`answer`] does for `event`, and its answer but for what was told.
@@ -2098,36 +2101,50 @@ fn act(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
         };
         match (acted, asked) {
             (acted, Ok(())) => acted,
-            (Ok(mut done), Err(e)) => {
-                done.failed = Some(format!(
+            (Ok(done), Err(e)) => Ok(also(
+                done,
+                format!(
                     "ai could not ask for the commit of ~/ai, so what it wrote for this event \
                      waits for the next commit: {}",
                     error::line(&e)
-                ));
-                Ok(done)
-            }
+                ),
+            )),
             (Err(e), Err(c)) => {
                 tell(error::line(&c));
                 Err(e)
             }
         }
     };
+    let after = |from: &str, op: &dyn Fn(Current) -> Result<Answer>| {
+        (
+            format!("ai could not attach this session where session {from} is"),
+            later(&format!("start after {from}"), op),
+        )
+    };
+    let mut unread = Vec::new();
     let (said, acted) = match &event.kind {
         Kind::Start {
             how: Began::Forked, ..
-        } => {
-            tell_failed(homes);
-            tell(FORKED);
-            (String::new(), Ok(Answer::none()))
-        }
+        } => match way_to(homes, cwd, &c) {
+            Ok((way, not_read)) => {
+                unread = not_read;
+                match way.last() {
+                    Some((from, _)) => after(from, &|c| carry_along(homes, cwd, c, &way)),
+                    None => {
+                        tell_failed(homes);
+                        tell(FORKED);
+                        (String::new(), Ok(Answer::none()))
+                    }
+                }
+            }
+            Err(e) => (
+                "ai could not tell whether another session went on in this one".into(),
+                Err(e),
+            ),
+        },
         Kind::Start {
             after: Some(from), ..
-        } => (
-            format!("ai could not attach this session where session {from} is"),
-            later(&format!("start after {from}"), &|c| {
-                carry(homes, cwd, c, from)
-            }),
-        ),
+        } => after(from, &|c| carry(homes, cwd, c, from)),
         Kind::Start {
             how: Began::New,
             after: None,
@@ -2152,7 +2169,76 @@ fn act(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
             later("fold", &|c| viewed(homes, cwd, c)),
         ),
     };
-    acted.unwrap_or_else(|e| Answer::failed(format!("{said}: {}", error::line(&e))))
+    let done = acted.unwrap_or_else(|e| Answer::failed(format!("{said}: {}", error::line(&e))));
+    unread
+        .into_iter()
+        .map(|e| {
+            format!("ai could not look in every thread for the session this one goes on from: {e}")
+        })
+        .fold(done, also)
+}
+
+/// The way the conversation came to session `c` from one attached to a thread of the project, and
+/// why each thread that could not be read was not looked in ([`Store::way_to`]); none outside a
+/// project.
+fn way_to(homes: &Homes, cwd: &Path, c: &Current) -> Result<(Way, Vec<String>)> {
+    match Store::find_in(homes, cwd)? {
+        Some(store) => store.way_to(c.harness, &c.session),
+        None => Ok((Way::new(), Vec::new())),
+    }
+}
+
+/// Attaches each session of `way` after the first where the one before it is, then session `c`
+/// where the last is, as [`carry`] does: a session no thread has met is so read to its end too.
+/// One that could not be attached is passed over, and what failed is told beside the rest.
+fn carry_along(homes: &Homes, cwd: &Path, c: Current, way: &Way) -> Result<Answer> {
+    let Some(((first, _), between)) = way.split_first() else {
+        return Ok(Answer::none());
+    };
+    let mut from = first;
+    let mut failed = Vec::new();
+    for (session, transcript) in between {
+        let next = Current {
+            harness: c.harness,
+            session: session.clone(),
+            transcript: Some(transcript.clone()),
+        };
+        match carry(homes, cwd, next.clone(), from) {
+            Ok(_) => from = session,
+            Err(e) => {
+                failed.push(format!(
+                    "ai could not attach session {session} where session {from} is: {}",
+                    error::line(&e)
+                ));
+                // What failed may be the reading of the one before alone.
+                if is_attached(homes, cwd, &next).unwrap_or(false) {
+                    from = session;
+                }
+            }
+        }
+    }
+    match carry(homes, cwd, c, from) {
+        Ok(done) => Ok(failed.into_iter().fold(done, also)),
+        Err(e) => {
+            failed.insert(0, error::line(&e));
+            Err(anyhow!(failed.join("\n")))
+        }
+    }
+}
+
+/// Whether session `c` is attached to a thread of the project.
+fn is_attached(homes: &Homes, cwd: &Path, c: &Current) -> Result<bool> {
+    Ok(match Store::find_in(homes, cwd)? {
+        Some(store) => store.attached(c.harness.name(), &c.session)?.is_some(),
+        None => false,
+    })
+}
+
+/// `answer` with one more line of what failed, `line`.
+fn also(mut answer: Answer, line: String) -> Answer {
+    let before = answer.failed.take().map_or_else(String::new, |f| f + "\n");
+    answer.failed = Some(before + &line);
+    answer
 }
 
 /// Attaches session `c` to the thread session `from` is attached to, as [`write::Carry`] does,

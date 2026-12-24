@@ -19,7 +19,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::{
-    harness::{Harness, capture_at, whole},
+    harness::{Harness, Onward, capture_at, tail, whole},
     thread::model::{Item, Kind, Marker, SourceId, Subagent, Transcript},
 };
 
@@ -147,6 +147,25 @@ fn parse_bytes(session: &str, bytes: &[u8]) -> Vec<Item> {
     let mut chain = Chain::default();
     chain.read(session, bytes);
     chain.items
+}
+
+/// The sessions the last 64 KB of the transcript at `path` say its session went on in, each with
+/// its transcript beside this one. A session starts just after the one before it says so, which
+/// is then near the end. It is not found once the one before, resumed, has written more than
+/// that: a session moved on from one no thread met is then on no thread.
+pub(super) fn went_on_in(path: &Path) -> Vec<Onward> {
+    let is_id = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    entries(&tail(path).unwrap_or_default())
+        .filter(|v| v["type"] == "continued-in")
+        .filter_map(|v| {
+            let session = v["continuedInSessionId"].as_str()?;
+            (!session.is_empty() && is_id(session)).then(|| Onward {
+                session: session.into(),
+                transcript: path.with_file_name(format!("{session}.jsonl")),
+                at: v["timestamp"].as_str().and_then(|t| t.parse().ok()),
+            })
+        })
+        .collect()
 }
 
 /// Whether `path` is named as a file of a subagent: `subagents/agent-<agent>.jsonl`, or its
@@ -1281,6 +1300,44 @@ mod tests {
         let error = capture(&transcript).unwrap_err();
 
         assert!(error.to_string().contains("not a symbolic link"));
+    }
+
+    #[test]
+    fn a_session_went_on_in_the_ones_its_transcript_ends_with() {
+        const SECOND: &str = "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f";
+        let sessions = |path: &Path| -> Vec<String> {
+            let found = went_on_in(path).into_iter();
+            let beside = |o: Onward| {
+                let file = format!("{}.jsonl", o.session);
+                assert_eq!(o.transcript, path.with_file_name(file));
+                o.session
+            };
+            found.map(beside).collect()
+        };
+        let before = fixture("moved/before.jsonl");
+        assert_eq!(sessions(&before), [SECOND]);
+        let at = went_on_in(&before).remove(0).at.unwrap();
+        assert_eq!(at.to_string(), "2026-12-24T18:40:49.944Z");
+        assert!(
+            sessions(&fixture("moved/after.jsonl")).is_empty(),
+            "a copy names where it came from, not where it goes on"
+        );
+        assert!(sessions(Path::new("/gone.jsonl")).is_empty());
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("s-1.jsonl");
+        let mut long = format!("{}\n", "x".repeat(200 << 10)).into_bytes();
+        long.extend(fs::read(&before).unwrap());
+        long.extend(br#"{"type":"continued-in","continuedInSessionId":"s-3"}"#);
+        long.extend(b"\n");
+        long.extend(br#"{"type":"continued-in","continuedInSessionId":"../s-4"}"#);
+        long.extend(b"\n");
+        fs::write(&path, &long).unwrap();
+        assert_eq!(
+            sessions(&path),
+            [SECOND, "s-3"],
+            "the end of a long one, moved again; an id names a file beside it"
+        );
     }
 
     #[test]
