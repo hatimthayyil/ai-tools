@@ -1502,6 +1502,10 @@ fn the_instructions_say_how_to_read_the_memory_and_what_to_note() {
     assert!(text.starts_with("## Memory\n"), "{text}");
     assert!(text.contains("ai memory note \"<one line, at most 280 characters>\""));
     assert!(text.contains("run\n`ai memory view` before you do anything else"));
+    assert!(
+        text.contains("Leave out today's date: it is recorded with the note, and\nshown above it.")
+    );
+    assert!(text.contains("Leave out the state of git branches too: git shows it."));
     assert!(!text.contains("ai memory build"));
 }
 
