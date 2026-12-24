@@ -45,8 +45,8 @@ pub enum Kind {
     Marker(Marker),
 }
 
-/// A harness event that is not content.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A harness event that is not the conversation's words: it neither opens a turn nor ends one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Marker {
     /// The harness compacted its context here.
@@ -55,6 +55,9 @@ pub enum Marker {
     Summary,
     /// The user stopped the run.
     Interrupt,
+    /// The model's run failed here, and the error the harness recorded, empty when it recorded
+    /// none.
+    Failed(String),
 }
 
 impl Kind {

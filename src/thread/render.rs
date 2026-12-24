@@ -51,12 +51,15 @@ pub fn item_text(item: &Item, cut: Cut) -> String {
             None => size(output),
         },
         Kind::Marker(m) => {
-            let what = match m {
-                Marker::Compaction => "the harness compacted its context here",
-                Marker::Summary => "the harness's summary of the context it compacted",
-                Marker::Interrupt => "interrupted by the user",
+            let what = marker(m);
+            let said = match m {
+                Marker::Failed(t) => Some(clip(t, cut.words)),
+                Marker::Compaction | Marker::Summary | Marker::Interrupt => None,
             };
-            return format!("[{what}]");
+            return match said.as_deref().map(str::trim_end) {
+                None | Some("") => format!("[{what}]"),
+                Some(t) => format!("[{what}]: {}", t.lines().collect::<Vec<_>>().join("\n  ")),
+            };
         }
     };
     let text: Vec<&str> = text.trim_end().lines().collect();
@@ -64,10 +67,11 @@ pub fn item_text(item: &Item, cut: Cut) -> String {
 }
 
 /// An item's kind and whole text, as grep searches it: a tool output only with `output`, a
-/// marker never.
+/// marker only for the words it carries.
 pub fn searched(item: &Item, output: bool) -> Option<(String, String)> {
     let text = match &item.kind {
         Kind::User(t) | Kind::Text(t) | Kind::Work { text: t, .. } => t.clone(),
+        Kind::Marker(Marker::Failed(t)) if !t.is_empty() => t.clone(),
         Kind::ToolCall { input, .. } => args(input),
         Kind::ToolResult { output: o, .. } if output => o.clone(),
         Kind::ToolResult { .. } | Kind::Marker(_) => return None,
@@ -84,7 +88,19 @@ fn label(kind: &Kind) -> String {
         Kind::ToolCall { name, .. } => format!("tool {name}"),
         Kind::ToolResult { is_error: true, .. } => "error".into(),
         Kind::ToolResult { .. } => "output".into(),
+        // As a line shows the marker; grep searches only those with words.
+        Kind::Marker(m @ Marker::Failed(_)) => format!("[{}]", marker(m)),
         Kind::Marker(_) => "marker".into(),
+    }
+}
+
+/// What a marker is, as a line shows it in brackets.
+fn marker(m: &Marker) -> &'static str {
+    match m {
+        Marker::Compaction => "the harness compacted its context here",
+        Marker::Summary => "the harness's summary of the context it compacted",
+        Marker::Interrupt => "interrupted by the user",
+        Marker::Failed(_) => "the run failed",
     }
 }
 
@@ -232,6 +248,35 @@ mod tests {
             r(Kind::Marker(Marker::Interrupt)),
             "3.7|[interrupted by the user]"
         );
+        assert_eq!(
+            r(Kind::Marker(Marker::Failed(
+                "429 Too Many Requests\nTry later.".into()
+            ))),
+            "3.7|[the run failed]: 429 Too Many Requests\n  Try later."
+        );
+        assert_eq!(
+            r(Kind::Marker(Marker::Failed(String::new()))),
+            "3.7|[the run failed]"
+        );
+    }
+
+    /// Grep labels a marker's words as a line shows the marker; a marker of no words is not
+    /// searched.
+    #[test]
+    fn grep_searches_a_markers_words_under_its_name() {
+        let s = |m| searched(&item(Kind::Marker(m)), true);
+        assert_eq!(
+            s(Marker::Failed("429".into())),
+            Some(("[the run failed]".into(), "429".into()))
+        );
+        for m in [
+            Marker::Failed(String::new()),
+            Marker::Compaction,
+            Marker::Summary,
+            Marker::Interrupt,
+        ] {
+            assert_eq!(s(m), None);
+        }
     }
 
     #[test]
