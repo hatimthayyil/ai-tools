@@ -1,6 +1,5 @@
 use std::{
-    fs,
-    io::{self, Write},
+    fs, io,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     str::FromStr,
@@ -297,7 +296,8 @@ impl Project {
 
 /// Claims a project's [folder](Project::folder) of `~/ai` with its id: makes the folder, and its
 /// private settings there if missing, and links them from the project's `ai.local.toml`. Makes
-/// `~/ai` a git repository first unless it is one.
+/// `~/ai` a git repository first unless it is one. The id is written whole in `~/ai`'s git
+/// directory and renamed in, so a reader, and the disk after a crash, find none or a whole one.
 #[derive(Clone, Debug)]
 pub struct Claim {
     pub project: Project,
@@ -311,11 +311,8 @@ impl Claim {
         let _lock = repo::lock(&homes.repo)?;
         let named = project.folder(homes)?;
         fs::create_dir_all(&named).at(&named)?;
-        let id = named.join(ID);
-        if let Some(mut f) = file::create_new(&id)? {
-            f.write_all(format!("{}\n", project.id).as_bytes())
-                .at(&id)?;
-        }
+        let id = format!("{}\n", project.id);
+        file::create_via(&repo::git_dir(&homes.repo), &named.join(ID), id.as_bytes())?;
         let private = named.join(FILE);
         file::create_new(&private)?;
         link(&project.home.join(LOCAL), &private)?;
