@@ -3708,10 +3708,13 @@ fn a_session_is_named_by_its_threads_address() {
 
     let odd = s.homes().repo.join("projects/re po");
     fs::rename(&folder, &odd).unwrap();
-    fails(
-        s.ai(&["session-name", "dev"]),
-        "The project's folder ~/ai/projects/re po has a name a thread's address can't begin \
-         with: use letters, digits, '-' and '_'. Rename the folder; ai finds it by its id.\n",
+    let refusal = stderr(&s.ai(&["session-name", "dev"]));
+    assert!(
+        refusal.starts_with(
+            "The project's folder ~/ai/projects/re po has a name a thread's address can't begin \
+             with: use letters, digits, '-' and '_'. Rename "
+        ),
+        "{refusal}"
     );
     fs::rename(&odd, s.homes().repo.join("projects/renamed")).unwrap();
     ok(s.ai(&["session-name", "dev"]), "renamed.dev\n");
@@ -3871,6 +3874,64 @@ fn two_folders_of_a_project_are_made_one_as_the_refusal_says() {
         let here = s.store().threads().unwrap();
         assert_eq!(here.iter().map(|t| t.name()).collect::<Vec<_>>(), all);
         assert_eq!(cloned_threads(&s, "clone"), all);
+    }
+}
+
+/// A project's folder whose name no address can begin with, renamed as the refusal says: a second
+/// clone of `~/ai` gets the renamed folder alone, and nothing else that waits in `~/ai` is
+/// committed. So whether the last commit holds the folder under that name or not.
+#[test]
+fn a_project_folder_no_address_can_name_is_renamed_as_the_refusal_says() {
+    for committed in [true, false] {
+        let s = Sandbox::new();
+        let projects = s.homes().repo.join("projects");
+        fs::rename(projects.join("repo"), projects.join("re po")).unwrap();
+        fs::create_dir_all(projects.join("re-po")).unwrap();
+        ok(
+            s.ai(&["new", "dev"]),
+            "Created thread dev. Start it: ai thread resume dev\n",
+        );
+        put(&s, "projects/re po/threads/dev/items.jsonl", "");
+        common::committed(&s.homes().repo);
+        if committed {
+            let path = Path::new("projects/re po");
+            repo::commit_paths(&s.homes().repo, &[path], "ai", "odd").unwrap();
+        } else {
+            git(&s.homes().repo, &["rm", "-r", "-q", "--cached", "."]);
+            git(
+                &s.homes().repo,
+                &["commit", "-q", "--no-verify", "-m", "none"],
+            );
+        }
+        put(&s, "projects/else/new", "");
+
+        let refusal = stderr(&s.ai(&["session-name", "dev"]));
+        let old = if committed { "'projects/re po' " } else { "" };
+        assert_eq!(
+            refusal,
+            format!(
+                "The project's folder ~/ai/projects/re po has a name a thread's address can't \
+                 begin with: use letters, digits, '-' and '_'. Rename it by hand. First bring \
+                 ~/ai up to date on every computer that shares it: a thread added there later \
+                 under the old name would not be found. Then run the command that ends this, and \
+                 `ai init` in each checkout of the project, which links its private settings \
+                 there again; ai finds the folder by its id. The command: mv ~/ai/'projects/re \
+                 po' ~/ai/projects/re-po-2 && git -C ~/ai add --all -- {old}projects/re-po-2 && \
+                 git -C ~/ai commit --no-verify -m 'Rename project re po to re-po-2' -- \
+                 {old}projects/re-po-2\n"
+            )
+        );
+        paste(&s, &refusal);
+        let init = s.top(None, &["init"]);
+        assert_eq!(code(&init), 0, "{}", common::text(&init));
+        ok(s.ai(&["session-name", "dev"]), "re-po-2.dev\n");
+
+        assert_eq!(committed_projects(&s), "projects/re-po-2\n");
+        assert_eq!(
+            git(&s.homes().repo, &["status", "--porcelain", "projects"]),
+            "?? projects/else/\n"
+        );
+        assert_eq!(cloned_threads(&s, "clone"), ["dev"]);
     }
 }
 
