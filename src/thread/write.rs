@@ -1593,15 +1593,15 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let store = init(dir.path(), &["dev"]);
         let path = dir.path().join("work/projects/-repo/p-1.jsonl");
-        let e = attach("dev", "pi", "p-1", Some(&path))
+        let e = attach("dev", "gemini", "p-1", Some(&path))
             .apply_with(&store, |_, _, _| Ok(Transcript::default()))
             .unwrap_err();
         assert_eq!(
             e.to_string(),
-            "'pi' is not a harness ai knows: claude or codex.",
+            "'gemini' is not a harness ai knows: claude, codex or pi.",
             "its configuration folder is unknown, even where its transcript reads"
         );
         let snap = store.thread("dev").unwrap().snapshot().unwrap();
-        assert_eq!(snap.binding("pi", "p-1").unwrap(), None);
+        assert_eq!(snap.binding("gemini", "p-1").unwrap(), None);
     }
 }

@@ -776,11 +776,15 @@ fn the_harness_of_a_first_session_is_the_latest_files_and_its_name_is_checked_wh
     fs::write(&private, "[thread]\nharness = \"codex\"\n").unwrap();
     assert_eq!(first(&t).unwrap(), Some(Harness::Codex));
 
-    fs::write(&private, "[thread]\ndefault = \"dev\"\nharness = \"pi\"\n").unwrap();
+    fs::write(
+        &private,
+        "[thread]\ndefault = \"dev\"\nharness = \"gemini\"\n",
+    )
+    .unwrap();
     assert_eq!(
         shown(first(&t).unwrap_err()),
         format!(
-            "{}:3: thread.harness: 'pi' is not a harness ai knows: claude or codex.",
+            "{}:3: thread.harness: 'gemini' is not a harness ai knows: claude, codex or pi.",
             pretty(&private)
         )
     );

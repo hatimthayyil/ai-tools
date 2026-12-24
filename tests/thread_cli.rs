@@ -724,17 +724,19 @@ fn a_hook_that_cannot_read_its_event_exits_1_saying_why() {
     ] {
         fails(s.hook(e), err);
     }
-    fails(
-        {
-            let mut c = s.cmd(&s.repo());
-            c.args(["hook", "codex"])
-                .stdin(Stdio::null())
-                .output()
-                .unwrap()
-        },
-        "ai answers no hook of codex yet.\n",
-    );
-    let o = s.ai(&["hook", "pi"]);
+    for harness in ["codex", "pi"] {
+        fails(
+            {
+                let mut c = s.cmd(&s.repo());
+                c.args(["hook", harness])
+                    .stdin(Stdio::null())
+                    .output()
+                    .unwrap()
+            },
+            &format!("ai answers no hook of {harness} yet.\n"),
+        );
+    }
+    let o = s.ai(&["hook", "gemini"]);
     assert_eq!(code(&o), 2, "{}", stderr(&o));
 }
 
@@ -1204,10 +1206,10 @@ fn a_sync_fails_with_its_reason() {
              {p}.\n"
         ),
     );
-    let o = s.ai(&["attach", "dev", "--harness", "pi", "--session", "p-2"]);
+    let o = s.ai(&["attach", "dev", "--harness", "gemini", "--session", "p-2"]);
     assert_eq!(code(&o), 2, "a harness ai does not know: {}", stderr(&o));
     assert!(
-        stderr(&o).contains("'pi' is not a harness ai knows: claude or codex."),
+        stderr(&o).contains("'gemini' is not a harness ai knows: claude, codex or pi."),
         "{}",
         stderr(&o)
     );
@@ -3427,10 +3429,10 @@ fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_no
         bindings.iter().all(|b| b.harness == "claude"),
         "a session that did not start is not attached: {bindings:?}"
     );
-    let o = s.ai(&["resume", "dev", "--harness", "pi"]);
+    let o = s.ai(&["resume", "dev", "--harness", "gemini"]);
     assert_eq!(code(&o), 2);
     assert!(
-        stderr(&o).contains("'pi' is not a harness ai knows: claude or codex."),
+        stderr(&o).contains("'gemini' is not a harness ai knows: claude, codex or pi."),
         "{}",
         stderr(&o)
     );
@@ -3455,18 +3457,22 @@ fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_no
 
     // A name this ai knows no harness by stops the resume that would start a session in it,
     // and nothing else that reads `[thread]`.
-    fs::write(&toml, format!("{project}\n[thread]\nharness = \"pi\"\n")).unwrap();
+    fs::write(
+        &toml,
+        format!("{project}\n[thread]\nharness = \"gemini\"\n"),
+    )
+    .unwrap();
     refused(
         &["resume", "dev"],
         &format!(
-            "{}:5: thread.harness: 'pi' is not a harness ai knows: claude or codex.\n",
+            "{}:5: thread.harness: 'gemini' is not a harness ai knows: claude, codex or pi.\n",
             toml.display()
         ),
     );
     started(&["resume", "dev", "--harness", "claude"]);
     ok(s.ai(&["view", "dev"]), "Thread dev holds nothing yet.\n");
 
-    fs::write(&user, format!("{quiet}harness = \"pi\"\n")).unwrap();
+    fs::write(&user, format!("{quiet}harness = \"gemini\"\n")).unwrap();
     fs::write(
         &toml,
         format!("{project}\n[thread]\nharness = \"claude\"\n"),
@@ -3575,11 +3581,11 @@ fn a_newest_session_of_a_harness_this_ai_does_not_know_is_not_continued() {
         "Created thread dev. Start it: ai thread resume dev\n",
     );
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    // The session, as an ai that knows a harness pi would have recorded it.
+    // The session, as an ai that knows a harness gemini would have recorded it.
     let thread = s.homes().repo.join("projects/repo/threads/dev");
     for file in ["sessions.jsonl", "attachments.jsonl", "items.jsonl"] {
         let ours = fs::read_to_string(thread.join(file)).unwrap();
-        let theirs = ours.replace(r#""harness":"claude""#, r#""harness":"pi""#);
+        let theirs = ours.replace(r#""harness":"claude""#, r#""harness":"gemini""#);
         assert_ne!(ours, theirs, "{file}");
         fs::write(thread.join(file), theirs).unwrap();
     }
@@ -3587,7 +3593,7 @@ fn a_newest_session_of_a_harness_this_ai_does_not_know_is_not_continued() {
     for args in [&["resume", "dev"][..], &["resume", "dev", "--new"]] {
         fails(
             s.ai(args),
-            "Thread dev's newest session is a pi one, a harness this ai does not know. Start a \
+            "Thread dev's newest session is a gemini one, a harness this ai does not know. Start a \
              new session in one it can run: ai thread resume dev --harness claude\n",
         );
     }
@@ -3597,7 +3603,7 @@ fn a_newest_session_of_a_harness_this_ai_does_not_know_is_not_continued() {
         (code(&o), stderr(&o).as_str()),
         (
             0,
-            "Thread dev's newest session is a pi one; starting a new claude session from the \
+            "Thread dev's newest session is a gemini one; starting a new claude session from the \
              thread's view.\n"
         )
     );
@@ -4119,7 +4125,7 @@ fn a_thread_runs_in_its_worktree_with_its_instructions() {
 
     fs::create_dir(s.repo().join("agents")).unwrap();
     fs::write(s.repo().join("agents/dev.md"), "Keep it short.").unwrap();
-    let o = s.ai(&["resume", "dev", "--harness", "pi"]);
+    let o = s.ai(&["resume", "dev", "--harness", "gemini"]);
     assert_eq!(code(&o), 2, "only claude is a harness yet");
     ok(
         s.ai(&[

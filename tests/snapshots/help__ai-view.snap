@@ -11,8 +11,8 @@ Arguments:
             thread, else one you pick on a terminal]
 
 Options:
-      --harness <HARNESS>  the harness this session runs in, claude or codex [default: the one whose
-                           session the environment names]
+      --harness <HARNESS>  the harness this session runs in, claude, codex or pi [default: the one
+                           whose session the environment names]
   -h, --help               Print help
 
 A view only reads: a session's turn is in its thread once the turn ends, when the session is synced;

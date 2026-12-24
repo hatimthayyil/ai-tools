@@ -7,6 +7,6 @@ detach this session from its thread.
 Usage: ai thread detach [OPTIONS]
 
 Options:
-      --harness <HARNESS>  the harness this session runs in, claude or codex [default: the one whose
-                           session the environment names]
+      --harness <HARNESS>  the harness this session runs in, claude, codex or pi [default: the one
+                           whose session the environment names]
   -h, --help               Print help

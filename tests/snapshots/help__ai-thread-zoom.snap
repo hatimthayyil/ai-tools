@@ -12,7 +12,7 @@ Arguments:
 Options:
   -t, --thread <NAME>      the thread [default: the one this session is attached to, else the
                            project's only thread, else one you pick on a terminal]
-      --harness <HARNESS>  the harness this session runs in, claude or codex [default: the one whose
-                           session the environment names]
+      --harness <HARNESS>  the harness this session runs in, claude, codex or pi [default: the one
+                           whose session the environment names]
       --tool-output        include tool output
   -h, --help               Print help

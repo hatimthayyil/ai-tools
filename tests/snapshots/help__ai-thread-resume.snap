@@ -11,7 +11,7 @@ Arguments:
   [ARGS]...  arguments for the harness, after --
 
 Options:
-      --harness <HARNESS>  the harness to continue or start in, claude or codex [default: the
+      --harness <HARNESS>  the harness to continue or start in, claude, codex or pi [default: the
                            thread's newest session's, else thread.harness in ai.toml, which ai init
                            sets]
       --restore            first put back from the backup the session's files that no longer hold
@@ -36,4 +36,4 @@ refused while none names one: ai init sets it in yours. With --harness, a thread
 session is another harness's gets a new session in the harness named, which starts from the thread's
 view, and ai says so: an older session of that harness is not continued, as it holds none of the
 thread's turns since. --new starts a session in the harness the same order gives. ai cannot start or
-continue a Codex session yet, and says so when one is chosen.
+continue a Codex or Pi session yet, and says so when one is chosen.

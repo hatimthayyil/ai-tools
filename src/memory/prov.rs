@@ -115,6 +115,7 @@ fn agent(h: Harness) -> &'static str {
     match h {
         Harness::Claude => "claude-code",
         Harness::Codex => "codex",
+        Harness::Pi => "pi",
     }
 }
 
@@ -193,7 +194,7 @@ mod tests {
         let t = told(&both);
         assert_eq!(t.who, Who::default());
         let several = t.several.expect("it says why");
-        assert_eq!(several.harnesses(), Harness::ALL);
+        assert_eq!(several.harnesses(), [Harness::Claude, Harness::Codex]);
         let set = [
             ("AI_AGENT", "claude-code_2-1-346_agent"),
             ("AI_MODEL", "opus"),
@@ -297,6 +298,31 @@ mod tests {
         assert_eq!(part.model, "", "a part of an id finds no session");
     }
 
+    /// In a command Pi's model runs, Pi names the session and the agent; in one the user runs
+    /// with `!`, only the agent.
+    #[test]
+    fn pi_models() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_str().unwrap();
+        let answer = |m: &str| {
+            format!(r#"{{"type":"message","message":{{"role":"assistant","model":"{m}"}}}}"#)
+        };
+        let id = "019d1e7c-5a00-7000-8000-00000000a1f0";
+        write(
+            &home.path().join(format!(
+                ".pi/agent/sessions/--work-app--/2026-12-14T10-00-00-000Z_{id}.jsonl"
+            )),
+            &[answer("model-a"), answer("model-b")],
+        );
+        let shell = [("HOME", h), ("PI_CODING_AGENT", "true"), ("AI_AGENT", "pi")];
+        let w = with(&[&shell[..], &[("PI_SESSION_ID", id)]].concat());
+        assert_eq!(
+            (w.agent.as_str(), w.model.as_str(), w.session.as_str()),
+            ("pi", "model-b", id)
+        );
+        let w = with(&[("HOME", h), ("PI_CODING_AGENT", "true")]);
+        assert_eq!((w.agent.as_str(), w.session.as_str()), ("pi", ""));
+    }
     #[test]
     fn repo_names() {
         for (url, want) in [
