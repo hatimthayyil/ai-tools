@@ -204,19 +204,49 @@ impl Project {
         match held.as_slice() {
             [] => Ok(None),
             [one] => Ok(Some(one.clone())),
-            several => {
-                let names: Vec<String> = several.iter().map(|p| pretty(p)).collect();
-                bail!(
-                    "{} folders of {} hold the id of this project ({}, at {}): {}. Keep one: move \
-                     what the others hold into it, then remove them.",
-                    several.len(),
-                    pretty(&projects),
-                    self.id,
-                    pretty(&self.dir),
-                    names.join(", ")
-                )
-            }
+            several => Err(self.refuse_several(homes, several)),
         }
+    }
+
+    /// The refusal of `several` folders that hold its id, which says how to make them one: the one
+    /// under its own name if there is one, else the first. The user does it by hand, since only they
+    /// know that a folder is not needed anywhere any more.
+    fn refuse_several(&self, homes: &Homes, several: &[PathBuf]) -> anyhow::Error {
+        let kept = several
+            .iter()
+            .find(|p| p.ends_with(&self.name))
+            .unwrap_or(&several[0]);
+        let rel = |p: &Path| Path::new(PROJECTS).join(p.file_name().unwrap_or_default());
+        let others: Vec<PathBuf> = several
+            .iter()
+            .filter(|p| *p != kept)
+            .map(|p| rel(p))
+            .collect();
+        let others: Vec<&Path> = others.iter().map(PathBuf::as_path).collect();
+        let names: Vec<String> = several.iter().map(|p| pretty(p)).collect();
+        anyhow!(
+            "{} folders of {} hold the id of this project ({}, at {}): {}. Make them one by hand, \
+             keeping {}. First bring {} up to date on every computer that shares it: a thread added \
+             there later to a folder you remove would not be found. Move the threads in the others' \
+             threads/ into the kept one's, renaming one whose name is taken, and its child threads \
+             with it (main to main-2, main.pair to main-2.pair). Copy what you need of the others' \
+             private settings, ai.toml, into the kept one's. Remove the others and commit with the \
+             command that ends this, then run `ai init` in each checkout of the project, which links \
+             its private settings there again. The command: {}",
+            several.len(),
+            pretty(&homes.repo.join(PROJECTS)),
+            self.id,
+            pretty(&self.dir),
+            names.join(", "),
+            pretty(kept),
+            pretty(&homes.repo),
+            repo::by_hand(
+                &homes.repo,
+                &rel(kept),
+                &others,
+                &format!("Make the folders of project {} one", self.name)
+            )
+        )
     }
 
     /// Its folder in `homes.repo`: the one it [holds](Project::held), else `projects/<name>`,
