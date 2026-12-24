@@ -203,13 +203,18 @@ impl Project {
     pub fn folder(&self, homes: &Homes) -> Result<PathBuf> {
         match self.held(homes)? {
             Some(p) => Ok(p),
-            None => free(
-                homes,
-                &self.name,
-                &format!("this project ({}, at {})", self.id, pretty(&self.dir)),
-                &self.dir.join(FILE),
-            ),
+            None => self.named(homes),
         }
+    }
+
+    /// `projects/<name>` in `homes.repo`, once [`Project::held`] has found no folder of its own.
+    fn named(&self, homes: &Homes) -> Result<PathBuf> {
+        free(
+            homes,
+            &self.name,
+            &format!("this project ({}, at {})", self.id, pretty(&self.dir)),
+            &self.dir.join(FILE),
+        )
     }
 
     /// Its private settings: the `ai.toml` in the folder it [holds](Project::held); `None`
@@ -523,4 +528,30 @@ fn check_id(id: &str) -> Result<()> {
         bail!("'{id}' is not a project's id, which starts with '{PREFIX}_'.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A home of its own, and the directory `work` beside it, holding no `ai.toml`.
+    fn sandbox() -> (tempfile::TempDir, Homes, PathBuf) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let homes = Homes::at(&tmp.path().join("home"));
+        let work = tmp.path().join("work");
+        fs::create_dir(&work).unwrap();
+        (tmp, homes, work)
+    }
+
+    /// Another process claims the project's folder after this one has looked for it and before
+    /// this one looks whether the name is free: the folder found there is the project's own.
+    #[test]
+    fn a_folder_claimed_for_the_project_since_the_look_for_it_is_its_own() {
+        let (_tmp, homes, work) = sandbox();
+        let project = Project::init_in(&work, &homes).unwrap();
+        assert_eq!(
+            project.named(&homes).unwrap(),
+            homes.repo.join("projects/work")
+        );
+    }
 }
