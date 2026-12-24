@@ -18,9 +18,10 @@
 //! `the_testers_own_sessions_read` fails on, so that ai's developers hear of it.
 //!
 //! An entry makes items from its own line and those before it, so the items of a file's first
-//! lines stay its first items as it grows. An item is named by its entry's id and its place in
-//! the entry, counted over everything there, so an ai that knows more names it the same. Each
-//! known entry that makes no item is named in the code with its reason.
+//! lines stay its first items as it grows. An item is named by its entry's id and time,
+//! `<id>@<ms>`, and its place in the entry, counted over everything there, so an ai that knows
+//! more names it the same. Each known entry that makes no item is named in the code with its
+//! reason.
 
 use std::{
     borrow::Cow,
@@ -362,16 +363,20 @@ impl File<'_> {
                 known.copied().unwrap_or(self.last)
             }
         };
-        self.ts = self.passed.time(&of, entry).unwrap_or(self.ts);
-        // An entry's id is its items' in the thread, across sessions, so an entry with none of
-        // its own is named by its session and line, which stay as they are.
-        let name = match id {
-            Some(id) if !self.entries.contains_key(id) => id.to_string(),
-            _ => format!("{}:{n}", self.session),
-        };
-        if id.is_some_and(|id| id != name) {
+        let time = self.passed.time(&of, entry);
+        self.ts = time.unwrap_or(self.ts);
+        let again = id.is_some_and(|id| self.entries.contains_key(id));
+        if again {
             self.passed.note("an id an entry before it has");
         }
+        // An entry's name is its items' in the thread, across sessions. Pi's ids are 8 random hex
+        // digits, checked only within a file, so entries of two sessions can share one: the time
+        // tells them apart, and a fork's copy of an entry has both. An entry that lacks either,
+        // or whose id one before it has, is named by its session and line, which stay as they are.
+        let name = match (id, time) {
+            (Some(id), Some(time)) if !again => format!("{id}@{}", time.as_millisecond()),
+            _ => format!("{}:{n}", self.session),
+        };
         let mut here = above;
         for (place, kind, ends_turn) in self.made(&of, tag, entry) {
             self.items.push(Item {

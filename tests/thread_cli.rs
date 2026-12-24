@@ -24,7 +24,9 @@ use ai_tools::{
     repo,
     settings_file::Homes,
     summariser::Who,
-    thread::{Key, Line, LineKind, NO_PAIR, NOT_ATTACHED, Store, Tree, turns, write::PutLines},
+    thread::{
+        Key, Kind, Line, LineKind, NO_PAIR, NOT_ATTACHED, Store, Tree, turns, write::PutLines,
+    },
     view,
 };
 use clap::Parser;
@@ -1941,6 +1943,69 @@ fn a_pi_session_with_what_ai_does_not_know_is_read_without_a_word() {
         ]
     );
     assert!(!view.contains("branches"), "{view}");
+}
+
+/// Pi's entry ids are random and differ only within a file, so two sessions of a thread can hold
+/// different entries of one id. A fork's file begins with the entries of the session it was made
+/// from, each with its id and its time.
+#[test]
+fn pi_entries_of_one_id_are_the_same_only_when_their_times_are() {
+    let s = Sandbox::new();
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/plain.jsonl");
+    let first = fs::read_to_string(p).unwrap();
+    s.pi_session(&first);
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_pi(&["attach", "dev"]), "Attached to dev.\n");
+    let words = |session: &str| -> Vec<String> {
+        let snap = s.store().thread("dev").unwrap().snapshot().unwrap();
+        let items = snap.items().unwrap().into_iter();
+        items
+            .filter(|i| i.id.session == session)
+            .filter_map(|i| match i.kind {
+                Kind::User(said) | Kind::Text(said) => Some(said),
+                _ => None,
+            })
+            .collect()
+    };
+    let attached = |session: &str, text: &str| {
+        let path = s.root.join(format!("{session}.jsonl"));
+        fs::write(&path, text.replace(PI_SESSION, session)).unwrap();
+        let mut c = s.cmd(&s.repo());
+        c.args(["attach", "dev", "--harness", "pi", "--session", session])
+            .arg("--transcript")
+            .arg(path);
+        ok(c.output().unwrap(), "Attached to dev.\n");
+        words(session)
+    };
+    assert_eq!(words(PI_SESSION).len(), 5);
+
+    let other = first
+        .replace("2026-12-14T", "2026-12-15T")
+        .replace("Add a changelog entry.", "Fix the typo.");
+    assert_eq!(
+        attached("019d1e7c-5a00-7000-8000-00000000b2e1", &other),
+        [
+            "Fix the typo.",
+            "Added it under Unreleased.",
+            "Now tag the release.",
+            "Tagging.",
+            "Tagged v1.2.0.",
+        ],
+        "another session's entries of the same ids"
+    );
+
+    let on = r#"{"type":"message","id":"b0000003","parentId":"a0000003","timestamp":"2026-12-14T11:00:00.000Z","message":{"role":"user","content":"Push it.","timestamp":1797246000000}}"#;
+    assert_eq!(
+        attached(
+            "019d1e7c-5a00-7000-8000-00000000c3d2",
+            &format!("{first}{on}\n")
+        ),
+        ["Push it."],
+        "a fork's copies are the entries the thread holds"
+    );
 }
 
 /// Codex leaves the file a session began in as it was, and the session goes on in a new file,

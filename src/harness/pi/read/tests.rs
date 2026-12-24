@@ -102,13 +102,27 @@ fn result(id: &str) -> Value {
     }))
 }
 
-/// `entry<-parent kind` per item, `!` after one that ends the turn. Each item is of this
-/// session.
+/// `entry`, an item's name, without the time in it: `e2.1` for `e2@1797242401000.1`.
+fn timeless(entry: &str) -> String {
+    let Some((id, rest)) = entry.split_once('@') else {
+        return entry.into();
+    };
+    let place = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    format!("{id}{place}")
+}
+
+/// `entry<-parent kind` per item, the names [`timeless`], `!` after one that ends the turn. Each
+/// item is of this session, and named with its time unless named by its line.
 fn shape(items: &[Item]) -> Vec<String> {
+    let entry = |id: &SourceId| timeless(&id.entry);
     items
         .iter()
         .map(|i| {
             assert_eq!((&*i.id.harness, &*i.id.session), ("pi", SESSION));
+            let time = format!("@{}", i.ts.as_millisecond());
+            let line = format!("{SESSION}:");
+            let name = &i.id.entry;
+            assert!(name.contains(&time) || name.starts_with(&line), "{name}");
             let kind = match &i.kind {
                 Kind::User(_) => "user".to_string(),
                 Kind::Work { .. } => "work".into(),
@@ -117,19 +131,19 @@ fn shape(items: &[Item]) -> Vec<String> {
                 Kind::ToolResult { .. } => "result".into(),
                 Kind::Marker(m) => format!("{m:?}").split('(').next().unwrap().to_lowercase(),
             };
-            let parent = i.parent.as_ref().map_or("", |p| p.entry.as_str());
+            let parent = i.parent.as_ref().map(entry).unwrap_or_default();
             let end = if i.ends_turn { "!" } else { "" };
-            format!("{}<-{parent} {kind}{end}", i.id.entry)
+            format!("{}<-{parent} {kind}{end}", entry(&i.id))
         })
         .collect()
 }
 
-/// Per turn on the newest branch: its first item, then the entries of each step.
+/// Per turn on the newest branch: its first item, then the entries of each step, [`timeless`].
 fn steps(items: Vec<Item>) -> Vec<Vec<Vec<String>>> {
     let tree = Tree::new(items);
     let path = tree.path(*tree.tips().last().unwrap());
     let entries = |r: std::ops::Range<usize>| -> Vec<String> {
-        path[r].iter().map(|i| i.id.entry.clone()).collect()
+        path[r].iter().map(|i| timeless(&i.id.entry)).collect()
     };
     turns(&path)
         .iter()
@@ -188,6 +202,28 @@ fn a_plain_session_reads_as_its_words_and_tool_calls() {
                 vec!["a0000003"]
             ],
         ]
+    );
+}
+
+/// Pi's ids differ only within a file, and the thread knows an item by its entry's name alone.
+#[test]
+fn an_entry_is_named_by_its_id_and_its_time() {
+    let mut half = answer("Yes.");
+    half["timestamp"] = "2026-12-14T10:00:02.345Z".into();
+    half["message"]["stopReason"] = "aborted".into();
+    let items = made(&[prompt("Go."), half]);
+    let names: Vec<(&str, Option<&str>)> = items
+        .iter()
+        .map(|i| (&*i.id.entry, i.parent.as_ref().map(|p| &*p.entry)))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("e2@1797242401000", None),
+            ("e3@1797242402345", Some("e2@1797242401000")),
+            ("e3@1797242402345.1", Some("e3@1797242402345")),
+        ],
+        "an item after its entry's first has its place after the time"
     );
 }
 
@@ -282,7 +318,7 @@ fn a_branch_is_kept_and_the_newest_tip_is_the_sessions_branch() {
         "the label and Pi's summary of the branch left make nothing"
     );
     let tree = Tree::new(items);
-    let entry = |i: &Item| i.id.entry.clone();
+    let entry = |i: &Item| timeless(&i.id.entry);
     let tips: Vec<String> = tree
         .tips()
         .iter()
@@ -825,8 +861,12 @@ fn an_entry_of_no_time_has_that_of_the_entry_before_it() {
     let items = read_text(&text).unwrap();
     assert_eq!(items[1].ts, items[0].ts);
     assert_eq!(
-        passed_in(&text).1,
-        once(&["field 'timestamp' of a 'message' entry is no time"])
+        passed_in(&text),
+        (
+            vec!["e2<- user".into(), format!("{SESSION}:3<-e2 user")],
+            once(&["field 'timestamp' of a 'message' entry is no time"])
+        ),
+        "it is named by its line"
     );
 }
 
