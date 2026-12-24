@@ -107,10 +107,17 @@ fn a_worktree_on_a_branch_but_leaves_out_names_the_commit() {
 /// The remote-tracking branch of the target was deleted, so `but` cannot count.
 #[test]
 fn a_worktree_but_does_not_compare_with_the_target_says_so() {
-    let facts = with_worktrees(&["feat-w"]);
+    let mut facts = with_worktrees(&["feat-w"]);
+    facts.uncounted = Some("its remote-tracking branch does not exist");
     let text = render(&status(fixture("no-remote-tracking-branch")), &facts);
     assert!(
         text.contains("/feat-w, not compared with origin/main:\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(
+            "\nTarget origin/main, not compared: its remote-tracking branch does not exist.\n"
+        ),
         "{text}"
     );
 }
@@ -283,8 +290,13 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    /// Marks the repository as GitButler does when it has a workspace targeting `origin/main`.
+    /// Marks the repository as GitButler does when it has a workspace targeting `origin/main`, which
+    /// was fetched at the current commit.
     fn enrol(&self) {
+        self.git(&["config", "remote.origin.url", "../origin.git"]);
+        let fetch = "+refs/heads/*:refs/remotes/origin/*";
+        self.git(&["config", "remote.origin.fetch", fetch]);
+        self.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         self.git(&["config", "gitbutler.project.targetref", "refs/heads/main"]);
         self.git(&["config", "branch.main.remote", "origin"]);
         self.git(&["config", "branch.main.merge", "refs/heads/main"]);
@@ -495,6 +507,36 @@ fn a_conflict_being_resolved_shows_its_files() {
         text.ends_with("\n\nNo file still has conflicts.\nResolved files:\n  r.txt\n  s.txt\n"),
         "{text}"
     );
+}
+
+/// `but` says 0 commits behind when it cannot count them: with no remote-tracking branch or no
+/// local one, recorded with neither compared, or with no remote and a target that has moved.
+#[test]
+fn a_target_but_cannot_count_on_is_not_up_to_date() {
+    let r = Repo::new();
+    let base = r.commit("base", "base");
+    r.enrol();
+    let mut json = fixture("no-remote-tracking-branch");
+    json["worktrees"] = json!([]);
+    r.but_prints(&json);
+    let ends = |line: &str| {
+        let text = common::ok(&r.status());
+        assert!(text.ends_with(&format!("\n\n{line}\n")), "{text}");
+    };
+    ends("Target origin/main, up to date.");
+    r.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    ends("Target origin/main, not compared: its remote-tracking branch does not exist.");
+    r.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    r.git(&["checkout", "-q", "-b", "work"]);
+    r.git(&["update-ref", "-d", "refs/heads/main"]);
+    ends("Target origin/main, not compared: its local branch does not exist.");
+    r.git(&["update-ref", "refs/heads/main", &base]);
+    r.git(&["config", "--unset", "branch.main.remote"]);
+    r.git(&["config", "gitbutler.project.targetCommitId", &base]);
+    ends("Target main, up to date.");
+    let moved = r.commit("more", "more");
+    r.git(&["update-ref", "refs/heads/main", &moved]);
+    ends("Target main, not compared: it has moved since the workspace last took it in.");
 }
 
 #[test]

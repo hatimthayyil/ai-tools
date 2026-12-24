@@ -19,6 +19,9 @@ use crate::{command, file::pretty};
 /// GitButler workspace.
 const TARGET: &str = "gitbutler.project.targetref";
 
+/// The config key in which `but` keeps the target's commit that the workspace last took in.
+const TARGET_COMMIT: &str = "gitbutler.project.targetcommitid";
+
 /// What `but status --json` printed.
 enum Printed {
     Status(Status),
@@ -111,10 +114,10 @@ fn said(stderr: &[u8], stdout: &[u8]) -> String {
     }
 }
 
-/// What git tells of `status` in `repo`: the target's name, the main worktree's folder and whether
-/// its HEAD is detached, and the linked worktrees' folders and conflicted files. Fails if the JSON
-/// leaves out how the target stands for another reason than the one [`Status::upstream_state`]
-/// gives.
+/// What git tells of `status` in `repo`: the target's name and whether `but` can count its commits,
+/// the main worktree's folder and whether its HEAD is detached, and the linked worktrees' folders
+/// and conflicted files. Fails if the JSON leaves out how the target stands for another reason than
+/// the one [`Status::upstream_state`] gives.
 pub fn facts(repo: &gix::Repository, status: &Status) -> Result<Facts> {
     let main = repo.main_repo()?;
     let head = main.head()?;
@@ -123,6 +126,7 @@ pub fn facts(repo: &gix::Repository, status: &Status) -> Result<Facts> {
     }
     Ok(Facts {
         target: target(repo)?,
+        uncounted: uncounted(repo)?,
         main: main.workdir().unwrap_or(main.git_dir()).to_path_buf(),
         detached: head.is_detached(),
         worktrees: worktrees(repo, status)?,
@@ -141,16 +145,53 @@ fn target(repo: &gix::Repository) -> Result<String> {
     let Some(branch) = full.strip_prefix("refs/heads/") else {
         return Ok(full);
     };
-    let remote = config.string(format!("branch.{branch}.remote").as_str());
-    let merge = config.string(format!("branch.{branch}.merge").as_str());
-    Ok(match (remote, merge) {
-        (Some(remote), Some(merge)) if remote.as_slice() != b"." => {
-            let merge = merge.to_str_lossy();
-            let on = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
-            format!("{}/{on}", remote.to_str_lossy())
-        }
-        _ => branch.to_string(),
-    })
+    Ok(tracked(repo, branch).unwrap_or_else(|| branch.to_string()))
+}
+
+/// The branch of a remote that the local `branch` tracks, as `origin/main`, if it tracks one.
+fn tracked(repo: &gix::Repository, branch: &str) -> Option<String> {
+    let config = repo.config_snapshot();
+    let remote = config.string(format!("branch.{branch}.remote").as_str())?;
+    let merge = config.string(format!("branch.{branch}.merge").as_str())?;
+    if remote.as_slice() == b"." {
+        return None;
+    }
+    let merge = merge.to_str_lossy();
+    let on = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
+    Some(format!("{}/{on}", remote.to_str_lossy()))
+}
+
+/// Why `but` counts no commits of the target that the workspace lacks, if it counts none: it says 0
+/// then, as for a workspace that is up to date. It counts them on the remote-tracking branch, and
+/// only while the local one exists too. Without a remote, a target that is no longer at the commit
+/// `but` keeps for it is one the workspace lacks commits of, or that was moved back.
+fn uncounted(repo: &gix::Repository) -> Result<Option<&'static str>> {
+    let config = repo.config_snapshot();
+    let Some(full) = config.string(TARGET) else {
+        return Ok(None);
+    };
+    let full = full.to_str_lossy();
+    let Some(branch) = full.strip_prefix("refs/heads/") else {
+        return Ok(None);
+    };
+    let Some(mut local) = repo.try_find_reference(full.as_ref())? else {
+        return Ok(Some("its local branch does not exist"));
+    };
+    if tracked(repo, branch).is_some() {
+        let tracking = repo
+            .branch_remote_tracking_ref_name(local.name(), gix::remote::Direction::Fetch)
+            .transpose()?;
+        let exists = match tracking {
+            Some(name) => repo.try_find_reference(&name)?.is_some(),
+            None => false,
+        };
+        return Ok((!exists).then_some("its remote-tracking branch does not exist"));
+    }
+    let tip = local.peel_to_id()?.to_string();
+    let moved = config
+        .string(TARGET_COMMIT)
+        .is_some_and(|c| c.to_str_lossy() != tip);
+    Ok(moved.then_some("it has moved since the workspace last took it in"))
 }
 
 /// The folder and the conflicted files of each linked worktree `status` lists, by its name. The

@@ -88,7 +88,8 @@ pub struct Commit {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Upstream {
-    /// How many commits the target has that the workspace's base lacks.
+    /// How many commits the target has that the workspace's base lacks; 0 also when `but` cannot
+    /// tell ([`Facts::uncounted`]).
     pub behind: u64,
 }
 
@@ -126,6 +127,9 @@ pub struct WorktreeBase {
 pub struct Facts {
     /// The target's name, as `origin/main`.
     pub target: String,
+    /// Why the 0 `but` gives for the commits the workspace lacks of the target isn't a count, when
+    /// it isn't one.
+    pub uncounted: Option<&'static str>,
     /// The main worktree's folder.
     pub main: PathBuf,
     /// Whether the main worktree's HEAD is detached.
@@ -345,7 +349,10 @@ fn branches(out: &mut String, indent: &str, branches: &[Branch], detached: bool)
 fn target(out: &mut String, status: &Status, facts: &Facts) {
     let behind = match status.upstream_state.as_ref().map(|u| u.behind) {
         None => "not compared: the branch checked out has no commits".to_string(),
-        Some(0) => "up to date".to_string(),
+        Some(0) => match facts.uncounted {
+            Some(why) => format!("not compared: {why}"),
+            None => "up to date".to_string(),
+        },
         Some(n) => format!("{} behind", commits(n)),
     };
     let _ = writeln!(out, "Target {}, {behind}.", facts.target);
