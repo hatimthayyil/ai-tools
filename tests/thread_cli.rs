@@ -3084,6 +3084,70 @@ fn resume_continues_the_newest_session_in_its_directory_or_starts_one() {
     assert!(b.is_attached() && b.graft.is_some());
 }
 
+/// Resuming a session that runs would start a second Claude Code on it.
+#[test]
+fn resume_refuses_while_the_newest_session_runs_and_new_starts_another() {
+    let s = Sandbox::new();
+    s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
+    ok(
+        s.ai_in("s-1", &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    ok(s.ai_in("s-1", &["detach"]), "Detached from dev.\n");
+    let ai = s.homes().repo;
+    let before = git(&ai, &["log", "--format=%H"]);
+    let attached = || {
+        let t = s.store().thread("dev").unwrap();
+        let b = t.snapshot().unwrap().binding("claude", "s-1").unwrap();
+        b.unwrap().is_attached()
+    };
+    let agents = s.root.join("out/agents.json");
+    let argv = s.root.join("out/argv");
+    let runs = r#"[{"cwd":"/r","kind":"interactive","startedAt":1,"pid":1,"status":"idle","sessionId":"s-1","name":"repo.dev"}]"#;
+
+    fs::create_dir_all(s.root.join("out")).unwrap();
+    fs::write(&agents, runs).unwrap();
+    fails(
+        s.ai(&["resume", "dev"]),
+        &format!(
+            "Cannot resume dev: session claude s-1 (repo.dev) is running in {}. Go to it, or \
+             end it, then try again.\nStart a new session instead: ai thread resume dev --new\n",
+            s.repo().display()
+        ),
+    );
+    assert!(!argv.exists(), "Claude Code did not start");
+    assert!(!attached(), "the session was not attached again");
+    assert_eq!(git(&ai, &["log", "--format=%H"]), before);
+    assert_eq!(git(&ai, &["status", "--porcelain"]), "");
+
+    ok(s.ai(&["resume", "dev", "--new"]), "");
+    assert_eq!(
+        s.argv()[0],
+        "--session-id",
+        "a new session starts beside it"
+    );
+
+    fs::write(&agents, "[]").unwrap();
+    ok(s.ai(&["resume", "dev"]), "");
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
+    assert!(attached());
+
+    // A harness that fails to tell is taken as it was before ai asked.
+    fs::write(&agents, runs).unwrap();
+    fs::write(s.root.join("out/agents.fail"), "").unwrap();
+    let o = s.ai(&["resume", "dev"]);
+    assert_eq!(
+        (code(&o), stderr(&o).as_str()),
+        (
+            0,
+            "Cannot tell whether thread dev's sessions are running: claude agents --json \
+             failed: boom. Resuming session s-1 anyway.\n"
+        )
+    );
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
+}
+
 #[test]
 fn a_session_synced_with_a_transcript_path_that_names_no_file_still_resumes() {
     let s = Sandbox::new();
