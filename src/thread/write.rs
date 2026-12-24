@@ -529,12 +529,21 @@ fn refuse_parent(s: &Store, name: &str, doing: &str) -> Result<()> {
 }
 
 /// Claims the project's folder and makes the store's format file there, before the store's first
-/// write.
+/// write. Refused when the folder claimed is not the one `s` was opened in, as when another process
+/// has claimed one of another name since: no command would find what is written in `s`'s.
 fn ensure(s: &Store) -> Result<()> {
-    Claim {
+    let folder = Claim {
         project: s.project()?.clone(),
     }
     .apply(s.homes())?;
+    if folder != s.dir() {
+        bail!(
+            "The folder of this project is now {}, no longer {}: another command claimed or \
+             renamed it meanwhile. Run the command again.",
+            pretty(&folder),
+            pretty(s.dir())
+        );
+    }
     file::ensure_format(&repo::git_dir(&s.homes().repo), s.dir(), FORMAT)?;
     Ok(())
 }
