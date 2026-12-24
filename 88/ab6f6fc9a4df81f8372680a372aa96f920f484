@@ -1,0 +1,14 @@
+o.txt
+  h_3b956d4cad68d1 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "88ab6f6fc9a4df81f8372680a372aa96f920f484",
+  "prompts": {},
+  "humans": {
+    "h_3b956d4cad68d1": {
+      "author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
