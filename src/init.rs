@@ -326,6 +326,7 @@ fn within(dir: &Path, top: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::thread::testing::waiting_for;
 
     /// A home of its own, its user's `ai.toml` holding `toml` when given.
     fn home(toml: Option<&str>) -> (tempfile::TempDir, Homes) {
@@ -360,6 +361,38 @@ mod tests {
         assert_eq!(
             (line, block),
             (format!("Memory: {site}, 0 messages."), false)
+        );
+    }
+
+    /// Of two inits at once in a new project, the one that makes it says so, and the other says it
+    /// found it. The lock an init claims the project's folder under is held until both wait for it.
+    #[test]
+    fn of_two_inits_at_once_one_says_it_made_the_project() {
+        let (tmp, homes) = home(None);
+        let work = tmp.path().join("work");
+        fs::create_dir(&work).unwrap();
+        crate::repo::ensure(&homes.repo).unwrap();
+        let commits = crate::repo::git_dir(&homes.repo).join("ai-commit.lock");
+        let turn = crate::repo::lock(&homes.repo).unwrap();
+        let (minted, said) = std::thread::scope(|s| {
+            let step = || project_step(&homes, &work);
+            let steps = [s.spawn(step), s.spawn(step)];
+            waiting_for(&commits, 2);
+            let minted = work.join(FILE).exists();
+            drop(turn);
+            (minted, steps.map(|s| s.join().unwrap()))
+        });
+        assert!(!minted, "an init minted an id before its turn");
+        let mut said = said.map(|line| line.unwrap());
+        said.sort();
+        let id = Project::find(&homes, &work).unwrap().unwrap().id;
+        let at = pretty(&work);
+        assert_eq!(
+            said,
+            [
+                format!("Project: made {at} the project work, {id}."),
+                format!("Project: work, {id}, at {at}."),
+            ]
         );
     }
 

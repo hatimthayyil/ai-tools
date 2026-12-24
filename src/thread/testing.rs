@@ -137,7 +137,7 @@ pub(super) fn homes(dir: &Path) -> Homes {
 /// until the lock is let go. Linux lists each wait in `/proc/locks`, by the waiting process and
 /// the file's inode; elsewhere this waits a fifth of a second instead, which a busy machine may
 /// not give the threads enough time in.
-pub(super) fn waiting_for(p: &Path, n: usize) {
+pub(crate) fn waiting_for(p: &Path, n: usize) {
     #[cfg(target_os = "linux")]
     {
         use std::{

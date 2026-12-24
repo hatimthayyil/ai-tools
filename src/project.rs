@@ -538,6 +538,7 @@ fn check_id(id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::thread::testing::waiting_for;
 
     /// A home of its own, and the directory `work` beside it, holding no `ai.toml`.
     fn sandbox() -> (tempfile::TempDir, Homes, PathBuf) {
@@ -572,5 +573,28 @@ mod tests {
             unminted(&work, t, &homes).unwrap(),
             homes.repo.join("projects/work")
         );
+    }
+
+    /// Two inits at once in a new project: each waits its turn with no id minted, so the second
+    /// finds the first's. The lock an init claims the folder under is held until both wait for it.
+    #[test]
+    fn inits_at_once_in_a_new_project_give_it_one_id() {
+        let (_tmp, homes, work) = sandbox();
+        repo::ensure(&homes.repo).unwrap();
+        let commits = repo::git_dir(&homes.repo).join("ai-commit.lock");
+        let turn = repo::lock(&homes.repo).unwrap();
+        let (minted, made) = std::thread::scope(|s| {
+            let init = || Project::init_in(&work, &homes);
+            let inits = [s.spawn(init), s.spawn(init)];
+            waiting_for(&commits, 2);
+            let minted = work.join(FILE).exists();
+            drop(turn);
+            (minted, inits.map(|i| i.join().unwrap()))
+        });
+        assert!(!minted, "an init minted an id before its turn");
+        let [one, two] = made.map(|p| p.unwrap().id);
+        assert_eq!(one, two);
+        let held = read_id(&homes.repo.join("projects/work")).unwrap();
+        assert_eq!(held, Some(one));
     }
 }
