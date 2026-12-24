@@ -103,6 +103,7 @@ impl Project {
             free(
                 homes,
                 &name_of(dir, t.name),
+                None,
                 &format!("the project at {}", pretty(dir)),
                 &p,
             )?;
@@ -161,6 +162,7 @@ impl Project {
             None => free(
                 homes,
                 &name_of(dir, table(&p)?.name),
+                None,
                 &format!("the project at {}", pretty(dir)),
                 &p,
             )?,
@@ -212,6 +214,7 @@ impl Project {
         free(
             homes,
             &self.name,
+            Some(&self.id),
             &format!("this project ({}, at {})", self.id, pretty(&self.dir)),
             &self.dir.join(FILE),
         )
@@ -320,13 +323,17 @@ impl Claim {
     }
 }
 
-/// `projects/<name>` in `homes.repo`, for `whom`, a project that holds no folder yet and whose
-/// `ai.toml` is `file`; an error naming both projects if another holds the name.
-fn free(homes: &Homes, name: &str, whom: &str, file: &Path) -> Result<PathBuf> {
+/// `projects/<name>` in `homes.repo`, for `whom`, a project that a look just now found to hold no
+/// folder, whose id, if it has one, is `id` and whose `ai.toml` is `file`; an error naming both
+/// projects if another holds the name. One that `id` holds was claimed for the project since that
+/// look, by another process.
+fn free(homes: &Homes, name: &str, id: Option<&str>, whom: &str, file: &Path) -> Result<PathBuf> {
     check_folder_name(name, file)?;
     let projects = homes.repo.join(PROJECTS);
     let named = projects.join(name);
-    if let Some(other) = read_id(&named)? {
+    if let Some(other) = read_id(&named)?
+        && Some(other.as_str()) != id
+    {
         bail!(
             "Another project ({other}) holds the name {name} in {}, so {whom} can't take it. \
              Give this one another name: set [project] name in {}.",
