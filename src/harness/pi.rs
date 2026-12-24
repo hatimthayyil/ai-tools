@@ -58,6 +58,37 @@ impl Adapter for Pi {
         }
     }
 
+    /// Where [`find`] looked for the file of `session`. Nothing attaches a Pi session at its
+    /// start, before Pi writes its file, so a file not found is a wrong id, a session not yet
+    /// written, or a sessions folder ai does not read. An id Pi does not make names no file to
+    /// give either.
+    fn unfound(&self, var: Env, session: &str, cwd: &Path) -> Option<String> {
+        if !is_id(session) {
+            return Some(format!(
+                "Found no file of pi session {session}: Pi's session ids are letters, digits, \
+                 '.', '_' and '-', and begin and end with a letter or digit."
+            ));
+        }
+        let looked = match sessions(var, cwd) {
+            None => "no sessions folder: neither PI_CODING_AGENT_SESSION_DIR, \
+                     PI_CODING_AGENT_DIR nor HOME is set"
+                .to_string(),
+            Some((dir, false)) => format!(
+                "{}, the folder PI_CODING_AGENT_SESSION_DIR names",
+                dir.display()
+            ),
+            Some((dir, true)) => format!(
+                "{}, in the folder of sessions that ran in {}, then in every other",
+                dir.display(),
+                cwd.display()
+            ),
+        };
+        Some(format!(
+            "Found no file of pi session {session}. ai looked in {looked}. ai does not read \
+             Pi's --session-dir or its sessionDir setting. Name its file with --transcript <path>."
+        ))
+    }
+
     /// The model of the last assistant message in the session's file at `path`.
     fn model(&self, path: &Path) -> Option<String> {
         last_model(path, r#""role":"assistant""#, "/message/model")
@@ -436,6 +467,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(Pi.model(&path).as_deref(), Some("second"));
+    }
+
+    /// An id Pi does not make names no file, so the refusal does not ask for one.
+    #[test]
+    fn an_id_pi_does_not_make_is_refused_without_asking_for_its_file() {
+        assert_eq!(
+            Pi.unfound(&|_| None, "p-1-", Path::new("/work/app"))
+                .as_deref(),
+            Some(
+                "Found no file of pi session p-1-: Pi's session ids are letters, digits, '.', \
+                 '_' and '-', and begin and end with a letter or digit."
+            )
+        );
     }
 
     #[test]

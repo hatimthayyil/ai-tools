@@ -67,6 +67,12 @@ impl Adapter for Claude {
         transcript(&config_dir(var)?, session, cwd)
     }
 
+    /// None: the plugin attaches a session at its start, before Claude Code writes its
+    /// transcript.
+    fn unfound(&self, _var: Env, _session: &str, _cwd: &Path) -> Option<String> {
+        None
+    }
+
     /// The model of the last answer in the transcript at `path`.
     fn model(&self, path: &Path) -> Option<String> {
         last_model(path, r#""type":"assistant""#, "/message/model")

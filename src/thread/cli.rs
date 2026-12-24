@@ -1913,13 +1913,39 @@ fn attach(
     name: &str,
     s: Session,
 ) -> Result<ExitCode> {
+    let by_hand = s.session.is_some();
     let Some(c) = s.current()? else {
         bail!("No session: run this inside a session, or pass --harness and --session.");
     };
     let store = Store::open_in(homes, cwd)?;
+    let transcript = c.transcript(cwd);
+    // A session named by hand whose file is found nowhere would attach holding nothing, and
+    // every sync would say it holds everything; unless the thread knows its file already. A
+    // harness whose session is attached before it writes its file tells no reason to refuse.
+    if by_hand && let Some(why) = c.harness.adapter().unfound(&var, &c.session, cwd) {
+        if let Some(p) = c.transcript.as_deref().filter(|p| !p.is_file()) {
+            bail!(
+                "Found no file at {}, which --transcript names as the file of {} session {}.",
+                p.display(),
+                c.harness,
+                c.session
+            );
+        }
+        let known = || -> Result<bool> {
+            Ok(store
+                .existing(name)?
+                .snapshot()?
+                .track(c.harness.name(), &c.session)?
+                .and_then(|t| t.transcript)
+                .is_some_and(|p| p.is_file()))
+        };
+        if transcript.is_none() && !known()? {
+            bail!("{why}");
+        }
+    }
     let a = write::Attach {
         thread: name.into(),
-        transcript: c.transcript(cwd),
+        transcript,
         harness: c.harness.name().into(),
         session: c.session,
     }

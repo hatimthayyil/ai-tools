@@ -1595,6 +1595,354 @@ fn a_codex_session_attached_to_a_thread_is_synced_and_read() {
     assert!(list.starts_with("dev  2 turns  "), "{list}");
 }
 
+/// The id of the Pi session that the files of `tests/fixtures/pi` are of.
+const PI_SESSION: &str = "019d1e7c-5a00-7000-8000-00000000a1f0";
+
+impl Sandbox {
+    /// The sandbox's Pi agent folder, which `ai` is told of only through [`Sandbox::ai_pi`].
+    fn pi_agent(&self) -> PathBuf {
+        self.root.join("pi")
+    }
+
+    /// Writes `text` as the file of [`PI_SESSION`], where Pi keeps a session that ran in
+    /// `/work/app`, made on 14 December 2026.
+    fn pi_session(&self, text: &str) -> PathBuf {
+        let dir = self.pi_agent().join("sessions/--work-app--");
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("2026-12-14T10-00-00-000Z_{PI_SESSION}.jsonl"));
+        fs::write(&p, text).unwrap();
+        p
+    }
+
+    /// `ai thread args` for [`PI_SESSION`], run in the repository with `PI_CODING_AGENT_DIR`
+    /// set to the sandbox's Pi agent folder.
+    fn ai_pi(&self, args: &[&str]) -> Output {
+        self.cmd(&self.repo())
+            .env("PI_CODING_AGENT_DIR", self.pi_agent())
+            .args(args)
+            .args(["--harness", "pi", "--session", PI_SESSION])
+            .output()
+            .unwrap()
+    }
+}
+
+/// `plain.jsonl` holds two turns of one Pi session; its first eight lines are the first turn.
+/// Each turn has ai's view before the prompt, which is no part of the conversation.
+#[test]
+fn a_pi_session_attached_to_a_thread_is_synced_and_read() {
+    let s = Sandbox::new();
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/plain.jsonl");
+    let text = fs::read_to_string(p).unwrap();
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let path = s.pi_session(&lines[..8].concat());
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_pi(&["attach", "dev"]), "Attached to dev.\n");
+    let first = "0.0|user: Add a changelog entry.\n0.1|ai: Added it under Unreleased.\n";
+    ok(s.ai_pi(&["zoom", "0"]), first);
+    let list = stdout(&s.ai_pi(&["list"]));
+    assert!(list.starts_with("dev  1 turn  "), "{list}");
+    assert!(
+        list.contains(&format!("\n  pi  {PI_SESSION}  attached  ")),
+        "{list}"
+    );
+
+    // Pi writes on, half of a line at first.
+    let half = lines[8..10].concat() + &lines[10][..lines[10].len() / 2];
+    fs::write(&path, lines[..8].concat() + &half).unwrap();
+    ok(s.ai_pi(&["sync"]), "Copied 1 new item into thread dev.\n");
+    ok(
+        s.ai(&["zoom", "-t", "dev", "1"]),
+        "1.0|user: Now tag the release.\n",
+    );
+    fs::write(&path, &text).unwrap();
+    ok(s.ai_pi(&["sync"]), "Copied 4 new items into thread dev.\n");
+
+    // The thread holds the session's turns: these runs name no session and no Pi folder.
+    let second = "1.0|user: Now tag the release.\n1.1|ai: Tagging.\n1.2|tool bash: command=git tag \
+                  v1.2.0\n1.3|output: (1 line, 11 bytes)\n1.4|ai: Tagged v1.2.0.\n";
+    ok(s.ai(&["zoom", "-t", "dev", "0"]), first);
+    ok(s.ai(&["zoom", "-t", "dev", "1"]), second);
+    let view = stdout(&s.ai(&["view", "dev"]));
+    assert!(view.starts_with("# Thread `dev`\n"), "{view}");
+    assert_eq!(
+        section(&view, "Turns"),
+        [
+            "0.0|user: Add a changelog entry.",
+            "0.1|ai: Added it under Unreleased.",
+            "1.0|user: Now tag the release.",
+            "1.1|ai: Tagging.",
+            "1.2|tool bash: command=git tag v1.2.0",
+            "1.3|output: (1 line, 11 bytes)",
+            "1.4|ai: Tagged v1.2.0.",
+        ]
+    );
+    ok(
+        s.ai(&["grep", "-t", "dev", "-i", "tagged"]),
+        "1.4|ai: Tagged v1.2.0.\n1 match.\n",
+    );
+    ok(
+        s.ai(&["grep", "-t", "dev", "changelog"]),
+        "0.0|user: Add a changelog entry.\n1 match.\n",
+    );
+    let injected = s.ai(&["grep", "-t", "dev", "awake"]);
+    assert_eq!(
+        (code(&injected), stdout(&injected).as_str()),
+        (1, "No match.\n"),
+        "ai's view is not in the thread"
+    );
+    let list = stdout(&s.ai(&["list"]));
+    assert!(list.starts_with("dev  2 turns  "), "{list}");
+
+    // Inside a command Pi's model runs, the environment names the session.
+    let named = |env: &[(&str, &str)], args: &[&str]| {
+        let mut c = s.cmd(&s.repo());
+        c.env("PI_CODING_AGENT_DIR", s.pi_agent())
+            .env("PI_CODING_AGENT", "true")
+            .envs(env.iter().copied());
+        c.args(args).output().unwrap()
+    };
+    ok(
+        named(&[("PI_SESSION_ID", PI_SESSION)], &["zoom", "0"]),
+        first,
+    );
+    fails(
+        named(
+            &[
+                ("PI_SESSION_ID", PI_SESSION),
+                ("CLAUDE_CODE_SESSION_ID", "s-1"),
+            ],
+            &["zoom", "0"],
+        ),
+        "Both CLAUDE_CODE_SESSION_ID and PI_SESSION_ID are set, as when one harness's session is \
+         started inside the other's, so ai cannot tell which session runs this command. Say \
+         which: --harness claude or --harness pi.\n",
+    );
+}
+
+/// Attaches [`PI_SESSION`] to a new thread `dev` with `env` set and no Pi folder named
+/// otherwise, its file `plain.jsonl` written at `file`, and shows its first turn.
+fn pi_session_found_at(file: impl Fn(&Sandbox) -> PathBuf, env: &[(&str, &str)]) {
+    let s = Sandbox::new();
+    let text =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/plain.jsonl"));
+    let file = file(&s);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, text.unwrap()).unwrap();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let pi = |args: &[&str]| {
+        let mut c = s.cmd(&s.repo());
+        c.envs(
+            env.iter()
+                .map(|&(k, v)| (k, v.replace("<root>", s.root.to_str().unwrap()))),
+        );
+        c.args(args)
+            .args(["--harness", "pi", "--session", PI_SESSION])
+            .output()
+            .unwrap()
+    };
+    ok(pi(&["attach", "dev"]), "Attached to dev.\n");
+    ok(
+        pi(&["zoom", "0"]),
+        "0.0|user: Add a changelog entry.\n0.1|ai: Added it under Unreleased.\n",
+    );
+}
+
+#[test]
+fn a_pi_sessions_file_is_found_in_pis_own_folder_in_the_home() {
+    let name = format!("2026-12-14T10-00-00-000Z_{PI_SESSION}.jsonl");
+    pi_session_found_at(
+        |s| {
+            s.root
+                .join("home/.pi/agent/sessions/--work-app--")
+                .join(&name)
+        },
+        &[],
+    );
+}
+
+#[test]
+fn a_pi_sessions_file_is_found_in_the_folder_pi_coding_agent_session_dir_names() {
+    let name = format!("2026-12-14T10-00-00-000Z_{PI_SESSION}.jsonl");
+    pi_session_found_at(
+        |s| s.root.join("mine").join(&name),
+        &[("PI_CODING_AGENT_SESSION_DIR", "<root>/mine")],
+    );
+}
+
+/// `leaf.jsonl` goes back from its second turn to the first reply (`/tree`), labels it and
+/// changes the model, and Pi writes nothing since. As after a Claude Code rewind, the thread
+/// follows its newest item until Pi writes on the branch it went back to; then it follows that
+/// branch, and the one Pi left is an ordinary branch.
+#[test]
+fn after_a_pi_tree_the_thread_follows_its_newest_item_until_pi_writes_on() {
+    let s = Sandbox::new();
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/leaf.jsonl");
+    let leaf = fs::read_to_string(p).unwrap();
+    let path = s.pi_session(&leaf);
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_pi(&["attach", "dev"]), "Attached to dev.\n");
+    let left = [
+        "0.0|user: Add a retry to the fetch.",
+        "0.1|ai: Added three retries.",
+        "1.0|user: Make it ten.",
+        "1.1|ai: Ten retries now.",
+    ];
+    for view in [s.ai(&["view", "dev"]), s.ai_pi(&["view"])] {
+        let view = stdout(&view);
+        assert_eq!(section(&view, "Turns"), left, "{view}");
+        assert!(!view.contains("branches"), "{view}");
+    }
+
+    // Pi writes on from the model change, so on the branch of the first reply.
+    let on = r#"{"type":"message","id":"b0000003","parentId":"3c000001","timestamp":"2026-12-14T15:00:07.000Z","message":{"role":"user","content":"Make it five.","timestamp":1797260407000}}
+{"type":"message","id":"a0000003","parentId":"b0000003","timestamp":"2026-12-14T15:00:08.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Five retries now."}],"api":"anthropic-messages","provider":"anthropic","model":"claude-opus-4-5","usage":{"input":1200,"output":40,"cacheRead":0,"cacheWrite":0,"totalTokens":1240,"cost":{"input":0.0036,"output":0.0006,"cacheRead":0,"cacheWrite":0,"total":0.0042}},"stopReason":"stop","timestamp":1797260408000}}
+"#;
+    fs::write(&path, leaf + on).unwrap();
+    ok(s.ai_pi(&["sync"]), "Copied 2 new items into thread dev.\n");
+    for (view, whose) in [
+        (s.ai(&["view", "dev"]), "the newest"),
+        (s.ai_pi(&["view"]), "your session's"),
+    ] {
+        let view = stdout(&view);
+        assert_eq!(
+            section(&view, "Turns"),
+            [
+                "0.0|user: Add a retry to the fetch.",
+                "0.1|ai: Added three retries.",
+                "1.0|user: Make it five.",
+                "1.1|ai: Five retries now.",
+            ],
+            "{view}"
+        );
+        assert!(
+            view.contains(&format!(
+                "\nThe thread has 2 branches. This view follows {whose}, which ends at 1.1, \
+                 written by pi session {PI_SESSION} at 2026-12-14 15:00.\n"
+            )),
+            "{view}"
+        );
+    }
+    let list = stdout(&s.ai(&["list"]));
+    assert!(list.starts_with("dev  2 turns  "), "{list}");
+    assert!(
+        list.lines().next().unwrap().contains("  2 branches"),
+        "{list}"
+    );
+}
+
+/// A Pi session named by hand whose file is not found is refused, saying where ai looked, and
+/// is not attached.
+#[test]
+fn a_pi_session_named_by_hand_whose_file_is_not_found_is_not_attached() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let other = "019d1e7c-5a00-7000-8000-00000000b2e1";
+    let o = s
+        .cmd(&s.repo())
+        .env("PI_CODING_AGENT_DIR", s.pi_agent())
+        .args(["attach", "dev", "--harness", "pi", "--session", other])
+        .output()
+        .unwrap();
+    fails(
+        o,
+        &format!(
+            "Found no file of pi session {other}. ai looked in {}, in the folder of sessions \
+             that ran in {}, then in every other. ai does not read Pi's --session-dir or its \
+             sessionDir setting. Name its file with --transcript <path>.\n",
+            s.pi_agent().join("sessions").display(),
+            s.repo().display()
+        ),
+    );
+    let snap = s.store().thread("dev").unwrap().snapshot().unwrap();
+    assert_eq!(snap.binding("pi", other).unwrap(), None);
+}
+
+/// A Pi session attached by hand with a `--transcript` that names no file is refused, naming
+/// the path, and is not attached: it would hold nothing, and every sync would say it holds
+/// everything.
+#[test]
+fn a_pi_session_attached_by_hand_with_a_transcript_that_is_no_file_is_not_attached() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let typo = s.root.join("typo.jsonl");
+    let o = s
+        .cmd(&s.repo())
+        .args(["attach", "dev", "--harness", "pi", "--session", PI_SESSION])
+        .arg("--transcript")
+        .arg(&typo)
+        .output()
+        .unwrap();
+    fails(
+        o,
+        &format!(
+            "Found no file at {}, which --transcript names as the file of pi session \
+             {PI_SESSION}.\n",
+            typo.display()
+        ),
+    );
+    let snap = s.store().thread("dev").unwrap().snapshot().unwrap();
+    assert_eq!(snap.binding("pi", PI_SESSION).unwrap(), None);
+}
+
+/// A file a newer Pi wrote, of a later version, with an entry ai does not know and one whose
+/// parent the file does not hold: it is attached and synced as any other, ai says nothing of
+/// what it does not know, and the thread keeps one branch.
+#[test]
+fn a_pi_session_with_what_ai_does_not_know_is_read_without_a_word() {
+    let s = Sandbox::new();
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/plain.jsonl");
+    let text = fs::read_to_string(p).unwrap();
+    let new = r#"{"type":"bookmark","id":"f0000001","parentId":"a0000001","timestamp":"2026-12-14T10:00:06.000Z","note":"x"}"#;
+    let text = text
+        .replacen(r#""version":3"#, r#""version":4"#, 1)
+        .replace(
+            r#"{"type":"message","id":"b0000002","parentId":"#,
+            &format!(
+                "{new}\n{}",
+                r#"{"type":"message","id":"b0000002","parentId":"#
+            ),
+        )
+        .replace(r#""parentId":"b0000002""#, r#""parentId":"gone""#);
+    assert!(text.contains("bookmark") && text.contains("gone"), "{text}");
+    let path = s.pi_session("");
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_pi(&["attach", "dev"]), "Attached to dev.\n");
+    fs::write(&path, text).unwrap();
+    ok(s.ai_pi(&["sync"]), "Copied 7 new items into thread dev.\n");
+    let view = stdout(&s.ai(&["view", "dev"]));
+    assert_eq!(
+        section(&view, "Turns"),
+        [
+            "0.0|user: Add a changelog entry.",
+            "0.1|ai: Added it under Unreleased.",
+            "1.0|user: Now tag the release.",
+            "1.1|ai: Tagging.",
+            "1.2|tool bash: command=git tag v1.2.0",
+            "1.3|output: (1 line, 11 bytes)",
+            "1.4|ai: Tagged v1.2.0.",
+        ]
+    );
+    assert!(!view.contains("branches"), "{view}");
+}
+
 /// Codex leaves the file a session began in as it was, and the session goes on in a new file,
 /// named with a rollout id, in the folder of the day it was taken back.
 #[test]

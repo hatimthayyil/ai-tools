@@ -110,6 +110,12 @@ pub trait Adapter {
     /// `cwd` first; `None` when there is none.
     fn transcript(&self, var: Env, session: &str, cwd: &Path) -> Option<PathBuf>;
 
+    /// Why `ai thread attach` refuses `session`, named by hand with `--session`, when
+    /// [`Adapter::transcript`] finds no file of it: where it looked, and that `--transcript`
+    /// names the file. `None` for a harness whose session is attached before it writes its
+    /// transcript, as the Claude Code plugin attaches one at its start.
+    fn unfound(&self, var: Env, session: &str, cwd: &Path) -> Option<String>;
+
     /// The model the session of the transcript at `path` last answered with; `None` when the
     /// transcript does not tell.
     fn model(&self, path: &Path) -> Option<String>;
