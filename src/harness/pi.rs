@@ -14,7 +14,7 @@ use std::{
 use anyhow::Result;
 
 use crate::{
-    harness::{Adapter, Env, Launcher, Naming, hook::Hook, last_model},
+    harness::{Adapter, Env, Launcher, Naming, Onward, hook::Hook, last_model},
     thread::model::{Item, Transcript},
 };
 
@@ -114,6 +114,11 @@ impl Adapter for Pi {
     /// version 3, once, when it opens it, and the reader refuses such a file.
     fn rewrites(&self, _path: &Path) -> bool {
         false
+    }
+
+    /// None: no entry of a session's file says so.
+    fn went_on_in(&self, _path: &Path) -> Vec<Onward> {
+        Vec::new()
     }
 
     /// None: ai starts no Pi session, so it gives none a name to keep.

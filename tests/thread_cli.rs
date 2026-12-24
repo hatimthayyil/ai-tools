@@ -1085,6 +1085,320 @@ fn a_start_after_another_session_attaches_it_where_that_one_ends() {
     );
 }
 
+/// The sessions of `fixtures/claude/moved`: one the user moved to the background, and the one it
+/// went on in there.
+const MOVED: [&str; 2] = [
+    "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+    "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+];
+
+#[test]
+fn a_session_moved_to_the_background_stays_on_the_thread_in_the_one_it_goes_on_in() {
+    let [first, second] = MOVED;
+    let s = Sandbox::new();
+    let all = before_move(&s);
+    let part: String = all.split_inclusive('\n').take(5).collect();
+    let old = s.transcript(first, &part);
+    ok(
+        s.ai_in(first, &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in(first, &["attach", "dev"]), "Attached to dev.\n");
+    let path = |id: &str| s.project(&s.repo()).join(format!("{id}.jsonl"));
+    let forked = |id: &str| s.hook(at(started(id, "fork"), &path(id)));
+    let copy = |o: Output| {
+        assert_eq!(
+            answer(&o)["hookSpecificOutput"],
+            json!({
+                "hookEventName": "SessionStart",
+                "told": ["This session is a fork, which ai attaches to no thread."],
+            })
+        );
+    };
+    copy(forked(second));
+
+    // Claude Code writes where the session goes on before the new one starts, and the new one's
+    // transcript at the latest with its first message.
+    fs::write(&old, &all).unwrap();
+    on_thread(forked(second), "SessionStart", "dev");
+    copy(forked("s-9"));
+    let t = s.store().thread("dev").unwrap();
+    let snap = t.snapshot().unwrap();
+    let binding = |id: &str| snap.binding("claude", id).unwrap().unwrap();
+    let (before, after) = (binding(first), binding(second));
+    assert!(before.is_attached() && after.is_attached());
+    let entry = |seq: Option<u64>| snap.item(seq.unwrap()).unwrap().id.entry;
+    assert_eq!(entry(before.tip), "a2", "the first is synced to its end");
+    assert_eq!((after.graft, after.tip), (before.tip, None));
+    let n = snap.len().unwrap();
+
+    s.transcript(second, &ran_in(&fixture("moved/after.jsonl"), &s.repo()));
+    on_thread(
+        s.hook(at(event("Stop", second), &path(second))),
+        "Stop",
+        "dev",
+    );
+    let heads = t.snapshot().unwrap().heads().unwrap();
+    let new: Vec<_> = heads[n as usize..]
+        .iter()
+        .map(|h| (h.entry.as_str(), h.parent))
+        .collect();
+    assert_eq!(new, [("u2", before.tip), ("a3", Some(n))]);
+
+    // The first, resumed, goes on too, and is moved again.
+    let again =
+        all.clone() + &ran_in(&said("u7", "a2", "Now the tests."), &s.repo()) + &went_on_in("s-3");
+    fs::write(&old, &again).unwrap();
+    on_thread(forked("s-3"), "SessionStart", "dev");
+    let snap = t.snapshot().unwrap();
+    let binding = |id: &str| snap.binding("claude", id).unwrap().unwrap();
+    let u7 = snap.item(n + 2).unwrap();
+    assert_eq!(
+        (u7.id.entry.as_str(), u7.parent.unwrap().entry.as_str()),
+        ("u7", "a2")
+    );
+    assert_eq!(
+        (binding(first).tip, binding("s-3").graft),
+        (Some(n + 2), Some(n + 2))
+    );
+    assert_eq!(
+        binding(second).tip,
+        Some(n + 1),
+        "the second stays as it was"
+    );
+    assert_eq!(snap.len().unwrap(), n + 3);
+}
+
+/// A message the user typed, entry `id` after `parent`, as Claude Code records it.
+fn said(id: &str, parent: &str, text: &str) -> String {
+    let row = json!({
+        "type": "user", "uuid": id, "parentUuid": parent, "isSidechain": false,
+        "timestamp": "2026-12-24T18:55:00.000Z", "origin": {"kind": "human"},
+        "message": {"role": "user", "content": text},
+    });
+    format!("{row}\n")
+}
+
+/// When the sessions of these tests are moved: after any a test attaches is attached.
+const MOVED_AT: &str = "2100-01-01T00:00:00.000Z";
+
+/// The first of [`MOVED`], run in the repository of `s` and moved at [`MOVED_AT`].
+fn before_move(s: &Sandbox) -> String {
+    let text = fixture("moved/before.jsonl").replace("2026-12-24T18:40:49.944Z", MOVED_AT);
+    ran_in(&text, &s.repo())
+}
+
+/// The line Claude Code ends a session's transcript with as it goes on in `session`.
+fn went_on_in(session: &str) -> String {
+    let row = json!({
+        "type": "continued-in", "timestamp": MOVED_AT, "continuedInSessionId": session,
+    });
+    format!("{row}\n")
+}
+
+#[test]
+fn a_session_moved_on_from_one_no_thread_met_is_on_the_thread_with_it() {
+    let [first, second] = MOVED;
+    let s = Sandbox::new();
+    s.transcript(first, &before_move(&s));
+    ok(
+        s.ai_in(first, &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in(first, &["attach", "dev"]), "Attached to dev.\n");
+    // ai was never asked of the second, which said more and was moved on, to and fro.
+    let after = ran_in(&fixture("moved/after.jsonl"), &s.repo());
+    s.transcript(second, &(after + &went_on_in(first) + &went_on_in("s-3")));
+    s.transcript("s-3", &(went_on_in(second) + &went_on_in("s-4")));
+    let path = s.project(&s.repo()).join("s-4.jsonl");
+    on_thread(
+        s.hook(at(started("s-4", "fork"), &path)),
+        "SessionStart",
+        "dev",
+    );
+    let snap = s.store().thread("dev").unwrap().snapshot().unwrap();
+    let entries: Vec<String> = snap.heads().unwrap().into_iter().map(|h| h.entry).collect();
+    assert_eq!(entries, ["u1", "a1", "r1", "a2", "u2", "a3"]);
+    for id in [first, second, "s-3", "s-4"] {
+        assert!(
+            snap.binding("claude", id).unwrap().unwrap().is_attached(),
+            "{id}"
+        );
+    }
+    let graft = snap.binding("claude", "s-4").unwrap().unwrap().graft;
+    assert_eq!(graft, Some(5), "after what the second said");
+
+    ok(s.ai_in(second, &["detach"]), "Detached from dev.\n");
+    ok(s.ai_in("s-3", &["detach"]), "Detached from dev.\n");
+    s.transcript("s-3", &went_on_in("s-5"));
+    let path = s.project(&s.repo()).join("s-5.jsonl");
+    s.hook(at(started("s-5", "fork"), &path));
+    assert!(
+        s.store().attached("claude", "s-5").unwrap().is_none(),
+        "the user took the ones between off the thread"
+    );
+}
+
+#[test]
+fn a_session_moved_before_it_was_attached_brings_no_other_to_its_thread() {
+    let [first, second] = MOVED;
+    let s = Sandbox::new();
+    let before = before_move(&s).replace(MOVED_AT, "2026-01-01T00:00:00.000Z");
+    s.transcript(first, &before);
+    let after = ran_in(&fixture("moved/after.jsonl"), &s.repo());
+    s.transcript(second, &(after + &went_on_in("s-3")));
+    ok(
+        s.ai_in(first, &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in(first, &["attach", "dev"]), "Attached to dev.\n");
+    let on = |id: &str| s.store().attached("claude", id).unwrap().is_some();
+    for id in [second, "s-3"] {
+        let path = s.project(&s.repo()).join(format!("{id}.jsonl"));
+        s.hook(at(started(id, "fork"), &path));
+        assert!(!on(second) && !on(id), "{id}");
+    }
+
+    s.transcript(first, &(before + &went_on_in("s-4")));
+    let path = s.project(&s.repo()).join("s-4.jsonl");
+    on_thread(
+        s.hook(at(started("s-4", "fork"), &path)),
+        "SessionStart",
+        "dev",
+    );
+}
+
+#[test]
+fn a_session_of_a_chain_that_cannot_be_read_is_told_and_the_last_is_on_the_thread() {
+    let [first, second] = MOVED;
+    for (broken, on_thread) in [(first, true), (second, false)] {
+        let s = Sandbox::new();
+        s.transcript(first, &before_move(&s));
+        ok(
+            s.ai_in(first, &["new", "dev"]),
+            "Created thread dev. Start it: ai thread resume dev\n",
+        );
+        ok(s.ai_in(first, &["attach", "dev"]), "Attached to dev.\n");
+        let after = ran_in(&fixture("moved/after.jsonl"), &s.repo());
+        s.transcript(second, &(after + &went_on_in("s-3")));
+        let folder = s.project(&s.repo()).join(broken);
+        fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(&s.root, folder.join("elsewhere")).unwrap();
+
+        let path = s.project(&s.repo()).join("s-3.jsonl");
+        let a = answer(&s.hook(at(started("s-3", "fork"), &path)));
+        assert_eq!(a["hookSpecificOutput"]["thread"], "dev", "{a}");
+        let failed = a["systemMessage"].as_str().unwrap();
+        assert!(
+            failed.starts_with(&format!(
+                "ai could not attach session {second} where session {first} is: "
+            )) && failed.contains("not a symbolic link"),
+            "{failed}"
+        );
+        let snap = s.store().thread("dev").unwrap().snapshot().unwrap();
+        let binding = |id: &str| snap.binding("claude", id).unwrap();
+        assert_eq!(binding(second).is_some(), on_thread);
+        let from = if on_thread { second } else { first };
+        assert_eq!(
+            binding("s-3").unwrap().graft,
+            binding(from).unwrap().tip,
+            "after the last that could be attached"
+        );
+    }
+}
+
+#[test]
+fn a_thread_that_cannot_be_read_is_told_and_stops_no_move_on_another() {
+    let [first, second] = MOVED;
+    let s = Sandbox::new();
+    s.transcript(first, &before_move(&s));
+    for name in ["aaa", "dev"] {
+        ok(
+            s.ai(&["new", name]),
+            &format!("Created thread {name}. Start it: ai thread resume {name}\n"),
+        );
+    }
+    ok(s.ai_in(first, &["attach", "dev"]), "Attached to dev.\n");
+    let broken = s.store().dir().join("threads/aaa/sessions.jsonl");
+    fs::write(broken, "{\"x\":1}\n").unwrap();
+    for (id, thread) in [(second, json!("dev")), ("s-9", Value::Null)] {
+        let path = s.project(&s.repo()).join(format!("{id}.jsonl"));
+        let a = answer(&s.hook(at(started(id, "fork"), &path)));
+        assert_eq!(a["hookSpecificOutput"]["thread"], thread);
+        let failed = a["systemMessage"].as_str().unwrap();
+        assert!(
+            failed.starts_with(
+                "ai could not look in every thread for the session this one goes on from: \
+                 Thread aaa: session record 1 is corrupt"
+            ),
+            "{failed}"
+        );
+    }
+}
+
+#[test]
+fn a_session_moved_to_the_background_and_never_used_leaves_the_first_to_resume() {
+    let [first, second] = MOVED;
+    let s = Sandbox::new();
+    s.transcript(first, &before_move(&s));
+    ok(
+        s.ai_in(first, &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    ok(s.ai_in(first, &["attach", "dev"]), "Attached to dev.\n");
+    let titled = format!(
+        "{}\n{}\n",
+        json!({"type": "ai-title", "aiTitle": "Callers", "sessionId": second}),
+        json!({"type": "agent-name", "agentName": "repo.dev", "sessionId": second}),
+    );
+    let path = s.transcript(second, &titled);
+    on_thread(
+        s.hook(at(started(second, "fork"), &path)),
+        "SessionStart",
+        "dev",
+    );
+    let agents = s.root.join("out/agents.json");
+    fs::create_dir_all(s.root.join("out")).unwrap();
+    fs::write(&agents, json!([{"sessionId": second}]).to_string()).unwrap();
+    fails(
+        s.ai(&["resume", "dev"]),
+        &format!(
+            "Cannot resume dev: session claude {second} is running. Go to it, or end it, then \
+             try again.\nStart a new session instead: ai thread resume dev --new\n"
+        ),
+    );
+    fs::write(&agents, "[]").unwrap();
+    ok(s.ai(&["resume", "dev"]), "");
+    assert_eq!(s.argv(), ["--resume", first, "--name=repo.dev"]);
+
+    let after = ran_in(&fixture("moved/after.jsonl"), &s.repo());
+    s.transcript(second, &(titled + &after));
+    ok(s.ai(&["resume", "dev"]), "");
+    assert_eq!(
+        s.argv(),
+        ["--resume", second, "--name=repo.dev"],
+        "once used, the second goes on"
+    );
+}
+
+#[test]
+fn a_session_moved_to_the_background_from_no_thread_is_on_none() {
+    let [first, second] = MOVED;
+    let s = Sandbox::new();
+    s.transcript(first, &before_move(&s));
+    ok(
+        s.ai_in(first, &["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let on = |s: &Sandbox| s.store().attached("claude", second).unwrap().is_some();
+    s.hook(started(second, "fork"));
+    assert!(!on(&s));
+    ok(s.ai_in(first, &["attach", "dev"]), "Attached to dev.\n");
+    ok(s.ai_in(first, &["detach"]), "Detached from dev.\n");
+    s.hook(started(second, "fork"));
+    assert!(!on(&s), "the user took the first off the thread");
+}
+
 #[test]
 fn a_fold_syncs_and_answers_with_the_view() {
     let s = Sandbox::new();

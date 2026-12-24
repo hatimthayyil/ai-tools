@@ -9,7 +9,9 @@
 //!   its handoff;
 //! - `session_id`;
 //! - `transcript_path`, when the plugin knows it; ai finds it from the id otherwise;
-//! - `source`, for `SessionStart`: `startup`, `clear`, `resume` or `compact`;
+//! - `source`, for `SessionStart`: `startup`, `clear`, `resume`, `compact` or `fork`, which
+//!   Claude Code says of every copy of a session: one made with `/branch`, `/fork` or
+//!   `--fork-session`, and the one a session moved to the background goes on in;
 //! - `previous_session_id`, for `SessionStart`: the session this one goes on from, as after a
 //!   `/clear`, a fold's or the user's own: the plugin tells it, as Claude Code does not.
 //!
@@ -69,6 +71,7 @@ impl Hook for Claude {
                     Some("clear") => Began::Cleared,
                     Some("resume") => Began::Resumed,
                     Some("compact") => Began::Compacted,
+                    Some("fork") => Began::Forked,
                     Some(other) => bail!("'{other}' is not a source of SessionStart ai knows."),
                     None => bail!("The hook's SessionStart input has no source."),
                 };
@@ -167,6 +170,7 @@ mod tests {
             ("clear", Began::Cleared),
             ("resume", Began::Resumed),
             ("compact", Began::Compacted),
+            ("fork", Began::Forked),
         ] {
             let input = format!(
                 r#"{{"hook_event_name":"SessionStart","session_id":"s-2","source":"{source}","previous_session_id":"s-1"}}"#
@@ -213,8 +217,8 @@ mod tests {
                 "The hook's SessionStart input has no source.",
             ),
             (
-                r#"{"hook_event_name":"SessionStart","session_id":"s-1","source":"fork"}"#,
-                "'fork' is not a source of SessionStart ai knows.",
+                r#"{"hook_event_name":"SessionStart","session_id":"s-1","source":"wake"}"#,
+                "'wake' is not a source of SessionStart ai knows.",
             ),
         ] {
             assert_eq!(event(input).unwrap_err().to_string(), err, "{input}");

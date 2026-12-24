@@ -23,6 +23,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use jiff::Timestamp;
 
 use self::{claude::Claude, codex::Codex, hook::Hook, pi::Pi};
 use crate::thread::model::{Item, Transcript};
@@ -139,6 +140,13 @@ pub trait Adapter {
     /// only appending to it.
     fn rewrites(&self, path: &Path) -> bool;
 
+    /// The sessions the one of the transcript at `path` went on in: the harness began each from
+    /// the whole conversation, for the user to go on in. The end of the transcript says so, as the
+    /// harness writes it just before the new session starts; the session itself may be resumed
+    /// after, and go on too. None for a copy made beside the session, and when the end does not
+    /// tell.
+    fn went_on_in(&self, path: &Path) -> Vec<Onward>;
+
     /// How ai names its sessions; `None` for a harness whose sessions ai gives no name.
     fn naming(&self) -> Option<&dyn Naming>;
 
@@ -158,6 +166,15 @@ pub trait Adapter {
     /// How `ai thread hook` reads its hooks' input and answers them; `None` for a harness whose
     /// hooks ai does not answer.
     fn hook(&self) -> Option<&dyn Hook>;
+}
+
+/// A session another one went on in ([`Adapter::went_on_in`]).
+pub struct Onward {
+    pub session: String,
+    /// Where its transcript is, or will be.
+    pub transcript: PathBuf,
+    /// When the other one went on in it, when its transcript tells.
+    pub at: Option<Timestamp>,
 }
 
 /// How a harness reads the environment: a variable's value by its name, `None` when it is unset.
@@ -265,13 +282,15 @@ pub struct Started {
 }
 
 /// Reads the file at `path` into `files`, by its path in `parent`; a folder, when
-/// `allow_directory`, with every file under it. Nothing at `path` adds nothing. A link, or a
-/// folder where it is not allowed, is an error: a session's files are its harness's own.
+/// `allow_directory`, with every file under it. Nothing at `path` adds nothing, and neither does a
+/// link that `link`, asked for each, answers it has read itself. Another link, or a folder where
+/// it is not allowed, is an error: a session's files are its harness's own.
 fn capture_at(
     path: &Path,
     parent: &Path,
     files: &mut BTreeMap<PathBuf, Vec<u8>>,
     allow_directory: bool,
+    link: &mut dyn FnMut(&Path) -> Result<bool>,
 ) -> Result<()> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -281,6 +300,9 @@ fn capture_at(
         }
     };
     if meta.is_symlink() {
+        if link(path)? {
+            return Ok(());
+        }
         bail!(
             "A session's file must be a regular file, not a symbolic link: {}.",
             path.display()
@@ -293,7 +315,7 @@ fn capture_at(
         for entry in
             fs::read_dir(path).with_context(|| format!("Cannot read {}.", path.display()))?
         {
-            capture_at(&entry?.path(), parent, files, true)?;
+            capture_at(&entry?.path(), parent, files, true, link)?;
         }
     } else if meta.is_file() {
         let relative = path.strip_prefix(parent)?.to_path_buf();
@@ -316,8 +338,25 @@ fn whole(bytes: &[u8]) -> &[u8] {
     &bytes[..crate::jsonl::complete(bytes)]
 }
 
-/// How far back from a transcript's end [`last_model`] looks first.
+/// How far back from a transcript's end [`last_model`] looks first, and how much of it [`tail`]
+/// reads.
 const TAIL: u64 = 64 << 10;
+
+/// The whole lines at the end of the transcript at `path`, at most [`TAIL`] bytes; `None` when it
+/// cannot be read.
+fn tail(path: &Path) -> Option<Vec<u8>> {
+    let mut f = File::open(path).ok()?;
+    let start = f.metadata().ok()?.len().saturating_sub(TAIL);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    f.take(TAIL).read_to_end(&mut bytes).ok()?;
+    bytes.truncate(whole(&bytes).len());
+    if start > 0 {
+        let first = memchr::memchr(b'\n', &bytes).map_or(bytes.len(), |i| i + 1);
+        bytes.drain(..first);
+    }
+    Some(bytes)
+}
 
 /// The model of the last line of the transcript at `path` that holds `needle`, at `pointer` in
 /// that line; lines without one are passed over. It reads the file from its end, further back

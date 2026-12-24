@@ -19,7 +19,9 @@ use serde_json::Value;
 
 use crate::{
     command,
-    harness::{Adapter, Env, Launch, Launcher, Naming, Start, Started, hook::Hook, last_model},
+    harness::{
+        Adapter, Env, Launch, Launcher, Naming, Onward, Start, Started, hook::Hook, last_model,
+    },
     thread::model::{Item, Transcript},
 };
 
@@ -89,7 +91,7 @@ impl Adapter for Claude {
     }
 
     /// The transcript at `path` with the files of its companion folder, the transcript's path
-    /// without its extension, and the subagents whose transcripts are there.
+    /// without its extension, and the subagents whose transcripts are there or linked there.
     fn read(&self, session: &str, path: &Path) -> Result<Transcript> {
         read::read(session, path)
     }
@@ -102,6 +104,14 @@ impl Adapter for Claude {
     /// the subagent's state changes; it only appends to every other file.
     fn rewrites(&self, path: &Path) -> bool {
         read::rewrites(path)
+    }
+
+    /// To move a session to the background, Claude Code begins another from a copy of it, and first
+    /// writes the new one's id at the end of the old one's transcript, a `continued-in` line. The
+    /// old one can be resumed and moved again, which adds another. A copy made with `/branch`,
+    /// `/fork` or `--fork-session` leaves no such line.
+    fn went_on_in(&self, path: &Path) -> Vec<Onward> {
+        read::went_on_in(path)
     }
 
     /// Claude Code's own ([`Naming`]): ai names its sessions.

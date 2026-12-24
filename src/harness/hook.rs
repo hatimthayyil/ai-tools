@@ -96,8 +96,9 @@ pub enum Began {
     Resumed,
     /// Anew after a compaction.
     Compacted,
-    /// New, as a fork: a session of its own that starts from a copy of another's turns, or of
-    /// some of them.
+    /// New, as a fork: a session that starts from a copy of another's turns, or of some of them.
+    /// It is one of its own beside the other, unless the end of the other's transcript says that
+    /// it went on in this one ([`crate::harness::Adapter::went_on_in`]).
     Forked,
 }
 

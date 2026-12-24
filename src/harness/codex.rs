@@ -17,7 +17,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    harness::{Adapter, Env, Launcher, Naming, hook::Hook, last_model},
+    harness::{Adapter, Env, Launcher, Naming, Onward, hook::Hook, last_model},
     thread::model::{Item, Transcript},
 };
 
@@ -113,6 +113,11 @@ impl Adapter for Codex {
     /// does not read.
     fn rewrites(&self, _path: &Path) -> bool {
         false
+    }
+
+    /// None: no record of a rollout file says so.
+    fn went_on_in(&self, _path: &Path) -> Vec<Onward> {
+        Vec::new()
     }
 
     /// None: ai starts no Codex session, so it gives none a name to keep.

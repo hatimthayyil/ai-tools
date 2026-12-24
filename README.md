@@ -158,6 +158,7 @@ ai completions <shell>         # print a completion script for bash, zsh, fish, 
 /ai new <name> | attach <name> | detach  # create a thread, attach this session to one, or detach it
 /fold [direction]              # write a handoff, then go on in a new session
 /clear                         # Claude Code's own: the new session stays on the thread, with no view
+/background                    # Claude Code's own: the session stays on the thread as it goes on in the background
 /recall <message>              # a read-only fork briefs you from the memory, the thread and the repository
 /catch-me-up [direction]       # Claude catches you up on what happened since your last message, with numbered items to answer
 /pair [direction]              # send a brief to the thread's pair, <name>.pair, which checks its work; in the pair, send its critique back

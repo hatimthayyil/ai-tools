@@ -1,11 +1,16 @@
 //! Reading sessions: a session's transcript through its harness's adapter, and the thread a
 //! session is attached to.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result};
+use jiff::Timestamp;
 
 use crate::{
+    error,
     harness::Harness,
     thread::{
         model::Transcript,
@@ -31,7 +36,66 @@ pub fn read(harness: &str, session: &str, path: Option<&Path>) -> Result<Transcr
     harness.parse::<Harness>()?.adapter().read(session, path)
 }
 
+/// Sessions a conversation went on through, in order, each with its transcript.
+pub(super) type Way = Vec<(String, PathBuf)>;
+
 impl Store {
+    /// The way the conversation came to `session`, as the ends of transcripts on this machine tell
+    /// it ([`crate::harness::Adapter::went_on_in`]): a session attached to a thread of the project,
+    /// then those it went on through that no thread has met, up to the one that went on in
+    /// `session`. Empty when there is none. A session leads nowhere once the user detached it, and
+    /// to none it went on in before it was attached: that one was on no thread then. Beside it,
+    /// why each thread that could not be read was not looked in.
+    pub(super) fn way_to(&self, harness: Harness, session: &str) -> Result<(Way, Vec<String>)> {
+        let mut met: BTreeMap<String, Option<(PathBuf, Timestamp)>> = BTreeMap::new();
+        let mut unread = Vec::new();
+        for t in self.threads()? {
+            match t.snapshot().and_then(|s| s.bindings()) {
+                Ok(bindings) => {
+                    for b in bindings {
+                        if b.harness != harness.name() {
+                            continue;
+                        }
+                        let attached = b
+                            .transcript
+                            .clone()
+                            .filter(|_| b.is_attached())
+                            .map(|path| (path, b.attached));
+                        let known = met.entry(b.session).or_default();
+                        *known = attached.or(known.take());
+                    }
+                }
+                Err(e) => unread.push(error::line(&e)),
+            }
+        }
+        let mut seen: BTreeSet<String> = met.keys().cloned().collect();
+        let mut ways: Vec<(Way, Option<Timestamp>)> = met
+            .into_iter()
+            .filter_map(|(s, attached)| {
+                let (path, since) = attached?;
+                Some((vec![(s, path)], Some(since)))
+            })
+            .collect();
+        while let Some((way, since)) = ways.pop() {
+            let Some((_, last)) = way.last() else {
+                continue;
+            };
+            for next in harness.adapter().went_on_in(last) {
+                if next.at.zip(since).is_some_and(|(at, since)| at < since) {
+                    continue;
+                }
+                if next.session == session {
+                    return Ok((way, unread));
+                }
+                if seen.insert(next.session.clone()) {
+                    let on = (next.session, next.transcript);
+                    ways.push((way.iter().cloned().chain([on]).collect(), None));
+                }
+            }
+        }
+        Ok((Way::new(), unread))
+    }
+
     /// The thread `session` is attached to, with its binding there.
     pub fn attached(&self, harness: &str, session: &str) -> Result<Option<(Thread, Binding)>> {
         let _lock = self.session_lock(harness, session)?;

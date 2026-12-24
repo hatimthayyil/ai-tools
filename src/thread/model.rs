@@ -91,7 +91,8 @@ pub struct Subagent {
 }
 
 /// A session as its harness's adapter reads it: its items, its subagents, and its files by
-/// their path in `dir`, the transcript's directory; `main` is the transcript's own.
+/// their path in `dir`, the transcript's directory; `main` is the transcript's own. A file of
+/// another session that a subagent among them was read from is not one of its files.
 #[derive(Debug, Default)]
 pub struct Transcript {
     pub items: Vec<Item>,
