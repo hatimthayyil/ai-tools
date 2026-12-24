@@ -16,7 +16,7 @@ mod summarise;
 mod sync;
 mod table;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod view;
 pub mod write;
 

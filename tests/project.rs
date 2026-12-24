@@ -264,6 +264,28 @@ fn init_refuses_a_local_file_of_its_own() {
     assert!(!s.homes().repo.join("projects").exists());
 }
 
+/// A process killed while it writes the id into the project's folder of `~/ai`, here by a limit of
+/// 0 bytes on the files it writes, leaves no folder held by half an id, which no project could take:
+/// the next command claims the folder.
+#[test]
+fn a_claim_killed_writing_the_id_leaves_a_folder_the_next_one_claims() {
+    let s = Sandbox::new();
+    let id = Project::init_in(&s.work(), &s.homes()).unwrap().id;
+    let folder = s.homes().repo.join("projects/work");
+    fs::remove_dir_all(&folder).unwrap();
+    let mut new = common::ai(&s.root);
+    common::killed_writing(new.current_dir(s.work()).args(["thread", "new", "one"]));
+    assert!(folder.is_dir(), "killed in the claim");
+
+    ok(&s.ai(&s.work(), &["thread", "new", "one"]));
+    assert_eq!(
+        fs::read_to_string(folder.join("id")).unwrap(),
+        format!("{id}\n")
+    );
+    common::committed(&s.homes().repo);
+    common::ended(&s.root);
+}
+
 #[test]
 fn init_keeps_what_the_file_already_says() {
     let s = Sandbox::new();

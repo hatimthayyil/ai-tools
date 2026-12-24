@@ -15,7 +15,7 @@ use clap_complete::ArgValueCandidates;
 use crate::{
     file::pretty,
     harness::Harness,
-    memory::{self, Init, Site},
+    memory::{self, Init, Site, Store},
     project::Project,
     prompt,
     settings::Settings,
@@ -92,7 +92,7 @@ fn run(
     let cfg = memory::Config::read(&Settings::find(homes, cwd))?;
     let skipped = project_skipped(homes, cwd)?;
     let mut out = Lines { out, failed: None };
-    let (line, block) = memory_step(homes)?;
+    let (line, block) = memory_step(homes, &|site| Init.apply(site))?;
     out.put(&format!("{line}\n"));
     if block {
         out.put(&format!(
@@ -132,19 +132,29 @@ impl Lines<'_> {
     }
 }
 
-/// Sets up the memory unless this machine has it: its line, and whether to print the memory's
-/// instructions, as when the memory is new here, created or cloned with `~/ai`.
-fn memory_step(homes: &Homes) -> Result<(String, bool)> {
+/// Sets up the memory unless this machine has it, with `init`, which is [`Init`] but in a test:
+/// its line, and whether to print the memory's instructions, as when the memory is new here,
+/// created or cloned with `~/ai`.
+///
+/// A memory not new to this init is set up on this machine only where its record was here
+/// before this init and this machine's files were not. One whose record was not here was made
+/// by another init on this machine beside this one, which made it new and printed the
+/// instructions: this init found it. The record is looked at first, as an init makes it before
+/// this machine's files.
+fn memory_step(
+    homes: &Homes,
+    init: &dyn Fn(&Site) -> Result<(Store, bool)>,
+) -> Result<(String, bool)> {
     let site = Site(homes.clone());
-    let here = site.dir().is_dir();
-    let (s, fresh) = Init.apply(&site)?;
+    let cloned = site.holds_record()? && !site.dir().is_dir();
+    let (s, fresh) = init(&site)?;
     if fresh {
         return Ok((format!("Memory: created {site}."), true));
     }
     let n = plural(s.snapshot()?.log_len()?, "message");
-    Ok(match here {
-        true => (format!("Memory: {site}, {n}."), false),
-        false => (
+    Ok(match cloned {
+        false => (format!("Memory: {site}, {n}."), false),
+        true => (
             format!("Memory: {site}, {n}, set up on this machine."),
             true,
         ),
@@ -289,12 +299,10 @@ fn project_skipped(homes: &Homes, cwd: &Path) -> Result<Option<String>> {
 /// line.
 fn project_step(homes: &Homes, cwd: &Path) -> Result<String> {
     let at = pretty(cwd);
-    let toml = cwd.join(FILE);
-    let had = Project::at(&toml)?.is_some();
-    let p = Project::init_in(cwd, homes)?;
-    Ok(match had {
-        true => format!("Project: {}, {}, at {at}.", p.name, p.id),
-        false => format!("Project: made {at} the project {}, {}.", p.name, p.id),
+    let (p, new) = Project::init(cwd, homes)?;
+    Ok(match new {
+        false => format!("Project: {}, {}, at {at}.", p.name, p.id),
+        true => format!("Project: made {at} the project {}, {}.", p.name, p.id),
     })
 }
 
@@ -316,6 +324,7 @@ fn within(dir: &Path, top: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::thread::testing::waiting_for;
 
     /// A home of its own, its user's `ai.toml` holding `toml` when given.
     fn home(toml: Option<&str>) -> (tempfile::TempDir, Homes) {
@@ -330,6 +339,59 @@ mod tests {
 
     fn settings(homes: &Homes) -> String {
         fs::read_to_string(homes.settings()).unwrap()
+    }
+
+    /// An init that finds no memory, and loses the race to make it to another init on this
+    /// machine, says it found the memory and prints no instructions: the memory is not one
+    /// taken up from another machine. The other init runs between this one's looks and its
+    /// [`Init`], writing what an init writes first: `~/ai` and the format file.
+    #[test]
+    fn an_init_another_beats_to_the_memory_says_it_found_it() {
+        let (_tmp, homes) = home(None);
+        let site = Site(homes.clone());
+        let (line, block) = memory_step(&homes, &|site| {
+            crate::repo::ensure(&homes.repo)?;
+            fs::create_dir_all(site.root())?;
+            fs::write(site.root().join("format"), "4\n")?;
+            Init.apply(site)
+        })
+        .unwrap();
+        assert_eq!(
+            (line, block),
+            (format!("Memory: {site}, 0 messages."), false)
+        );
+    }
+
+    /// Of two inits at once in a new project, the one that makes it says so, and the other says it
+    /// found it. The lock an init claims the project's folder under is held until both wait for it.
+    #[test]
+    fn of_two_inits_at_once_one_says_it_made_the_project() {
+        let (tmp, homes) = home(None);
+        let work = tmp.path().join("work");
+        fs::create_dir(&work).unwrap();
+        crate::repo::ensure(&homes.repo).unwrap();
+        let commits = crate::repo::git_dir(&homes.repo).join("ai-commit.lock");
+        let turn = crate::repo::lock(&homes.repo).unwrap();
+        let (minted, said) = std::thread::scope(|s| {
+            let step = || project_step(&homes, &work);
+            let steps = [s.spawn(step), s.spawn(step)];
+            waiting_for(&commits, 2);
+            let minted = work.join(FILE).exists();
+            drop(turn);
+            (minted, steps.map(|s| s.join().unwrap()))
+        });
+        assert!(!minted, "an init minted an id before its turn");
+        let mut said = said.map(|line| line.unwrap());
+        said.sort();
+        let id = Project::find(&homes, &work).unwrap().unwrap().id;
+        let at = pretty(&work);
+        assert_eq!(
+            said,
+            [
+                format!("Project: made {at} the project work, {id}."),
+                format!("Project: work, {id}, at {at}."),
+            ]
+        );
     }
 
     /// On a terminal it offers the harnesses ai can start that are on `PATH`, and writes the

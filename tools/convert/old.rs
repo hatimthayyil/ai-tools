@@ -137,9 +137,10 @@ fn names(dir: &Path) -> Result<BTreeSet<String>> {
 /// own files joined, its attachment changes taken from the store-wide file, its session tracks
 /// and sources pointed at the harnesses' files. With `restore`, a copy the harness no longer
 /// holds whole is written back first; without it, nothing outside `to` changes and the record
-/// points where it would go.
-pub fn build(store: &Path, to: &Path, restore: bool) -> Result<Built> {
-    file::ensure_format(to, FORMAT)?;
+/// points where it would go. `tmp`, outside `to` on its file system, is where its format file
+/// is written before it is renamed in.
+pub fn build(store: &Path, to: &Path, tmp: &Path, restore: bool) -> Result<Built> {
+    file::ensure_format(tmp, to, FORMAT)?;
     let mut events: BTreeMap<String, Vec<Event>> = BTreeMap::new();
     let mut owner: BTreeMap<(String, String), String> = BTreeMap::new();
     let file = store.join(SESSIONS);

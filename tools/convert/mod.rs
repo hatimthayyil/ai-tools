@@ -244,7 +244,7 @@ pub fn convert(dir: &Path, homes: &Homes, opts: Options) -> Result<Outcome> {
         Err(e) => return Err(e).at(&settings),
     }
     let built = match old_store.exists() {
-        true => old::build(&old_store, &staged, !opts.dry_run)?,
+        true => old::build(&old_store, &staged, work.path(), !opts.dry_run)?,
         false => old::Built::default(),
     };
     check(&project, homes, &old_store, work.path(), &built, opts)?;

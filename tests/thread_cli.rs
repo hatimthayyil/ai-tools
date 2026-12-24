@@ -7924,3 +7924,30 @@ fn store_trace_of_the_memory_and_the_notes() {
     notes(&["build"]);
     insta::assert_snapshot!("store_trace_memory_and_notes_end", trace.now());
 }
+
+/// Parallel first writes of a project's threads on a machine without `~/ai`: each makes its
+/// thread, none refuses the repository or the store another one made meanwhile.
+#[test]
+fn parallel_first_writes_without_a_repository_lose_nothing() {
+    let s = Sandbox::new();
+    fs::remove_dir_all(s.homes().repo).unwrap();
+    let runs: Vec<_> = (0..8)
+        .map(|i| {
+            s.cmd(&s.repo())
+                .args(["new", &format!("t{i}")])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for r in runs {
+        let o = r.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", common::text(&o));
+    }
+    common::committed(&s.homes().repo);
+    let threads = s.store().threads().unwrap();
+    let names: Vec<_> = threads.iter().map(|t| t.name()).collect();
+    let made: Vec<_> = (0..8).map(|i| format!("t{i}")).collect();
+    assert_eq!(names, made);
+}

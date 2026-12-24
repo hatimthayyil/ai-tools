@@ -97,7 +97,7 @@ pub fn convert(homes: &Homes, opts: Options) -> Result<Report> {
         repo::ensure(&homes.repo)?;
         let _commits = repo::lock(&homes.repo)?;
         for f in &report.folders {
-            move_folder(f)?;
+            move_folder(&repo::git_dir(&homes.repo), f)?;
         }
     }
     commit(homes, &report.folders)?;
@@ -242,9 +242,10 @@ fn plan_machine(from: &Path, to: &Path) -> Result<Vec<String>> {
 }
 
 /// Converts the folder `f`: its format first, then each thread, its subagents' files renamed
-/// before it moves; [`OLD_DIR`] last, once empty.
-fn move_folder(f: &Folder) -> Result<()> {
-    file::ensure_format(&f.dir, FORMAT)?;
+/// before it moves; [`OLD_DIR`] last, once empty. `tmp`, outside the folder on its file
+/// system, is where its format file is written before it is renamed in.
+fn move_folder(tmp: &Path, f: &Folder) -> Result<()> {
+    file::ensure_format(tmp, &f.dir, FORMAT)?;
     let (old, threads) = (f.old(), f.dir.join(THREADS));
     fs::create_dir_all(&threads).at(&threads)?;
     for name in &f.threads {

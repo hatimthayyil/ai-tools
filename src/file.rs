@@ -173,6 +173,22 @@ pub(crate) fn replace_via(tmp: &Path, p: &Path, bytes: &[u8]) -> Result<()> {
     persist(f, p)
 }
 
+/// Puts `bytes` at `p` in one step as [`replace_via`] does, unless there is a file at `p`, which
+/// stays as it is. Whether it did: of parallel callers, one does.
+pub(crate) fn create_via(tmp: &Path, p: &Path, bytes: &[u8]) -> Result<bool> {
+    if p.exists() {
+        return Ok(false);
+    }
+    let mut f = NamedTempFile::new_in(tmp).at(tmp)?;
+    f.write_all(bytes).at(f.path())?;
+    f.as_file().sync_data().at(f.path())?;
+    match f.persist_noclobber(p) {
+        Ok(_) => sync_parent(p).map(|()| true),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e.error).at(p),
+    }
+}
+
 /// Puts the written temporary file `f` at `p` as [`replace`] does: synced, renamed over `p`,
 /// and the rename synced. `f` must be on `p`'s file system.
 pub(crate) fn persist(f: NamedTempFile, p: &Path) -> Result<()> {
@@ -211,17 +227,15 @@ pub fn check_format(dir: &Path, format: u32, store: &str) -> Result<()> {
     }
 }
 
-/// Makes the store directory `dir` and its format file, naming `format`, before its first write;
-/// a format file it makes is on disk when it returns.
-pub fn ensure_format(dir: &Path, format: u32) -> Result<()> {
+/// Makes the store directory `dir` and its format file, naming `format`, before its first write,
+/// unless the file is there. The file is written whole in `tmp`, a directory on `dir`'s file
+/// system outside `dir`, and renamed in only where there is none: a reader, and the disk after a
+/// crash, find no format file or a whole one, and `dir` never holds a file of this one's
+/// meanwhile. Whether it made the format file: of parallel callers, one does. A format file it
+/// makes is on disk when it returns.
+pub fn ensure_format(tmp: &Path, dir: &Path, format: u32) -> Result<bool> {
     fs::create_dir_all(dir).at(dir)?;
-    let p = dir.join(FORMAT);
-    if let Some(mut f) = create_new(&p)? {
-        f.write_all(format!("{format}\n").as_bytes()).at(&p)?;
-        f.sync_data().at(&p)?;
-        sync_parent(&p)?;
-    }
-    Ok(())
+    create_via(tmp, &dir.join(FORMAT), format!("{format}\n").as_bytes())
 }
 
 /// The new empty file `p`, open for writing; `None` if `p` exists.

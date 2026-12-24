@@ -1,6 +1,5 @@
 use std::{
-    fs,
-    io::{self, Write},
+    fs, io,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     str::FromStr,
@@ -100,12 +99,7 @@ impl Project {
         }
         let t = table(&p)?;
         if t.id.is_none() {
-            free(
-                homes,
-                &name_of(dir, t.name),
-                &format!("the project at {}", pretty(dir)),
-                &p,
-            )?;
+            unminted(dir, t, homes)?;
         }
         Ok(())
     }
@@ -149,33 +143,43 @@ impl Project {
     /// private settings made there and linked from its `ai.local.toml`, that link and
     /// [`PRIVATE`] in its `.gitignore`. Refuses first what [`Project::check_init`] refuses.
     pub fn init_in(dir: &Path, homes: &Homes) -> Result<Project> {
+        Ok(Project::init(dir, homes)?.0)
+    }
+
+    /// [`Project::init_in`], and whether it minted the project's id: of inits at once in a new
+    /// project, one does. Whether there is an id, minting it and claiming the folder are one step
+    /// under `~/ai`'s commit lock, which a second init waits for, so it finds the id the first
+    /// minted. What refuses an init is looked for before too, so that a refused one writes nothing.
+    pub(crate) fn init(dir: &Path, homes: &Homes) -> Result<(Project, bool)> {
+        Project::ready(dir, homes)?;
+        repo::ensure(&homes.repo)?;
+        let _lock = repo::lock(&homes.repo)?;
+        let found = Project::ready(dir, homes)?;
+        let new = found.is_none();
+        let project = match found {
+            Some(project) => project,
+            None => mint(&dir.join(FILE))?,
+        };
+        ignore_untracked(dir)?;
+        claim(&project, homes)?;
+        Ok((project, new))
+    }
+
+    /// The project at `dir`, `None` while its `ai.toml` holds no id, once nothing would refuse
+    /// [`Project::init`] there. Nothing is written.
+    fn ready(dir: &Path, homes: &Homes) -> Result<Option<Project>> {
         Project::check_init(dir, homes)?;
         let p = dir.join(FILE);
         let found = Project::at(&p)?;
-        let at = home(dir)?;
-        if let Some(project) = &found {
-            project.refuse_unconverted(homes)?;
-        }
         let folder = match &found {
-            Some(project) => project.folder(homes)?,
-            None => free(
-                homes,
-                &name_of(dir, table(&p)?.name),
-                &format!("the project at {}", pretty(dir)),
-                &p,
-            )?,
+            Some(project) => {
+                project.refuse_unconverted(homes)?;
+                project.folder(homes)?
+            }
+            None => unminted(dir, table(&p)?, homes)?,
         };
-        settings_file::check_link(&at, &folder.join(FILE))?;
-        let project = match found {
-            Some(project) => project,
-            None => mint(&p)?,
-        };
-        ignore_untracked(dir)?;
-        Claim {
-            project: project.clone(),
-        }
-        .apply(homes)?;
-        Ok(project)
+        settings_file::check_link(&home(dir)?, &folder.join(FILE))?;
+        Ok(found)
     }
 
     /// The folder of `projects/` in `homes.repo` that its id holds, whatever its name; `None`
@@ -203,13 +207,19 @@ impl Project {
     pub fn folder(&self, homes: &Homes) -> Result<PathBuf> {
         match self.held(homes)? {
             Some(p) => Ok(p),
-            None => free(
-                homes,
-                &self.name,
-                &format!("this project ({}, at {})", self.id, pretty(&self.dir)),
-                &self.dir.join(FILE),
-            ),
+            None => self.named(homes),
         }
+    }
+
+    /// `projects/<name>` in `homes.repo`, once [`Project::held`] has found no folder of its own.
+    fn named(&self, homes: &Homes) -> Result<PathBuf> {
+        free(
+            homes,
+            &self.name,
+            Some(&self.id),
+            &format!("this project ({}, at {})", self.id, pretty(&self.dir)),
+            &self.dir.join(FILE),
+        )
     }
 
     /// Its private settings: the `ai.toml` in the folder it [holds](Project::held); `None`
@@ -289,7 +299,8 @@ impl Project {
 
 /// Claims a project's [folder](Project::folder) of `~/ai` with its id: makes the folder, and its
 /// private settings there if missing, and links them from the project's `ai.local.toml`. Makes
-/// `~/ai` a git repository first unless it is one.
+/// `~/ai` a git repository first unless it is one. The id is written whole in `~/ai`'s git
+/// directory and renamed in, so a reader, and the disk after a crash, find none or a whole one.
 #[derive(Clone, Debug)]
 pub struct Claim {
     pub project: Project,
@@ -298,30 +309,36 @@ pub struct Claim {
 impl Claim {
     /// Returns the folder.
     pub fn apply(self, homes: &Homes) -> Result<PathBuf> {
-        let project = &self.project;
         repo::ensure(&homes.repo)?;
         let _lock = repo::lock(&homes.repo)?;
-        let named = project.folder(homes)?;
-        fs::create_dir_all(&named).at(&named)?;
-        let id = named.join(ID);
-        if let Some(mut f) = file::create_new(&id)? {
-            f.write_all(format!("{}\n", project.id).as_bytes())
-                .at(&id)?;
-        }
-        let private = named.join(FILE);
-        file::create_new(&private)?;
-        link(&project.home.join(LOCAL), &private)?;
-        Ok(named)
+        claim(&self.project, homes)
     }
 }
 
-/// `projects/<name>` in `homes.repo`, for `whom`, a project that holds no folder yet and whose
-/// `ai.toml` is `file`; an error naming both projects if another holds the name.
-fn free(homes: &Homes, name: &str, whom: &str, file: &Path) -> Result<PathBuf> {
+/// [`Claim::apply`] once `~/ai` is a git repository, whose commit lock the caller holds: taking it
+/// again here would wait for the caller for good.
+fn claim(project: &Project, homes: &Homes) -> Result<PathBuf> {
+    let named = project.folder(homes)?;
+    fs::create_dir_all(&named).at(&named)?;
+    let id = format!("{}\n", project.id);
+    file::create_via(&repo::git_dir(&homes.repo), &named.join(ID), id.as_bytes())?;
+    let private = named.join(FILE);
+    file::create_new(&private)?;
+    link(&project.home.join(LOCAL), &private)?;
+    Ok(named)
+}
+
+/// `projects/<name>` in `homes.repo`, for `whom`, a project that a look just now found to hold no
+/// folder, whose id, if it has one, is `id` and whose `ai.toml` is `file`; an error naming both
+/// projects if another holds the name. One that `id` holds was claimed for the project since that
+/// look, by another process.
+fn free(homes: &Homes, name: &str, id: Option<&str>, whom: &str, file: &Path) -> Result<PathBuf> {
     check_folder_name(name, file)?;
     let projects = homes.repo.join(PROJECTS);
     let named = projects.join(name);
-    if let Some(other) = read_id(&named)? {
+    if let Some(other) = read_id(&named)?
+        && Some(other.as_str()) != id
+    {
         bail!(
             "Another project ({other}) holds the name {name} in {}, so {whom} can't take it. \
              Give this one another name: set [project] name in {}.",
@@ -330,6 +347,19 @@ fn free(homes: &Homes, name: &str, whom: &str, file: &Path) -> Result<PathBuf> {
         );
     }
     Ok(named)
+}
+
+/// The folder of `homes.repo` the project at `dir`, whose `ai.toml`, read as `t`, holds no id, would
+/// claim: `projects/<name>`. An error if another project holds the name. Another init may have given
+/// the project an id since `t` was read, and it does so before it claims the folder: so a refusal
+/// stands only while `ai.toml` still holds none, and else the folder is the one of that id.
+fn unminted(dir: &Path, t: Table, homes: &Homes) -> Result<PathBuf> {
+    let whom = format!("the project at {}", pretty(dir));
+    let p = dir.join(FILE);
+    free(homes, &name_of(dir, t.name), None, &whom, &p).or_else(|e| match Project::at(&p)? {
+        Some(project) => project.folder(homes),
+        None => Err(e),
+    })
 }
 
 /// The name of the project at `dir`: `name`, its `[project] name`, else the directory's name.
@@ -523,4 +553,68 @@ fn check_id(id: &str) -> Result<()> {
         bail!("'{id}' is not a project's id, which starts with '{PREFIX}_'.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::thread::testing::waiting_for;
+
+    /// A home of its own, and the directory `work` beside it, holding no `ai.toml`.
+    fn sandbox() -> (tempfile::TempDir, Homes, PathBuf) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let homes = Homes::at(&tmp.path().join("home"));
+        let work = tmp.path().join("work");
+        fs::create_dir(&work).unwrap();
+        (tmp, homes, work)
+    }
+
+    /// Another process claims the project's folder after this one has looked for it and before
+    /// this one looks whether the name is free: the folder found there is the project's own.
+    #[test]
+    fn a_folder_claimed_for_the_project_since_the_look_for_it_is_its_own() {
+        let (_tmp, homes, work) = sandbox();
+        let project = Project::init_in(&work, &homes).unwrap();
+        assert_eq!(
+            project.named(&homes).unwrap(),
+            homes.repo.join("projects/work")
+        );
+    }
+
+    /// Another init mints the project's id and claims its folder after this one has read an
+    /// `ai.toml` without an id and before this one looks whether the name is free: the folder found
+    /// there is the project's own.
+    #[test]
+    fn a_folder_claimed_by_an_init_since_the_look_for_an_id_is_the_projects_own() {
+        let (_tmp, homes, work) = sandbox();
+        let t = table(&work.join(FILE)).unwrap();
+        Project::init_in(&work, &homes).unwrap();
+        assert_eq!(
+            unminted(&work, t, &homes).unwrap(),
+            homes.repo.join("projects/work")
+        );
+    }
+
+    /// Two inits at once in a new project: each waits its turn with no id minted, so the second
+    /// finds the first's. The lock an init claims the folder under is held until both wait for it.
+    #[test]
+    fn inits_at_once_in_a_new_project_give_it_one_id() {
+        let (_tmp, homes, work) = sandbox();
+        repo::ensure(&homes.repo).unwrap();
+        let commits = repo::git_dir(&homes.repo).join("ai-commit.lock");
+        let turn = repo::lock(&homes.repo).unwrap();
+        let (minted, made) = std::thread::scope(|s| {
+            let init = || Project::init_in(&work, &homes);
+            let inits = [s.spawn(init), s.spawn(init)];
+            waiting_for(&commits, 2);
+            let minted = work.join(FILE).exists();
+            drop(turn);
+            (minted, inits.map(|i| i.join().unwrap()))
+        });
+        assert!(!minted, "an init minted an id before its turn");
+        let [one, two] = made.map(|p| p.unwrap().id);
+        assert_eq!(one, two);
+        let held = read_id(&homes.repo.join("projects/work")).unwrap();
+        assert_eq!(held, Some(one));
+    }
 }

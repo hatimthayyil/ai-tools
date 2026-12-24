@@ -529,13 +529,23 @@ fn refuse_parent(s: &Store, name: &str, doing: &str) -> Result<()> {
 }
 
 /// Claims the project's folder and makes the store's format file there, before the store's first
-/// write.
+/// write. Refused when the folder claimed is not the one `s` was opened in, as when another process
+/// has claimed one of another name since: no command would find what is written in `s`'s.
 fn ensure(s: &Store) -> Result<()> {
-    Claim {
+    let folder = Claim {
         project: s.project()?.clone(),
     }
     .apply(s.homes())?;
-    file::ensure_format(s.dir(), FORMAT)
+    if folder != s.dir() {
+        bail!(
+            "The folder of this project is now {}, no longer {}: another command claimed or \
+             renamed it meanwhile. Run the command again.",
+            pretty(&folder),
+            pretty(s.dir())
+        );
+    }
+    file::ensure_format(&repo::git_dir(&s.homes().repo), s.dir(), FORMAT)?;
+    Ok(())
 }
 
 /// Renames thread `old` to `new`, a name no thread has: it moves to `threads/<new>`, and its
@@ -658,7 +668,7 @@ impl Move {
             }
         }
         refuse(&still.attached)?;
-        file::ensure_format(to.dir(), FORMAT)?;
+        file::ensure_format(&repo::git_dir(&to.homes().repo), to.dir(), FORMAT)?;
         let threads = to.dir().join(THREADS);
         fs::create_dir_all(&threads).at(&threads)?;
         let msg = format!("ai thread move {was} {is}");
@@ -1245,6 +1255,38 @@ mod tests {
         };
         assert_eq!(e.to_string(), "Thread dev already exists in this project.");
         attach("dev", "claude", "s-1", None).apply(&store).unwrap();
+    }
+
+    /// Two checkouts of one project, named by their directories, open its threads before any
+    /// folder is claimed for it: once one has claimed a folder under its name, the other makes no
+    /// thread in a folder under its own, which would hold no id and be found by no command.
+    #[test]
+    fn a_thread_is_made_in_no_folder_but_the_one_claimed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let homes = homes(dir.path());
+        let [one, two] = ["one", "two"].map(|name| {
+            let at = dir.path().join(name);
+            fs::create_dir(&at).unwrap();
+            let toml = "[project]\nid = \"project_01h455vb4pex5vsknk084sn02q\"\n";
+            fs::write(at.join("ai.toml"), toml).unwrap();
+            Store::find_in(&homes, &at).unwrap().unwrap()
+        });
+        create("dev").apply(&one).unwrap();
+        let Err(e) = create("docs").apply(&two) else {
+            panic!("a thread is made in a folder that holds no id");
+        };
+        let e = e.to_string();
+        assert!(
+            e.contains("projects/one") && e.contains("Run the command again"),
+            "{e}"
+        );
+        assert!(!two.dir().exists());
+
+        let two = Store::find_in(&homes, &dir.path().join("two"))
+            .unwrap()
+            .unwrap();
+        create("docs").apply(&two).unwrap();
+        assert!(one.thread("docs").unwrap().exists().unwrap());
     }
 
     #[test]
