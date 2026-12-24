@@ -73,7 +73,7 @@ claude plugin marketplace add ./ai-tools/plugins
 claude plugin install ai@ai
 ```
 
-The plugin turns off Claude Code's automatic compaction, so run `/fold` before the context fills. To keep automatic compaction, set `"autoCompactEnabled": true` in Claude Code's `settings.json`.
+In a session attached to a thread, the plugin turns off Claude Code's automatic compaction, so run `/fold` before the context fills. Attaching a session turns it off from then on, and detaching it leaves it to your settings again. To keep automatic compaction in threads too, set `"autoCompactEnabled": true` in Claude Code's `settings.json`.
 
 ## First steps
 
