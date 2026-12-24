@@ -330,10 +330,16 @@ fn free(homes: &Homes, name: &str, id: Option<&str>, whom: &str, file: &Path) ->
 }
 
 /// The folder of `homes.repo` the project at `dir`, whose `ai.toml`, read as `t`, holds no id, would
-/// claim: `projects/<name>`. An error if another project holds the name.
+/// claim: `projects/<name>`. An error if another project holds the name. Another init may have given
+/// the project an id since `t` was read, and it does so before it claims the folder: so a refusal
+/// stands only while `ai.toml` still holds none, and else the folder is the one of that id.
 fn unminted(dir: &Path, t: Table, homes: &Homes) -> Result<PathBuf> {
     let whom = format!("the project at {}", pretty(dir));
-    free(homes, &name_of(dir, t.name), None, &whom, &dir.join(FILE))
+    let p = dir.join(FILE);
+    free(homes, &name_of(dir, t.name), None, &whom, &p).or_else(|e| match Project::at(&p)? {
+        Some(project) => project.folder(homes),
+        None => Err(e),
+    })
 }
 
 /// The name of the project at `dir`: `name`, its `[project] name`, else the directory's name.
