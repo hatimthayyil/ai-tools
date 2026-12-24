@@ -1013,7 +1013,8 @@ mod tests {
     use crate::thread::{
         sync::read,
         testing::{
-            attach, carry, create, detach, homes, init, init_beside, mv, open, remove, rename, sync,
+            attach, carry, create, detach, homes, init, init_beside, mv, open, remove, rename,
+            sync, waiting_for,
         },
     };
 
@@ -1024,7 +1025,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_sync_finishing_last_preserves_newer_progress() {
+    fn a_newer_sync_waits_for_an_older_one_and_the_thread_keeps_its_progress() {
         let dir = tempfile::TempDir::new().unwrap();
         let store = init(dir.path(), &["dev"]);
         let all = plain();
@@ -1043,12 +1044,12 @@ mod tests {
                 .apply_with(&store, |harness, session, path| {
                     let transcript = read(harness, session, path)?;
                     captured.send(()).unwrap();
-                    resumed.recv_timeout(Duration::from_secs(5)).unwrap();
+                    resumed.recv_timeout(Duration::from_secs(60)).unwrap();
                     Ok(transcript)
                 })
                 .unwrap()
         });
-        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        observed.recv_timeout(Duration::from_secs(60)).unwrap();
         fs::OpenOptions::new()
             .append(true)
             .open(&transcript)
@@ -1060,6 +1061,9 @@ mod tests {
             let store = open(&path);
             sync("claude", "s-1", None).apply(&store).unwrap()
         });
+        // The newer sync waits for the session's lock, which the older holds while it reads: the
+        // older cannot finish after it and set the session back to what it read.
+        waiting_for(&store.session_file("claude", "s-1"), 1);
         resume.send(()).unwrap();
         older.join().unwrap();
         newer.join().unwrap();
@@ -1097,18 +1101,18 @@ mod tests {
             sync("claude", "s-1", None).apply_with(&open(&path), |harness, session, path| {
                 let transcript = read(harness, session, path)?;
                 paused.send(()).unwrap();
-                resumed.recv_timeout(Duration::from_secs(5)).unwrap();
+                resumed.recv_timeout(Duration::from_secs(60)).unwrap();
                 Ok(transcript)
             })
         });
-        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        observed.recv_timeout(Duration::from_secs(60)).unwrap();
         let path = dir.path().to_path_buf();
         let renaming = thread::spawn(move || {
             rename("dev", "reviewer")
                 .apply(&open(&path), |_| {})
                 .map(|t| t.name().to_string())
         });
-        thread::sleep(Duration::from_millis(200));
+        waiting_for(&store.session_file("claude", "s-1"), 1);
         assert!(store.thread("dev").unwrap().exists().unwrap());
         resume.send(()).unwrap();
         let synced = syncing.join().unwrap().unwrap();
@@ -1296,7 +1300,8 @@ mod tests {
         let store = open(dir);
         let transcript = dir.join("s-1.jsonl");
         fs::write(&transcript, plain()).unwrap();
-        let writing = store.thread("dev").unwrap().writer().unwrap();
+        let dev = store.thread("dev").unwrap();
+        let writing = dev.writer().unwrap();
         let (read_done, observed) = mpsc::channel();
         let path = dir.to_path_buf();
         let attaching = thread::spawn(move || {
@@ -1306,10 +1311,10 @@ mod tests {
                 Ok(t)
             })
         });
-        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        observed.recv_timeout(Duration::from_secs(60)).unwrap();
         let path = dir.to_path_buf();
         let moving = thread::spawn(move || other(open(&path)));
-        thread::sleep(Duration::from_millis(100));
+        waiting_for(&dev.writer_file(), 2);
         drop(writing);
         let attached = attaching.join().unwrap();
         moving.join().unwrap();

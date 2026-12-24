@@ -1,5 +1,5 @@
-//! The thread store's writes as the unit tests build them, and projects in temporary directories
-//! for those tests.
+//! The thread store's writes as the unit tests build them, projects in temporary directories
+//! for those tests, and a wait for the threads of a test that wait for a lock.
 
 use std::path::Path;
 
@@ -130,4 +130,53 @@ pub(super) fn open(dir: &Path) -> Store {
 /// The user's homes for the project at `dir`: in it, never the real ones.
 pub(super) fn homes(dir: &Path) -> Homes {
     Homes::at(&dir.join("home"))
+}
+
+/// Waits, up to a minute, until `n` threads of this process wait for the lock on the file `p`,
+/// which another holds: each has done all it does before taking that lock, and does nothing more
+/// until the lock is let go. Linux lists each wait in `/proc/locks`, by the waiting process and
+/// the file's inode; elsewhere this waits a fifth of a second instead, which a busy machine may
+/// not give the threads enough time in.
+pub(super) fn waiting_for(p: &Path, n: usize) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::{
+            fs,
+            os::unix::fs::MetadataExt,
+            thread,
+            time::{Duration, Instant},
+        };
+        // The device /proc/locks names is not always the one stat gives, as on btrfs: the inode
+        // alone tells the file.
+        let inode = format!(":{}", fs::metadata(p).unwrap().ino());
+        let pid = std::process::id().to_string();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            // A wait reads `<id>: -> FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`.
+            let waits = fs::read_to_string("/proc/locks")
+                .unwrap()
+                .lines()
+                .filter(|l| {
+                    let f: Vec<&str> = l.split_whitespace().collect();
+                    f.get(1..3) == Some(&["->", "FLOCK"][..])
+                        && f.get(5) == Some(&pid.as_str())
+                        && f.get(6).is_some_and(|d| d.ends_with(&inode))
+                })
+                .count();
+            if waits >= n {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{waits} of {n} threads wait for the lock on {}",
+                p.display()
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (p, n);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }

@@ -964,13 +964,23 @@ fn a_build_whose_store_folder_moves_away_ends_at_once() {
         fs::rename(&dir, dir.with_extension("moved"))?;
         Err(fs::create_dir(dir.join(CALLS)).unwrap_err().into())
     }));
+    // A first wait of five minutes, the longest a retry waits: a build that waited for one
+    // stands out from one that ended at once, however busy the machine.
+    let retry = RETRY * 30;
     let rt = Runtime {
-        opts: Options::default(),
+        opts: Options {
+            retry,
+            ..Options::default()
+        },
         ..runtime(Arc::new(Model(moved.clone())))
     };
     let start = Instant::now();
     let r = run_rt(&d, &rt, &["build"]);
-    assert!(start.elapsed() < RETRY, "{:?}", start.elapsed());
+    assert!(
+        start.elapsed() < retry / 2,
+        "it waited to try again: {:?}",
+        start.elapsed()
+    );
     assert_eq!(r.code, 1, "{}", r.stdout);
     assert!(
         Regex::new(r"^The memory's folder \S+ is gone\. No such file or directory")

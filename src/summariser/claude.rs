@@ -743,7 +743,7 @@ done
     fn children_end_with_their_owner() {
         let live = Live::default();
         let mut c = Command::new("sleep");
-        c.arg("60").stdin(Stdio::piped()).stdout(Stdio::piped());
+        c.arg("600").stdin(Stdio::piped()).stdout(Stdio::piped());
         c.stderr(Stdio::piped());
         command::own_group(&mut c);
         let (tx, rx) = channel();
@@ -752,7 +752,7 @@ done
         })
         .unwrap();
         live.kill_all();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), None);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(60)).unwrap(), None);
         drop(p);
         assert!(live.0.lock().unwrap().pids.is_empty());
     }

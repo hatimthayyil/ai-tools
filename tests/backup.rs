@@ -156,6 +156,22 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Whether process `pid` waits for the lock on the file `p`, which another holds. Linux lists
+/// each wait in `/proc/locks`, by the waiting process and the file's inode: the device it names
+/// is not always the one stat gives, as on btrfs.
+fn waits_for(pid: u32, p: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let inode = format!(":{}", fs::metadata(p).unwrap().ino());
+    let pid = pid.to_string();
+    // A wait reads `<id>: -> FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`.
+    fs::read_to_string("/proc/locks").unwrap().lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.get(1..3) == Some(&["->", "FLOCK"][..])
+            && f.get(5) == Some(&pid.as_str())
+            && f.get(6).is_some_and(|d| d.ends_with(&inode))
+    })
+}
+
 #[test]
 fn the_first_run_makes_the_repository_and_its_key_and_later_runs_add_what_changed() {
     let m = Machine::new();
@@ -410,7 +426,9 @@ fn a_second_run_waits_for_the_first() {
     out.read_line(&mut line).unwrap();
     assert_eq!(line, "Waiting for another backup run to end.\n");
     assert!(ok(&m.backup(&["status"])).contains("A run is in progress.\n"));
-    thread::sleep(Duration::from_millis(300));
+    until("the second run to wait for the lock", || {
+        waits_for(run.id(), &m.ai().join("backup.lock"))
+    });
     assert!(run.try_wait().unwrap().is_none());
     assert!(!m.repo().exists());
 
@@ -559,7 +577,8 @@ fn a_sessions_end_starts_a_run_once_the_repository_is_made_unless_switched_off()
 
     // No repository yet: backups begin with a run, not with a session.
     end();
-    thread::sleep(Duration::from_millis(500));
+    // Any run it started has ended: what it would have done is done.
+    common::ended(&m.root);
     assert!(!m.repo().exists() && m.state().is_null());
 
     ok(&m.backup(&["run"]));
@@ -567,7 +586,7 @@ fn a_sessions_end_starts_a_run_once_the_repository_is_made_unless_switched_off()
     m.settings("[backup]\non-session-end = false\n");
     append(&transcript, "two\n");
     end();
-    thread::sleep(Duration::from_millis(500));
+    common::ended(&m.root);
     assert_eq!(m.state()["snapshot"], first);
 
     m.settings("");
