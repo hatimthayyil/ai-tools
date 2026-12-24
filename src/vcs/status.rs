@@ -390,10 +390,12 @@ fn commits(n: u64) -> String {
     }
 }
 
-/// A message's first line, its control characters other than tabs escaped, so that the terminal
-/// doesn't act on them.
+/// A message's first line with text, or `but`'s words for a message with none. Its control
+/// characters other than tabs are escaped, so that the terminal doesn't act on them.
 fn subject(message: &str) -> String {
-    let line = message.lines().next().unwrap_or("").trim_end();
+    let mut lines = message.lines().map(str::trim_end);
+    let line = lines.find(|l| !l.is_empty());
+    let line = line.unwrap_or("(no commit message)");
     let mut out = String::with_capacity(line.len());
     for c in line.chars() {
         match c.is_control() && c != '\t' {

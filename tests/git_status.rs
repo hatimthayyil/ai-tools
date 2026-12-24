@@ -190,6 +190,16 @@ fn commits_only_on_the_remote_of_an_empty_branch_are_told() {
     );
 }
 
+#[test]
+fn a_commit_without_a_message_says_so() {
+    let text = render(&status(fixture("no-commit-message")), &target());
+    assert!(
+        text.lines().any(|l| l.ends_with(" (no commit message)")),
+        "{text}"
+    );
+    assert!(text.lines().all(|l| l == l.trim_end()), "{text}");
+}
+
 /// A newline in a file's name, and an escape sequence and a carriage return in a subject.
 #[test]
 fn control_characters_print_escaped() {
