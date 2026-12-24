@@ -1,0 +1,13 @@
+---
+source: tests/git_status.rs
+expression: "render(&status(fixture(\"control-characters\")), &target())"
+---
+Uncommitted changes in the main checkout at /home/u/repo:
+  added "new\nline.txt"
+
+Branch feat/a:
+  knxx a \u{1b}[31mred\u{1b}[0m\rsubject
+  wvrn a second
+  ully a first
+
+Target origin/main, up to date.

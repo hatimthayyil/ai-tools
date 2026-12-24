@@ -1,0 +1,10 @@
+---
+source: tests/git_status.rs
+expression: "common::ok(&r.status())"
+---
+A commit's conflicts are being resolved. Branches and uncommitted changes are not shown until but resolve finish or but resolve cancel.
+
+Files with conflicts:
+  r.txt
+Resolved files:
+  s.txt

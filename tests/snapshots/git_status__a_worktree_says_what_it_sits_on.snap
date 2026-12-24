@@ -1,0 +1,22 @@
+---
+source: tests/git_status.rs
+expression: "render(&status(fixture(\"worktree-bases\")), &facts)"
+---
+No uncommitted changes.
+
+Branch feat/a:
+  ytwp a second
+  ulvk a first
+
+Worktree feat-on-a at /home/u/.gitbutler-worktrees/repo/feat-on-a, on commit ulvk of feat/a:
+  Branch feat/on-a:
+    tltz x on a
+
+Worktree feat-on-wt at /home/u/.gitbutler-worktrees/repo/feat-on-wt, on commit tltz of feat/on-a:
+  Branch feat/on-wt, no commits
+
+Worktree unrelated at /home/u/.gitbutler-worktrees/repo/unrelated, no history found in common with origin/main:
+  Branch unrelated:
+    sskv unrelated first
+
+Target origin/main, up to date.

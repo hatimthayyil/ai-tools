@@ -1,0 +1,29 @@
+---
+source: tests/git_status.rs
+expression: "render(&status(fixture(\"integration\")), &target())"
+---
+Uncommitted changes in the main checkout at /home/u/repo:
+  modified base2.txt
+
+Branch feat/c:
+  uzpn c second
+  lsnp c first
+
+Branch feat/b:
+  oxmy b second
+  vkov b first
+
+Branch feat/a2, stacked on feat/a1:
+  nyos a2 second
+  pkmk a2 first
+Branch feat/a1:
+  oomq a1 second
+  xlrl a1 first
+
+Branch feat/d, stacked on integration/x:
+  ynqx d first
+Branch integration/x:
+  rtxt x direct commit
+  mxvo Merge branch 'feat/a1'
+
+Target origin/main, up to date.

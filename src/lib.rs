@@ -23,4 +23,5 @@ pub mod tell;
 pub mod text;
 pub mod thread;
 pub mod tree;
+pub mod vcs;
 pub mod view;

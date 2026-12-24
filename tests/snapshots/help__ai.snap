@@ -17,6 +17,7 @@ Commands:
   commit       Commit what waits to be committed to ~/ai, after any commit under way.
   backup       Back up every harness's transcripts with restic: a local repository, and a remote one
                if set.
+  git          Git through GitButler's but, in plain text for agents: ai git status.
   convert      Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's
                threads and settings.
   completions  Print a completion script for a shell: ai completions bash.

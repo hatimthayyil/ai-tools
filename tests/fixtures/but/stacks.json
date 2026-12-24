@@ -1,0 +1,191 @@
+{
+  "uncommittedChanges": [
+    {
+      "cliId": "wzzk",
+      "filePath": "base2.txt",
+      "changeType": "modified"
+    }
+  ],
+  "stacks": [
+    {
+      "cliId": "i0",
+      "assignedChanges": [],
+      "branches": [
+        {
+          "cliId": "at",
+          "name": "feat/c",
+          "commits": [
+            {
+              "cliId": "uzpn",
+              "changeId": "uzpnzkulywlylsmmrywvltlvvzqrxpkl",
+              "commitId": "33698675180408cd8a49b9b1f5b89a0353db8241",
+              "createdAt": "2026-12-10T22:31:22+00:00",
+              "message": "c second",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            },
+            {
+              "cliId": "lsnp",
+              "changeId": "lsnpvtwxxnomllxoknztvvumsozqulvp",
+              "commitId": "544ed59b54decc4db192dd51be2660d415231b9b",
+              "createdAt": "2026-12-10T22:31:21+00:00",
+              "message": "c first",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            }
+          ],
+          "upstreamCommits": [],
+          "branchStatus": "completelyUnpushed",
+          "reviewId": null,
+          "ci": null
+        }
+      ]
+    },
+    {
+      "cliId": "j0",
+      "assignedChanges": [],
+      "branches": [
+        {
+          "cliId": "eat",
+          "name": "feat/b",
+          "commits": [
+            {
+              "cliId": "oxmy",
+              "changeId": "oxmywxuzptupwylxukyqsvkulwuukuoy",
+              "commitId": "1d93d266066a50f9d054f12d8f87b7ade7d68918",
+              "createdAt": "2026-12-10T22:31:20+00:00",
+              "message": "b second",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            },
+            {
+              "cliId": "vkov",
+              "changeId": "vkovlswkyykryxtllsynnznuyvrzsovp",
+              "commitId": "2a3ed094474f746fc57adeaa4de5f677ed72062a",
+              "createdAt": "2026-12-10T22:31:19+00:00",
+              "message": "b first",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            }
+          ],
+          "upstreamCommits": [],
+          "branchStatus": "completelyUnpushed",
+          "reviewId": null,
+          "ci": null
+        }
+      ]
+    },
+    {
+      "cliId": "k0",
+      "assignedChanges": [],
+      "branches": [
+        {
+          "cliId": "g0",
+          "name": "feat/a2",
+          "commits": [
+            {
+              "cliId": "nyos",
+              "changeId": "nyoswqztvzvxwroqltnnyvumzyswonmr",
+              "commitId": "5c5a87ee975e371768df8db18bef0a94aa9f8f2b",
+              "createdAt": "2026-12-10T22:31:18+00:00",
+              "message": "a2 second",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            },
+            {
+              "cliId": "pkmk",
+              "changeId": "pkmkosqnqkknoxllooovspkoyqsqptsv",
+              "commitId": "479ec751ed2b35036073d91e7bc17432d622794f",
+              "createdAt": "2026-12-10T22:31:17+00:00",
+              "message": "a2 first",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            }
+          ],
+          "upstreamCommits": [],
+          "branchStatus": "completelyUnpushed",
+          "reviewId": null,
+          "ci": null
+        },
+        {
+          "cliId": "h0",
+          "name": "feat/a1",
+          "commits": [
+            {
+              "cliId": "oomq",
+              "changeId": "oomqttvmslovltkwpntqqlqokzmtqnps",
+              "commitId": "4635874b717b0da055b1fd89bea36c8a2d961c20",
+              "createdAt": "2026-12-10T22:31:11+00:00",
+              "message": "a1 second",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            },
+            {
+              "cliId": "xlrl",
+              "changeId": "xlrlslpyqpwntpupnwnstysurrnktvwn",
+              "commitId": "3bc1e7357befcabebb9439ec3c7dc3945863c341",
+              "createdAt": "2026-12-10T22:31:11+00:00",
+              "message": "a1 first",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            }
+          ],
+          "upstreamCommits": [],
+          "branchStatus": "completelyUnpushed",
+          "reviewId": null,
+          "ci": null
+        }
+      ]
+    }
+  ],
+  "mergeBase": {
+    "cliId": "",
+    "commitId": "ae46af0865f28ce133259cafef2c6d850d83f389",
+    "createdAt": "2026-12-10T22:31:05+00:00",
+    "message": "initial\n",
+    "authorName": "Test",
+    "authorEmail": "t@example.com",
+    "conflicted": null,
+    "reviewId": null,
+    "changes": null
+  },
+  "upstreamState": {
+    "behind": 0,
+    "latestCommit": {
+      "cliId": "",
+      "commitId": "ae46af0865f28ce133259cafef2c6d850d83f389",
+      "createdAt": "2026-12-10T22:31:05+00:00",
+      "message": "initial\n",
+      "authorName": "Test",
+      "authorEmail": "t@example.com",
+      "conflicted": null,
+      "reviewId": null,
+      "changes": null
+    },
+    "lastFetched": "2026-12-10T22:33:39.044+00:00"
+  }
+}

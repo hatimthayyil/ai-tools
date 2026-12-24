@@ -1,0 +1,12 @@
+{
+  "uncommittedChanges": [
+    {
+      "cliId": "ynwl",
+      "filePath": "u.txt",
+      "changeType": "added"
+    }
+  ],
+  "stacks": [],
+  "mergeBase": null,
+  "upstreamState": null
+}

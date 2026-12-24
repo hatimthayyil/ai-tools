@@ -1,0 +1,15 @@
+---
+source: tests/git_status.rs
+expression: "render(&status(fixture(\"worktree-rebasing\")), &facts)"
+---
+No uncommitted changes.
+
+Branch feat/a:
+  yptw a second
+  otru a first
+
+Worktree feat-w at /home/u/.gitbutler-worktrees/repo/feat-w:
+  No branch (detached HEAD):
+    mypp w first
+
+Target origin/main, up to date.
