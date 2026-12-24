@@ -203,7 +203,7 @@ fn reply(task: &str) -> String {
         .map(|c| c.get(1).or(c.get(2)).unwrap().as_str())
         .collect();
     let line = format!("{verb} [{}]..[{}]", ids[0], ids[ids.len() - 1]);
-    format!("{line:.<300}")
+    format!("<summary>{line:.<300}</summary>")
 }
 
 struct Model(Arc<Fake>);

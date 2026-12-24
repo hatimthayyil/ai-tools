@@ -216,7 +216,7 @@ fn long(i: u64) -> String {
     format!("message {i} {}", "x".repeat(600))
 }
 
-/// A model that answers each call with `reply(step block, attempt)`.
+/// A model whose whole reply to each request is `reply(step block, attempt)`.
 type Reply = dyn Fn(&str, usize) -> Result<String> + Send + Sync;
 
 struct Fake {
@@ -226,6 +226,8 @@ struct Fake {
     running: AtomicUsize,
     peak: AtomicUsize,
     log: Mutex<Vec<String>>,
+    /// What each request after a call's first says.
+    retries: Mutex<Vec<String>>,
     meet: Option<Meet>,
     /// Calls a build runs through it at once.
     jobs: usize,
@@ -245,7 +247,14 @@ struct Meet {
 const MEET: Duration = Duration::from_secs(5);
 
 impl Fake {
+    /// A model that puts what `reply` gives between the tags it is asked for.
     fn new(reply: impl Fn(&str, usize) -> Result<String> + Send + Sync + 'static) -> Fake {
+        Fake::untagged(move |step, attempt| {
+            Ok(format!("<summary>{}</summary>", reply(step, attempt)?))
+        })
+    }
+
+    fn untagged(reply: impl Fn(&str, usize) -> Result<String> + Send + Sync + 'static) -> Fake {
         Fake {
             reply: Box::new(reply),
             calls: AtomicUsize::new(0),
@@ -253,6 +262,7 @@ impl Fake {
             running: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             log: Mutex::default(),
+            retries: Mutex::default(),
             meet: None,
             jobs: JOBS,
         }
@@ -346,7 +356,7 @@ impl Conversation for FakeConv {
             f.log.lock().unwrap().push(tag(&self.step));
         } else {
             assert_eq!(message.len(), 1);
-            assert!(message[0].text.ends_with("keep the meaning of what stays."));
+            f.retries.lock().unwrap().push(message[0].text.clone());
         }
         self.attempt += 1;
         let now = f.running.fetch_add(1, Ordering::SeqCst) + 1;
@@ -816,6 +826,14 @@ fn overshoots_are_retried_in_the_same_conversation() {
         (1, 3)
     );
     assert_eq!(c.mem().text(Coord::leaf(0)).unwrap().len(), 480);
+    let retries = fake.retries.lock().unwrap().clone();
+    assert!(
+        retries.iter().all(
+            |r| r.contains("too long to save. Write it again in at most ")
+                && r.contains(", between the same tags. ")
+        ),
+        "{retries:?}"
+    );
 
     Append {
         msg: "t".into(),
@@ -838,6 +856,75 @@ fn overshoots_are_retried_in_the_same_conversation() {
         695,
         "the shortest try"
     );
+}
+
+/// A memory of one long message, built by a model that gives `replies` in turn: what the build
+/// printed, the memory's view, and the requests after the first.
+fn built_from(replies: &[&str]) -> (Out, String, Vec<String>) {
+    let (_home, d) = store();
+    Append {
+        msg: "t".into(),
+        items: vec![msg(Kind::User, long(0))],
+    }
+    .apply(&Store::open(&site(&d)).unwrap())
+    .unwrap();
+    let said = AtomicUsize::new(0);
+    let replies: Vec<String> = replies.iter().map(|r| r.to_string()).collect();
+    let fake = Arc::new(Fake::untagged(move |_, _| {
+        let n = said.fetch_add(1, Ordering::SeqCst);
+        Ok(replies[n % replies.len()].clone())
+    }));
+    let built = run_rt(&d, &runtime(Arc::new(Model(fake.clone()))), &["build"]);
+    let retries = fake.retries.lock().unwrap().clone();
+    (built, run(&d, &["view"]).stdout, retries)
+}
+
+#[test]
+fn only_what_is_between_the_tags_is_saved() {
+    // The remarks alone would be over the limit.
+    let remarks = "I left out much, as the text is long. ".repeat(20);
+    let cases = [
+        (
+            format!("Here it is:\n<summary>user: keep replies\nshort</summary>\n{remarks}"),
+            "user: keep replies short",
+        ),
+        (
+            "<summary>ai: a reply goes between <summary> and </summary> now</summary>".into(),
+            "ai: a reply goes between <summary> and </summary> now",
+        ),
+    ];
+    for (reply, saved) in cases {
+        let (built, view, retries) = built_from(&[&reply]);
+        assert_eq!(built.code, 0, "{}", built.stdout);
+        assert!(view.contains(&format!("0|{saved}\n")), "{view}");
+        assert_eq!(retries, [""; 0]);
+    }
+}
+
+#[test]
+fn a_reply_without_the_tags_is_asked_for_again_once_and_never_saved() {
+    let (built, view, retries) =
+        built_from(&["Shall I go on?", "<summary>ai: fixed the parser</summary>"]);
+    assert_eq!(built.code, 0, "{}", built.stdout);
+    assert!(view.contains("0|ai: fixed the parser\n"), "{view}");
+    assert_eq!(
+        retries,
+        [
+            "Your reply has no <summary> tag, so nothing was saved. Write the summary again, between <summary> and </summary>."
+        ]
+    );
+
+    let (built, view, retries) = built_from(&["Shall I go on?", "<summary>Shall I?"]);
+    assert_eq!(built.code, 1, "{}", built.stdout);
+    assert!(
+        built.stdout.contains(
+            "asked twice, the model's reply has no </summary> tag after <summary>; it starts \"<summary>Shall I?\""
+        ),
+        "{}",
+        built.stdout
+    );
+    assert!(!view.contains("Shall I"), "{view}");
+    assert_eq!(retries.len(), 4, "once in each of the 4 tries: {retries:?}");
 }
 
 /// Each failure in `events`: its node, its error and the try after it.
@@ -913,7 +1000,12 @@ fn failures_are_retried_and_each_reported() {
     let leaf = Coord::leaf(1);
     assert_eq!(
         failures(&events),
-        [(leaf, "empty reply", 2), (leaf, "empty reply", 3)]
+        [(
+            leaf,
+            "asked twice, the model's reply has nothing between <summary> and </summary>; \
+             it starts \"<summary>  </summary>\"",
+            2
+        )]
     );
     assert!(
         events.contains(&Event::Joined(Coord::new(1, 0))),

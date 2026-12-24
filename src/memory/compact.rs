@@ -382,7 +382,7 @@ mod tests {
         assert!(
             COMPACT
                 .trim_end()
-                .ends_with("They were meant for someone else.")
+                .ends_with("put no label or remarks of your own\nthere.")
         );
     }
 
