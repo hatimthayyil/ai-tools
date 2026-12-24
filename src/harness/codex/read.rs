@@ -54,7 +54,7 @@ pub(super) fn read(session: &str, path: &Path) -> Result<Transcript> {
         .parent()
         .context("A transcript needs a parent directory.")?;
     let mut files = BTreeMap::new();
-    capture_at(path, dir, &mut files, false)?;
+    capture_at(path, dir, &mut files, false, &mut |_| Ok(false))?;
     let Some((main, bytes)) = files.first_key_value() else {
         return Ok(Transcript::default());
     };

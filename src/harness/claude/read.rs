@@ -1,6 +1,12 @@
 //! Claude Code's transcripts read into the neutral model: a session's transcript, the files of
 //! its companion folder, the transcript's path without its extension, and its subagents'
 //! transcripts there, `subagents/agent-<agent>.jsonl`.
+//!
+//! A session moved to the background goes on in another, whose folder links to the subagents'
+//! files in the first one's. A subagent that still runs goes on there and writes on through the
+//! link, so its transcript is one file, in the first session's folder. It is read from either
+//! session, as the first one's: the first may never run again, and a thread knows an entry by its
+//! id, whichever session it met it in. It is a file of the first session alone.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -22,7 +28,7 @@ const INTERRUPT: &str = "[Request interrupted by user";
 /// The session's transcript at `path` and its companion folder's files, read into items; empty
 /// while neither is there.
 pub(super) fn read(session: &str, path: &Path) -> Result<Transcript> {
-    let files = capture(path)?;
+    let (files, links) = capture(path)?;
     if files.is_empty() {
         return Ok(Transcript::default());
     }
@@ -36,7 +42,7 @@ pub(super) fn read(session: &str, path: &Path) -> Result<Transcript> {
     let items = files
         .get(name)
         .map_or_else(Vec::new, |bytes| parse_bytes(session, bytes));
-    let agents = subagents_from(dir, &files, &name.with_extension(""), session)?;
+    let agents = subagents_from(dir, &files, &links, &name.with_extension(""), session)?;
     let rewritten = files.keys().filter(|f| rewrites(f)).cloned().collect();
     Ok(Transcript {
         items,
@@ -55,20 +61,86 @@ pub(super) fn items(session: &str, path: &Path) -> Result<Vec<Item>> {
     Ok(parse_bytes(session, &bytes))
 }
 
-/// The files of the session whose transcript is at `path`, by their path in the transcript's
-/// directory: the transcript, and every file under its companion folder, the transcript's path
-/// without its extension.
-fn capture(path: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+/// The files of a session, by their path in the transcript's directory.
+type Files = BTreeMap<PathBuf, Vec<u8>>;
+
+/// The files of other sessions' subagents a session's `subagents` folder links to, by name: the
+/// session whose folder holds each, and its bytes.
+type Links = BTreeMap<String, (String, Vec<u8>)>;
+
+/// The files of the session whose transcript is at `path`: the transcript, and every file under
+/// its companion folder, the transcript's path without its extension. Beside them, the subagents'
+/// files of other sessions that folder links to ([`linked`]); any other link is an error.
+fn capture(path: &Path) -> Result<(Files, Links)> {
     let parent = path
         .parent()
         .context("A transcript needs a parent directory.")?;
-    let mut files = BTreeMap::new();
-    capture_at(path, parent, &mut files, false)?;
+    let (mut files, mut links) = (Files::new(), Links::new());
+    capture_at(path, parent, &mut files, false, &mut |_| Ok(false))?;
     let companion = path.with_extension("");
     if companion != path {
-        capture_at(&companion, parent, &mut files, true)?;
+        let agents = companion.join("subagents");
+        capture_at(&companion, parent, &mut files, true, &mut |link| {
+            if link.parent() != Some(&agents) {
+                return Ok(false);
+            }
+            let Some(l) = linked(link, parent)? else {
+                return Ok(false);
+            };
+            if let Some(bytes) = l.bytes {
+                links.insert(l.name, (l.session, bytes));
+            }
+            Ok(true)
+        })?;
     }
-    Ok(files)
+    Ok((files, links))
+}
+
+/// A subagent's file that another session's folder links to: its name, the session whose folder
+/// holds it, and its bytes, none when it is gone, as when Claude Code deleted that session or the
+/// folder of them all was moved.
+struct Linked {
+    name: String,
+    session: String,
+    bytes: Option<Vec<u8>>,
+}
+
+/// The file `link` leads to, when it is a subagent's file of the same name of another session of
+/// the project folder `dir`: `<session>/subagents/agent-<agent>.jsonl` or its `.meta.json`. Of a
+/// file that is gone, only its path is asked to end so. `None` for a link to anything else.
+fn linked(link: &Path, dir: &Path) -> Result<Option<Linked>> {
+    let cannot = || format!("Cannot read {}.", link.display());
+    let (file, is_gone) = match fs::canonicalize(link) {
+        Ok(file) => (file, false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            (fs::read_link(link).with_context(cannot)?, true)
+        }
+        Err(e) => return Err(e).with_context(cannot),
+    };
+    let session = file.parent().and_then(Path::parent);
+    let project = session.and_then(Path::parent);
+    let dir = fs::canonicalize(dir).with_context(cannot)?;
+    let is_here = is_gone || project == Some(dir.as_path());
+    let names = session
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .zip(link.file_name().and_then(|n| n.to_str()));
+    let Some((session, name)) = names else {
+        return Ok(None);
+    };
+    if !is_here || !is_agents(&file) || file.file_name() != link.file_name() {
+        return Ok(None);
+    }
+    let bytes = match is_gone {
+        true => None,
+        false if !file.is_file() => return Ok(None),
+        false => Some(fs::read(&file).with_context(cannot)?),
+    };
+    Ok(Some(Linked {
+        name: name.into(),
+        session: session.into(),
+        bytes,
+    }))
 }
 
 fn parse_bytes(session: &str, bytes: &[u8]) -> Vec<Item> {
@@ -77,45 +149,54 @@ fn parse_bytes(session: &str, bytes: &[u8]) -> Vec<Item> {
     chain.items
 }
 
+/// Whether `path` is named as a file of a subagent: `subagents/agent-<agent>.jsonl`, or its
+/// `.meta.json`.
+fn is_agents(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str());
+    path.parent().and_then(Path::file_name) == Some("subagents".as_ref())
+        && name.is_some_and(|n| {
+            n.starts_with("agent-") && (n.ends_with(".jsonl") || n.ends_with(".meta.json"))
+        })
+}
+
 /// Whether Claude Code rewrites the session file at `path`, relative to the transcript's
 /// directory or absolute, in place by design rather than only appending to it: a subagent's
 /// `<session>/subagents/agent-<agent>.meta.json`, rewritten as the subagent's state changes.
 pub(super) fn rewrites(path: &Path) -> bool {
-    let in_subagents = path.parent().and_then(Path::file_name) == Some("subagents".as_ref());
-    let meta = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with("agent-") && n.ends_with(".meta.json"));
-    in_subagents && meta
+    is_agents(path) && path.extension() == Some("json".as_ref())
 }
 
-/// The subagents in `files`, the session's files by their path in `dir`, under `companion`: the
-/// transcript's name without its extension. A subagent that ran on through a `/clear` wrote
-/// its entries before it under another session; it is read whole, [`earlier`] parts first.
+/// The subagents in `files`, the session's files by their path in `dir`, under `companion`, the
+/// transcript's name without its extension, and those in `links`, each as of the session whose
+/// folder holds it. A subagent that ran on through a `/clear` wrote its entries before it under
+/// another session; it is read whole, [`earlier`] parts first.
 fn subagents_from(
     dir: &Path,
-    files: &BTreeMap<PathBuf, Vec<u8>>,
+    files: &Files,
+    links: &Links,
     companion: &Path,
     session: &str,
 ) -> Result<Vec<Subagent>> {
     let agents = companion.join("subagents");
+    let own = files
+        .iter()
+        .filter(|(file, _)| file.parent() == Some(agents.as_path()))
+        .filter_map(|(file, bytes)| Some((file.file_name()?.to_str()?, session, companion, bytes)));
+    let others = links
+        .iter()
+        .map(|(name, (s, bytes))| (name.as_str(), s.as_str(), Path::new(s), bytes));
     let mut out = Vec::new();
-    for (file, bytes) in files {
-        if file.parent() != Some(agents.as_path()) {
-            continue;
-        }
-        let name = file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
+    for (name, session, companion, bytes) in own.chain(others) {
         let Some(agent) = name
             .strip_prefix("agent-")
             .and_then(|n| n.strip_suffix(".jsonl"))
         else {
             continue;
         };
+        let meta = format!("agent-{agent}.meta.json");
         let meta: Value = files
-            .get(&file.with_extension("meta.json"))
+            .get(&agents.join(&meta))
+            .or(links.get(&meta).map(|(_, bytes)| bytes))
             .and_then(|b| serde_json::from_slice(b).ok())
             .unwrap_or_default();
         let field = |k: &str| meta[k].as_str().unwrap_or_default().to_string();
@@ -161,7 +242,8 @@ fn first_parent(bytes: &[u8]) -> Option<String> {
 /// What the subagent whose transcript is named `file` wrote before the entry that hangs on
 /// `parent`, oldest first, each part with its session. A `/clear` moves a running subagent's
 /// transcript to the new session's folder: each part sits under another session of `dir`,
-/// beside `companion`, and the first entry of one names the last of the part before it.
+/// beside `companion`, and the first entry of one names the last of the part before it. A link to
+/// a part ([`linked`]) is passed over: the part is in another folder of `dir`, read there.
 fn earlier(
     dir: &Path,
     companion: &Path,
@@ -177,6 +259,9 @@ fn earlier(
             continue;
         };
         let part = e.path().join("subagents").join(file);
+        if part.is_symlink() {
+            continue;
+        }
         match fs::read(&part) {
             Ok(bytes) => parts.push((session.to_string(), bytes)),
             Err(e)

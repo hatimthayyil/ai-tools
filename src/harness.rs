@@ -265,13 +265,15 @@ pub struct Started {
 }
 
 /// Reads the file at `path` into `files`, by its path in `parent`; a folder, when
-/// `allow_directory`, with every file under it. Nothing at `path` adds nothing. A link, or a
-/// folder where it is not allowed, is an error: a session's files are its harness's own.
+/// `allow_directory`, with every file under it. Nothing at `path` adds nothing, and neither does a
+/// link that `link`, asked for each, answers it has read itself. Another link, or a folder where
+/// it is not allowed, is an error: a session's files are its harness's own.
 fn capture_at(
     path: &Path,
     parent: &Path,
     files: &mut BTreeMap<PathBuf, Vec<u8>>,
     allow_directory: bool,
+    link: &mut dyn FnMut(&Path) -> Result<bool>,
 ) -> Result<()> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -281,6 +283,9 @@ fn capture_at(
         }
     };
     if meta.is_symlink() {
+        if link(path)? {
+            return Ok(());
+        }
         bail!(
             "A session's file must be a regular file, not a symbolic link: {}.",
             path.display()
@@ -293,7 +298,7 @@ fn capture_at(
         for entry in
             fs::read_dir(path).with_context(|| format!("Cannot read {}.", path.display()))?
         {
-            capture_at(&entry?.path(), parent, files, true)?;
+            capture_at(&entry?.path(), parent, files, true, link)?;
         }
     } else if meta.is_file() {
         let relative = path.strip_prefix(parent)?.to_path_buf();

@@ -89,7 +89,7 @@ impl Adapter for Claude {
     }
 
     /// The transcript at `path` with the files of its companion folder, the transcript's path
-    /// without its extension, and the subagents whose transcripts are there.
+    /// without its extension, and the subagents whose transcripts are there or linked there.
     fn read(&self, session: &str, path: &Path) -> Result<Transcript> {
         read::read(session, path)
     }

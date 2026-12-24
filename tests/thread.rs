@@ -430,6 +430,210 @@ fn a_fork_adds_only_its_new_entries() {
     );
 }
 
+/// The files of `fixtures/claude/moved`, laid out in `r` as Claude Code does it: session s-1,
+/// moved to the background as `s-2`, with a subagent of s-1's that ran on in s-2, whose folder
+/// links to its files. The subagent's transcript holds its first `written` lines.
+fn moved(r: &Repo, written: usize) -> (PathBuf, PathBuf) {
+    let before = r.transcript("s-1", &lines("moved/before.jsonl"));
+    let after = r.transcript("s-2", &lines("moved/after.jsonl"));
+    let agents = |p: &Path| p.with_extension("").join("subagents");
+    for p in [&before, &after] {
+        fs::create_dir_all(agents(p)).unwrap();
+    }
+    let agent = lines("moved/agent.jsonl")[..written].concat();
+    let meta = text(&fixture("moved/agent.meta.json"));
+    for (name, held) in [
+        ("agent-e5f6a7b8c9d0e1f2a.jsonl", agent),
+        ("agent-e5f6a7b8c9d0e1f2a.meta.json", meta),
+    ] {
+        let file = agents(&before).join(name);
+        fs::write(&file, held).unwrap();
+        let link = agents(&after).join(name);
+        if !link.is_symlink() {
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+        }
+    }
+    (before, after)
+}
+
+#[test]
+fn a_session_moved_to_the_background_goes_on_after_the_first_one_each_entry_once() {
+    for first_is_synced in [true, false] {
+        let r = Repo::new();
+        let store = r.store();
+        let (before, after) = moved(&r, 4);
+        if first_is_synced {
+            attach("dev", "claude", "s-1", Some(&before))
+                .apply(&store)
+                .unwrap();
+        }
+        attach("dev", "claude", "s-2", Some(&after))
+            .apply(&store)
+            .unwrap();
+        // The subagent writes on, through the link, into the first session's folder.
+        moved(&r, 5);
+        sync("claude", "s-2", None).apply(&store).unwrap();
+        let s = store.thread("dev").unwrap().snapshot().unwrap();
+        assert_eq!(
+            links(&s.items().unwrap()),
+            ["u1<-", "a1<-u1", "r1<-a1", "a2<-r1", "u2<-a2", "a3<-u2"],
+            "the copies are the entries they were copied from"
+        );
+        let agents = s.agents().unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].description, "Find the callers");
+        assert_eq!(
+            s.item(agents[0].call.unwrap()).unwrap().id.entry,
+            "a1",
+            "the subagent hangs on the call that started it"
+        );
+        let items = s.agent_items("claude", &agents[0].agent).unwrap();
+        assert_eq!(
+            links(&items),
+            ["s1<-", "sa1<-s1", "sr1<-sa1", "sm1<-sr1", "sa2<-sr1"]
+        );
+        assert!(items.iter().all(|i| i.id.session == "s-1"));
+        let state = r.state("dev");
+        let again = sync("claude", "s-2", None).apply(&store).unwrap();
+        assert!(matches!(again, Synced::Attached { added, .. } if added.is_empty()));
+        assert_eq!(r.state("dev"), state, "a sync adds nothing");
+    }
+}
+
+#[test]
+fn a_subagents_file_a_folder_links_to_is_recorded_for_the_session_that_holds_it_alone() {
+    let r = Repo::new();
+    let store = r.store();
+    let (before, after) = moved(&r, 4);
+    for (session, path) in [("s-1", &before), ("s-2", &after)] {
+        attach("dev", "claude", session, Some(path))
+            .apply(&store)
+            .unwrap();
+    }
+    moved(&r, 5);
+    for session in ["s-2", "s-1", "s-2"] {
+        assert!(unheld(sync("claude", session, None).apply(&store).unwrap()).is_empty());
+    }
+    let name = "subagents/agent-e5f6a7b8c9d0e1f2a.jsonl";
+    let held = before.with_extension("").join(name);
+    assert_source(&r, "dev", &held, &fs::read(&held).unwrap());
+    let link = after.with_extension("").join(name);
+    assert_eq!(source(&r, "dev", &link), None);
+}
+
+#[test]
+fn a_link_to_a_subagents_file_that_is_gone_is_passed_over() {
+    let r = Repo::new();
+    let (before, after) = moved(&r, 5);
+    fs::remove_dir_all(before.with_extension("")).unwrap();
+    let add = attach("dev", "claude", "s-2", Some(&after));
+    let added = add.clone().apply(&r.store()).unwrap().added;
+    assert_eq!((added.items, added.agent_items), (0..6, 0));
+
+    // As when the folder that holds every session was moved.
+    let link = after.with_extension("").join("subagents/agent-b.jsonl");
+    let old = "/gone/projects/-repo/s-1/subagents/agent-b.jsonl";
+    std::os::unix::fs::symlink(old, &link).unwrap();
+    assert!(add.clone().apply(&r.store()).unwrap().added.is_empty());
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("/gone/notes.jsonl", &link).unwrap();
+    assert!(add.apply(&r.store()).is_err(), "a path of another kind");
+}
+
+#[test]
+fn a_link_to_anything_but_another_sessions_subagents_file_is_refused() {
+    let r = Repo::new();
+    let store = r.store();
+    let (before, after) = moved(&r, 5);
+    let add = attach("dev", "claude", "s-2", Some(&after));
+    let (first, second) = (before.with_extension(""), after.with_extension(""));
+    let write = |p: PathBuf| {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, lines("moved/agent.jsonl")[0].as_str()).unwrap();
+        p
+    };
+    let elsewhere = write(r.dir.path().join("elsewhere/x/subagents/agent-b.jsonl"));
+    let nested = write(first.join("deep/subagents/agent-b.jsonl"));
+    let beside = write(first.join("agent-b.jsonl"));
+    let folder = first.join("subagents/agent-c.jsonl");
+    fs::create_dir(&folder).unwrap();
+    let agent = write(first.join("subagents/agent-b.jsonl"));
+    for (link, to, why) in [
+        ("subagents/agent-b.jsonl", &elsewhere, "in another folder"),
+        ("subagents/agent-b.jsonl", &nested, "deeper in a session's"),
+        ("subagents/agent-b.jsonl", &beside, "not in subagents"),
+        ("subagents/agent-c.jsonl", &folder, "a folder"),
+        ("subagents/agent-c.jsonl", &agent, "another subagent's"),
+        ("subagents/notes.jsonl", &agent, "from no subagent's name"),
+        ("deep/subagents/agent-b.jsonl", &agent, "from deeper"),
+        ("tool-results", &first, "from another place"),
+    ] {
+        let link = second.join(link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, &link).unwrap();
+        let refused = add.clone().apply(&store).unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            format!(
+                "A session's file must be a regular file, not a symbolic link: {}.",
+                real(&link).display()
+            ),
+            "{why}"
+        );
+        fs::remove_file(&link).unwrap();
+    }
+    std::os::unix::fs::symlink(&agent, second.join("subagents/agent-b.jsonl")).unwrap();
+    assert_eq!(add.apply(&store).unwrap().added.agent_items, 6);
+}
+
+#[test]
+fn a_subagent_that_ran_on_through_a_move_and_a_clear_is_one_each_entry_once() {
+    let r = Repo::new();
+    let store = r.store();
+    // Folders that link to the first session's file, some made before it and some after.
+    let name = "subagents/agent-e5f6a7b8c9d0e1f2a.jsonl";
+    let held = r.dir.path().join("s-1").join(name);
+    let link = |s: &str| {
+        let at = r.dir.path().join(s).join(name);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&held, at).unwrap();
+    };
+    link("s-0");
+    let (before, after) = moved(&r, 4);
+    link("s-4");
+    attach("dev", "claude", "s-1", Some(&before))
+        .apply(&store)
+        .unwrap();
+    // The move went on in s-2, which a /clear ended: the subagent's next entries are s-3's.
+    let cleared = r.transcript("s-3", &[]);
+    let own = r.dir.path().join("s-3").join(name);
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, &lines("moved/agent.jsonl")[4]).unwrap();
+    for (session, path) in [("s-3", &cleared), ("s-2", &after)] {
+        attach("dev", "claude", session, Some(path))
+            .apply(&store)
+            .unwrap();
+    }
+    let s = store.thread("dev").unwrap().snapshot().unwrap();
+    let items = s.agent_items("claude", "e5f6a7b8c9d0e1f2a").unwrap();
+    assert_eq!(
+        links(&items),
+        ["s1<-", "sa1<-s1", "sr1<-sa1", "sm1<-sr1", "sa2<-sr1"]
+    );
+
+    let read = read("claude", "s-3", Some(&cleared)).unwrap();
+    let from: Vec<&str> = read.agents[0]
+        .items
+        .iter()
+        .map(|i| i.id.session.as_str())
+        .collect();
+    assert_eq!(
+        from,
+        ["s-1", "s-1", "s-1", "s-1", "s-3"],
+        "a part is the session's whose folder holds it, not of one that links to it"
+    );
+}
+
 #[test]
 fn detach_and_reattach_catch_up() {
     let r = Repo::new();
