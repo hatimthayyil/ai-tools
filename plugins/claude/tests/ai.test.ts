@@ -29,6 +29,7 @@ const REQUEST = 'Fold this session.'
 const ASKING = 'Writing a handoff. The fold follows it.'
 const HANDOFF = 'Where things stand: KIWI-9.'
 const HANDOFF_TURN = 'h1'
+const VARIABLE = 'DISABLE_AUTO_COMPACT'
 const OWN: PromptOrigin = { kind: 'plugin', name: 'ai', asUser: true }
 /** The instructions of `/catch-me-up` and `/pair`, by file, standing for the plugin's own. */
 const PROMPTS: Record<string, string> = {
@@ -159,6 +160,8 @@ function engine(on: On, answer: (args: Call) => Answer) {
   const limits: (number | undefined)[] = []
   /** `fails`: each run rejects. `holds`: what each run, once recorded, waits for before it answers, by its arguments. */
   const running: { fails: boolean; holds?: (args: Call) => Promise<void> | undefined } = { fails: false }
+  /** Each run that told ai of a resumed session's start, kept out of `calls`, and what it answers: on no thread. */
+  const resumed: { asked: Call[]; answer: Answer } = { asked: [], answer: said() }
   const spawns: Call[] = []
   const killed: Call[] = []
   /** `hangs`: each spawn runs until it is stopped. `holds`: each, once recorded, waits for it before it answers. */
@@ -172,6 +175,11 @@ function engine(on: On, answer: (args: Call) => Answer) {
   on('session.end', async (_$, e) => ({ sessionId: e.sessionId }))
   on('process.run', async (_$, e) => {
     const argv: Call = e.init?.stdin === undefined ? e.argv : [...e.argv, JSON.parse(e.init.stdin) as Sent]
+    if (sentOf(argv)?.source === 'resume') {
+      resumed.asked.push(argv)
+      const [exitCode, stdout, stderr] = resumed.answer
+      return { value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     calls.push(argv)
     limits.push(e.init?.timeoutMs)
     const held = running.holds?.(argv)
@@ -220,10 +228,37 @@ function engine(on: On, answer: (args: Call) => Answer) {
     logs.push(e.text)
     return { value: undefined }
   })
+  /**
+   * What automatic compaction goes by: `held`, the settings' `autoCompactEnabled`, none while
+   * undefined, unreadable while `fails`; and `variable`, `DISABLE_AUTO_COMPACT`, which each
+   * `$.env.set`, its value in `sets`, changes unless `answer` refuses it.
+   */
+  const auto: {
+    held?: boolean
+    fails: boolean
+    variable?: string
+    sets: (string | undefined)[]
+    answer: () => { value: { deny?: string } } | { deny: string }
+  } = { fails: false, sets: [], answer: () => ({ value: {} }) }
+  on('settings.read', () => {
+    // The kit skips a hook that throws, so the read finds no implementation and rejects.
+    if (auto.fails) throw new Error('unreadable')
+    return { value: auto.held === undefined ? {} : { autoCompactEnabled: auto.held } }
+  })
+  on('env.get', (_$, e) => ({ value: e.name === VARIABLE ? auto.variable : undefined }))
+  on('env.set', (_$, e) => {
+    if (e.name !== VARIABLE) throw new Error(`${e.name} set`)
+    auto.sets.push(e.value)
+    const answered = auto.answer()
+    if ('value' in answered && answered.value.deny === undefined) auto.variable = e.value
+    return answered
+  })
   return {
     clock,
     calls,
     limits,
+    auto,
+    resumed,
     running,
     spawns,
     killed,
@@ -851,92 +886,205 @@ test('a failed seed starts without the view and says why', async ($, on) => {
   expect(world.logs).toEqual([failed, "ai thread hook failed: Cannot read the hook's input."])
 })
 
-const CWD = '/repo'
-const OFF = ['DISABLE_AUTO_COMPACT', '1']
+/** The turn's end of session `SESSION`, its sync run to its end. */
+async function stopped($: Engine, world: World) {
+  await stop($)
+  await world.clock.advance(FLUSH_MS)
+}
 
-/**
- * The session coming up where the settings hold `autoCompactEnabled` as `held` (unset while
- * undefined, unreadable while `held.fails`) and the engine answers each `$.env.set` with
- * `answer`'s result.
- */
-function coming(
-  on: On,
-  held?: boolean | { fails: true },
-  answer: () => { value: { deny?: string } } | { deny: string } = () => ({ value: {} }),
-) {
+test('Claude Code coming up registers the commands and leaves automatic compaction as it is', async ($, on) => {
+  const world = engine(on, views)
   const commands: string[] = []
-  const sets: (string | undefined)[][] = []
   on('command.register', (_$, e) => {
     commands.push(e.name)
     return { value: { command: e.name } }
   })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
-  on('settings.read', () => {
-    // The kit skips a hook that throws, so the read finds no implementation and rejects.
-    if (typeof held === 'object') throw new Error('unreadable')
-    return { value: held === undefined ? {} : { autoCompactEnabled: held } }
+  expect(await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })).toEqual({ cwd: '/repo' })
+  expect(commands).toEqual(['fold', 'ai', 'recall', 'catch-me-up', 'pair', 'reply'])
+  expect(world.auto.sets).toEqual([])
+  expect(world.logs).toEqual([])
+})
+
+test('a new session of a thread starts with automatic compaction off, whether the settings are silent or turn it off', async ($, on) => {
+  const world = engine(on, views)
+  world.auto.held = false
+  await start($)
+  expect(world.auto.sets).toEqual(['1'])
+  await ai($, 'detach')
+  world.auto.held = undefined
+  await start($)
+  expect(world.auto.sets).toEqual(['1', undefined, '1'])
+  expect(world.logs).toEqual([])
+})
+
+test('a resumed session asks ai whether it is on a thread, and has automatic compaction off when it is', async ($, on) => {
+  const world = engine(on, views)
+  await start($, 'resume')
+  expect(world.resumed.asked).toEqual([hooked({ ...STARTUP, source: 'resume' })])
+  expect(world.auto.sets).toEqual([])
+  world.resumed.answer = onDev({ ...STARTUP, source: 'resume' })
+  expect((await start($, 'resume')).additionalContext).toEqual([PROJECT])
+  expect(world.auto.sets).toEqual(['1'])
+  expect(world.logs).toEqual([])
+})
+
+test('a session on no thread leaves automatic compaction as it is, from its start to its end', async ($, on) => {
+  const world = engine(on, unattached)
+  await start($)
+  await stopped($, world)
+  await clearTo($, SESSION, NEXT)
+  await world.clock.advance(FLUSH_MS)
+  await $.session.end({ reason: 'other', sessionId: NEXT, resume: { id: NEXT } })
+  expect(world.auto.sets).toEqual([])
+  expect(world.logs).toEqual([])
+})
+
+test('a session of a thread whose settings turn automatic compaction on keeps it, and detaching it changes nothing', async ($, on) => {
+  const world = engine(on, attaching)
+  world.auto.held = true
+  await start($)
+  await ai($, 'detach')
+  expect(world.auto.sets).toEqual([])
+  expect(world.logs).toEqual([])
+})
+
+test('/ai attach and new turn automatic compaction off from then on, and /ai detach puts back what was there', async ($, on) => {
+  const world = engine(on, args => (sentOf(args) === undefined ? attaching(args) : said()))
+  await start($)
+  await ai($, 'attach dev')
+  expect(world.auto.variable).toBe('1')
+  await ai($, 'attach other')
+  expect(world.auto.sets).toEqual(['1'])
+  await ai($, 'detach')
+  expect(world.auto.sets).toEqual(['1', undefined])
+  world.auto.variable = '0'
+  await ai($, 'new dev')
+  expect(world.auto.variable).toBe('1')
+  await ai($, 'detach')
+  expect(world.auto.variable).toBe('0')
+  expect(world.logs).toEqual([])
+})
+
+test('an /ai attach or detach that fails leaves automatic compaction as it is', async ($, on) => {
+  const world = engine(on, args => (sub(args) === 'attach' || sub(args) === 'detach' ? [1, '', 'locked\n'] : unattached(args)))
+  await start($)
+  await ai($, 'attach dev')
+  expect(world.auto.sets).toEqual([])
+  world.resumed.answer = onDev({ ...STARTUP, source: 'resume' })
+  await start($, 'resume')
+  await ai($, 'detach')
+  expect(world.auto.sets).toEqual(['1'])
+})
+
+test('a turn’s end that finds the session attached or detached outside /ai turns automatic compaction off or back', async ($, on) => {
+  let answer = said()
+  const world = engine(on, () => answer)
+  await start($)
+  answer = onDev({ ...STARTUP, hook_event_name: 'Stop' })
+  await stopped($, world)
+  await stopped($, world)
+  expect(world.auto.sets).toEqual(['1'])
+  answer = said()
+  await stopped($, world)
+  expect(world.auto.sets).toEqual(['1', undefined])
+  expect(world.logs).toEqual([])
+})
+
+test('a failure that names no thread leaves automatic compaction as it is, until a turn’s end names one', async ($, on) => {
+  let answer = said({ systemMessage: 'no view' })
+  const world = engine(on, () => answer)
+  await start($)
+  expect(world.auto.sets).toEqual([])
+  answer = onDev({ ...STARTUP, hook_event_name: 'Stop' })
+  await stopped($, world)
+  answer = said({ systemMessage: 'store locked' })
+  await stopped($, world)
+  expect(world.auto.sets).toEqual(['1'])
+  expect(world.logs).toEqual(['no view', 'store locked'])
+})
+
+test('a /clear leaves automatic compaction off, and a new session kept on no thread gets it back as its first turn ends', async ($, on) => {
+  const { on: threads, answer } = tracking()
+  const world = engine(on, args => {
+    const event = sentOf(args)
+    return event?.hook_event_name === 'Stop' && !threads.has(event.session_id) ? said() : answer(args)
   })
-  on('env.set', (_$, e) => {
-    sets.push([e.name, e.value])
-    return answer()
-  })
-  return { commands, sets }
-}
-
-const come = ($: Engine) => $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-
-test('a session starts with automatic compaction off', async ($, on) => {
-  const world = engine(on, views)
-  const unset = coming(on)
-  expect(await come($)).toEqual({ cwd: CWD })
-  expect(unset.sets).toEqual([OFF])
-  expect(unset.commands).toEqual(['fold', 'ai', 'recall', 'catch-me-up', 'pair', 'reply'])
-  expect(world.logs).toEqual([])
+  await start($)
+  await clearTo($, SESSION, NEXT)
+  await world.clock.advance(FLUSH_MS)
+  expect(world.auto.sets).toEqual(['1'])
+  threads.delete(NEXT)
+  await clearTo($, NEXT, 's3')
+  await world.clock.advance(FLUSH_MS)
+  expect(world.auto.sets).toEqual(['1'])
+  await $.classic.Stop({ session_id: 's3', transcript_path: '/t/s3.jsonl', stop_hook_active: false })
+  await world.clock.advance(FLUSH_MS)
+  expect(world.auto.sets).toEqual(['1', undefined])
 })
 
-test('a session whose settings turn automatic compaction off starts with it off', async ($, on) => {
+test('a fork, or a session on no thread resumed in place of one on a thread, gets automatic compaction back', async ($, on) => {
   const world = engine(on, views)
-  const off = coming(on, false)
-  expect(await come($)).toEqual({ cwd: CWD })
-  expect(off.sets).toEqual([OFF])
-  expect(world.logs).toEqual([])
+  await start($)
+  current.id = 'f1'
+  await $.classic.SessionStart({ source: 'fork', session_id: 'f1', transcript_path: '/t/f1.jsonl' })
+  expect(world.auto.sets).toEqual(['1', undefined])
+  expect(world.calls).toEqual([hooked(STARTUP)])
+  current.id = SESSION
+  world.resumed.answer = onDev({ ...STARTUP, source: 'resume' })
+  await start($, 'resume')
+  expect(world.auto.sets).toEqual(['1', undefined, '1'])
+  current.id = NEXT
+  world.resumed.answer = said()
+  await $.classic.SessionStart({ source: 'resume', session_id: NEXT, transcript_path: '/t/s2.jsonl' })
+  expect(world.auto.sets).toEqual(['1', undefined, '1', undefined])
 })
 
-test('a session whose settings turn automatic compaction on keeps it', async ($, on) => {
+test('a turn’s end told after another session took the place of its own changes nothing', async ($, on) => {
   const world = engine(on, views)
-  const kept = coming(on, true)
-  expect(await come($)).toEqual({ cwd: CWD })
-  expect(kept.sets).toEqual([])
-  expect(kept.commands).toEqual(['fold', 'ai', 'recall', 'catch-me-up', 'pair', 'reply'])
-  expect(world.logs).toEqual([])
+  await start($, 'resume')
+  await stop($)
+  current.id = NEXT
+  await $.classic.SessionStart({ source: 'resume', session_id: NEXT, transcript_path: '/t/s2.jsonl' })
+  await world.clock.advance(FLUSH_MS)
+  expect(world.calls).toEqual([hooked({ hook_event_name: 'Stop', session_id: SESSION, transcript_path: TRANSCRIPT })])
+  expect(world.auto.sets).toEqual([])
 })
 
-test('a session the engine keeps automatic compaction on in says why, and starts as it would', async ($, on) => {
-  const world = engine(on, views)
-  const held = coming(on, undefined, () => ({ value: { deny: 'your organization manages this variable' } }))
-  expect(await come($)).toEqual({ cwd: CWD })
-  expect(held.sets).toEqual([OFF])
-  expect(held.commands).toEqual(['fold', 'ai', 'recall', 'catch-me-up', 'pair', 'reply'])
+test('a session of a thread the engine keeps automatic compaction on in says why once, and starts as it would', async ($, on) => {
+  const world = engine(on, attaching)
+  world.auto.answer = () => ({ value: { deny: 'your organization manages this variable' } })
+  expect((await start($)).additionalContext).toEqual([PROJECT, VIEW])
+  await stopped($, world)
+  expect(world.auto.sets).toEqual(['1'])
+  await ai($, 'detach')
+  expect(world.auto.sets).toEqual(['1'])
   expect(world.logs).toEqual(['Automatic compaction stays on: your organization manages this variable'])
 })
 
 test('a refused switch for automatic compaction says why, and the session starts as it would', async ($, on) => {
   const world = engine(on, views)
-  const refused = coming(on, undefined, () => ({ deny: 'not from a plugin' }))
-  expect(await come($)).toEqual({ cwd: CWD })
-  expect(refused.commands).toEqual(['fold', 'ai', 'recall', 'catch-me-up', 'pair', 'reply'])
+  world.auto.answer = () => ({ deny: 'not from a plugin' })
+  expect((await start($)).additionalContext).toEqual([PROJECT, VIEW])
   expect(world.logs.length).toBe(1)
   expect(world.logs[0]).toMatch(/^Automatic compaction stays on: .*not from a plugin/)
 })
 
 test('a session whose settings cannot be read keeps automatic compaction on, says why, and starts as it would', async ($, on) => {
   const world = engine(on, views)
-  const unread = coming(on, { fails: true })
-  expect(await come($)).toEqual({ cwd: CWD })
-  expect(unread.sets).toEqual([])
-  expect(unread.commands).toEqual(['fold', 'ai', 'recall', 'catch-me-up', 'pair', 'reply'])
+  world.auto.fails = true
+  expect((await start($)).additionalContext).toEqual([PROJECT, VIEW])
+  expect(world.auto.sets).toEqual([])
   expect(world.logs.length).toBe(1)
   expect(world.logs[0]).toMatch(/^Automatic compaction stays on: ./)
+})
+
+test('an /ai detach whose switch back is refused says that automatic compaction stays off, and why', async ($, on) => {
+  const world = engine(on, attaching)
+  await start($)
+  world.auto.answer = () => ({ value: { deny: 'your organization manages this variable' } })
+  await ai($, 'detach')
+  expect(world.logs).toEqual(['Automatic compaction stays off: your organization manages this variable'])
 })
 
 test('a subagent compacts natively, leaving the view /fold built for the main conversation', async ($, on) => {
