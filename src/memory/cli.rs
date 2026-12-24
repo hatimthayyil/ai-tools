@@ -181,7 +181,7 @@ enum Command {
     Config,
     #[command(about = "bulk-load dated notes (bootstrap only).")]
     Import { file: PathBuf },
-    #[command(about = "count how often agents view, note, zoom, grep and show.")]
+    #[command(about = "count how often agents view, note, zoom, grep, index and show.")]
     Stats(Stats),
     #[command(
         hide = true,

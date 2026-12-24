@@ -15,7 +15,7 @@ use crate::{
     text::plural,
 };
 
-const CMDS: [&str; 5] = ["view", "note", "zoom", "grep", "show"];
+const CMDS: [&str; 6] = ["view", "note", "zoom", "grep", "index", "show"];
 const DAYS: i32 = 14;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -142,13 +142,19 @@ fn sessions(out: &mut dyn Write, calls: &[Call]) -> Result<()> {
         return Ok(());
     }
     writeln!(out, ", {n} woke.")?;
-    let done = ["noted", "zoomed", "grepped", "showed"];
+    let named = [
+        ("notes", "noted"),
+        ("zooms", "zoomed"),
+        ("greps", "grepped"),
+        ("indexes", "indexed"),
+        ("shows", "showed"),
+    ];
     let (mut mean, mut share) = (Vec::new(), Vec::new());
-    for (i, d) in (1..CMDS.len()).zip(done) {
+    for (i, (calls, did)) in (1..CMDS.len()).zip(named) {
         let sum: u64 = woke.iter().map(|cs| cs[i]).sum();
         let any = woke.iter().filter(|cs| cs[i] > 0).count();
-        mean.push(format!("{:.1} {}s", sum as f64 / n as f64, CMDS[i]));
-        share.push(format!("{}% {d}", (200 * any + n) / (2 * n)));
+        mean.push(format!("{:.1} {calls}", sum as f64 / n as f64));
+        share.push(format!("{}% {did}", (200 * any + n) / (2 * n)));
     }
     writeln!(out, "Per woken session: {}.", mean.join(", "))?;
     writeln!(out, "Of these, {}.", share.join(", "))?;

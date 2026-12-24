@@ -2,7 +2,7 @@
 source: tests/help.rs
 expression: help
 ---
-count how often agents view, note, zoom, grep and show.
+count how often agents view, note, zoom, grep, index and show.
 
 Usage: ai memory stats [OPTIONS]
 
