@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use jiff::Timestamp;
 
 use crate::{
@@ -17,9 +17,11 @@ use crate::{
     file::{self, AtPath, human, pretty},
     jsonl,
     project::{PROJECTS, Project, read_id},
+    repo,
     settings::Settings,
     settings_file::Homes,
     summariser::CALLS,
+    text::word,
     thread::{
         model::{Item, Kind, SourceId, Transcript, Tree},
         record::{
@@ -493,13 +495,44 @@ impl Store {
             .and_then(|n| n.to_str())
             .unwrap_or_default();
         if !folder_name(project) {
-            bail!(
-                "The project's folder {} has a name a thread's address can't begin with: use \
-                 letters, digits, '-' and '_'. Rename the folder; ai finds it by its id.",
-                pretty(folder)
-            );
+            return Err(self.refuse_odd(folder));
         }
         Ok(format!("{project}.{name}"))
+    }
+
+    /// The refusal of the project's folder `folder`, whose name no address can begin with, which
+    /// says how to rename it: by hand, as [`refuse_dotted`]'s does.
+    fn refuse_odd(&self, folder: &Path) -> anyhow::Error {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        let mut new: String = name
+            .chars()
+            .map(|c| match c.is_ascii_alphanumeric() || c == '_' {
+                true => c,
+                false => '-',
+            })
+            .collect();
+        // mv would put the folder into one that is there.
+        while folder.with_file_name(&new).exists() {
+            new.push_str("-2");
+        }
+        let repo = pretty(&self.homes.repo);
+        let (old, to) = (format!("{PROJECTS}/{name}"), format!("{PROJECTS}/{new}"));
+        anyhow!(
+            "The project's folder {} has a name a thread's address can't begin with: use letters, \
+             digits, '-' and '_'. Rename it by hand. First bring {repo} up to date on every \
+             computer that shares it: a thread added there later under the old name would not be \
+             found. Then run the command that ends this, and `ai init` in each checkout of the \
+             project, which links its private settings there again; ai finds the folder by its id. \
+             The command: mv {repo}/{} {repo}/{to} && {}",
+            pretty(folder),
+            word(&old),
+            repo::by_hand(
+                &self.homes.repo,
+                Path::new(&to),
+                &[Path::new(&old)],
+                &format!("Rename project {name} to {new}")
+            )
+        )
     }
 
     /// Stills thread `t`, and `beside` with it, a thread of this store or of `other`: takes their
