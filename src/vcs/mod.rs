@@ -28,7 +28,8 @@ enum Command {
     #[command(
         about = "the workspace in plain text: uncommitted changes, stacks and the target.",
         after_help = "Reads but status --json. Commits show but's id, branches their full \
-                      name and uncommitted files their path, as but's commands take them."
+                      name and uncommitted files their path, as but's commands take them. While \
+                      but resolve has a commit's conflicts to resolve, shows its files instead."
     )]
     Status,
 }

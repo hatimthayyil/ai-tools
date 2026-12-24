@@ -12,20 +12,31 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use gix::bstr::ByteSlice;
 
-use super::status::{Facts, Status};
+use super::status::{Facts, Resolution, Status};
 use crate::{command, file::pretty};
 
 /// The config key in which `but` keeps its target's ref: present once a repository has a
 /// GitButler workspace.
 const TARGET: &str = "gitbutler.project.targetref";
 
+/// What `but status --json` printed.
+enum Printed {
+    Status(Status),
+    Resolution(Resolution),
+}
+
 /// The status of the GitButler workspace of the repository at `dir` as [`super::status::render`]
-/// writes it.
+/// writes it, or, while a conflicted commit is being resolved, as
+/// [`super::status::render_resolution`] does.
 pub fn status(dir: &Path) -> Result<String> {
     let repo = workspace(dir)?;
-    let status = but(dir)?;
-    let facts = facts(&repo, &status)?;
-    Ok(super::status::render(&status, &facts))
+    match but(dir)? {
+        Printed::Status(status) => {
+            let facts = facts(&repo, &status)?;
+            Ok(super::status::render(&status, &facts))
+        }
+        Printed::Resolution(resolution) => Ok(super::status::render_resolution(&resolution)),
+    }
 }
 
 /// The repository at `dir`, which must have a GitButler workspace. Checked before `but` runs,
@@ -43,8 +54,9 @@ fn workspace(dir: &Path) -> Result<gix::Repository> {
 }
 
 /// What `but status --json`, run in `dir`, printed. Fails with what `but` said when it fails,
-/// and names the part it cannot read when it prints what [`Status`] does not hold.
-fn but(dir: &Path) -> Result<Status> {
+/// and names the part it cannot read when it prints what neither [`Status`] nor [`Resolution`]
+/// holds.
+fn but(dir: &Path) -> Result<Printed> {
     let mut c = Command::new("but");
     c.args(["status", "--json"])
         .current_dir(dir)
@@ -67,8 +79,18 @@ fn but(dir: &Path) -> Result<Status> {
             said(&out.stderr, &out.stdout)
         );
     }
-    serde_json::from_slice(&out.stdout)
+    printed(&out.stdout)
         .context("but status --json printed what ai cannot read; is but newer than ai knows?")
+}
+
+/// Reads `json` as a [`Resolution`] if it has that one's `conflicted_files`, else as a
+/// [`Status`], whose own is `conflictedFiles`.
+fn printed(json: &[u8]) -> serde_json::Result<Printed> {
+    let json: serde_json::Value = serde_json::from_slice(json)?;
+    match json.get("conflicted_files") {
+        Some(_) => serde_json::from_value(json).map(Printed::Resolution),
+        None => serde_json::from_value(json).map(Printed::Status),
+    }
 }
 
 /// What a program said on `stderr`, else on `stdout`, on one line.

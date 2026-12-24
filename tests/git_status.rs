@@ -402,6 +402,25 @@ fn no_upstream_state_on_a_branch_with_commits_fails() {
     );
 }
 
+/// During `but resolve <commit>` with one of the commit's two files resolved, then both.
+#[test]
+fn a_conflict_being_resolved_shows_its_files() {
+    let r = Repo::new();
+    r.commit("base", "base");
+    r.enrol();
+    let mut json = fixture("resolving");
+    r.but_prints(&json);
+    insta::assert_snapshot!(common::ok(&r.status()));
+    json["conflicted_files"] = json!([]);
+    json["resolved_files"] = json!(["r.txt", "s.txt"]);
+    r.but_prints(&json);
+    let text = common::ok(&r.status());
+    assert!(
+        text.ends_with("\n\nNo file still has conflicts.\nResolved files:\n  r.txt\n  s.txt\n"),
+        "{text}"
+    );
+}
+
 #[test]
 fn outside_a_git_repository_it_fails() {
     let r = Repo::new();

@@ -6,7 +6,8 @@
 //! leaves out: the target's name and each linked worktree's folder ([`Facts`]). [`render`] writes
 //! the two as plain ASCII lines, the structure carried by indentation and words, with the
 //! identifiers `but`'s commands take: a path for an uncommitted file, a full name for a branch
-//! and `but`'s short id for a commit.
+//! and `but`'s short id for a commit. While `but resolve` has a conflicted commit checked out,
+//! the JSON gives that commit's files in place of all this, and [`render_resolution`] writes them.
 
 use std::{borrow::Cow, collections::HashMap, fmt::Write, path::PathBuf};
 
@@ -31,6 +32,16 @@ pub struct Status {
     /// The target as last fetched; null while the checkout's branch has no commits.
     #[serde(deserialize_with = "Option::deserialize")]
     pub upstream_state: Option<Upstream>,
+}
+
+/// What `but status --json` prints in place of a [`Status`] from `but resolve <commit>`, which
+/// checks a conflicted commit out, until `but resolve finish` or `but resolve cancel`.
+#[derive(Debug, Deserialize)]
+pub struct Resolution {
+    /// The files that still have conflicts.
+    pub conflicted_files: Vec<String>,
+    /// The files that had conflicts and have none left.
+    pub resolved_files: Vec<String>,
 }
 
 /// An uncommitted change to a file.
@@ -144,6 +155,35 @@ pub fn render(status: &Status, facts: &Facts) -> String {
     out.push('\n');
     target(&mut out, status, facts);
     out
+}
+
+/// The status as plain text while a conflicted commit is being resolved: its files that still have
+/// conflicts, then those that have none left.
+pub fn render_resolution(resolution: &Resolution) -> String {
+    let mut out =
+        "A commit's conflicts are being resolved. Branches and uncommitted changes are not \
+                   shown until but resolve finish or but resolve cancel.\n\n"
+            .to_string();
+    match resolution.conflicted_files.is_empty() {
+        true => out.push_str("No file still has conflicts.\n"),
+        false => files(
+            &mut out,
+            "Files with conflicts",
+            &resolution.conflicted_files,
+        ),
+    }
+    if !resolution.resolved_files.is_empty() {
+        files(&mut out, "Resolved files", &resolution.resolved_files);
+    }
+    out
+}
+
+/// `title`, then each of `paths` on a line of its own.
+fn files(out: &mut String, title: &str, paths: &[String]) {
+    let _ = writeln!(out, "{title}:");
+    for p in paths {
+        let _ = writeln!(out, "  {}", path(p));
+    }
 }
 
 /// What the worktree `w` sits on, for its header: the commit, if a branch of the workspace or of

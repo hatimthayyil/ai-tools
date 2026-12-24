@@ -1,0 +1,11 @@
+{
+  "conflicted_files": [
+    "r.txt"
+  ],
+  "resolved_files": [
+    "s.txt"
+  ],
+  "conflicted_count": 1,
+  "resolved_count": 1,
+  "all_resolved": false
+}

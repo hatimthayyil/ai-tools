@@ -10,4 +10,5 @@ Options:
   -h, --help  Print help
 
 Reads but status --json. Commits show but's id, branches their full name and uncommitted files their
-path, as but's commands take them.
+path, as but's commands take them. While but resolve has a commit's conflicts to resolve, shows its
+files instead.
