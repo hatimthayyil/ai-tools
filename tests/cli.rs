@@ -1075,10 +1075,11 @@ fn a_projects_ai_toml_overrides_the_users_key_by_key() {
     let config = |cwd: &Path| s.cmd(cwd).arg("config").output().unwrap();
     assert_eq!(
         stdout(&config(&sub)),
-        "view.lines   50      how many lines view prints (default 96)\n\
-         note-chars   10      the length a note aims for, in characters; 40 more are accepted (default 280)\n"
+        "view.lines    50      how many lines view prints (default 96)\n\
+         note-chars    10      the length a note aims for, in characters; 40 more are accepted (default 280)\n\
+         source-levels 1       how many levels beneath a summary its writer is shown; 1 is the two texts it combines\n"
     );
-    assert!(stdout(&config(s.path())).contains("note-chars   100 "));
+    assert!(stdout(&config(s.path())).contains("note-chars    100 "));
 
     fs::write(work.join("ai.toml"), "[memory]\nnote-chars = 513\n").unwrap();
     let r = s.cmd(&sub).args(["note", "x"]).output().unwrap();
@@ -1121,7 +1122,7 @@ fn ai_home_moves_the_memory_the_threads_the_notes_and_the_settings_together() {
     ai(&["thread", "new", "dev"]);
     let add = ["notes", "add", "a.b", "A claim.", "--title", "T"];
     ai(&[&add[..], &["--confidence", "verified"]].concat());
-    assert!(ai(&["memory", "config"]).starts_with("view.lines   50 "));
+    assert!(ai(&["memory", "config"]).starts_with("view.lines    50 "));
     let repo = moved.join("ai");
     committed(&repo);
 
@@ -1175,9 +1176,9 @@ fn without_ai_home_the_stores_and_the_settings_are_in_home() {
     };
     run(false, &["init"]);
     assert_eq!(run(false, &["note", "at home"]), "Saved as 0.\n");
-    assert!(run(false, &["config"]).starts_with("view.lines   50 "));
+    assert!(run(false, &["config"]).starts_with("view.lines    50 "));
     run(true, &["init"]);
-    assert!(run(true, &["config"]).starts_with("view.lines   60 "));
+    assert!(run(true, &["config"]).starts_with("view.lines    60 "));
     s.committed();
     committed(&moved.join("ai"));
 

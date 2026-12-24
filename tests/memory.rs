@@ -404,6 +404,7 @@ fn opts(budget: u64) -> Options {
         retry: Duration::from_millis(20),
         retries: 3,
         budget,
+        ..Options::default()
     }
 }
 
@@ -855,6 +856,86 @@ fn overshoots_are_retried_in_the_same_conversation() {
         c.mem().text(Coord::leaf(1)).unwrap().len(),
         695,
         "the shortest try"
+    );
+}
+
+/// What each call of a build is shown after its ruler, by the notes it covers, over 8 notes that
+/// are never joined free; `levels` is `source-levels`, a summary of notes 0 to 3 reads `s0-3`.
+fn shown(levels: Option<u64>) -> std::collections::BTreeMap<String, String> {
+    let (_home, d) = store();
+    let note = |i| msg(Kind::Note, format!("n{i} {}", "x".repeat(300)));
+    Append {
+        msg: "t".into(),
+        items: (0..8).map(note).collect(),
+    }
+    .apply(&Store::open(&site(&d)).unwrap())
+    .unwrap();
+    let steps = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
+    let log = steps.clone();
+    let fake = Arc::new(Fake::new(move |step, _| {
+        let (_, step) = step.split_once("\n\n").unwrap();
+        let step = step.replace(&format!(" {}", "x".repeat(300)), "");
+        // The two texts to combine alone say what the summary covers.
+        let texts = step.split("\n\n").next().unwrap();
+        let notes: Vec<u64> = Regex::new(r"\d+")
+            .unwrap()
+            .find_iter(texts.split_once('\n').unwrap().1)
+            .map(|m| m.as_str().parse().unwrap())
+            .collect();
+        let name = format!("s{}-{}", notes[0], notes[notes.len() - 1]);
+        log.lock().unwrap().insert(name.clone(), step.clone());
+        Ok(format!("{name} {}", "x".repeat(300)))
+    }));
+    let config = quiet(Config {
+        source_levels: levels,
+        ..Config::default()
+    });
+    let rt = Runtime {
+        config: Box::new(move || Ok(config.clone())),
+        ..runtime(Arc::new(Model(fake)))
+    };
+    let r = run_rt(&d, &rt, &["build"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let steps = steps.lock().unwrap().clone();
+    assert_eq!(steps.len(), 7, "{steps:?}");
+    steps
+}
+
+const TWO: &str = "Here are two texts, the earlier one first. Combine them into one summary, in at most 50 words:\n";
+const BELOW: &str = "\n\nBelow is what these two texts were made from, oldest first, with each text listed under the one it went into. Use it to check what the two texts mean, and to make your summary specific, with names spelled as they were first written.\n\n";
+
+#[test]
+fn a_summary_s_writer_is_shown_only_the_two_texts_it_combines_unless_source_levels_is_set() {
+    let steps = shown(None);
+    assert_eq!(steps["s0-1"], format!("{TWO}Earlier: n0\nLater: n1"));
+    assert_eq!(steps["s0-7"], format!("{TWO}Earlier: s0-3\nLater: s4-7"));
+    assert_eq!(steps, shown(Some(1)));
+}
+
+#[test]
+fn source_levels_shows_a_summary_s_writer_the_texts_beneath_the_two_down_to_the_notes() {
+    let steps = shown(Some(2));
+    assert_eq!(
+        steps["s0-7"],
+        format!(
+            "{TWO}Earlier: s0-3\nLater: s4-7{BELOW}\
+             The earlier text was made from:\n- s0-1\n- s2-3\n\n\
+             The later text was made from:\n- s4-5\n- s6-7"
+        )
+    );
+    let steps = shown(Some(9));
+    assert_eq!(
+        steps["s0-1"],
+        format!("{TWO}Earlier: n0\nLater: n1"),
+        "nothing is beneath two notes"
+    );
+    assert_eq!(
+        steps["s0-7"],
+        format!(
+            "{TWO}Earlier: s0-3\nLater: s4-7{BELOW}\
+             The earlier text was made from:\n- s0-1\n  - n0\n  - n1\n- s2-3\n  - n2\n  - n3\n\n\
+             The later text was made from:\n- s4-5\n  - n4\n  - n5\n- s6-7\n  - n6\n  - n7"
+        )
     );
 }
 
@@ -1636,8 +1717,9 @@ fn the_note_limit_is_a_knob() {
     assert!(ai_tools::memory::instructions(&ten).contains("at most 10 characters"));
     assert_eq!(
         run_sized(&d, ten, &["config"]).stdout,
-        "view.lines   96      how many lines view prints\n\
-         note-chars   10      the length a note aims for, in characters; 40 more are accepted (default 280)\n"
+        "view.lines    96      how many lines view prints\n\
+         note-chars    10      the length a note aims for, in characters; 40 more are accepted (default 280)\n\
+         source-levels 1       how many levels beneath a summary its writer is shown; 1 is the two texts it combines\n"
     );
 }
 

@@ -1,5 +1,5 @@
-//! `[memory]` in `ai.toml`: the sizes of the memory's view and notes, and whether a note starts
-//! its summariser.
+//! `[memory]` in `ai.toml`: the sizes of the memory's view and notes, how much its summariser is
+//! shown, and whether a note starts it.
 
 use anyhow::Result;
 use serde::{Deserialize, Deserializer, de::Error};
@@ -21,16 +21,18 @@ pub fn note_limit(target: u64) -> u64 {
 pub enum Knob {
     ViewLines,
     NoteChars,
+    SourceLevels,
 }
 
 impl Knob {
-    pub const ALL: [Knob; 2] = [Knob::ViewLines, Knob::NoteChars];
+    pub const ALL: [Knob; 3] = [Knob::ViewLines, Knob::NoteChars, Knob::SourceLevels];
 
     /// Its key under `[memory]` in `ai.toml`, dotted through nested tables.
     pub fn key(self) -> &'static str {
         match self {
             Knob::ViewLines => "view.lines",
             Knob::NoteChars => "note-chars",
+            Knob::SourceLevels => "source-levels",
         }
     }
 
@@ -38,6 +40,7 @@ impl Knob {
         match self {
             Knob::ViewLines => 96,
             Knob::NoteChars => 280,
+            Knob::SourceLevels => 1,
         }
     }
 
@@ -46,6 +49,10 @@ impl Knob {
             Knob::ViewLines => "how many lines view prints".into(),
             Knob::NoteChars => {
                 format!("the length a note aims for, in characters; {NOTE_GRACE} more are accepted")
+            }
+            Knob::SourceLevels => {
+                "how many levels beneath a summary its writer is shown; 1 is the two texts it combines"
+                    .into()
             }
         }
     }
@@ -69,7 +76,7 @@ impl Knob {
     }
 }
 
-/// `[memory]` in `ai.toml`: the sizes it sets, and whether a note starts the summariser; every
+/// `[memory]` in `ai.toml`: the knobs it sets, and whether a note starts the summariser; every
 /// other knob follows the tool's default. Each file's keys go over those beneath it, key by key.
 #[derive(Clone, Debug, PartialEq, Eq, schematic::Config)]
 #[config(rename_all = "kebab-case")]
@@ -79,6 +86,8 @@ pub struct Config {
     pub view: View,
     #[setting(partial(serde(deserialize_with = "note_chars", default)))]
     pub note_chars: Option<u64>,
+    #[setting(partial(serde(deserialize_with = "source_levels", default)))]
+    pub source_levels: Option<u64>,
     /// Whether `ai memory note` starts the memory's summariser in the background; default true.
     pub summarise_in_background: Option<bool>,
 }
@@ -107,6 +116,10 @@ fn note_chars<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> 
     Knob::NoteChars.read(d)
 }
 
+fn source_levels<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Knob::SourceLevels.read(d)
+}
+
 impl Config {
     pub fn get(&self, k: Knob) -> u64 {
         self.overridden(k).unwrap_or(k.default())
@@ -116,6 +129,7 @@ impl Config {
         match k {
             Knob::ViewLines => self.view.lines,
             Knob::NoteChars => self.note_chars,
+            Knob::SourceLevels => self.source_levels,
         }
     }
 
