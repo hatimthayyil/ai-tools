@@ -6,6 +6,7 @@
 //! up. A copy sits under the staging folder at its database's own path.
 
 use std::{
+    ffi::OsStr,
     fs::{self, DirBuilder},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -26,6 +27,20 @@ const BUSY: Duration = Duration::from_secs(10);
 /// Where the copy of the database at `db`, an absolute path, sits under `staging`.
 pub fn staged(staging: &Path, db: &Path) -> PathBuf {
     staging.join(db.strip_prefix("/").unwrap_or(db))
+}
+
+/// The databases in the folder `dir`, by name: each file named `*.db`. The write-ahead log and
+/// shared memory beside one in use are no databases; [`stage`] reads them through their database.
+pub fn in_dir(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut dbs = Vec::new();
+    for entry in fs::read_dir(dir).at(dir)? {
+        let path = entry.at(dir)?.path();
+        if path.extension() == Some(OsStr::new("db")) && path.is_file() {
+            dbs.push(path);
+        }
+    }
+    dbs.sort();
+    Ok(dbs)
 }
 
 /// Copies the database at `db`, where it really sits, to its place under `staging`. A copy the

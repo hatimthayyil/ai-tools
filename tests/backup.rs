@@ -1,6 +1,7 @@
 //! `ai backup` run against a real restic, on a made-up home in a temporary directory.
 
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{BufRead, BufReader, Write},
     os::unix::fs::{PermissionsExt, symlink},
@@ -372,6 +373,114 @@ fn a_database_written_during_a_run_is_backed_up_as_a_whole_copy() {
         ok(&m.backup(&["run"])),
         "Nothing changed since the last snapshot.\n"
     );
+}
+
+/// A database in write-ahead log mode holding one row, open for as long as it is kept.
+fn database(p: &Path) -> Connection {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let db = Connection::open(p).unwrap();
+    db.pragma_update(None, "journal_mode", "wal").unwrap();
+    db.execute_batch("create table t (x); insert into t values ('kept');")
+        .unwrap();
+    db
+}
+
+#[test]
+fn antigravitys_conversations_are_backed_up_and_nothing_else_of_googles_folder() {
+    let m = Machine::new();
+    let gemini = m.home().join(".gemini");
+    let put = |rel: &str| append(&gemini.join(rel), "made up\n");
+    // What the CLI keeps of its conversations, with the desktop app not yet installed.
+    let mut kept = vec![
+        "antigravity-cli/brain/c/.system_generated/logs/transcript.jsonl",
+        "antigravity-cli/brain/c/.system_generated/steps/3/output.txt",
+        "antigravity-cli/brain/c/task.md",
+        "antigravity-cli/annotations/c.pbtxt",
+        "antigravity-cli/media_cas/cas/m",
+        "antigravity-cli/voice_chats/c.json",
+        "antigravity-cli/history.jsonl",
+    ];
+    kept.iter().for_each(|rel| put(rel));
+    for rel in [
+        "oauth_creds.json",
+        "google_accounts.json",
+        "settings.json",
+        "antigravity-cli/settings.json",
+        "antigravity-cli/installation_id",
+        "antigravity-cli/cache/onboarding.json",
+        "antigravity-cli/bin/agentapi",
+        "antigravity-cli/log/cli.log",
+        "antigravity-cli/conversations/notes.txt",
+    ] {
+        put(rel);
+    }
+    // One database is open, its rows still in the write-ahead log; the other is closed.
+    let open = gemini.join("antigravity-cli/conversations/c.db");
+    let _live = database(&open);
+    assert!(open.with_extension("db-wal").exists());
+    let summaries = gemini.join("antigravity-cli/conversation_summaries.db");
+    drop(database(&summaries));
+    ok(&m.backup(&["run"]));
+
+    let app = [
+        "antigravity/brain/d/.system_generated/logs/transcript_full.jsonl",
+        "antigravity/annotations/d.pbtxt",
+    ];
+    app.iter().for_each(|rel| put(rel));
+    kept.extend(app);
+    put("antigravity/daemon/hub.json");
+    let of_app = gemini.join("antigravity/conversations/d.db");
+    drop(database(&of_app));
+    ok(&m.backup(&["run"]));
+
+    let staged = |db: &Path| {
+        m.ai()
+            .join("backup-staging")
+            .join(db.strip_prefix("/").unwrap())
+    };
+    let dbs = [open, summaries, of_app];
+    let want: BTreeSet<PathBuf> = kept
+        .iter()
+        .map(|rel| gemini.join(rel))
+        .chain(dbs.iter().map(|db| staged(db)))
+        .collect();
+    let listed = ok(&m.restic(&m.repo(), &m.key(), &["ls", "--json", "latest"]));
+    let held: BTreeSet<PathBuf> = listed
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|node| node["type"] == "file")
+        .map(|node| node["path"].as_str().unwrap().into())
+        .collect();
+    assert_eq!(held, want);
+    for db in &dbs {
+        let copy = m.root.join("copy.db");
+        fs::write(&copy, ok_bytes(&m.dump(&m.repo(), &m.key(), &staged(db)))).unwrap();
+        let row: String = Connection::open(&copy)
+            .unwrap()
+            .query_row("select x from t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(row, "kept", "{}", db.display());
+    }
+
+    let status = ok(&m.backup(&["status"]));
+    for line in [
+        "  ~/.gemini/antigravity-cli/brain\n",
+        "  ~/.gemini/antigravity-cli/conversations (its databases, as copies in ~/.ai/backup-staging/",
+        "  ~/.gemini/antigravity-cli/conversation_summaries.db (as its copy ~/.ai/backup-staging/",
+        "  ~/.gemini/antigravity-cli/history.jsonl\n",
+        "  ~/.gemini/antigravity/conversations (its databases, as copies in ~/.ai/backup-staging/",
+        "  ~/.gemini/antigravity/conversation_summaries.db (missing)\n",
+    ] {
+        assert!(status.contains(line), "{line}: {status}");
+    }
+
+    // A database that can't be copied is named, and the others are still backed up.
+    put("antigravity-cli/conversations/b.db");
+    let later = gemini.join("antigravity-cli/conversations/e.db");
+    drop(database(&later));
+    let e = failed(&m.backup(&["run"]));
+    assert!(e.contains("conversations/b.db"), "{e}");
+    ok_bytes(&m.dump(&m.repo(), &m.key(), &staged(&later)));
 }
 
 fn ok_bytes(o: &Output) -> Vec<u8> {
