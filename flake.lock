@@ -15,7 +15,41 @@
         "type": "github"
       }
     },
+    "dev": {
+      "inputs": {
+        "nixpkgs": "nixpkgs"
+      },
+      "locked": {
+        "lastModified": 1796628889,
+        "narHash": "sha256-t/Y3YXIC2H7z35oqtyhZfEwhMQ0yxWMB7GjWLsiHyJA=",
+        "owner": "hatimthayyil",
+        "repo": "dev",
+        "rev": "87a89b9ab8503d1fd2aa6257119d5d66340b3395",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hatimthayyil",
+        "repo": "dev",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
+      "locked": {
+        "lastModified": 1792094642,
+        "narHash": "sha256-zp8ToDMnqZcu4o4IH9pdwXFXGp7yLm/M0dEnNWnyd7I=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "fe13242281a67641c0102cdb1087f0ebe586c7df",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_2": {
       "locked": {
         "lastModified": 1796087880,
         "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
@@ -34,7 +68,8 @@
     "root": {
       "inputs": {
         "crane": "crane",
-        "nixpkgs": "nixpkgs"
+        "dev": "dev",
+        "nixpkgs": "nixpkgs_2"
       }
     }
   },
