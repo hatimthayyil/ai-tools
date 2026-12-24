@@ -99,13 +99,7 @@ impl Project {
         }
         let t = table(&p)?;
         if t.id.is_none() {
-            free(
-                homes,
-                &name_of(dir, t.name),
-                None,
-                &format!("the project at {}", pretty(dir)),
-                &p,
-            )?;
+            unminted(dir, t, homes)?;
         }
         Ok(())
     }
@@ -158,13 +152,7 @@ impl Project {
         }
         let folder = match &found {
             Some(project) => project.folder(homes)?,
-            None => free(
-                homes,
-                &name_of(dir, table(&p)?.name),
-                None,
-                &format!("the project at {}", pretty(dir)),
-                &p,
-            )?,
+            None => unminted(dir, table(&p)?, homes)?,
         };
         settings_file::check_link(&at, &folder.join(FILE))?;
         let project = match found {
@@ -339,6 +327,13 @@ fn free(homes: &Homes, name: &str, id: Option<&str>, whom: &str, file: &Path) ->
         );
     }
     Ok(named)
+}
+
+/// The folder of `homes.repo` the project at `dir`, whose `ai.toml`, read as `t`, holds no id, would
+/// claim: `projects/<name>`. An error if another project holds the name.
+fn unminted(dir: &Path, t: Table, homes: &Homes) -> Result<PathBuf> {
+    let whom = format!("the project at {}", pretty(dir));
+    free(homes, &name_of(dir, t.name), None, &whom, &dir.join(FILE))
 }
 
 /// The name of the project at `dir`: `name`, its `[project] name`, else the directory's name.
@@ -555,6 +550,20 @@ mod tests {
         let project = Project::init_in(&work, &homes).unwrap();
         assert_eq!(
             project.named(&homes).unwrap(),
+            homes.repo.join("projects/work")
+        );
+    }
+
+    /// Another init mints the project's id and claims its folder after this one has read an
+    /// `ai.toml` without an id and before this one looks whether the name is free: the folder found
+    /// there is the project's own.
+    #[test]
+    fn a_folder_claimed_by_an_init_since_the_look_for_an_id_is_the_projects_own() {
+        let (_tmp, homes, work) = sandbox();
+        let t = table(&work.join(FILE)).unwrap();
+        Project::init_in(&work, &homes).unwrap();
+        assert_eq!(
+            unminted(&work, t, &homes).unwrap(),
             homes.repo.join("projects/work")
         );
     }
