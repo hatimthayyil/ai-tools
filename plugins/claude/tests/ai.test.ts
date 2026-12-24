@@ -1266,6 +1266,22 @@ test('a direction the new session cannot start on is left in the prompt box, and
   ])
 })
 
+test('a direction that begins with / is left in the prompt box for you to send, a command or not', async ($, on) => {
+  const world = engine(on, carried)
+  const cleared = clearing(on, world)
+  const fills = box(on)
+  await start($, 'resume')
+  for (const [n, direction] of ['/recall the pi reader', '/etc/nixos no longer builds'].entries()) {
+    cleared.clear.starts = `n${n}`
+    expect(await carriedOn($, world, direction)).toBe('Folding.')
+    expect(world.logs.splice(0)[1]).toBe(
+      'Not started on your direction: it begins with /, and Claude Code takes no such text from a plugin. Your direction is in the prompt box.',
+    )
+    expect(fills.splice(0)).toEqual([{ text: direction, mode: 'replace' }])
+    expect(world.submits.splice(0).map(s => s.text)).toEqual([`${REQUEST} Next: ${direction}`])
+  }
+})
+
 test('a direction left where no prompt box takes it is named in the log', async ($, on) => {
   const world = engine(on, carried)
   const cleared = clearing(on, world)

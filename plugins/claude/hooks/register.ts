@@ -32,6 +32,12 @@ const STAYS_ON = 'Automatic compaction stays on'
 const STAYS_OFF = 'Automatic compaction stays off'
 /** What `/catch-me-up` sends the session as the user's words, before its direction, once the command has left the model the instructions for the brief. */
 const CATCH_UP_REQUEST = 'Catch me up on what I missed.'
+/**
+ * Why a fold does not start the new session on a direction that begins with `/`, a command or not:
+ * Claude Code takes no such text from a plugin as the user's words. Nor is it run as a command: one
+ * the plugin runs skips the plugin's own hooks, so `/recall` and its others would go unanswered.
+ */
+const BEGINS_WITH_SLASH = 'it begins with /, and Claude Code takes no such text from a plugin'
 const RECALL_USAGE = 'Usage: /recall <message>'
 const RELAY =
   "/recall started a read-only fork on the user's message. When its brief arrives, show it to the user whole and wait for their review. Then write the whole brief again with their corrections, and note nothing from it they have not approved."
@@ -401,7 +407,7 @@ async function handBack($: EngineInterface, said: string, direction: string): Pr
 /** Starts the folded session on `direction`, or, when `unready` says why it should not, hands it back. */
 async function begin($: EngineInterface, direction: string, unready?: string): Promise<void> {
   if (direction === '') return
-  const why = unready ?? (await send($, direction))
+  const why = unready ?? (direction.startsWith('/') ? BEGINS_WITH_SLASH : await send($, direction))
   if (why === undefined) return
   $.ui.log(await handBack($, `Not started on your direction: ${why}.`, direction))
 }
