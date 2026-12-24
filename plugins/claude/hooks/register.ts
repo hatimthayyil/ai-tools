@@ -29,6 +29,7 @@ const UNWRITTEN: Record<TurnCompleteReason, string> = {
 const WITHHELD =
   'Not folded: this session is attached to no thread, so a fold compacts it, and the ai plugin never saw this session start, so it would not see the compaction either: Claude Code would write its own summary. Where an organization manages Claude Code, only plugins its managed settings install see these events.'
 const STAYS_ON = 'Automatic compaction stays on'
+const STAYS_OFF = 'Automatic compaction stays off'
 /** What `/catch-me-up` sends the session as the user's words, before its direction, once the command has left the model the instructions for the brief. */
 const CATCH_UP_REQUEST = 'Catch me up on what I missed.'
 const RECALL_USAGE = 'Usage: /recall <message>'
@@ -215,10 +216,15 @@ async function session($: EngineInterface): Promise<string[]> {
   return sessionArgs(id, await transcriptOf($, id))
 }
 
-/** Sends `event`, a turn's end or the session's, with the 30 s limit, logging what failed. */
+/**
+ * Sends `event`, a resumed session's start, a turn's end or the session's, with the 30 s limit,
+ * logging what failed. Automatic compaction follows the answer (`follow`), unless another
+ * session has taken this one's place meanwhile.
+ */
 async function sync($: EngineInterface, event: HookEvent): Promise<void> {
-  const { failed } = await hook($, event)
-  if (failed !== undefined) $.ui.log(failed)
+  const answer = await hook($, event)
+  if (answer.failed !== undefined) $.ui.log(answer.failed)
+  if ((await $.session.id()) === event.session_id) await follow($, answer)
 }
 
 function outcome(ran: Ran): string {
@@ -242,6 +248,7 @@ async function attach($: EngineInterface, name: string): Promise<string> {
   unkept.delete(await $.session.id())
   const attached = await thread($, ['attach', name, ...(await session($))], LONG_MS)
   if (attached.exitCode !== 0) return outcome(attached)
+  await follow($, { thread: name })
   const named = await thread($, ['session-name', name])
   if (named.exitCode !== 0) return `${outcome(attached)} Not renamed: ${outcome(named)}`
   const title = named.stdout.trim()
@@ -257,6 +264,7 @@ async function detach($: EngineInterface): Promise<string> {
   unkept.delete(await $.session.id())
   const detached = await thread($, ['detach', ...(await session($))])
   if (detached.exitCode !== 0) return outcome(detached)
+  await follow($, {})
   rename($, '')
   return `${outcome(detached)} Renaming this session from its conversation.`
 }
@@ -818,22 +826,61 @@ const viaPair = (to: string) =>
   `Messages to ${to}, the other side of this thread's pair, go through /pair, which the user runs: your answer in that turn is what is sent. Tell the user what you want to send instead.`
 
 /**
+ * Whether the session is on a thread, as ai last said (`follow`), and what
+ * `DISABLE_AUTO_COMPACT` held before the plugin set it, undefined while it has not. Held here
+ * and not in `$.state`, which a `/clear` empties while the variable stays set.
+ */
+let isOnThread = false
+let replaced: { value: string | undefined } | undefined
+
+/**
+ * Turns Claude Code's automatic compaction off when the session comes to be on a thread, and
+ * back when it comes to be on none, as ai's answer says. An answer that failed and names no
+ * thread leaves it as it is. Claude Code goes by the variable as it stands, so either takes
+ * effect in a session under way. A `/clear` leaves it as it is, since the new session stays on
+ * the thread (`keep`); when it does not, the end of its first turn says so.
+ */
+async function follow($: EngineInterface, { thread, failed }: Answer): Promise<void> {
+  const isNow = thread !== undefined
+  if (isNow === isOnThread || (!isNow && failed !== undefined)) return
+  isOnThread = isNow
+  await (isNow ? noAutoCompact($) : autoCompact($))
+}
+
+/**
  * Turns Claude Code's automatic compaction off for this session, unless the settings hold
  * `autoCompactEnabled: true`; says why when the engine keeps it on.
  */
 async function noAutoCompact($: EngineInterface): Promise<void> {
   try {
     if ((await $.settings.read({ key: 'autoCompactEnabled' })) === true) return
+    const value = await $.env.get('DISABLE_AUTO_COMPACT')
     const { deny } = await $.env.set('DISABLE_AUTO_COMPACT', '1')
-    if (deny !== undefined) $.ui.log(`${STAYS_ON}: ${deny}`)
+    if (deny === undefined) replaced = { value }
+    else $.ui.log(`${STAYS_ON}: ${deny}`)
   } catch (err) {
     $.ui.log(`${STAYS_ON}: ${String(err)}`)
   }
 }
 
+/**
+ * Leaves automatic compaction to the user's settings again: undoes `noAutoCompact`, if it
+ * turned it off; says why when the engine keeps it off.
+ */
+async function autoCompact($: EngineInterface): Promise<void> {
+  if (replaced === undefined) return
+  const { value } = replaced
+  replaced = undefined
+  try {
+    const { deny } = await $.env.set('DISABLE_AUTO_COMPACT', value)
+    if (deny !== undefined) $.ui.log(`${STAYS_OFF}: ${deny}`)
+  } catch (err) {
+    $.ui.log(`${STAYS_OFF}: ${String(err)}`)
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await noAutoCompact($)
     await $.command.register({
       name: 'fold',
       description:
@@ -883,10 +930,15 @@ export const register: Register = on => {
       // A fold's own /clear is carried on by `carry`, with the view, whenever its start comes.
       if (!folded.delete(ended)) keep($, ended, e.session_id, e.transcript_path)
     }
-    if (e.source !== 'startup') return started
+    // ai attaches no fork to a thread.
+    if (e.source === 'fork') await follow($, {})
     const event = eventOf('SessionStart', e.session_id, e.transcript_path)
-    const { view, failed } = await viewHook($, { ...event, source: e.source })
+    if (e.source === 'resume') await sync($, { ...event, source: e.source })
+    if (e.source !== 'startup') return started
+    const answer = await viewHook($, { ...event, source: e.source })
+    const { view, failed } = answer
     if (failed !== undefined) $.ui.log(failed)
+    await follow($, answer)
     if (view === undefined || view === '') return started
     return { ...started, additionalContext: [...(started.additionalContext ?? []), view] }
   })
