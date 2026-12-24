@@ -1,0 +1,21 @@
+b1.txt
+  s_9e69713dddf21c::t_75d13237fa7804 1
+x
+  s_9e69713dddf21c::t_246753268e75c6 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c676547fa49306993e3f858205464a896289829e",
+  "prompts": {},
+  "sessions": {
+    "s_9e69713dddf21c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6291bb8-07eb-4fbe-94ce-e7cae1f5b381",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
