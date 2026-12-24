@@ -671,6 +671,58 @@ test('a /clear keeps a session whose start the plugin never saw, and a start aft
   expect(world.logs).toEqual([KEPT])
 })
 
+/** The start of session `id`, a fork, as the plugin sends it to ai. */
+const forkOf = (id: string): Sent => ({
+  hook_event_name: 'SessionStart',
+  session_id: id,
+  transcript_path: `/t/${id}.jsonl`,
+  source: 'fork',
+})
+
+/** The start of session `id` as a fork: a `/branch` in the same process, or a new process's first session. */
+function forkTo($: Engine, id: string) {
+  current.id = id
+  return $.classic.SessionStart({ source: 'fork', session_id: id, transcript_path: `/t/${id}.jsonl` })
+}
+
+test('a session moved to the background stays on the thread, and turns automatic compaction off, once ai answers with it', async ($, on) => {
+  const world = engine(on, views)
+  expect((await forkTo($, NEXT)).additionalContext).toEqual([PROJECT])
+  await world.clock.advance(FLUSH_MS - 1)
+  expect(world.calls).toEqual([])
+  await world.clock.advance(1)
+  expect(world.calls).toEqual([hooked(forkOf(NEXT))])
+  expect(world.limits).toEqual([600_000])
+  expect(world.logs).toEqual(['This new session stays on dev. To leave the thread: /ai detach.'])
+  expect(world.auto.sets).toEqual(['1'])
+})
+
+test('a copy beside its session is on no thread, and nothing is said of it but what failed', async ($, on) => {
+  let answer = said({ hookSpecificOutput: { told: ['This session is a fork, which ai attaches to no thread.'] } })
+  const world = engine(on, () => answer)
+  await forkTo($, NEXT)
+  await world.clock.advance(FLUSH_MS)
+  expect(world.calls).toEqual([hooked(forkOf(NEXT))])
+  expect(world.logs).toEqual([])
+  const lost = 'ai could not tell whether another session went on in this one: Cannot read the threads.'
+  answer = said({ systemMessage: lost })
+  await forkTo($, 's3')
+  await world.clock.advance(FLUSH_MS)
+  answer = [1, '', "'fork' is not a source of SessionStart ai knows.\n"]
+  await forkTo($, 's4')
+  await world.clock.advance(FLUSH_MS)
+  expect(world.logs).toEqual([lost, "ai thread hook failed: 'fork' is not a source of SessionStart ai knows."])
+  expect(world.auto.sets).toEqual([])
+})
+
+test('/ai in a session moved to the background, before ai is asked, says where it goes', async ($, on) => {
+  const world = engine(on, attaching)
+  await forkTo($, NEXT)
+  await ai($, 'attach dev')
+  await world.clock.advance(FLUSH_MS)
+  expect(world.calls.filter(argv => sentOf(argv) !== undefined)).toEqual([])
+})
+
 test('two /clears in quick succession keep the newest session on the thread: each keep waits for the one before', async ($, on) => {
   const ai = tracking()
   const world = engine(on, ai.answer)

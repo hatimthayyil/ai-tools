@@ -94,7 +94,7 @@ type HookEvent = {
   hook_event_name: 'SessionStart' | 'Stop' | 'SessionEnd' | 'Fold'
   session_id: string
   transcript_path?: string
-  source?: 'startup' | 'resume' | 'clear' | 'compact'
+  source?: 'startup' | 'resume' | 'clear' | 'compact' | 'fork'
   previous_session_id?: string
 }
 
@@ -308,7 +308,7 @@ function inTurn<T>(step: () => Promise<T>): Promise<T> {
   return ran
 }
 
-/** The sessions a `/clear` of the user's own started whose keep has not run yet; `/ai` there drops it. */
+/** The sessions whose keep has not run yet, one a `/clear` of the user's own started or a fork; `/ai` there drops it. */
 const unkept = new Set<string>()
 
 /**
@@ -417,6 +417,18 @@ async function goOn($: EngineInterface, old: string, id: string, path: string | 
 }
 
 /**
+ * Sends ai the start of session `id`, of transcript `path`, a fork: ai attaches it where the
+ * session that went on in it is, as one moved to the background does. A copy made beside its
+ * original is on no thread, and nothing is said of it.
+ */
+async function fork($: EngineInterface, id: string, path: string | undefined): Promise<Answer> {
+  const ran = await ai($, HOOK, LONG_MS, input({ ...eventOf('SessionStart', id, path), source: 'fork' }))
+  const { thread, failed } = answered(ran.stdout)
+  // Of a copy ai tells that it is on no thread, which the user who made it knows.
+  return ran.exitCode === 0 && thread === undefined ? { failed } : heard($, ran)
+}
+
+/**
  * Carries the thread of session `old` into a new session: `/clear`, then `view` as the new
  * session's first row, before a notification that waited can start a turn there, then, once
  * both transcripts are flushed, the new session attached where `old` is (`goOn`), and started
@@ -473,23 +485,27 @@ async function carry($: EngineInterface, old: string, view: string, direction: s
 }
 
 /**
- * Keeps session `id`, of transcript `path`, which a `/clear` of the user's own started in place
- * of `old`, on `old`'s thread, as a thread always remains a thread: `id` is attached where `old`
- * is (`goOn`), once both transcripts are flushed and every keep or fold before it has ended
- * (`inTurn`), so `old` is attached by then when a `/clear` before it started `old`. It gets no
- * view, and while it is still this session a line says how to leave the thread. Nothing is said
- * when `old` is attached to none. `/ai new`, `attach` or `detach` in `id` before then drops the
- * keep: the user has said where it goes. Logs what failed.
+ * Keeps session `id`, of transcript `path`, on the thread of the session it goes on from, as a
+ * thread always remains a thread: `old`, which a `/clear` of the user's own ended, else the one
+ * that went on in `id`, a fork, if one did (`fork`). `id` is attached where that one is
+ * (`goOn`), once both transcripts are flushed and every keep or fold before it has ended
+ * (`inTurn`), so `old` is attached by then when a `/clear` before it started `old`. After a
+ * `/clear` it gets no view; a fork holds what the other did. While it is still this session a
+ * line says how to leave the thread. Nothing is said when the other is attached to none.
+ * `/ai new`, `attach` or `detach` in `id` before then drops the keep: the user has said where it
+ * goes. Logs what failed.
  */
-function keep($: EngineInterface, old: string, id: string, path: string | undefined): void {
+function keep($: EngineInterface, old: string | undefined, id: string, path: string | undefined): void {
   unkept.add(id)
   const flushed = $.clock.sleep(FLUSH_MS)
   void inTurn(async () => {
     await flushed
     if (!unkept.delete(id)) return
-    const kept = await goOn($, old, id, path)
+    const kept = await (old === undefined ? fork($, id, path) : goOn($, old, id, path))
     if (kept.thread !== undefined && (await $.session.id()) === id) {
-      $.ui.log(`This new session stays on ${kept.thread}, with no view of it. To leave the thread: /ai detach.`)
+      const stays = old === undefined ? `stays on ${kept.thread}` : `stays on ${kept.thread}, with no view of it`
+      $.ui.log(`This new session ${stays}. To leave the thread: /ai detach.`)
+      await follow($, kept)
     }
     if (kept.failed !== undefined) $.ui.log(kept.failed)
   }).catch((err: unknown) => $.ui.log(`ai: session ${id} was not kept on the thread: ${String(err)}`))
@@ -930,8 +946,11 @@ export const register: Register = on => {
       // A fold's own /clear is carried on by `carry`, with the view, whenever its start comes.
       if (!folded.delete(ended)) keep($, ended, e.session_id, e.transcript_path)
     }
-    // ai attaches no fork to a thread.
-    if (e.source === 'fork') await follow($, {})
+    if (e.source === 'fork') {
+      // On no thread, unless ai answers `keep` that another session went on in it.
+      await follow($, {})
+      keep($, undefined, e.session_id, e.transcript_path)
+    }
     const event = eventOf('SessionStart', e.session_id, e.transcript_path)
     if (e.source === 'resume') await sync($, { ...event, source: e.source })
     if (e.source !== 'startup') return started
