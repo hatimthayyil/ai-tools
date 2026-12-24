@@ -1,0 +1,12 @@
+# The tests' temporary folders go on tmpfs where there is one: it is faster and holds up under a
+# loaded disk. The Nix check does not read this file, so it keeps the build sandbox's TMPDIR.
+
+# Setup scripts are an experimental feature of nextest.
+experimental = ["setup-scripts"]
+
+[scripts.setup.tmpfs-tmpdir]
+command = 'sh tools/nextest-tmpdir.sh'
+
+[[profile.default.scripts]]
+filter = 'all()'
+setup = 'tmpfs-tmpdir'
