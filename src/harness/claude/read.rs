@@ -446,7 +446,14 @@ fn prompt(v: &Value, words: &str) -> bool {
         || as_user(&v["origin"])
         || v["promptSource"] == "sdk"
         || words.starts_with("<command-message>")
-        || (v["isSidechain"] == true && v["parentUuid"].is_null())
+        || task(v)
+}
+
+/// Whether a user entry is the task a subagent was given. Copies of the user's messages can
+/// come before it, so Claude Code since 2.1.339 marks it: no other entry has a `brief`. In an
+/// older transcript it is the entry that follows none.
+fn task(v: &Value) -> bool {
+    v["isSidechain"] == true && (v["brief"].is_string() || v["parentUuid"].is_null())
 }
 
 /// A plugin's prompt sent as the user's own words (`asUser`), as `/fold` sends its request for
@@ -902,6 +909,7 @@ mod tests {
             "interject-inline.jsonl",
             "interject-peer.jsonl",
             "subagent.jsonl",
+            "subagent-task.jsonl",
             "report.jsonl",
         ] {
             let text = fs::read_to_string(fixture(name)).unwrap();
@@ -985,6 +993,27 @@ mod tests {
             subagents(&fixture("plain.jsonl"), SESSION)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    /// `subagent-task.jsonl` is a subagent's transcript as Claude Code 2.1.357 writes it: copies
+    /// of the user's messages come before the task and after it.
+    #[test]
+    fn a_subagents_task_is_read_when_messages_come_before_it() {
+        let items = load("subagent-task.jsonl");
+        assert_eq!(
+            shape(&items),
+            [
+                "s1<- user",
+                "sa1<-s1 call",
+                "sr1<-sa1 result",
+                "sa2<-sr1 text"
+            ],
+            "the task alone is a message, and the first item"
+        );
+        assert_eq!(
+            items[0].kind,
+            Kind::User("Find every caller of load_config.".into())
         );
     }
 
