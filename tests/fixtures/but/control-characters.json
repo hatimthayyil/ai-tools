@@ -1,0 +1,89 @@
+{
+  "uncommittedChanges": [
+    {
+      "cliId": "xyrr",
+      "filePath": "new\nline.txt",
+      "changeType": "added"
+    }
+  ],
+  "stacks": [
+    {
+      "cliId": "g0",
+      "assignedChanges": [],
+      "branches": [
+        {
+          "cliId": "at",
+          "name": "feat/a",
+          "commits": [
+            {
+              "cliId": "knxx",
+              "changeId": "knxxnnoxyvpmrxuzpzyopuumrrtlkzkt",
+              "commitId": "86f490739c49542dea4a5ec319e8c4330eef6e65",
+              "createdAt": "2026-12-24T01:51:11+00:00",
+              "message": "a \u001b[31mred\u001b[0m\rsubject",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            },
+            {
+              "cliId": "wvrn",
+              "changeId": "wvrnzmnnksnymyvsyynvsplmywqtloru",
+              "commitId": "99a7414f2fa2959d18dcf6223611a0cb8d31dece",
+              "createdAt": "2026-12-24T01:51:11+00:00",
+              "message": "a second",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            },
+            {
+              "cliId": "ully",
+              "changeId": "ullypzzyskpyvzuzwxqoqotwloukmwvm",
+              "commitId": "e09b99b72fa2dc66048039661ff4fef01e567668",
+              "createdAt": "2026-12-24T01:51:11+00:00",
+              "message": "a first",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            }
+          ],
+          "upstreamCommits": [],
+          "branchStatus": "completelyUnpushed",
+          "reviewId": null,
+          "ci": null
+        }
+      ]
+    }
+  ],
+  "mergeBase": {
+    "cliId": "",
+    "commitId": "9205bb7f9c75b6ad372947ca634d6950f8600879",
+    "createdAt": "2026-12-24T01:51:10+00:00",
+    "message": "base\n",
+    "authorName": "Test",
+    "authorEmail": "t@example.com",
+    "conflicted": null,
+    "reviewId": null,
+    "changes": null
+  },
+  "upstreamState": {
+    "behind": 0,
+    "latestCommit": {
+      "cliId": "",
+      "commitId": "9205bb7f9c75b6ad372947ca634d6950f8600879",
+      "createdAt": "2026-12-24T01:51:10+00:00",
+      "message": "base\n",
+      "authorName": "Test",
+      "authorEmail": "t@example.com",
+      "conflicted": null,
+      "reviewId": null,
+      "changes": null
+    },
+    "lastFetched": "2026-12-24T01:50:56.259+00:00"
+  }
+}

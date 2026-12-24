@@ -139,6 +139,12 @@ fn a_branch_without_commits_is_not_compared_with_the_target() {
     );
 }
 
+/// A newline in a file's name, and an escape sequence and a carriage return in a subject.
+#[test]
+fn control_characters_print_escaped() {
+    insta::assert_snapshot!(render(&status(fixture("control-characters")), &target()));
+}
+
 /// `but` 0.23.5's CLI cannot assign a change to a stack, so this moves the recorded change into
 /// a stack's `assignedChanges`, where the GitButler app puts it.
 #[test]

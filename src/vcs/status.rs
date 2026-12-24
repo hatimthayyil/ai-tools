@@ -8,7 +8,7 @@
 //! identifiers `but`'s commands take: a path for an uncommitted file, a full name for a branch
 //! and `but`'s short id for a commit.
 
-use std::{collections::HashMap, fmt::Write, path::PathBuf};
+use std::{borrow::Cow, collections::HashMap, fmt::Write, path::PathBuf};
 
 use serde::Deserialize;
 
@@ -135,7 +135,7 @@ pub fn render(status: &Status, facts: &Facts) -> String {
         let at = facts
             .worktrees
             .get(&w.name)
-            .map(|p| format!(" at {}", p.display()))
+            .map(|p| format!(" at {}", path(&p.to_string_lossy())))
             .unwrap_or_default();
         let base = base(w, status, facts);
         let _ = writeln!(out, "Worktree {}{at}{base}:", w.name);
@@ -193,8 +193,8 @@ fn uncommitted(out: &mut String, status: &Status) {
             ));
         }
     }
-    for path in &status.conflicted_files {
-        lines.push(format!("conflicted {path}"));
+    for p in &status.conflicted_files {
+        lines.push(format!("conflicted {}", path(p)));
     }
     for w in &status.worktrees {
         for c in &w.uncommitted_changes {
@@ -220,7 +220,16 @@ fn change(c: &Change) -> String {
         "renamed" => "renamed to",
         other => other,
     };
-    format!("{kind} {}", c.file_path)
+    format!("{kind} {}", path(&c.file_path))
+}
+
+/// A path as it is, or, when it holds a control character such as a newline, in quotes with the
+/// character escaped, so that it stays on its line and the terminal doesn't act on it.
+fn path(path: &str) -> Cow<'_, str> {
+    match path.contains(char::is_control) {
+        true => format!("{path:?}").into(),
+        false => path.into(),
+    }
 }
 
 /// How a line that isn't the branch's own calls a branch.
@@ -285,7 +294,16 @@ fn commits(n: u64) -> String {
     }
 }
 
-/// A message's first line.
-fn subject(message: &str) -> &str {
-    message.lines().next().unwrap_or("").trim_end()
+/// A message's first line, its control characters other than tabs escaped, so that the terminal
+/// doesn't act on them.
+fn subject(message: &str) -> String {
+    let line = message.lines().next().unwrap_or("").trim_end();
+    let mut out = String::with_capacity(line.len());
+    for c in line.chars() {
+        match c.is_control() && c != '\t' {
+            true => out.extend(c.escape_default()),
+            false => out.push(c),
+        }
+    }
+    out
 }
