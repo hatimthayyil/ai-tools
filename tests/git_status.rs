@@ -10,7 +10,7 @@ use std::{
     process::{Command, Output},
 };
 
-use ai_tools::vcs::status::{Facts, Status, render};
+use ai_tools::vcs::status::{Facts, Linked, Status, render};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -41,7 +41,13 @@ fn with_worktrees(worktrees: &[&str]) -> Facts {
     Facts {
         worktrees: worktrees
             .iter()
-            .map(|w| (w.to_string(), folders.join(w)))
+            .map(|w| {
+                let linked = Linked {
+                    folder: folders.join(w),
+                    ..Linked::default()
+                };
+                (w.to_string(), linked)
+            })
             .collect(),
         ..target()
     }
@@ -342,6 +348,40 @@ fn worktrees_are_found_in_git_by_name() {
     let at = r.tmp.path().canonicalize().unwrap().join("one");
     assert!(
         text.contains(&format!("\nWorktree one at {}:\n", at.display())),
+        "{text}"
+    );
+}
+
+/// A merge in a linked worktree stopped at a conflict in base.txt. `but` lists the worktree's added
+/// file and leaves the conflicted one out.
+#[test]
+fn a_conflicted_file_of_a_worktree_is_read_from_git() {
+    let r = Repo::new();
+    r.commit("base.txt", "base");
+    r.enrol();
+    r.git(&["worktree", "add", "-q", "-b", "feat/w", "../feat-w"]);
+    r.commit("base.txt", "theirs");
+    let w = r.tmp.path().join("feat-w");
+    fs::write(w.join("base.txt"), "ours").unwrap();
+    r.git(&["-C", "../feat-w", "commit", "-q", "-a", "-m", "ours"]);
+    let merge = Command::new("git")
+        .args(["merge", "-q", "main"])
+        .current_dir(&w)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_COMMITTER_NAME", "T")
+        .env("GIT_COMMITTER_EMAIL", "t@localhost")
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "{}", common::text(&merge));
+    r.but_prints(&fixture("worktree-conflicted"));
+    let text = common::ok(&r.status());
+    assert_eq!(text.matches("base.txt").count(), 1, "{text}");
+    assert!(
+        text.starts_with(
+            "Uncommitted changes:\n  added d.txt, in worktree feat-w\n  conflicted base.txt, in \
+             worktree feat-w\n"
+        ),
         "{text}"
     );
 }

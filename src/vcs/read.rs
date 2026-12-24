@@ -1,18 +1,18 @@
 //! What `ai git status` reads: `but status --json`, run as a program, and from git config and its
-//! worktrees, read with gix, the [`Facts`] the JSON leaves out. It reads no commit. It writes
-//! nothing.
+//! worktrees, with their indexes, read with gix, the [`Facts`] the JSON leaves out. It reads no
+//! commit. It writes nothing.
 
 use std::{
     collections::HashMap,
     io,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use gix::bstr::ByteSlice;
 
-use super::status::{Facts, Resolution, Status};
+use super::status::{Facts, Linked, Resolution, Status};
 use crate::{command, file::pretty};
 
 /// The config key in which `but` keeps its target's ref: present once a repository has a
@@ -112,8 +112,8 @@ fn said(stderr: &[u8], stdout: &[u8]) -> String {
 }
 
 /// What git tells of `status` in `repo`: the target's name, whether the main worktree's HEAD is
-/// detached, and the linked worktrees' folders. Fails if the JSON leaves out how the target stands
-/// for another reason than the one [`Status::upstream_state`] gives.
+/// detached, and the linked worktrees' folders and conflicted files. Fails if the JSON leaves out
+/// how the target stands for another reason than the one [`Status::upstream_state`] gives.
 pub fn facts(repo: &gix::Repository, status: &Status) -> Result<Facts> {
     let main = repo.main_repo()?;
     let head = main.head()?;
@@ -151,9 +151,10 @@ fn target(repo: &gix::Repository) -> Result<String> {
     })
 }
 
-/// The folder of each linked worktree `status` lists, by its name. The others are not read, so one
-/// whose files under `.git/worktrees` are damaged, which `but` leaves out, does no harm.
-fn worktrees(repo: &gix::Repository, status: &Status) -> Result<HashMap<String, PathBuf>> {
+/// The folder and the conflicted files of each linked worktree `status` lists, by its name. The
+/// others are not read, so one whose files under `.git/worktrees` are damaged, which `but` leaves
+/// out, does no harm.
+fn worktrees(repo: &gix::Repository, status: &Status) -> Result<HashMap<String, Linked>> {
     let known = repo.worktrees()?;
     let mut out = HashMap::new();
     for w in &status.worktrees {
@@ -166,10 +167,29 @@ fn worktrees(repo: &gix::Repository, status: &Status) -> Result<HashMap<String, 
                     w.name
                 )
             })?;
-        let dir = proxy
+        let folder = proxy
             .base()
             .with_context(|| format!("Cannot read where worktree {} is.", w.name))?;
-        out.insert(w.name.clone(), dir);
+        let conflicted = conflicted(proxy)
+            .with_context(|| format!("Cannot read the index of worktree {}.", w.name))?;
+        out.insert(w.name.clone(), Linked { folder, conflicted });
     }
     Ok(out)
+}
+
+/// The files with unresolved conflicts in the index of `worktree`, in the index's order.
+fn conflicted(worktree: &gix::worktree::Proxy<'_>) -> Result<Vec<String>> {
+    let repo = worktree
+        .clone()
+        .into_repo_with_possibly_inaccessible_worktree()?;
+    let index = repo.index_or_empty()?;
+    let mut paths: Vec<String> = index
+        .entries()
+        .iter()
+        .filter(|e| e.stage_raw() != 0)
+        .map(|e| e.path(&index).to_str_lossy().into_owned())
+        .collect();
+    // A conflicted file has an entry for each side.
+    paths.dedup();
+    Ok(paths)
 }

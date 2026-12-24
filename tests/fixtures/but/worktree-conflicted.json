@@ -1,0 +1,142 @@
+{
+  "uncommittedChanges": [],
+  "stacks": [
+    {
+      "cliId": "h0",
+      "assignedChanges": [],
+      "branches": [
+        {
+          "cliId": "at",
+          "name": "feat/b",
+          "commits": [
+            {
+              "cliId": "rtrz",
+              "changeId": "rtrzvkkpywpkqqvwmltlmkprwntmnstt",
+              "commitId": "65d030feb9ec3cc21eea334ba4b3bd9bb8231558",
+              "createdAt": "2026-12-24T02:56:07+00:00",
+              "message": "b first",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            }
+          ],
+          "upstreamCommits": [],
+          "branchStatus": "completelyUnpushed",
+          "reviewId": null,
+          "ci": null
+        }
+      ]
+    },
+    {
+      "cliId": "i0",
+      "assignedChanges": [],
+      "branches": [
+        {
+          "cliId": "eat",
+          "name": "feat/a",
+          "commits": [
+            {
+              "cliId": "skxo",
+              "changeId": "skxomxyouotpnquyylyqxuulluozpnvz",
+              "commitId": "25f01fa913fc6a5205bced40753259a27e4363ca",
+              "createdAt": "2026-12-24T02:56:07+00:00",
+              "message": "a second",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            },
+            {
+              "cliId": "uzox",
+              "changeId": "uzoxpuvtsrvtppywuoppmrnwktzwxxzk",
+              "commitId": "2b26f183e8edd12a37145b92223b292b404e886c",
+              "createdAt": "2026-12-24T02:56:07+00:00",
+              "message": "a first",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            }
+          ],
+          "upstreamCommits": [],
+          "branchStatus": "completelyUnpushed",
+          "reviewId": null,
+          "ci": null
+        }
+      ]
+    }
+  ],
+  "worktrees": [
+    {
+      "cliId": "g0",
+      "name": "feat-w",
+      "reference": "refs/heads/feat/w",
+      "base": {
+        "commitId": "32abd5719a18698992319e11dc4774d363e05b4e",
+        "inWorkspace": false,
+        "behind": 0
+      },
+      "uncommittedChanges": [
+        {
+          "cliId": "lnql",
+          "filePath": "d.txt",
+          "changeType": "added"
+        }
+      ],
+      "branches": [
+        {
+          "cliId": "g0",
+          "name": "feat/w",
+          "commits": [
+            {
+              "cliId": "pmor",
+              "changeId": "pmoruklyruplrozkuonqrtnyzulnmkvp",
+              "commitId": "4ec2f2e752fb37a0836193daf0d175a187fa1db5",
+              "createdAt": "2026-12-24T02:56:07+00:00",
+              "message": "w ours\n",
+              "authorName": "Test",
+              "authorEmail": "t@example.com",
+              "conflicted": false,
+              "reviewId": null,
+              "changes": null
+            }
+          ],
+          "upstreamCommits": [],
+          "branchStatus": "completelyUnpushed",
+          "reviewId": null,
+          "ci": null
+        }
+      ]
+    }
+  ],
+  "mergeBase": {
+    "cliId": "",
+    "commitId": "32abd5719a18698992319e11dc4774d363e05b4e",
+    "createdAt": "2026-12-24T02:56:06+00:00",
+    "message": "base\n",
+    "authorName": "Test",
+    "authorEmail": "t@example.com",
+    "conflicted": null,
+    "reviewId": null,
+    "changes": null
+  },
+  "upstreamState": {
+    "behind": 0,
+    "latestCommit": {
+      "cliId": "",
+      "commitId": "32abd5719a18698992319e11dc4774d363e05b4e",
+      "createdAt": "2026-12-24T02:56:06+00:00",
+      "message": "base\n",
+      "authorName": "Test",
+      "authorEmail": "t@example.com",
+      "conflicted": null,
+      "reviewId": null,
+      "changes": null
+    },
+    "lastFetched": "2026-12-24T02:56:06.805+00:00"
+  }
+}

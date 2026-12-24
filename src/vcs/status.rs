@@ -3,7 +3,7 @@
 //!
 //! `but`'s JSON gives the uncommitted changes, the stacks with their branches and commits, the
 //! linked worktrees and how far behind the target the workspace is. git gives what the JSON
-//! leaves out: the target's name and each linked worktree's folder ([`Facts`]). [`render`] writes
+//! leaves out, as the target's name and each linked worktree's folder ([`Facts`]). [`render`] writes
 //! the two as plain ASCII lines, the structure carried by indentation and words, with the
 //! identifiers `but`'s commands take: a path for an uncommitted file, a full name for a branch
 //! and `but`'s short id for a commit. While `but resolve` has a conflicted commit checked out,
@@ -128,15 +128,23 @@ pub struct Facts {
     pub target: String,
     /// Whether the main worktree's HEAD is detached.
     pub detached: bool,
-    /// Each linked worktree's folder, by the worktree's name.
-    pub worktrees: HashMap<String, PathBuf>,
+    /// What git tells of each linked worktree, by the worktree's name.
+    pub worktrees: HashMap<String, Linked>,
+}
+
+/// What git tells of a linked worktree.
+#[derive(Debug, Default)]
+pub struct Linked {
+    pub folder: PathBuf,
+    /// Its files with unresolved conflicts, which `but` gives for the main worktree alone.
+    pub conflicted: Vec<String>,
 }
 
 /// The status as plain text: the uncommitted changes, each stack's branches with their commits,
 /// each linked worktree's, then the target.
 pub fn render(status: &Status, facts: &Facts) -> String {
     let mut out = String::new();
-    uncommitted(&mut out, status);
+    uncommitted(&mut out, status, facts);
     for stack in &status.stacks {
         out.push('\n');
         branches(&mut out, "", &stack.branches, facts.detached);
@@ -146,7 +154,7 @@ pub fn render(status: &Status, facts: &Facts) -> String {
         let at = facts
             .worktrees
             .get(&w.name)
-            .map(|p| format!(" at {}", path(&p.to_string_lossy())))
+            .map(|l| format!(" at {}", path(&l.folder.to_string_lossy())))
             .unwrap_or_default();
         let base = base(w, status, facts);
         let _ = writeln!(out, "Worktree {}{at}{base}:", w.name);
@@ -216,7 +224,7 @@ fn holder(id: &str, status: &Status) -> String {
 
 /// The uncommitted changes: the main worktree's, assigned ones naming their stack, conflicted
 /// files, then each linked worktree's; or one line saying there are none.
-fn uncommitted(out: &mut String, status: &Status) {
+fn uncommitted(out: &mut String, status: &Status, facts: &Facts) {
     let mut lines = Vec::new();
     for c in &status.uncommitted_changes {
         lines.push(change(c));
@@ -239,6 +247,14 @@ fn uncommitted(out: &mut String, status: &Status) {
     for w in &status.worktrees {
         for c in &w.uncommitted_changes {
             lines.push(format!("{}, in worktree {}", change(c), w.name));
+        }
+        for p in facts
+            .worktrees
+            .get(&w.name)
+            .iter()
+            .flat_map(|l| &l.conflicted)
+        {
+            lines.push(format!("conflicted {}, in worktree {}", path(p), w.name));
         }
     }
     if lines.is_empty() {
