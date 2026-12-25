@@ -233,7 +233,7 @@ fn the_first_command_on_a_new_machine_makes_no_memory_and_init_makes_the_users_r
         "4\n"
     );
     let r = s.ai(&["view"]);
-    assert!(r.status.success() && stdout(&r).contains("No memories yet"));
+    assert!(r.status.success() && stdout(&r).contains("The memory holds no notes yet"));
     let r = s.init();
     assert!(stdout(&r).starts_with("Memory: ~/ai/memory, 0 messages.\n"));
     assert!(
@@ -669,7 +669,7 @@ fn exit_codes_and_streams() {
 
     assert!(s.init().status.success());
     let r = s.ai(&["view"]);
-    assert!(r.status.success() && stdout(&r).contains("No memories yet"));
+    assert!(r.status.success() && stdout(&r).contains("The memory holds no notes yet"));
     assert!(!s.ai(&["zoom"]).status.success());
 
     assert!(s.ai(&["note", "memory 0"]).status.success());
