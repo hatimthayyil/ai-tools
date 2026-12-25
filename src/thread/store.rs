@@ -358,6 +358,15 @@ impl Store {
                 pretty(&projects)
             );
         };
+        Store::in_folder(homes, root, id, cwd)
+    }
+
+    /// The threads of the project whose folder of `~/ai/projects` is `root` and whose id is `id`, as
+    /// [`read_id`] reads it there, opened as [`Store::named`] opens it. The folder's name may be one no
+    /// address can begin with, which a checkout of the project opens too; one that holds a dot is
+    /// refused, as there.
+    pub(crate) fn in_folder(homes: &Homes, root: PathBuf, id: String, cwd: &Path) -> Result<Store> {
+        refuse_dotted(&root)?;
         refuse_old(homes, &root, Some(&id))?;
         file::check_format(&root, FORMAT, "thread")?;
         Ok(Store {
