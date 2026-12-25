@@ -665,6 +665,42 @@ fn the_compactor_builds_everything_and_settles() {
     );
 }
 
+/// Note 0 has no line when the summariser reads the memory, and another writes it, with the line
+/// over it, before the model answers.
+#[test]
+fn a_line_written_while_the_model_is_asked_for_it_is_not_asked_for_again() {
+    let (_home, d) = store();
+    for note in ["one", "two"] {
+        run(&d, &["note", note]);
+    }
+    let tree = site(&d).root().join("trees/1.jsonl");
+    let lines = fs::read_to_string(&tree).unwrap();
+    let kept = lines
+        .lines()
+        .find(|l| l.contains(r#""l":0,"i":1,"#))
+        .unwrap();
+    fs::write(&tree, format!("{kept}\n")).unwrap();
+
+    let s = Store::open(&site(&d)).unwrap();
+    let (asked, at) = (AtomicUsize::new(0), site(&d));
+    let fake = Arc::new(Fake::new(move |_, _| {
+        if asked.fetch_add(1, Ordering::SeqCst) > 0 {
+            bail!("asked again");
+        }
+        PutNode {
+            node: Coord::leaf(0),
+            who: Who::default(),
+            text: "one".into(),
+        }
+        .apply(&Store::open(&at)?)?;
+        Ok("a summary".into())
+    }));
+    compactor(&s, &fake, opts()).run(|_| Ok(())).unwrap();
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(text_in(&d, 1, Coord::leaf(0)).as_deref(), Some("one"));
+    assert_eq!(text_in(&d, 1, Coord::new(1, 0)).as_deref(), Some("one two"));
+}
+
 #[test]
 fn notes_added_one_at_a_time_are_each_summarised_once() {
     let (_home, d) = store();

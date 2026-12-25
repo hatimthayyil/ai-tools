@@ -326,6 +326,11 @@ impl<'s> Compactor<'s> {
                     chars,
                     cost: spent.all.cost,
                 });
+                if built.is_empty() {
+                    // Another writer wrote `c` meanwhile, and may have written more: a tree in
+                    // memory that still lacked it would have it asked for again, without end.
+                    self.mem = Mem::load(&snap)?;
+                }
                 for (k, t) in built {
                     if k != c {
                         self.events.push(Event::Joined(k));
