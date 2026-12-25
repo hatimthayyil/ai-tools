@@ -863,7 +863,7 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             (
                 "[memory]\nview-lines = 3\n",
                 "memory.view-lines: unknown field `view-lines`, expected one of `view`, \
-                 `note-chars`, `summarise-in-background`",
+                 `note-chars`, `source-levels`, `summarise-in-background`",
             ),
             (
                 "[memory]\nnote-chars = \"many\"\n",
@@ -876,6 +876,10 @@ fn a_bad_memory_setting_is_shown_at_its_line_even_under_a_file_that_sets_it_well
             (
                 "[memory]\nnote-chars = 513\n",
                 "memory.note-chars: is at most 512: a note has to fit one line of the view",
+            ),
+            (
+                "[memory]\nsource-levels = 0\n",
+                "memory.source-levels: must be a positive whole number",
             ),
             (
                 "[memory]\nsummarise-in-background = \"no\"\n",

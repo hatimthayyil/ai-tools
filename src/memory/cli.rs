@@ -294,7 +294,7 @@ pub struct Runtime {
     pub bars: bool,
     /// The compactor's options.
     pub opts: Options,
-    /// The sizes `ai.toml` sets, read by the commands that use them.
+    /// What `[memory]` in `ai.toml` sets, read by the commands that use it.
     pub config: Box<dyn Fn() -> Result<Config>>,
     /// What `ai.toml` sets for the summariser, which `backend` makes, read by `build` alone.
     pub summariser: Box<dyn Fn() -> Result<summariser::Config>>,
@@ -707,8 +707,8 @@ struct Rounds {
     busy: bool,
 }
 
-/// Compactor rounds with the runtime's options until nothing is due or another compactor holds the lock, shown
-/// on `progress` and counted into `ran`. What their requests took goes into `spent`, failed or not.
+/// Compactor rounds with the runtime's options, and the levels `ai.toml` sets, until nothing is
+/// due or another compactor holds the lock, shown on `progress` and counted into `ran`. What their requests took goes into `spent`, failed or not.
 fn rounds(
     s: &Store,
     progress: &Progress,
@@ -725,8 +725,12 @@ fn rounds(
             return Ok(());
         };
         let backend = (rt.backend)(&s.dir().join(CALLS))?;
+        let opts = Options {
+            levels: (rt.config)()?.get(Knob::SourceLevels),
+            ..rt.opts
+        };
         round(
-            Compactor::locked(s, backend, rt.opts, lock)?,
+            Compactor::locked(s, backend, opts, lock)?,
             progress,
             rt,
             spent,
@@ -987,7 +991,7 @@ fn config(out: &mut dyn Write, cfg: &Config) -> Result<ExitCode> {
             Some(_) => format!(" (default {})", k.default()),
             None => String::new(),
         };
-        writeln!(out, "{:<12} {:<7} {}{note}", k.key(), cfg.get(k), k.what())?;
+        writeln!(out, "{:<13} {:<7} {}{note}", k.key(), cfg.get(k), k.what())?;
     }
     Ok(ExitCode::SUCCESS)
 }

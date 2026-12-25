@@ -18,7 +18,8 @@ mod zoom;
 
 pub use cli::{AWAKE, Cli, Runtime, instructions, spawn_summariser};
 pub use compact::{
-    COMPACT, Compactor, Event, GaveUp, Job, Options, RETRIES, RETRY, RETRY_MAX, Step, summarize,
+    COMPACT, Compactor, Event, GaveUp, Job, Options, RETRIES, RETRY, RETRY_MAX, SourceText, Step,
+    summarize,
 };
 pub use config::{Config, Knob, View};
 pub use cover::cover;

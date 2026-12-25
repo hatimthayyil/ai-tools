@@ -13,6 +13,7 @@ use crate::{
     file::pretty,
     log,
     memory::{
+        config::Knob,
         store::{PutNode, Store},
         view::{Mem, VIEW},
     },
@@ -22,6 +23,8 @@ use crate::{
 };
 
 pub const COMPACT: &str = include_str!("prompts/compact.txt");
+/// What a call is told of the lines beneath its two texts.
+const BENEATH: &str = "Below is what these two texts were made from, oldest first, with each text listed under the one it went into. Use it to check what the two texts mean, who decided each thing and whether it still stands, and to spell names as they were first written.";
 pub const RETRY: Duration = Duration::from_secs(10);
 pub const RETRY_MAX: Duration = Duration::from_secs(300);
 pub const RETRIES: usize = 8;
@@ -32,7 +35,15 @@ pub enum Step {
     /// One message, as `kind: text`.
     Compress(String),
     /// Two adjacent lines.
-    Merge(String, String),
+    Merge(SourceText, SourceText),
+}
+
+/// A line a call reads, with the lines it was made from, as deep as the call is shown them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceText {
+    pub text: String,
+    /// Oldest first; none where the call is shown no deeper, or at a note.
+    pub from: Vec<SourceText>,
 }
 
 #[derive(Clone, Debug)]
@@ -50,10 +61,33 @@ fn step_text(step: &Step) -> String {
             )
         }
         Step::Merge(a, b) => format!(
-            "{scale}Here are two texts, the earlier one first. Combine them into one summary, in at most {WORDS} words:\nEarlier: {}\nLater: {}",
-            flat(a),
-            flat(b)
+            "{scale}Here are two texts, the earlier one first. Combine them into one summary, in at most {WORDS} words:\nEarlier: {}\nLater: {}{}",
+            flat(&a.text),
+            flat(&b.text),
+            beneath(a, b)
         ),
+    }
+}
+
+/// What two texts to combine were made from, each line indented under the one it went into;
+/// nothing when neither is shown any deeper.
+fn beneath(a: &SourceText, b: &SourceText) -> String {
+    fn list(out: &mut String, from: &[SourceText], indent: usize) {
+        for s in from {
+            *out += &format!("\n{:indent$}- {}", "", flat(&s.text));
+            list(out, &s.from, indent + 2);
+        }
+    }
+    let mut out = String::new();
+    for (name, s) in [("earlier", a), ("later", b)] {
+        if !s.from.is_empty() {
+            out += &format!("\n\nThe {name} text was made from:");
+            list(&mut out, &s.from, 0);
+        }
+    }
+    match out.is_empty() {
+        true => out,
+        false => format!("\n\n{BENEATH}{out}"),
     }
 }
 
@@ -75,6 +109,8 @@ pub struct Options {
     /// Retries of a node failing in a row before the compactor gives up ([`GaveUp`]).
     pub retries: usize,
     pub budget: u64,
+    /// How many levels beneath a node its call is shown, from 1: the two lines it combines.
+    pub levels: u64,
 }
 
 impl Default for Options {
@@ -83,6 +119,7 @@ impl Default for Options {
             retry: RETRY,
             retries: RETRIES,
             budget: VIEW,
+            levels: Knob::SourceLevels.default(),
         }
     }
 }
@@ -230,13 +267,29 @@ impl<'s> Compactor<'s> {
         self.pump()
     }
 
+    /// Line `c` as the first of `levels` levels, with those beneath it down to the notes. The
+    /// empty line of a message of tool calls is left out of what another was made from.
+    fn source(&self, c: Coord, levels: u64) -> SourceText {
+        let from = match c.l > 0 && levels > 1 {
+            true => c
+                .children()
+                .map(|k| self.source(k, levels - 1))
+                .into_iter()
+                .filter(|s| !s.text.is_empty())
+                .collect(),
+            false => Vec::new(),
+        };
+        SourceText {
+            text: self.mem.text(c).unwrap_or_default().to_string(),
+            from,
+        }
+    }
+
     fn job(&self, c: Coord) -> Result<Job> {
         let step = match c.l {
             0 => Step::Compress(self.store.snapshot()?.message(c.i)?.label()),
             _ => {
-                let [a, b] = c
-                    .children()
-                    .map(|k| self.mem.text(k).unwrap_or_default().to_string());
+                let [a, b] = c.children().map(|k| self.source(k, self.opts.levels));
                 Step::Merge(a, b)
             }
         };
@@ -388,9 +441,13 @@ mod tests {
 
     #[test]
     fn steps_carry_no_ids_and_no_context() {
+        let alone = |text: &str| SourceText {
+            text: text.into(),
+            from: Vec::new(),
+        };
         let job = Job {
             node: Coord::new(1, 0),
-            step: Step::Merge("user: hi".into(), "ai: a\nb".into()),
+            step: Step::Merge(alone("user: hi"), alone("ai: a\nb")),
         };
         let m = message(&job);
         assert_eq!(m.len(), 1, "the step alone: no context");
