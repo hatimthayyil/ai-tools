@@ -26,6 +26,7 @@
 //   quint verify spec/index.qnt --backend veil --main index_small
 //   quint verify spec/index.qnt --backend veil --main index_small --no-invariant \
 //     --observation aListIsCut
+// `index_replay.qnt` has fixed sequences of its steps, which the tests repeat on the code.
 module index {
 
   // ===== Properties =====
