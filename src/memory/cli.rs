@@ -31,7 +31,7 @@ use crate::{
             Append, CompleteTree, CopyTree, DropTree, ME, MarkStale, Site, Snapshot, Store, UseTree,
         },
         usage::{self, Tally, Use},
-        view::{Mem, PLACEHOLDER, VIEW},
+        view::{Mem, PLACEHOLDER},
         zoom::zoom,
     },
     page,
@@ -590,7 +590,7 @@ const BUSY: &str = "A compactor is already running; it will build these too.";
 
 /// Whether a node can be built now in the tree `build` writes.
 fn pending(s: &Store) -> Result<bool> {
-    let mem = Mem::load(&s.working()?, VIEW)?;
+    let mem = Mem::load(&s.working()?)?;
     Ok(!mem.due(|_| false, 1).is_empty())
 }
 
@@ -637,7 +637,7 @@ fn mem_levels(m: &Mem) -> Vec<Level> {
 /// `build --dry-run`: the plan of `build`, and nothing else.
 fn plan(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
     let summariser = (rt.summariser)()?;
-    let levels = mem_levels(&Mem::load(&s.working()?, VIEW)?);
+    let levels = mem_levels(&Mem::load(&s.working()?)?);
     let about = about(s, &summariser)?;
     let progress = Progress::new(&mut *out, Mode::Plain, about);
     if !progress.plan(&levels)? {
@@ -774,7 +774,7 @@ fn list(s: &Store, out: &mut dyn Write) -> Result<()> {
         if n == st.current {
             writeln!(out, "tree {n} current")?;
         } else if st.building == Some(n) {
-            let mem = Mem::load(&snap.tree(n)?, VIEW)?;
+            let mem = Mem::load(&snap.tree(n)?)?;
             let due = mem.due(|_| false, usize::MAX).len();
             writeln!(
                 out,
@@ -804,7 +804,7 @@ fn building(s: &Store) -> Result<u64> {
 fn report_building(s: &Store, out: &mut dyn Write) -> Result<()> {
     let w = s.working()?;
     let n = w.number();
-    let mem = Mem::load(&w, VIEW)?;
+    let mem = Mem::load(&w)?;
     writeln!(
         out,
         "Tree {n} is being built: {} stale, {} to build. Run `ai memory build`, then `ai memory tree use {n}`.",
@@ -875,7 +875,7 @@ fn use_tree(s: &Store, out: &mut dyn Write, n: u64) -> Result<()> {
     UseTree { tree: n }.apply(s)?;
     writeln!(out, "Tree {n} is current.")?;
     let w = s.snapshot()?.tree(n)?;
-    let mem = Mem::load(&w, VIEW)?;
+    let mem = Mem::load(&w)?;
     let (stale, due) = (mem.stale_count(), mem.due(|_| false, usize::MAX).len());
     if stale > 0 || due > 0 {
         writeln!(

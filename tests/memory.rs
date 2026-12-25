@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -17,7 +16,7 @@ use ai_tools::{
     memory::{
         Append, Cli, Compactor, Config, CopyTree, Event, Field, GaveUp, HIDDEN, Kind, LONG_PROMPT,
         Mem, Message, Meta, Options, PLACEHOLDER, Place, PutNode, REMIND_EVERY, REMINDER, RETRY,
-        Runtime, Site, Store, VIEW, View, zoom,
+        Runtime, Site, Store, View, zoom,
     },
     repo,
     settings_file::Homes,
@@ -69,7 +68,7 @@ fn runtime(backend: Arc<dyn Backend>) -> Runtime {
         backend: Box::new(move |_| Ok(backend.clone())),
         terminal: false,
         bars: false,
-        opts: opts(VIEW),
+        opts: opts(),
         config: Box::new(|| Ok(quiet(Config::default()))),
         summariser: Box::new(|| Ok(Default::default())),
         before_release: Box::new(|| {}),
@@ -400,30 +399,12 @@ fn compactor<'s>(s: &'s Store, fake: &Arc<Fake>, opts: Options) -> Compactor<'s>
         .expect("the lock is free")
 }
 
-fn opts(budget: u64) -> Options {
+fn opts() -> Options {
     Options {
         retry: Duration::from_millis(20),
         retries: 3,
-        budget,
         ..Options::default()
     }
-}
-
-/// Every view part in order: tiles `[0, t)`.
-fn check_tiles(m: &Mem) {
-    let mut at = 0;
-    for c in m.view() {
-        assert_eq!(c.id(), at, "gap or overlap at {at}");
-        at = c.end();
-    }
-    assert_eq!(at, m.t());
-}
-
-fn mergeable(m: &Mem) -> bool {
-    m.view().windows(2).any(|w| {
-        let (a, b) = (w[0], w[1]);
-        a.l == b.l && a.i % 2 == 0 && b.i == a.i + 1 && m.built(a.parent())
-    })
 }
 
 #[test]
@@ -437,89 +418,24 @@ fn memory_alone_prints_the_view() {
 }
 
 #[test]
-fn the_view_folds_incrementally() {
-    let mut m = Mem::new(6000);
-    let mut seed = 12345u64;
-    let mut rand = || {
-        seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        seed >> 33
-    };
-    let mut prev = BTreeSet::new();
-    let mut merges = 0;
-    for i in 0..1200u64 {
-        m.add_message();
-        let short = rand() % 10 < 3;
-        loop {
-            let due = m.due(|_| false, usize::MAX);
-            if due.is_empty() {
-                break;
-            }
-            for c in due {
-                let n = if c.l == 0 && short {
-                    40
-                } else {
-                    150 + (rand() % 60) as usize
-                };
-                m.add_node(c, "y".repeat(n));
-            }
-        }
-        check_tiles(&m);
-        assert!(m.all_built(), "after {i}");
-        let size: u64 = m
-            .view()
-            .iter()
-            .map(|&c| m.text(c).unwrap().len() as u64)
-            .sum();
-        assert_eq!(size, m.size());
-        assert!(
-            size <= m.budget() || !mergeable(&m),
-            "over budget with a mergeable pair"
-        );
-        let bounds: BTreeSet<u64> = m.view().iter().map(|c| c.id()).collect();
-        let split = bounds.iter().any(|b| *b < i && !prev.contains(b));
-        assert!(!split, "a part was split after message {i}");
-        if bounds.len() < prev.len() + 1 {
-            merges += 1;
-        }
-        prev = bounds;
-        if i % 100 == 99 {
-            let mut copy = m.clone();
-            copy.refold();
-            assert_eq!(copy.view(), m.view(), "refold differs after {i}");
-        }
-    }
-    assert!(merges > 100, "{merges} merges");
-    assert!(m.view().len() < 80, "{} lines", m.view().len());
-    assert!(
-        m.size() > 6000 - 400,
-        "the view stays near its budget: {}",
-        m.size()
-    );
-}
-
-#[test]
 fn due_is_every_ready_node_oldest_level_first() {
-    let mut m = Mem::new(VIEW);
+    let mut m = Mem::default();
     for _ in 0..6 {
         m.add_message();
     }
     let leaves = |is: &[u64]| is.iter().map(|&i| Coord::leaf(i)).collect::<Vec<_>>();
     assert_eq!(m.due(|_| false, 10), leaves(&[0, 1, 2, 3, 4, 5]));
-    m.add_node(Coord::leaf(0), "a".into());
-    m.add_node(Coord::leaf(1), "b".into());
+    m.set(Coord::leaf(0), "a".into());
+    m.set(Coord::leaf(1), "b".into());
     let mut want = leaves(&[2, 3, 4, 5]);
     want.push(Coord::new(1, 0));
     assert_eq!(m.due(|_| false, 10), want);
     assert_eq!(m.due(|c| c.l == 0, 10), [Coord::new(1, 0)]);
     assert_eq!(m.due(|_| false, 1), [Coord::leaf(2)]);
-    m.add_node(Coord::leaf(3), "d".into());
+    m.set(Coord::leaf(3), "d".into());
     let mut want = leaves(&[2, 4, 5]);
     want.push(Coord::new(1, 0));
     assert_eq!(m.due(|_| false, 10), want);
-    assert_eq!(m.lines()[2..4], [format!("2|{PLACEHOLDER}"), "3|d".into()]);
-    assert!(m.render().starts_with("<chat>\n0|a\n1|b\n") && m.render().ends_with("\n</chat>"));
 }
 
 #[test]
@@ -603,7 +519,7 @@ fn short_messages_are_their_own_nodes() {
         .apply(&s)
         .is_err()
     );
-    let m = Mem::load(&s.snapshot().unwrap(), VIEW).unwrap();
+    let m = Mem::load(&s.snapshot().unwrap()).unwrap();
     assert_eq!(m.t(), 4);
     assert!((0..4).all(|i| m.built(Coord::leaf(i))));
     let view = run(&d, &["view"]).stdout;
@@ -707,7 +623,7 @@ fn the_compactor_builds_everything_and_settles() {
     .apply(&s)
     .unwrap();
     let fake = Arc::new(Fake::summaries().meeting().jobs(3));
-    let mut c = compactor(&s, &fake, opts(VIEW));
+    let mut c = compactor(&s, &fake, opts());
     c.run(|_| Ok(())).unwrap();
     let log = fake.log.lock().unwrap().clone();
     let mut leaves: Vec<_> = log.iter().filter(|t| t.starts_with('m')).cloned().collect();
@@ -729,7 +645,7 @@ fn the_compactor_builds_everything_and_settles() {
     assert!(snap.node(Coord::new(4, 0)).unwrap().is_none());
     let leaf = snap.node(Coord::leaf(0)).unwrap().unwrap();
     assert_eq!((leaf.who, leaf.origin.as_str()), (fake_who(), s.origin()));
-    let loaded = Mem::load(&snap, VIEW).unwrap();
+    let loaded = Mem::load(&snap).unwrap();
     for l in 0..4 {
         for i in 0..12 >> l {
             let k = Coord::new(l, i);
@@ -750,31 +666,11 @@ fn the_compactor_builds_everything_and_settles() {
 }
 
 #[test]
-fn the_compactor_folds_the_view_under_its_budget() {
-    let (_home, d) = store();
-    let s = Store::open(&site(&d)).unwrap();
-    let fake = Arc::new(Fake::summaries());
-    let mut c = compactor(&s, &fake, opts(3000));
-    for i in 0..100 {
-        Append {
-            msg: "t".into(),
-            items: vec![msg(Kind::Ai, long(i))],
-        }
-        .apply(&s)
-        .unwrap();
-        c.run(|_| Ok(())).unwrap();
-        check_tiles(c.mem());
-        assert!(c.mem().size() <= 3000 || !mergeable(c.mem()));
-    }
-    assert!(c.mem().view().len() < 30);
-}
-
-#[test]
 fn notes_added_one_at_a_time_are_each_summarised_once() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
     let fake = Arc::new(Fake::summaries());
-    let mut c = compactor(&s, &fake, opts(VIEW));
+    let mut c = compactor(&s, &fake, opts());
     for i in 0..100 {
         Append {
             msg: "t".into(),
@@ -824,7 +720,7 @@ fn a_note_added_while_calls_run_is_summarised_once_and_beside_them() {
         }
         Ok(format!("{tag:.<300}"))
     }));
-    let mut c = compactor(&s, &fake, opts(VIEW));
+    let mut c = compactor(&s, &fake, opts());
     c.run(|_| Ok(())).unwrap();
     let mut log = fake.log.lock().unwrap().clone();
     log.sort();
@@ -852,7 +748,7 @@ fn notes_from_elsewhere_are_picked_up() {
     .apply(&s)
     .unwrap();
     let fake = Arc::new(Fake::summaries());
-    let mut c = compactor(&s, &fake, opts(VIEW));
+    let mut c = compactor(&s, &fake, opts());
     let other = Store::open(&site(&d)).unwrap();
     Append {
         msg: "t".into(),
@@ -878,7 +774,7 @@ fn overshoots_are_retried_in_the_same_conversation() {
     let fake = Arc::new(Fake::new(|_, attempt| {
         Ok(format!("  {}  ", "z".repeat(600 - 40 * attempt)))
     }));
-    let mut c = compactor(&s, &fake, opts(VIEW));
+    let mut c = compactor(&s, &fake, opts());
     c.run(|_| Ok(())).unwrap();
     assert_eq!(
         (
@@ -905,7 +801,7 @@ fn overshoots_are_retried_in_the_same_conversation() {
     .unwrap();
     let stubborn = Arc::new(Fake::new(|_, attempt| Ok("w".repeat(700 - attempt))));
     drop(c);
-    let mut c = compactor(&s, &stubborn, opts(VIEW));
+    let mut c = compactor(&s, &stubborn, opts());
     c.run(|_| Ok(())).unwrap();
     assert_eq!(
         stubborn.calls.load(Ordering::SeqCst),
@@ -1121,7 +1017,7 @@ fn failures_are_retried_and_each_reported() {
         }
         Ok("a summary".into())
     }));
-    let mut c = compactor(&s, &fake, opts(VIEW));
+    let mut c = compactor(&s, &fake, opts());
     let mut events = Vec::new();
     c.run(|c| {
         events.extend(c.take_events());
@@ -1155,7 +1051,7 @@ fn failures_are_retried_and_each_reported() {
     .apply(&s)
     .unwrap();
     drop(c);
-    let mut c = compactor(&s, &empty, opts(VIEW));
+    let mut c = compactor(&s, &empty, opts());
     c.run(|_| Ok(())).unwrap();
     let events = c.take_events();
     let leaf = Coord::leaf(1);
@@ -1185,7 +1081,7 @@ fn a_node_failing_past_its_retries_stops_the_compactor() {
     .apply(&s)
     .unwrap();
     let dead = Arc::new(Fake::new(|_, _| bail!("logged out")));
-    let mut c = compactor(&s, &dead, opts(VIEW));
+    let mut c = compactor(&s, &dead, opts());
     let e = c.run(|_| Ok(())).unwrap_err();
     let g = e.downcast_ref::<GaveUp>().expect("gave up");
     assert_eq!(
@@ -1199,7 +1095,7 @@ fn a_node_failing_past_its_retries_stops_the_compactor() {
     );
     drop(c);
     let fine = Arc::new(Fake::summaries());
-    let mut c = compactor(&s, &fine, opts(VIEW));
+    let mut c = compactor(&s, &fine, opts());
     c.run(|_| Ok(())).unwrap();
     assert!(c.mem().built(Coord::leaf(0)));
 }
@@ -1260,7 +1156,7 @@ fn a_call_that_panics_fails_and_the_compactor_gives_up() {
     thread::spawn(move || {
         let s = Store::open(&site(&d)).unwrap();
         let boom = Arc::new(Fake::new(|_, _| panic!("boom")));
-        let r = compactor(&s, &boom, opts(VIEW)).run(|_| Ok(()));
+        let r = compactor(&s, &boom, opts()).run(|_| Ok(()));
         let _ = tx.send(r.map_err(|e| e.to_string()));
     });
     let r = rx
@@ -1314,7 +1210,7 @@ fn a_summariser_on_a_dead_backend_gives_up_and_frees_the_lock() {
         "{log}"
     );
     assert!(!log.contains(" end "), "{log}");
-    let m = Mem::load(&s.snapshot().unwrap(), VIEW).unwrap();
+    let m = Mem::load(&s.snapshot().unwrap()).unwrap();
     assert!((0..2).all(|i| !m.built(Coord::leaf(i))));
     assert_eq!(ended(&run(&d, &["build"]).stdout), (3, 3, 0, None));
 }
@@ -1986,7 +1882,7 @@ fn a_note_whose_summariser_finds_the_lock_taken_still_gets_built() {
         "the late summariser must find the lock taken"
     );
     assert_eq!(ended(&r.stdout), (3, 3, 0, None), "{}", r.stderr);
-    let m = Mem::load(&s.snapshot().unwrap(), VIEW).unwrap();
+    let m = Mem::load(&s.snapshot().unwrap()).unwrap();
     assert!(m.built(Coord::leaf(1)) && m.built(Coord::new(1, 0)));
     assert_eq!(run(&d, &["build"]).stdout, "Nothing to build.\n");
 }

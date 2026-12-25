@@ -4,13 +4,12 @@ use anyhow::Result;
 
 use crate::{memory::store::Snapshot, tree::Coord};
 
-pub const VIEW: u64 = 128_000;
 pub const PLACEHOLDER: &str = "(not summarised yet: zoom it)";
 /// What zoom shows for a line of tool calls only, which the view leaves out.
 pub const HIDDEN: &str = "(tool calls: zoom it)";
 
-/// The tree in memory and the view folded over it: parts tiling `[0, t)`, oldest first.
-#[derive(Clone, Debug)]
+/// The tree in memory: the text of every built node, and which nodes are stale or due.
+#[derive(Debug, Default)]
 pub struct Mem {
     t: u64,
     nodes: Vec<Vec<Option<String>>>,
@@ -18,27 +17,12 @@ pub struct Mem {
     stale: BTreeSet<Coord>,
     /// Per level, the lowest index not yet fresh: nothing below it is due.
     low: Vec<u64>,
-    view: Vec<Coord>,
-    size: u64,
-    budget: u64,
 }
 
 impl Mem {
-    pub fn new(budget: u64) -> Mem {
-        Mem {
-            t: 0,
-            nodes: Vec::new(),
-            stale: BTreeSet::new(),
-            low: Vec::new(),
-            view: Vec::new(),
-            size: 0,
-            budget,
-        }
-    }
-
-    /// The memory of `s`, its view folded again from message 0.
-    pub fn load(s: &Snapshot, budget: u64) -> Result<Mem> {
-        let mut m = Mem::new(budget);
+    /// The memory of `s`.
+    pub fn load(s: &Snapshot) -> Result<Mem> {
+        let mut m = Mem::default();
         let t = s.log_len()?;
         let mut l = 0;
         while 1u64 << l <= t {
@@ -59,25 +43,11 @@ impl Mem {
             m.advance(l);
         }
         m.t = t;
-        m.refold();
         Ok(m)
     }
 
     pub fn t(&self) -> u64 {
         self.t
-    }
-
-    pub fn view(&self) -> &[Coord] {
-        &self.view
-    }
-
-    /// Bytes of the view's texts, placeholders included.
-    pub fn size(&self) -> u64 {
-        self.size
-    }
-
-    pub fn budget(&self) -> u64 {
-        self.budget
     }
 
     pub fn text(&self, c: Coord) -> Option<&str> {
@@ -116,11 +86,7 @@ impl Mem {
         }
     }
 
-    fn part_size(&self, c: Coord) -> u64 {
-        self.text(c).unwrap_or(PLACEHOLDER).len() as u64
-    }
-
-    /// Records node `c` unless it is fresh; returns whether it was new. Does not refit.
+    /// Records node `c` unless it is fresh; returns whether it was new.
     pub fn set(&mut self, c: Coord, text: String) -> bool {
         if self.fresh(c) {
             return false;
@@ -129,9 +95,6 @@ impl Mem {
         if self.nodes.len() <= l {
             self.nodes.resize(l + 1, Vec::new());
             self.low.resize(l + 1, 0);
-        }
-        if c.l == 0 && c.i < self.t {
-            self.size = self.size + text.len() as u64 - PLACEHOLDER.len() as u64;
         }
         let level = &mut self.nodes[l];
         if level.len() <= i {
@@ -157,57 +120,7 @@ impl Mem {
     }
 
     pub fn add_message(&mut self) {
-        let c = Coord::leaf(self.t);
         self.t += 1;
-        self.view.push(c);
-        self.size += self.part_size(c);
-        self.fit(self.t);
-    }
-
-    pub fn add_node(&mut self, c: Coord, text: String) {
-        self.set(c, text);
-        self.fit(self.t);
-    }
-
-    /// While over budget, merges the most due adjacent pair whose parent is built. Never splits.
-    pub fn fit(&mut self, t: u64) {
-        while self.size > self.budget {
-            let mut best: Option<(usize, f64)> = None;
-            for (k, w) in self.view.windows(2).enumerate() {
-                let (a, b) = (w[0], w[1]);
-                if a.l != b.l || a.i % 2 != 0 || b.i != a.i + 1 || !self.built(a.parent()) {
-                    continue;
-                }
-                let due = (t - a.id()) as f64 / (1u64 << (a.l + 2)) as f64;
-                if best.is_none_or(|(_, d)| due > d) {
-                    best = Some((k, due));
-                }
-            }
-            let Some((k, _)) = best else {
-                break;
-            };
-            let (a, b) = (self.view[k], self.view[k + 1]);
-            let p = a.parent();
-            self.size = self.size + self.part_size(p) - self.part_size(a) - self.part_size(b);
-            self.view.splice(k..k + 2, [p]);
-        }
-    }
-
-    /// Folds the view again from message 0 over the current tree.
-    pub fn refold(&mut self) {
-        let t = self.t;
-        self.view.clear();
-        self.size = 0;
-        for i in 0..t {
-            let c = Coord::leaf(i);
-            self.view.push(c);
-            self.size += self.part_size(c);
-            self.fit(i + 1);
-        }
-    }
-
-    pub fn all_built(&self) -> bool {
-        self.view.iter().all(|&c| self.built(c))
     }
 
     /// Nodes to build now, oldest level first: ready, not fresh, not `busy`. At most `max`.
@@ -249,23 +162,5 @@ impl Mem {
             self.add_message();
         }
         Ok(())
-    }
-
-    /// One `id+n|text` line per part, but none for tool calls.
-    pub fn lines(&self) -> Vec<String> {
-        self.view
-            .iter()
-            .filter(|&&c| self.text(c) != Some(""))
-            .map(|&c| format!("{c}|{}", self.text(c).unwrap_or(PLACEHOLDER)))
-            .collect()
-    }
-
-    pub fn render(&self) -> String {
-        let mut s = String::from("<chat>\n");
-        for l in self.lines() {
-            s += &l;
-            s.push('\n');
-        }
-        s + "</chat>"
     }
 }
