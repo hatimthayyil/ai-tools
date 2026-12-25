@@ -1556,6 +1556,10 @@ fn a_corrupt_thread_leaves_other_sessions_working() {
         .unwrap();
     corrupt(&r, "items.jsonl", serde_json::json!({"seq": "broken"}));
 
+    assert!(store.list().is_err());
+    assert!(store.thread("dev").unwrap().info().is_err());
+    let other = store.thread("other").unwrap().info().unwrap();
+    assert_eq!((other.name.as_str(), other.turns), ("other", 2));
     assert!(sync("claude", "s-a", None).apply(&store).is_err());
     assert!(matches!(
         sync("claude", "s-b", None).apply(&store).unwrap(),

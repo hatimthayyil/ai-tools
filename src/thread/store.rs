@@ -615,33 +615,7 @@ impl Store {
         let mut list = self
             .threads()?
             .iter()
-            .map(|t| {
-                let snap = t.snapshot()?;
-                let heads = snap.heads()?;
-                let tips = tips(&heads);
-                let turns = match tips.last() {
-                    Some(&tip) => count_turns(&heads, &snap.opens()?, tip),
-                    None => 0,
-                };
-                let mut sessions: Vec<(Binding, Timestamp)> = snap
-                    .bindings()?
-                    .into_iter()
-                    .map(|b| {
-                        let newest = b.tip.and_then(|t| heads.get(t as usize));
-                        let at = newest.map_or(b.attached, |h| h.ts);
-                        (b, at)
-                    })
-                    .collect();
-                sessions.sort_by_key(|s| std::cmp::Reverse(s.1));
-                Ok(ThreadInfo {
-                    name: t.name.clone(),
-                    tips,
-                    newest: heads.into_iter().last(),
-                    turns,
-                    sessions,
-                    sources: snap.versions().map_err(|e| error::line(&e)),
-                })
-            })
+            .map(Thread::info)
             .collect::<Result<Vec<_>>>()?;
         list.sort_by_key(|t| std::cmp::Reverse(t.newest.as_ref().map(|h| h.ts)));
         Ok(list)
@@ -725,6 +699,35 @@ impl Thread {
             self.here()?;
         }
         Ok(s)
+    }
+
+    /// The thread at a glance, as [`Store::list`] lists it.
+    pub fn info(&self) -> Result<ThreadInfo> {
+        let snap = self.snapshot()?;
+        let heads = snap.heads()?;
+        let tips = tips(&heads);
+        let turns = match tips.last() {
+            Some(&tip) => count_turns(&heads, &snap.opens()?, tip),
+            None => 0,
+        };
+        let mut sessions: Vec<(Binding, Timestamp)> = snap
+            .bindings()?
+            .into_iter()
+            .map(|b| {
+                let newest = b.tip.and_then(|t| heads.get(t as usize));
+                let at = newest.map_or(b.attached, |h| h.ts);
+                (b, at)
+            })
+            .collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.1));
+        Ok(ThreadInfo {
+            name: self.name.clone(),
+            tips,
+            newest: heads.into_iter().last(),
+            turns,
+            sessions,
+            sources: snap.versions().map_err(|e| error::line(&e)),
+        })
     }
 
     /// An error once the thread's directory is gone: renamed or removed since this process
