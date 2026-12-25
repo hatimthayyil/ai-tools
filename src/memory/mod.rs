@@ -31,5 +31,5 @@ pub use store::{
     Append, Built, CompleteTree, CopyTree, DropTree, Import, Init, ME, MarkStale, NOTES, PutNode,
     REF, STATE, Site, Snapshot, State, Store, TREES, UseTree,
 };
-pub use view::{HIDDEN, Mem, PLACEHOLDER, VIEW};
+pub use view::{HIDDEN, Mem, PLACEHOLDER};
 pub use zoom::zoom;

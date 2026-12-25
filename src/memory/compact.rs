@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     memory::{
         config::Knob,
         store::{PutNode, Store},
-        view::{Mem, VIEW},
+        view::Mem,
     },
     summariser::{self, Backend, Block, Done, Pool, Spend, WORDS, Who, ruler, write_line},
     text::flat,
@@ -108,7 +108,6 @@ pub struct Options {
     pub retry: Duration,
     /// Retries of a node failing in a row before the compactor gives up ([`GaveUp`]).
     pub retries: usize,
-    pub budget: u64,
     /// How many levels beneath a node its call is shown, from 1: the two lines it combines.
     pub levels: u64,
 }
@@ -118,7 +117,6 @@ impl Default for Options {
         Options {
             retry: RETRY,
             retries: RETRIES,
-            budget: VIEW,
             levels: Knob::SourceLevels.default(),
         }
     }
@@ -211,7 +209,7 @@ impl<'s> Compactor<'s> {
         opts: Options,
         lock: crate::file::Lock,
     ) -> Result<Self> {
-        let mem = Mem::load(&store.working()?, opts.budget)?;
+        let mem = Mem::load(&store.working()?)?;
         Ok(Compactor {
             store,
             opts,
@@ -262,7 +260,7 @@ impl<'s> Compactor<'s> {
     }
 
     /// Takes in what other processes wrote since, then pumps.
-    pub fn refresh(&mut self) -> Result<()> {
+    fn refresh(&mut self) -> Result<()> {
         self.mem.absorb(&self.store.working()?)?;
         self.pump()
     }
@@ -335,7 +333,6 @@ impl<'s> Compactor<'s> {
                     self.mem.set(k, t);
                 }
                 self.mem.absorb(&snap)?;
-                self.mem.fit(self.mem.t());
                 self.failed.remove(&c);
                 self.built += 1;
             }
@@ -392,18 +389,6 @@ impl<'s> Compactor<'s> {
         let now = Instant::now();
         self.waits.retain(|w| w.0 > now);
         self.pump()
-    }
-
-    /// Runs until every line of the view is a summary.
-    pub fn settle(&mut self) -> Result<()> {
-        self.pump()?;
-        while !self.mem.all_built() {
-            if self.idle() {
-                bail!("The view has an unbuilt line and nothing is due: rule 3 broken.");
-            }
-            self.step(Duration::from_secs(60))?;
-        }
-        Ok(())
     }
 
     /// Runs until no node can be built on the latest snapshot; `each` after every step.
