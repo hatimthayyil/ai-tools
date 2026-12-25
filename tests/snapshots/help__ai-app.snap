@@ -1,0 +1,18 @@
+---
+source: tests/help.rs
+expression: help
+---
+Your projects and threads in a browser, from a server only this machine reaches.
+
+Usage: ai app [OPTIONS]
+
+Options:
+      --port <N>  the port to listen on; 0 for any free one [default: 7424]
+  -h, --help      Print help
+
+It reads every project and thread of ~/ai once, prints an address, and answers there until Ctrl-C
+ends it. What changes in ~/ai after that shows once it is started again. It writes nothing.
+
+The address holds a secret, new at each start, which lets in the browser that opens it. Copy it into
+the address bar: a link to it on a web page is refused. The browser stays let in until it is closed
+or the server ends.

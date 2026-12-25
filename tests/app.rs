@@ -1,8 +1,16 @@
-//! `ai app`: what it reads of the store, and what it leaves alone.
+//! `ai app`: what it reads of the store, whom it answers, and what it leaves alone.
 
 use std::{
+    collections::BTreeMap,
     fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    os::unix::{ffi::OsStringExt, process::ExitStatusExt},
     path::{Path, PathBuf},
+    process::{Child, ExitStatus, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    thread,
+    time::{Duration, Instant, SystemTime},
 };
 
 use ai_tools::{
@@ -11,6 +19,7 @@ use ai_tools::{
     settings_file::Homes,
     thread::Store,
 };
+use jiff::Timestamp;
 use tempfile::TempDir;
 
 use common::{attach, create};
@@ -21,6 +30,8 @@ mod common;
 const MARKUP: &str = "<b title=\"x\">&amp;'";
 /// The name of a project's folder in Arabic.
 const ARABIC: &str = "مشروع";
+/// What the server answers at, but for the exchange of the secret.
+const PATHS: &[&str] = &["/index.json"];
 
 /// A user's home with projects in it, each with a checkout beside the home. Its threads are read
 /// from the transcripts of `tests/fixtures/claude`.
@@ -255,4 +266,508 @@ fn an_index_with_nothing_to_show_is_an_error() {
     let first = "The first is kiln: This thread store is format 8; this ai reads up to 7. \
                  Upgrade ai.";
     assert!(e.ends_with(first), "{e}");
+}
+
+/// How long a test waits for what `ai app` does at once: to print its address, to answer, to end.
+const LIMIT: Duration = Duration::from_secs(10);
+
+/// An `ai app` run on the home of a [`Sandbox`]. A test waits for nothing of it past [`LIMIT`],
+/// which fails the test, and it is killed when dropped, also as a failed test unwinds: one that
+/// serves where it should have ended holds up nothing.
+struct Running {
+    child: Child,
+    /// The lines it prints on stdout and on stderr, as they come.
+    out: Receiver<String>,
+    err: Receiver<String>,
+}
+
+impl Running {
+    fn start(s: &Sandbox, port: u16) -> Running {
+        let mut child = common::ai(s.root())
+            .args(["app", "--port", &port.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Running {
+            out: lines(child.stdout.take().unwrap()),
+            err: lines(child.stderr.take().unwrap()),
+            child,
+        }
+    }
+
+    /// How it ended, with what it had left to print on stdout and on stderr.
+    fn end(mut self) -> (ExitStatus, String, String) {
+        let deadline = Instant::now() + LIMIT;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "ai app did not end");
+            thread::sleep(Duration::from_millis(5));
+        };
+        let rest = |from: &Receiver<String>| {
+            let mut all = String::new();
+            while let Some(line) = next(from) {
+                all += &line;
+            }
+            all
+        };
+        let (out, err) = (rest(&self.out), rest(&self.err));
+        (status, out, err)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The lines of `from`, each with its newline, read on a thread of their own.
+fn lines(from: impl Read + Send + 'static) -> Receiver<String> {
+    let (to, lines) = mpsc::channel();
+    thread::spawn(move || {
+        let mut from = BufReader::new(from);
+        let mut line = String::new();
+        while from.read_line(&mut line).is_ok_and(|n| n > 0) {
+            if to.send(std::mem::take(&mut line)).is_err() {
+                break;
+            }
+        }
+    });
+    lines
+}
+
+/// The next of `lines`; `None` once they have ended.
+fn next(lines: &Receiver<String>) -> Option<String> {
+    match lines.recv_timeout(LIMIT) {
+        Ok(line) => Some(line),
+        Err(RecvTimeoutError::Disconnected) => None,
+        Err(RecvTimeoutError::Timeout) => panic!("ai app printed nothing more, and did not end"),
+    }
+}
+
+/// `ai app` once it has printed its address, on a port the system chose.
+struct Server {
+    ai: Running,
+    port: u16,
+    /// The secret in the address it printed.
+    secret: String,
+}
+
+impl Server {
+    fn start(s: &Sandbox) -> Server {
+        let ai = Running::start(s, 0);
+        let address = loop {
+            let Some(line) = next(&ai.out) else {
+                panic!("ai app ended without an address: {:?}", ai.end());
+            };
+            if let Some(address) = line.strip_prefix("Open: http://127.0.0.1:") {
+                break address.trim_end().to_owned();
+            }
+        };
+        let (port, secret) = address.split_once("/enter/").unwrap();
+        Server {
+            port: port.parse().unwrap(),
+            secret: secret.into(),
+            ai,
+        }
+    }
+
+    fn host(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    /// The answer to `lines`, a request's first line and headers.
+    fn answer(&self, lines: &[&str]) -> Answer {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        stream.set_write_timeout(Some(LIMIT)).unwrap();
+        let request = format!("{}\r\nConnection: close\r\n\r\n", lines.join("\r\n"));
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").expect("a whole answer");
+        let mut head = head.lines();
+        let status = head.next().unwrap().split(' ').nth(1).unwrap();
+        Answer {
+            status: status.parse().unwrap(),
+            headers: head
+                .map(|l| l.split_once(": ").unwrap())
+                .map(|(n, v)| (n.to_ascii_lowercase(), v.to_owned()))
+                .collect(),
+            body: body.into(),
+        }
+    }
+
+    /// The answer to a `GET` of `path` with this server's host and `headers`.
+    fn get(&self, path: &str, headers: &[&str]) -> Answer {
+        let (line, host) = (
+            format!("GET {path} HTTP/1.1"),
+            format!("Host: {}", self.host()),
+        );
+        self.answer(&[&[line.as_str(), host.as_str()], headers].concat())
+    }
+
+    /// The header that brings the cookie its address gives.
+    fn cookie(&self) -> String {
+        let entered = self.get(&format!("/enter/{}", self.secret), &[]);
+        let set = entered.header("set-cookie").expect("a cookie");
+        format!("Cookie: {}", set.split(';').next().unwrap())
+    }
+
+    /// What a browser it let in gets at `path`.
+    fn read(&self, path: &str) -> String {
+        let a = self.get(path, &[&self.cookie()]);
+        assert_eq!(a.status, 200, "{path}: {}", a.body);
+        a.body
+    }
+}
+
+struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Answer {
+    /// The value of header `name`, when it comes once.
+    fn header(&self, name: &str) -> Option<&str> {
+        let mut all = self.headers.iter().filter(|(n, _)| n == name);
+        let one = all.next().map(|(_, v)| v.as_str());
+        assert!(all.next().is_none(), "{name} comes twice");
+        one
+    }
+
+    /// Panics unless this is a refusal that gives nothing away.
+    fn is_refused(&self, asked: &str) {
+        assert_eq!(self.status, 403, "{asked}: {}", self.body);
+        assert_eq!(self.header("set-cookie"), None, "{asked}");
+        assert!(!self.body.contains("kiln"), "{asked}: {}", self.body);
+    }
+}
+
+/// Everything under `dir`: each path with its time of change, its size and what it holds.
+fn state(dir: &Path) -> BTreeMap<PathBuf, (SystemTime, u64, Vec<u8>)> {
+    let mut all = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(p) = todo.pop() {
+        let meta = fs::symlink_metadata(&p).unwrap();
+        let holds = if meta.is_dir() {
+            todo.extend(fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
+            Vec::new()
+        } else if meta.is_symlink() {
+            fs::read_link(&p).unwrap().into_os_string().into_vec()
+        } else {
+            fs::read(&p).unwrap()
+        };
+        all.insert(p, (meta.modified().unwrap(), meta.len(), holds));
+    }
+    all
+}
+
+/// Rule 1: read only.
+#[test]
+fn a_start_and_its_answers_leave_every_file_as_it_was() {
+    let s = Sandbox::full();
+    // One that cannot be read is among them: an error writes nothing either.
+    fs::write(s.folder("kiln/threads/glaze/items.jsonl"), "{}\n").unwrap();
+    let before = state(s.root());
+    assert!(before.len() > 50, "only {} files", before.len());
+    let server = Server::start(&s);
+    let cookie = server.cookie();
+    for path in PATHS {
+        assert_eq!(server.get(path, &[&cookie]).status, 200);
+        server.get(path, &[]).is_refused(path);
+    }
+    assert_eq!(server.get("/nothing", &[&cookie]).status, 404);
+    drop(server);
+    let after = state(s.root());
+    let changed: Vec<&PathBuf> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|p| before.get(*p) != after.get(*p))
+        .collect();
+    assert!(changed.is_empty(), "{changed:?}");
+}
+
+#[test]
+fn nothing_but_the_exchange_answers_without_the_secret() {
+    let s = Sandbox::full();
+    let server = Server::start(&s);
+    let secret = server.secret.as_str();
+    assert_eq!(secret.len(), 32, "128 bits in hex");
+    for path in [PATHS, &["/nothing", "/enter", "/enter/"]].concat() {
+        server.get(path, &[]).is_refused(path);
+    }
+    let one_off = match secret.strip_suffix('0') {
+        Some(rest) => format!("{rest}1"),
+        None => format!("{}0", &secret[..31]),
+    };
+    let wrong = [
+        &one_off,
+        &secret[..31],
+        &format!("{secret}0"),
+        &"0".repeat(32),
+    ];
+    for given in wrong {
+        let path = format!("/enter/{given}");
+        server.get(&path, &[]).is_refused(&path);
+    }
+
+    let cookie = server.cookie();
+    let (name, value) = cookie["Cookie: ".len()..].split_once('=').unwrap();
+    assert_eq!(value.len(), 64);
+    for wrong in [
+        format!("{name}="),
+        format!("{name}={}", &value[..63]),
+        format!("{name}={value}0"),
+        // The secret of the address opens the exchange alone.
+        format!("{name}={secret}"),
+        format!("other={value}"),
+        format!("other-{name}={value}"),
+        value.to_owned(),
+    ] {
+        for path in PATHS {
+            let header = format!("Cookie: {wrong}");
+            server.get(path, &[&header]).is_refused(&header);
+        }
+    }
+    let post = ["POST / HTTP/1.1", &format!("Host: {}", server.host())];
+    server.answer(&post).is_refused("POST /");
+
+    // Beside others, and after one of its own name that another server on 127.0.0.1 set.
+    let beside = format!("Cookie: a=b; {name}=x; {name}={value}; c");
+    for path in PATHS {
+        assert_eq!(server.get(path, &[&beside]).status, 200);
+    }
+}
+
+#[test]
+fn the_secret_is_exchanged_for_a_cookie_and_leaves_the_address() {
+    let s = Sandbox::full();
+    let server = Server::start(&s);
+    let entered = server.get(&format!("/enter/{}", server.secret), &[]);
+    assert_eq!(entered.status, 303);
+    assert_eq!(entered.header("location"), Some("/"));
+    let set = entered.header("set-cookie").unwrap();
+    assert!(!set.contains(&server.secret), "{set}");
+    let (cookie, attributes) = set.split_once("; ").unwrap();
+    assert!(cookie.starts_with(&format!("ai-app-{}=", server.port)));
+    assert_eq!(attributes, "Path=/; HttpOnly; SameSite=Strict");
+}
+
+#[test]
+fn each_start_has_a_secret_and_a_cookie_of_its_own() {
+    let s = Sandbox::full();
+    let (one, two) = (Server::start(&s), Server::start(&s));
+    assert_ne!(one.secret, two.secret);
+    let value = |s: &Server| s.cookie().split_once('=').unwrap().1.to_owned();
+    assert_ne!(value(&one), value(&two));
+}
+
+/// DNS rebinding: a site whose name is pointed at 127.0.0.1 reaches the server from its own page,
+/// and the browser takes the two for one origin. The host still names the site.
+#[test]
+fn a_request_for_another_host_is_refused() {
+    let s = Sandbox::full();
+    let server = Server::start(&s);
+    let (port, cookie) = (server.port, server.cookie());
+    let enter = format!("/enter/{}", server.secret);
+    let own = format!("Host: {}", server.host());
+    for path in [PATHS, &[enter.as_str()]].concat() {
+        let line = format!("GET {path} HTTP/1.1");
+        for host in [
+            format!("site.example:{port}"),
+            format!("localhost:{port}"),
+            format!("127.0.0.1.site.example:{port}"),
+            format!("[::1]:{port}"),
+            "127.0.0.1".into(),
+            "127.0.0.1:80".into(),
+            String::new(),
+        ] {
+            let host = format!("Host: {host}");
+            server.answer(&[&line, &host, &cookie]).is_refused(&host);
+            server
+                .answer(&[&line, &own, &host, &cookie])
+                .is_refused(&format!("{own}, {host}"));
+        }
+        server.answer(&[&line, &cookie]).is_refused("no host");
+        let whole = format!("GET http://site.example:{port}{path} HTTP/1.1");
+        server.answer(&[&whole, &own, &cookie]).is_refused(&whole);
+    }
+}
+
+#[test]
+fn a_request_another_page_made_is_refused() {
+    let s = Sandbox::full();
+    let server = Server::start(&s);
+    let cookie = server.cookie();
+    let enter = format!("/enter/{}", server.secret);
+    let other = match server.port {
+        u16::MAX => 1024,
+        p => p + 1,
+    };
+    for (path, status) in PATHS
+        .iter()
+        .map(|p| (*p, 200))
+        .chain([(enter.as_str(), 303)])
+    {
+        for header in [
+            "Origin: https://site.example".into(),
+            // The same site as the server's to a browser, and another origin.
+            format!("Origin: http://127.0.0.1:{other}"),
+            "Origin: http://127.0.0.1".into(),
+            format!("Origin: https://{}", server.host()),
+            format!("Origin: http://localhost:{}", server.port),
+            "Origin: null".into(),
+            "Sec-Fetch-Site: same-site".into(),
+            "Sec-Fetch-Site: cross-site".into(),
+            "Sec-Fetch-Site: anything".into(),
+        ] {
+            server.get(path, &[&cookie, &header]).is_refused(&header);
+        }
+        for header in [
+            format!("Origin: http://{}", server.host()),
+            "Sec-Fetch-Site: same-origin".into(),
+            "Sec-Fetch-Site: none".into(),
+        ] {
+            let a = server.get(path, &[&cookie, &header]);
+            assert_eq!(a.status, status, "{path}, {header}");
+        }
+    }
+}
+
+#[test]
+fn every_answer_has_the_headers_that_keep_it_to_its_own_page() {
+    let s = Sandbox::full();
+    let server = Server::start(&s);
+    let cookie = server.cookie();
+    let enter = format!("/enter/{}", server.secret);
+    let mut answers: Vec<Answer> = PATHS.iter().map(|p| server.get(p, &[&cookie])).collect();
+    answers.push(server.get("/nothing", &[&cookie]));
+    answers.push(server.get(&enter, &[]));
+    answers.push(server.get("/", &[]));
+    answers.push(server.get("/", &["Origin: null"]));
+    for a in answers {
+        for (name, value) in [
+            (
+                "content-security-policy",
+                "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; \
+                 frame-ancestors 'none'",
+            ),
+            ("cross-origin-resource-policy", "same-origin"),
+            ("cache-control", "no-store"),
+            ("x-content-type-options", "nosniff"),
+            ("referrer-policy", "no-referrer"),
+        ] {
+            assert_eq!(a.header(name), Some(value), "{}: {}", a.status, a.body);
+        }
+        let cors = |(n, _): &&(String, String)| n.starts_with("access-control-");
+        assert_eq!(a.headers.iter().find(cors), None);
+    }
+}
+
+/// Read from Linux's own list of listeners.
+#[cfg(target_os = "linux")]
+#[test]
+fn it_listens_on_127_0_0_1_alone() {
+    let s = Sandbox::full();
+    let server = Server::start(&s);
+    let ends = format!(":{:04X}", server.port);
+    let mut listeners = Vec::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let table = fs::read_to_string(table).unwrap_or_default();
+        for l in table.lines().skip(1) {
+            let fields: Vec<&str> = l.split_whitespace().collect();
+            // State 0A is LISTEN.
+            if fields[1].ends_with(&ends) && fields[3] == "0A" {
+                listeners.push(fields[1].to_owned());
+            }
+        }
+    }
+    // 127.0.0.1, its bytes in the machine's order.
+    let own = format!("{:08X}{ends}", u32::from_ne_bytes([127, 0, 0, 1]));
+    assert_eq!(listeners, [own]);
+}
+
+#[test]
+fn a_port_in_use_is_told_by_its_number() {
+    let s = Sandbox::full();
+    let taken = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let (status, out, err) = Running::start(&s, port).end();
+    assert_eq!((status.code(), out.as_str()), (Some(1), ""));
+    let want = format!(
+        "Port {port} is in use, perhaps by another ai app. Name another: ai app --port <n>, or \
+         --port 0 for any free one.\n"
+    );
+    assert_eq!(err, want);
+}
+
+#[test]
+fn with_nothing_to_show_it_ends_before_it_prints_an_address() {
+    let s = Sandbox::new();
+    fs::create_dir(s.root().join("home")).unwrap();
+    let (status, out, err) = Running::start(&s, 0).end();
+    assert_eq!((status.code(), out.as_str()), (Some(1), ""));
+    let want = "There is no ~/ai/projects, so there are no threads to show. Run `ai init` in a \
+                project's top directory.\n";
+    assert_eq!(err, want);
+}
+
+/// Ctrl-C sends SIGINT. It ends `ai app` as it ends any command, so that a shell knows it was
+/// interrupted; nothing is printed, and the port is free again.
+#[test]
+fn ctrl_c_ends_it() {
+    let s = Sandbox::full();
+    let server = Server::start(&s);
+    let port = server.port;
+    let cookie = server.cookie();
+    assert_eq!(server.get("/index.json", &[&cookie]).status, 200);
+    // SAFETY: kill takes a pid and a signal; the pid is our own unreaped child's.
+    let sent = unsafe { libc::kill(server.ai.child.id() as i32, libc::SIGINT) };
+    assert_eq!(sent, 0);
+    let (status, out, err) = server.ai.end();
+    assert_eq!(status.signal(), Some(libc::SIGINT));
+    assert_eq!((out.as_str(), err.as_str()), ("Ctrl-C ends it.\n", ""));
+    TcpListener::bind(("127.0.0.1", port)).unwrap();
+}
+
+#[test]
+fn the_json_is_the_index() {
+    let s = Sandbox::full();
+    fs::write(s.folder("kiln/threads/glaze/items.jsonl"), "{}\n").unwrap();
+    let index = s.index();
+    let server = Server::start(&s);
+    let mut got: serde_json::Value = serde_json::from_str(&server.read("/index.json")).unwrap();
+    let read: Timestamp = got["read_at"].take().as_str().unwrap().parse().unwrap();
+    assert!(index.read < read && read < Timestamp::now());
+    let id = |folder| project(&index, folder).id.clone();
+    let glaze = &project(&index, "kiln").threads[3];
+    let want = serde_json::json!({
+        "read_at": null,
+        "projects": [
+            {"id": id(ARABIC), "folder": ARABIC, "error": null, "threads": [
+                {"name": "main", "turns": 2, "last_active": "2026-10-14T16:02:04Z", "error": null},
+            ]},
+            {"id": id("kiln"), "folder": "kiln", "error": null, "threads": [
+                {"name": "main", "turns": 2, "last_active": "2026-10-14T15:02:04Z", "error": null},
+                {"name": "main.pair", "turns": 1, "last_active": "2026-10-14T12:00:30Z",
+                 "error": null},
+                {"name": "aside", "turns": 0, "last_active": null, "error": null},
+                {"name": "glaze", "turns": null, "last_active": null, "error": glaze.error},
+            ]},
+            {"id": id(MARKUP), "folder": MARKUP, "error": null, "threads": [
+                {"name": "main", "turns": 2, "last_active": "2026-10-14T07:02:04Z", "error": null},
+            ]},
+            {"id": id("quiet"), "folder": "quiet", "error": null, "threads": [
+                {"name": "main", "turns": 0, "last_active": null, "error": null},
+            ]},
+        ],
+    });
+    assert_eq!(got, want);
 }

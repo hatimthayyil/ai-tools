@@ -1,5 +1,126 @@
 //! `ai app`: the user's projects and threads, for reading in a browser.
+//!
+//! A web server that this machine alone can reach. At start it reads every project and thread into
+//! an [`Index`], which it then holds in memory and answers from. It writes nothing: not to the
+//! store, and nowhere else. [`guard`] says whom it answers.
 
+mod guard;
 mod index;
+mod wire;
 
-pub use index::{Index, Project, Thread};
+use std::{
+    io::{self, Write},
+    net::{Ipv4Addr, TcpListener},
+    process::ExitCode,
+    sync::Arc,
+    time::Instant,
+};
+
+use anyhow::{Context, Result, anyhow};
+use axum::{
+    Json, Router,
+    extract::State,
+    http::StatusCode,
+    middleware::{from_fn, from_fn_with_state},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use clap::Args;
+
+use self::guard::Guard;
+pub use self::index::{Index, Project, Thread};
+use crate::{log::secs, settings_file::Homes, text::plural};
+
+/// The port it listens on unless told another. The same at each start, so that a page left open
+/// finds the server again. IANA has given it to no service, browsers do not refuse it, and it is
+/// below the ports that systems hand out by themselves (from 32768 on Linux, 49152 elsewhere).
+const PORT: u16 = 7424;
+
+/// `ai app`.
+#[derive(Args, Debug)]
+pub struct Cli {
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = PORT,
+        help = "the port to listen on; 0 for any free one"
+    )]
+    port: u16,
+}
+
+impl Cli {
+    /// Serves the user's homes, until a signal ends the program.
+    pub fn exec(self) -> Result<ExitCode> {
+        run(&Homes::user()?, self.port, &mut io::stdout())
+    }
+}
+
+/// Serves the index of `homes` on `port`, once it has written the address to `out`. A signal ends
+/// it as it ends every command, and there is nothing to put away: it holds no lock and no file.
+fn run(homes: &Homes, port: u16, out: &mut dyn Write) -> Result<ExitCode> {
+    // Before the reading, which can take a while, so that a port in use is told at once.
+    let listener = listen(port)?;
+    let start = Instant::now();
+    // The store is read on this thread, before there is a runtime whose threads it could hold up.
+    let index = Index::read(homes)?;
+    let took = secs(start.elapsed());
+    let guard = Guard::new(listener.local_addr()?.port())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("Cannot start the server's runtime.")?;
+    writeln!(
+        out,
+        "Read {} of {} in {took} s.{}\nOpen: {}\nCtrl-C ends it.",
+        plural(index.threads() as u64, "thread"),
+        plural(index.projects.len() as u64, "project"),
+        match index.errors() {
+            0 => String::new(),
+            n => format!(" {} on the page.", plural(n as u64, "error")),
+        },
+        guard.address()
+    )?;
+    let app = router(index, guard);
+    runtime
+        .block_on(async { axum::serve(tokio::net::TcpListener::from_std(listener)?, app).await })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Listens on `port` of 127.0.0.1, which only this machine reaches.
+fn listen(port: u16) -> Result<TcpListener> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| match e.kind() {
+        io::ErrorKind::AddrInUse => anyhow!(
+            "Port {port} is in use, perhaps by another ai app. Name another: ai app --port <n>, \
+             or --port 0 for any free one."
+        ),
+        _ => anyhow!(e).context(format!("Cannot listen on port {port} of 127.0.0.1")),
+    })?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+/// The routes. A layer covers the routes added before it, so all but [`guard::enter`] need the
+/// cookie, and every one has the other two; the fallback is a route like the rest.
+fn router(index: Index, guard: Guard) -> Router {
+    let guard = Arc::new(guard);
+    Router::new()
+        .route("/index.json", get(json))
+        .fallback(missing)
+        .layer(from_fn_with_state(guard.clone(), guard::signed_in))
+        .with_state(Arc::new(index))
+        .route(
+            &format!("{}{{secret}}", guard::ENTER),
+            get(guard::enter).with_state(guard.clone()),
+        )
+        .layer(from_fn_with_state(guard, guard::own))
+        .layer(from_fn(guard::headed))
+}
+
+/// `GET /index.json`.
+async fn json(State(index): State<Arc<Index>>) -> Response {
+    Json(wire::Index::from(&*index)).into_response()
+}
+
+async fn missing() -> impl IntoResponse {
+    (StatusCode::NOT_FOUND, "There is nothing at this address.\n")
+}
