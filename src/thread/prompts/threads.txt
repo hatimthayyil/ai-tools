@@ -1,6 +1,5 @@
 These are the threads of this project: separate conversations that the
-user holds in parallel, each with its own agent. You are in `{name}`,
-the line marked `*`. Each line is
+user holds in parallel, each with its own agent.{own} Each line is
 `name  last-active  turns  description`. When your work depends on what
 was done in another thread, read it with `ai thread view <name>`;
 `ai thread zoom` and `ai thread grep` take `-t <name>`.

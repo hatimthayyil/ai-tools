@@ -784,6 +784,19 @@ fn pick(
     c: Option<Current>,
     usage: &str,
 ) -> Result<(Store, Thread, Option<Current>)> {
+    let (store, thread, c, _) = pick_beside_own(homes, cwd, name, c, usage)?;
+    Ok((store, thread, c))
+}
+
+/// What [`pick`] picks, then the name of the thread session `c` is attached to, whichever it
+/// picks.
+fn pick_beside_own(
+    homes: &Homes,
+    cwd: &Path,
+    name: Option<String>,
+    c: Option<Current>,
+    usage: &str,
+) -> Result<(Store, Thread, Option<Current>, Option<String>)> {
     let store = Store::open_in(homes, cwd)?;
     let attached = match &c {
         Some(c) => store
@@ -791,16 +804,17 @@ fn pick(
             .map(|(a, _)| a),
         None => None,
     };
+    let own = attached.as_ref().map(|a| a.name().to_string());
     match (name, attached) {
-        (Some(name), attached) => {
+        (Some(name), _) => {
             let thread = store.existing(&name)?;
-            let c = c.filter(|_| attached.is_some_and(|a| a.name() == name));
-            Ok((store, thread, c))
+            let c = c.filter(|_| own.as_ref() == Some(&name));
+            Ok((store, thread, c, own))
         }
-        (None, Some(thread)) => Ok((store, thread, c)),
+        (None, Some(thread)) => Ok((store, thread, c, own)),
         (None, None) => {
             let thread = choose(&store, c.is_some(), usage)?;
-            Ok((store, thread, None))
+            Ok((store, thread, None, None))
         }
     }
 }
@@ -2431,8 +2445,9 @@ fn synced_session(
 pub struct ThreadView {
     /// The thread the view is of.
     pub name: String,
-    /// The project's threads with this one marked, as [`listing`] prints them; `None` when the
-    /// project has no other, and then its `[threads.<name>]` tables are not read.
+    /// The project's threads, the one the session is attached to marked, as [`listing`] prints
+    /// them; `None` when the project has none but the one viewed, and then its
+    /// `[threads.<name>]` tables are not read.
     pub threads: Option<String>,
     /// The thread's view, as its [`Branch::entries`], or that it holds nothing yet.
     pub entries: Vec<String>,
@@ -2470,7 +2485,7 @@ pub fn thread_view(
             c
         }
     };
-    let (store, t, c) = pick(homes, cwd, name, c, "ai view <name>")?;
+    let (store, t, c, own) = pick_beside_own(homes, cwd, name, c, "ai view <name>")?;
     let entries = match view_in(&store, &t, &t.snapshot()?, c.as_ref(), counts(&store)?)? {
         Some(entries) => entries,
         None if c.is_some() => return Ok(None),
@@ -2478,7 +2493,7 @@ pub fn thread_view(
     };
     let all = store.list()?;
     let threads = match all.iter().any(|i| i.name != t.name()) {
-        true => Some(listing(&all, t.name(), &store.settings().threads()?)),
+        true => Some(listing(&all, own.as_deref(), &store.settings().threads()?)),
         false => None,
     };
     Ok(Some(ThreadView {
@@ -2488,14 +2503,18 @@ pub fn thread_view(
     }))
 }
 
-/// The opening of [`listing`]; `{name}` is the thread the view is of.
+/// The opening of [`listing`]; `{own}` is [`OWN`], or nothing for a reader in no thread.
 const THREADS: &str = include_str!("prompts/threads.txt");
 
-/// The section of `ai view` that lists `threads` in their order, thread `this` marked, each with
-/// its description in `settings`, the project's `[threads.<name>]` tables.
+/// What [`THREADS`] says of the thread the session is attached to, `{name}`.
+const OWN: &str = " You are in `{name}`,\nthe line marked `*`.";
+
+/// The section of `ai view` that lists `threads` in their order, each with its description in
+/// `settings`, the project's `[threads.<name>]` tables. It names and marks `own`, the thread the
+/// session is attached to, if any.
 fn listing(
     threads: &[ThreadInfo],
-    this: &str,
+    own: Option<&str>,
     settings: &BTreeMap<String, settings::Thread>,
 ) -> String {
     let rows: Vec<[String; 4]> = threads
@@ -2509,9 +2528,10 @@ fn listing(
             ]
         })
         .collect();
-    let mut text = format!("# Threads\n\n{}\n", THREADS.replace("{name}", this));
+    let here = own.map_or_else(String::new, |own| OWN.replace("{name}", own));
+    let mut text = format!("# Threads\n\n{}\n", THREADS.replace("{own}", &here));
     for (t, line) in threads.iter().zip(table(&rows, plain)) {
-        let mark = match t.name == this {
+        let mark = match own == Some(t.name.as_str()) {
             true => '*',
             false => ' ',
         };

@@ -3276,6 +3276,22 @@ fn ai_view_lists_the_projects_threads_when_there_are_several() {
         "each session's view marks its own thread: {other}"
     );
     assert_eq!(view(Some("s-2"), &["coding-2"]), other, "named or not");
+    let list = |view: &str| {
+        let (_, rest) = view.split_once("\n# Threads\n").expect(view);
+        let (threads, _) = rest.split_once("\n# Thread `coding-2`\n").expect(rest);
+        threads.to_string()
+    };
+    assert_eq!(
+        list(&view(Some("s-1"), &["coding-2"])),
+        threads,
+        "a view of another thread marks the session's own"
+    );
+    let unmarked = list(&view(None, &["coding-2"]));
+    insta::assert_snapshot!(
+        "threads_to_a_reader_in_none",
+        format!("# Threads\n{unmarked}")
+    );
+    assert_eq!(list(&view(Some("s-3"), &["coding-2"])), unmarked);
     let thread_view = stdout(&s.ai_in("s-1", &["view"]));
     assert!(
         !thread_view.contains("# Threads"),
