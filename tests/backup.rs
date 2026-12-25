@@ -1356,3 +1356,28 @@ fn a_snapshot_a_killed_run_had_not_copied_yet_is_copied_by_the_next() {
     assert_eq!((local.len(), copies.len()), (2, 2));
     assert_eq!(m.state()["snapshot"], local[1]["id"]);
 }
+
+#[test]
+fn a_check_fails_on_a_backup_with_a_changed_byte_or_a_missing_file() {
+    let m = Machine::new();
+    // Enough of a transcript that its bytes are in the largest file of the repository.
+    let text: String = (0u32..1000).map(|n| sha256(&n.to_le_bytes())).collect();
+    append(&m.claude().join("s.jsonl"), &text);
+    ok(&m.backup(&["run"]));
+    let data = fs::read_dir(m.repo().join("data"))
+        .unwrap()
+        .flat_map(|d| fs::read_dir(d.unwrap().path()).unwrap())
+        .map(|f| f.unwrap().path())
+        .max_by_key(|f| fs::metadata(f).unwrap().len())
+        .unwrap();
+    let mut bytes = fs::read(&data).unwrap();
+    bytes[1000] ^= 1;
+    fs::remove_file(&data).unwrap();
+    fs::write(&data, &bytes).unwrap();
+    let e = failed(&m.backup(&["check", "--read-data"]));
+    assert!(e.contains("repository contains errors"), "{e}");
+
+    fs::remove_file(&data).unwrap();
+    let e = failed(&m.backup(&["check"]));
+    assert!(e.contains("repository contains errors"), "{e}");
+}
