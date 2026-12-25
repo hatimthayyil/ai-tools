@@ -20,6 +20,7 @@ pub(crate) mod testing;
 mod view;
 pub mod write;
 
+pub(crate) use cli::when;
 pub use cli::{
     Cli, Commit, NO_PAIR, NOT_ATTACHED, NoPair, Resume, Session, THREAD_HELP, ThreadView,
     VIEW_HELP, thread_view,

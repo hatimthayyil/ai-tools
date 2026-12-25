@@ -78,6 +78,11 @@ enum Command {
     )]
     View(ai_tools::view::Cli),
     #[command(
+        about = "Your projects and threads in a browser, from a server only this machine reaches.",
+        after_help = "It reads every project and thread of ~/ai once, prints an address, and answers there until Ctrl-C ends it. What changes in ~/ai after that shows once it is started again. It writes nothing.\n\nThe address holds a secret, new at each start, which lets in the browser that opens it. Copy it into the address bar: a link to it on a web page is refused. The browser stays let in until it is closed or the server ends."
+    )]
+    App(ai_tools::app::Cli),
+    #[command(
         about = "Print a part of a long output, as the part before it names it: ai page 17:2."
     )]
     Page(ai_tools::page::Cli),
@@ -139,6 +144,7 @@ fn main() -> ExitCode {
             Command::Thread(cli) => cli.exec(),
             Command::Resume(cli) => cli.exec(),
             Command::View(cli) => cli.exec(),
+            Command::App(cli) => cli.exec(),
             Command::Page(cli) => cli.exec(),
             Command::Init(cli) => cli.exec(),
             Command::Commit(cli) => cli.exec(),

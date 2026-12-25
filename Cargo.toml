@@ -15,6 +15,7 @@ path = "src/main.rs"
 anstream = "1.0.0"
 anstyle = "1.0.14"
 anyhow = "1.0.104"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 backon = { version = "1.6.0", default-features = false, features = ["std"] }
 bytesize = "2.7.0"
 clap = { version = "4.6.7", features = ["derive", "string", "wrap_help"] }
@@ -29,6 +30,7 @@ ignore = "0.4.33"
 indicatif = "0.18.6"
 jiff = { version = "0.2.37", features = ["serde"] }
 libc = "0.2.190"
+maud = "0.28.0"
 memchr = "2.8.3"
 miette = { version = "7.6.0", default-features = false, features = ["fancy-no-backtrace"] }
 mti = "1.1.2"
@@ -41,8 +43,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 # quint-connect, a dev-dependency, turns `raw_value` on for test builds. Asking for it here too
 # keeps `cargo build` after a test build from compiling serde_json and all above it a second time.
 serde_json = { version = "1.0.151", features = ["raw_value"] }
+subtle = "2.6.1"
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
 toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }
 toml_edit = "0.25.17"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
@@ -101,3 +104,4 @@ insta = { version = "1.49.0", features = ["filters"] }
 insta-cmd = "0.7.0"
 quint-connect = "0.1.2"
 reqwest = { version = "0.13.5", default-features = false }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }

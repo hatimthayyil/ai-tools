@@ -12,6 +12,7 @@ Commands:
   thread       Named threads that span harness sessions, kept in this project.
   resume       Continue a thread's newest session, else start one: ai thread resume.
   view         Your whole memory, the project's threads, then a thread's view: one read to wake on.
+  app          Your projects and threads in a browser, from a server only this machine reaches.
   page         Print a part of a long output, as the part before it names it: ai page 17:2.
   init         Set up your memory, the harness threads start in, and this directory as a project.
   commit       Commit what waits to be committed to ~/ai, after any commit under way.

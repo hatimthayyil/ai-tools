@@ -854,7 +854,7 @@ fn choose(store: &Store, session: bool, usage: &str) -> Result<Thread> {
 }
 
 /// A minute of `ts`, in UTC.
-fn when(ts: &Timestamp) -> String {
+pub(crate) fn when(ts: &Timestamp) -> String {
     ts.strftime("%Y-%m-%d %H:%M").to_string()
 }
 

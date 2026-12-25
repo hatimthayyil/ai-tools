@@ -1,0 +1,57 @@
+/* Sizes and sides are logical (inline, block, start, end), so that they fit text of either direction. */
+
+:root {
+  color-scheme: light dark;
+  font: 1rem/1.4 system-ui, sans-serif;
+}
+
+body {
+  max-inline-size: 57em;
+  margin-inline: auto;
+  padding: 1em;
+}
+
+h1 {
+  font-size: 1.5em;
+}
+
+h2 {
+  font-size: 1.15em;
+  margin-block: 1.5em 0.25em;
+}
+
+table {
+  border-collapse: collapse;
+  inline-size: 100%;
+}
+
+th,
+td {
+  border-block-start: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  font-weight: normal;
+  padding-block: 0.25em;
+  padding-inline: 0 1em;
+  text-align: start;
+  vertical-align: baseline;
+}
+
+thead th {
+  border-block-start: none;
+  font-size: 0.85em;
+  opacity: 0.7;
+}
+
+time {
+  font-variant-numeric: tabular-nums;
+}
+
+.number {
+  font-variant-numeric: tabular-nums;
+  padding-inline-end: 0;
+  text-align: end;
+}
+
+.error {
+  color: light-dark(#a40000, #ff9a90);
+  overflow-wrap: anywhere;
+}

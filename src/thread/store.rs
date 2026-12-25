@@ -358,6 +358,15 @@ impl Store {
                 pretty(&projects)
             );
         };
+        Store::in_folder(homes, root, id, cwd)
+    }
+
+    /// The threads of the project whose folder of `~/ai/projects` is `root` and whose id is `id`, as
+    /// [`read_id`] reads it there, opened as [`Store::named`] opens it. The folder's name may be one no
+    /// address can begin with, which a checkout of the project opens too; one that holds a dot is
+    /// refused, as there.
+    pub(crate) fn in_folder(homes: &Homes, root: PathBuf, id: String, cwd: &Path) -> Result<Store> {
+        refuse_dotted(&root)?;
         refuse_old(homes, &root, Some(&id))?;
         file::check_format(&root, FORMAT, "thread")?;
         Ok(Store {
@@ -615,33 +624,7 @@ impl Store {
         let mut list = self
             .threads()?
             .iter()
-            .map(|t| {
-                let snap = t.snapshot()?;
-                let heads = snap.heads()?;
-                let tips = tips(&heads);
-                let turns = match tips.last() {
-                    Some(&tip) => count_turns(&heads, &snap.opens()?, tip),
-                    None => 0,
-                };
-                let mut sessions: Vec<(Binding, Timestamp)> = snap
-                    .bindings()?
-                    .into_iter()
-                    .map(|b| {
-                        let newest = b.tip.and_then(|t| heads.get(t as usize));
-                        let at = newest.map_or(b.attached, |h| h.ts);
-                        (b, at)
-                    })
-                    .collect();
-                sessions.sort_by_key(|s| std::cmp::Reverse(s.1));
-                Ok(ThreadInfo {
-                    name: t.name.clone(),
-                    tips,
-                    newest: heads.into_iter().last(),
-                    turns,
-                    sessions,
-                    sources: snap.versions().map_err(|e| error::line(&e)),
-                })
-            })
+            .map(Thread::info)
             .collect::<Result<Vec<_>>>()?;
         list.sort_by_key(|t| std::cmp::Reverse(t.newest.as_ref().map(|h| h.ts)));
         Ok(list)
@@ -725,6 +708,35 @@ impl Thread {
             self.here()?;
         }
         Ok(s)
+    }
+
+    /// The thread at a glance, as [`Store::list`] lists it.
+    pub fn info(&self) -> Result<ThreadInfo> {
+        let snap = self.snapshot()?;
+        let heads = snap.heads()?;
+        let tips = tips(&heads);
+        let turns = match tips.last() {
+            Some(&tip) => count_turns(&heads, &snap.opens()?, tip),
+            None => 0,
+        };
+        let mut sessions: Vec<(Binding, Timestamp)> = snap
+            .bindings()?
+            .into_iter()
+            .map(|b| {
+                let newest = b.tip.and_then(|t| heads.get(t as usize));
+                let at = newest.map_or(b.attached, |h| h.ts);
+                (b, at)
+            })
+            .collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.1));
+        Ok(ThreadInfo {
+            name: self.name.clone(),
+            tips,
+            newest: heads.into_iter().last(),
+            turns,
+            sessions,
+            sources: snap.versions().map_err(|e| error::line(&e)),
+        })
     }
 
     /// An error once the thread's directory is gone: renamed or removed since this process
