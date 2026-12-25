@@ -4,9 +4,12 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{BufRead, BufReader, Write},
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::{
+        fs::{PermissionsExt, symlink},
+        process::{CommandExt, ExitStatusExt},
+    },
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -120,6 +123,15 @@ impl Machine {
     fn thread_backup(&self) -> (String, String, bool) {
         let o = self.command(&["thread", "backup"]).output().unwrap();
         (stdout(&o), stderr(&o), o.status.success())
+    }
+
+    /// How many locks of restic's the local repository holds: files named by a SHA-256. A restic
+    /// killed as it wrote one leaves a file of another name.
+    fn locks(&self) -> usize {
+        fs::read_dir(self.repo().join("locks"))
+            .unwrap()
+            .filter(|f| f.as_ref().unwrap().file_name().len() == 64)
+            .count()
     }
 
     /// A `PATH` whose `restic` is the shell script `script`.
@@ -1130,4 +1142,104 @@ fn an_empty_key_is_filled_unless_a_repository_was_made_with_another() {
         "{e}"
     );
     assert_eq!(fs::read(&key).unwrap(), b"", "no new key is made");
+}
+
+/// A program and all it runs, in a process group of their own; killed when dropped.
+struct Group(Child);
+
+impl Group {
+    fn start(mut c: Command) -> Group {
+        Group(c.process_group(0).spawn().unwrap())
+    }
+
+    /// Kills the whole group at once, as a power cut or a service stopped by force does; whether
+    /// that ended the program, rather than it having ended by itself.
+    fn kill(&mut self) -> bool {
+        let group = self.0.id().try_into().unwrap();
+        // SAFETY: killpg takes a group and a signal; the group is this test's, and stands at
+        // least until the child it is named after has been waited for, below.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+        self.0.wait().unwrap().signal() == Some(libc::SIGKILL)
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if self.0.try_wait().is_ok_and(|ended| ended.is_none()) {
+            self.kill();
+        }
+    }
+}
+
+#[test]
+fn a_killed_check_leaves_no_lock_behind() {
+    let m = Machine::new();
+    let transcript = m.claude().join("s.jsonl");
+    append(&transcript, "one\n");
+    m.read_by("dev", &host().unwrap(), &transcript, 0, b"one\n");
+    ok(&m.backup(&["run"]));
+    until("a check killed before its end", || {
+        // Killed, restic leaves its cache for the check in TMPDIR.
+        let mut c = m.command(&["backup", "check", "--read-data"]);
+        c.stdout(Stdio::piped()).env("TMPDIR", &m.root);
+        let mut check = Group::start(c);
+        let out = BufReader::new(check.0.stdout.take().unwrap());
+        // restic says so once it has opened the repository, locked if it locks it.
+        assert!(out.lines().any(|l| l.unwrap() == "load indexes"));
+        check.kill()
+    });
+    assert_eq!(m.locks(), 0);
+
+    // A run, and all that reading a file back asks of restic, go on.
+    append(&transcript, "two\n");
+    assert!(ok(&m.backup(&["run"])).contains("1 file new or changed"));
+    fs::remove_file(&transcript).unwrap();
+    let (out, err, _) = m.thread_backup();
+    assert_eq!(out, "Threads in ~/ai read 1 file: 1 backed up.\n", "{err}");
+}
+
+/// A restic that was killed leaves its lock. `ai` removes none, since restic itself can't always
+/// tell a dead program's from a live one's.
+#[test]
+fn a_check_goes_on_beside_a_killed_backups_lock_and_a_run_that_cant_tells_how_to_remove_it() {
+    let m = Machine::new();
+    let transcript = m.claude().join("s.jsonl");
+    append(&transcript, "one\n");
+    ok(&m.backup(&["run"]));
+    let restic = |args: &[&str]| {
+        let mut c = isolated("restic", &m.root);
+        c.arg("--repo").arg(m.repo()).arg(m.key()).args(args);
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .env("TMPDIR", &m.root);
+        Group::start(c)
+    };
+
+    // A backup's lock lets others in, but for a check, which would have the repository alone.
+    let mut backup = restic(&["backup", "--stdin"]);
+    until("the backup's lock", || m.locks() == 1);
+    assert!(backup.kill());
+    let out = ok(&m.backup(&["check"]));
+    assert!(out.contains("no errors were found"), "{out}");
+    append(&transcript, "two\n");
+    ok(&m.backup(&["run"]));
+    assert_eq!(m.locks(), 1);
+
+    // The lock of a check run by hand lets no one in.
+    ok(&m.restic(&m.repo(), &m.key(), &["unlock"]));
+    until("the lock of a killed check", || {
+        let mut check = restic(&["check", "--read-data"]);
+        while m.locks() == 0 && check.0.try_wait().unwrap().is_none() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        check.kill() && m.locks() == 1
+    });
+    append(&transcript, "three\n");
+    let e = failed(&m.backup(&["run"]));
+    assert!(e.contains("already locked exclusively by PID"), "{e}");
+    assert_eq!(failed(&m.backup(&["status"])), e);
+    let told = e.split('`').find(|c| c.starts_with("restic --repo"));
+    let mut unlock = isolated("sh", &m.root);
+    ok(&unlock.arg("-c").arg(told.expect(&e)).output().unwrap());
+    ok(&m.backup(&["run"]));
 }

@@ -79,7 +79,10 @@ enum Command {
     Watch,
     #[command(about = "what is backed up, where to, and how the last run went.")]
     Status,
-    #[command(about = "have restic check the local repository, and the remote one if set.")]
+    #[command(
+        about = "have restic check the local repository, and the remote one if set.",
+        after_help = "It waits for a run in progress to end, and a run waits for it. It locks the repository against no other restic: one you run by hand, or another machine writing to the remote, may make it report an error where there is none. So may the restic of a run whose ai alone was killed: it goes on without ai's lock. Check again once they have ended."
+    )]
     Check {
         #[arg(long, help = "read and verify every byte the repositories hold")]
         read_data: bool,

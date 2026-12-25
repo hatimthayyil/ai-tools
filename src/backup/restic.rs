@@ -21,12 +21,16 @@ use serde::{
     de::{SeqAccess, Visitor},
 };
 
+use crate::text;
+
 /// The program, found on `PATH`.
 const PROGRAM: &str = "restic";
 /// What restic exits with when a backup made its snapshot without some files it could not read.
 const UNREAD: i32 = 3;
 /// What restic exits with when there is no repository at the address.
 const NO_REPOSITORY: i32 = 10;
+/// What restic exits with when another restic's lock keeps it out of the repository.
+const LOCKED: i32 = 11;
 /// The starts of the variables restic reads a repository, a password or a key from.
 const DROPPED: [&str; 4] = [
     "RESTIC_REPOSITORY",
@@ -177,14 +181,51 @@ fn said(stderr: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// The error of `restic <what>` that ended with `out`.
+/// The error of `restic <what>` on `repo` that ended with `out`.
 fn failed(what: &str, repo: &Repo, out: &Output) -> anyhow::Error {
+    failed_on(what, repo, &[repo], out)
+}
+
+/// The error of `restic <what>` on `repo` that ended with `out`, having used each of `used`. One
+/// that a lock kept out says how to remove it: `ai` removes none, since `restic unlock` takes a
+/// lock for a dead restic's when it can't signal its process, as with a live one in a sandbox or of
+/// another user.
+fn failed_on(what: &str, repo: &Repo, used: &[&Repo], out: &Output) -> anyhow::Error {
+    let unlock = match out.status.code() {
+        Some(LOCKED) => format!(
+            "\nA restic that was killed leaves its lock behind. Once no restic is using the \
+             repository, remove the lock: {}",
+            used.iter()
+                .map(|r| unlock(r))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        ),
+        _ => String::new(),
+    };
     anyhow!(
-        "restic {what} failed on {} ({}): {}",
+        "restic {what} failed on {} ({}): {}{unlock}",
         shown(&repo.address),
         out.status,
         said(&out.stderr).join("; ")
     )
+}
+
+/// The command that removes the locks of dead restics from `repo`, for the user to run. A password
+/// that is in no file is left for restic to ask. One that needs a secret to reach its repository is
+/// told without it, and is not whole.
+fn unlock(repo: &Repo) -> String {
+    let address = shown(&repo.address);
+    if address != repo.address.to_string_lossy() || !repo.env.is_empty() {
+        return format!(
+            "`restic unlock` on {address}, with the address in full, and the variables its \
+             env-command prints if it has one"
+        );
+    }
+    let mut c = format!("restic --repo {}", text::word(&address));
+    if let Password::File(p) = &repo.password {
+        c += &format!(" --password-file {}", text::word(&p.to_string_lossy()));
+    }
+    format!("`{c} unlock`")
 }
 
 /// `address` as it may be printed: a URL's user and password left out.
@@ -280,7 +321,7 @@ pub fn copy(to: &Repo, source: &Repo) -> Result<()> {
     let out = output(c)?;
     match out.status.success() {
         true => Ok(()),
-        false => Err(failed("copy", to, &out)),
+        false => Err(failed_on("copy", to, &[to, source], &out)),
     }
 }
 
@@ -464,10 +505,16 @@ pub fn dump(repo: &Repo, snapshot: &str, path: &Path) -> Result<Vec<u8>> {
 }
 
 /// Runs `restic check` on `repo`, printing as restic does; with `read_data`, every byte it holds
-/// is read and verified. Waits for another program's lock on the repository.
+/// is read and verified. `--no-lock` changes nothing of what is checked. The lock a check takes
+/// otherwise is one that lets no other restic in: it waits for the lock of a killed backup, which
+/// never goes, and a killed check leaves its own, which keeps every later backup out.
+///
+/// The caller keeps `ai`'s own runs out meanwhile. Nothing keeps others out: a restic run by hand,
+/// or another machine writing to a remote, may make the check report an error where there is none.
+/// It writes nothing to the repository.
 pub fn check(repo: &Repo, read_data: bool) -> Result<ExitStatus> {
     let mut c = command(repo);
-    c.args(["check", "--retry-lock", "5m"]);
+    c.args(["check", "--no-lock"]);
     if read_data {
         c.arg("--read-data");
     }
