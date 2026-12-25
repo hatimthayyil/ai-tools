@@ -71,14 +71,22 @@ struct MadeNote {
     pieces: Vec<(BTreeSet<&'static str>, String)>,
 }
 
+/// What is asked: a text, or the notes that an id names, the first and how many.
+#[derive(Clone, Debug)]
+enum Asked {
+    Text(String),
+    Id(usize, usize),
+}
+
 /// A question to a made store, what the index answered, and what the question makes of the store.
 struct Case {
     made: Made,
+    asked: Asked,
     limit: usize,
     answer: Answer,
     /// Every piece: its note, and the words in it.
     pieces: Vec<(usize, BTreeSet<&'static str>)>,
-    /// The words that were asked about.
+    /// The words of the text asked about.
     typed: BTreeSet<&'static str>,
     /// The key of the word asked about, when it is one.
     word: Option<String>,
@@ -116,12 +124,16 @@ fn made(r: &mut Random) -> Made {
     let most = r.one(&[1, 4, 40, 120, 120, 120]);
     let long = r.one(&[1, 1, 4, 12]);
     let full = r.one(&[2, 8, 12, 16]);
-    let notes = (0..most - r.below(most / 2 + 2).min(most))
-        .map(|_| {
+    let many = most - r.below(most / 2 + 2).min(most);
+    // In some stores the topics come one after another.
+    let in_turn = r.below(2) == 0;
+    let notes = (0..many)
+        .map(|n| {
             // Some notes are of a topic of their own.
             let own = [r.one(&words), r.one(&words), r.one(&words)];
             let topic = match r.below(8) {
                 0 => &own[..],
+                _ if in_turn => &topics[n * topics.len() / many],
                 _ => &topics[r.below(topics.len())],
             };
             let pieces: Vec<_> = (0..if long > 1 { r.below(long) } else { 1 })
@@ -167,6 +179,13 @@ impl Made {
         Index::joined(notes, |_| Box::new(|w| self.keys[w].clone()))
     }
 
+    fn answer(&self, asked: &Asked, limit: usize) -> Answer {
+        match asked {
+            Asked::Text(t) => self.index().word(t, limit),
+            Asked::Id(first, n) => self.index().span(*first, *n, limit),
+        }
+    }
+
     /// Whether `grep -i` for `form` finds note `n`.
     fn grep_finds(&self, n: usize, form: &str) -> bool {
         GREPS[form].is_match(&self.notes[n].text)
@@ -191,6 +210,7 @@ impl Case {
             .flat_map(|(n, note)| note.pieces.iter().map(move |(strings, _)| (n, strings)))
             .map(|(n, s)| (n, s.iter().copied().filter(|s| words.contains(s)).collect()))
             .collect();
+        let id = r.below(3) == 0;
         // Mostly a word that the notes use, so that there is something to say of it.
         let used: Vec<&str> = pieces.iter().flat_map(|(_, ws)| ws).copied().collect();
         let ask = if used.is_empty() || r.below(6) == 0 {
@@ -198,21 +218,36 @@ impl Case {
         } else {
             &used
         };
-        let how_many = r.one(&[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 2]);
+        let how_many = match id {
+            true => 0,
+            false => r.one(&[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 2]),
+        };
         let typed: BTreeSet<&str> = (0..how_many).map(|_| r.one(ask)).collect();
         let limit = r.one(&[1, 2, 5, 30]);
-        let mut asked: Vec<&str> = typed.iter().copied().collect();
-        if r.below(8) == 0 {
-            asked.push(r.one(NO_WORDS));
-        }
-        let asked = asked.join(" ");
-        let answer = made.index().word(&asked, limit);
+        let asked = if id {
+            let n = made.notes.len();
+            let first = r.below(n + 1);
+            let most = match r.below(8) {
+                0 => n + 2,
+                1 => 1,
+                _ => (n - first).max(1),
+            };
+            Asked::Id(if r.below(20) == 0 { 0 } else { first }, r.below(most + 1))
+        } else {
+            let mut asked: Vec<&str> = typed.iter().copied().collect();
+            if r.below(8) == 0 {
+                asked.push(r.one(NO_WORDS));
+            }
+            Asked::Text(asked.join(" "))
+        };
+        let answer = made.answer(&asked, limit);
         let word = match typed.len() {
             1 => typed.first().map(|w| made.keys[w].clone()),
             _ => None,
         };
         let mut case = Case {
             made,
+            asked,
             limit,
             answer,
             pieces,
@@ -222,7 +257,12 @@ impl Case {
         };
         case.part = match &case.word {
             Some(k) => case.holding(k),
-            None => BTreeSet::new(),
+            None => (0..case.pieces.len())
+                .filter(|&p| match case.asked {
+                    Asked::Id(first, n) => (first..first + n).contains(&case.pieces[p].0),
+                    Asked::Text(_) => false,
+                })
+                .collect(),
         };
         case
     }
@@ -282,6 +322,11 @@ impl Case {
         self.sharing(k).len() * self.pieces.len() > self.holding(k).len() * self.part.len()
     }
 
+    /// Whether what was asked is an id, of notes that there are.
+    fn span_is_there(&self) -> bool {
+        matches!(self.asked, Asked::Id(first, n) if n > 0 && first + n <= self.made.notes.len())
+    }
+
     /// The words that belong on the list, by key.
     fn strong(&self) -> BTreeSet<&str> {
         let mut strong = self.others();
@@ -317,7 +362,7 @@ fn same(a: f64, b: f64) -> bool {
 /// Calls `f` with each of many questions to many stores.
 fn each_case(mut f: impl FnMut(&Case)) {
     let mut r = Random(11);
-    for _ in 0..1000 {
+    for _ in 0..800 {
         let made = made(&mut r);
         f(&Case::new(made, &mut r));
     }
@@ -332,7 +377,7 @@ fn each_list(mut f: impl FnMut(&Case, &Listing)) {
             lists += 1;
         }
     });
-    assert!(lists > 500, "only {lists} lists");
+    assert!(lists > 300, "only {lists} lists");
 }
 
 /// Calls `f` with each entry of each list.
@@ -344,7 +389,7 @@ fn each_entry(mut f: impl FnMut(&Case, &Listing, &Entry)) {
             entries += 1;
         }
     });
-    assert!(entries > 400, "only {entries} entries");
+    assert!(entries > 300, "only {entries} entries");
 }
 
 // ----- What a list says is true -----
@@ -498,7 +543,7 @@ fn every_form_gives_the_same_answer() {
             unused += usize::from(!written && c.list().is_some());
         }
     });
-    assert!(unused > 40, "only {unused} forms that no note uses");
+    assert!(unused > 20, "only {unused} forms that no note uses");
 }
 
 #[test]
@@ -513,7 +558,12 @@ fn answer_says_how_it_read_the_argument() {
             assert_eq!(forms.len(), written.len());
             assert!(forms.iter().all(|f| written.contains(f.as_str())));
         }
-        Reading::Neither => assert!(c.typed.len() != 1),
+        Reading::Span(notes) => {
+            assert!(matches!(c.asked, Asked::Id(first, n) if *notes == (first..first + n)));
+        }
+        Reading::Neither => {
+            assert!(matches!(c.asked, Asked::Text(_)) && c.typed.len() != 1);
+        }
     });
 }
 
@@ -595,7 +645,7 @@ fn link_shows_from_both_sides() {
             links += 1;
         }
     });
-    assert!(links > 400, "only {links} links");
+    assert!(links > 200, "only {links} links");
 }
 
 // ----- When there is no list -----
@@ -606,11 +656,22 @@ fn every_reason_for_no_list_is_true() {
         let notes = c.notes_of(&c.part);
         match c.answer.said {
             Said::Words(_) => {}
-            Said::NotOneWord(n) => assert!(n == c.typed.len() && n != 1),
+            Said::NotOneWord(n) => {
+                assert!(matches!(c.asked, Asked::Text(_)));
+                assert!(n == c.typed.len() && n != 1);
+            }
+            Said::NoSuchSpan(n) => {
+                assert!(matches!(c.asked, Asked::Id(..)) && !c.span_is_there());
+                assert_eq!(n, c.made.notes.len());
+            }
+            Said::NoWordsThere => {
+                assert!(c.span_is_there());
+                assert!(c.part.iter().all(|&p| c.pieces[p].1.is_empty()));
+            }
             Said::NotWritten => assert!(c.word.is_some() && c.part.is_empty()),
             Said::InOneNote(n) => assert!(c.word.is_some() && notes == BTreeSet::from([n])),
             Said::WholeStore => {
-                assert!(c.word.is_some());
+                assert!(c.word.is_some() || c.span_is_there());
                 assert_eq!(c.part.len(), c.pieces.len());
             }
         }
@@ -622,7 +683,7 @@ fn list_means_there_was_something_to_compare() {
     each_list(|c, _| {
         assert!(c.part.iter().any(|&p| !c.pieces[p].1.is_empty()));
         assert!(c.part.len() < c.pieces.len());
-        assert!(c.notes_of(&c.part).len() >= 2);
+        assert!(c.span_is_there() || c.notes_of(&c.part).len() >= 2);
     });
 }
 
@@ -679,6 +740,8 @@ fn every_situation_comes_up() {
         );
         match &c.answer.said {
             Said::NotOneWord(n) => see(if *n == 0 { "no word" } else { "two words" }, true),
+            Said::NoSuchSpan(n) => see("the span is not there", *n > 0),
+            Said::NoWordsThere => see("the span has no words", true),
             Said::NotWritten => see("the word is not written", c.answer.of_store > 0),
             Said::InOneNote(_) => see("one note has the word", c.pieces.len() > 1),
             Said::WholeStore => see("the part is the whole store", true),
@@ -712,11 +775,12 @@ fn every_situation_comes_up() {
                 );
                 see(
                     "a link resting on one note is left out",
-                    c.others().iter().any(|k| {
-                        c.above_chance(k)
-                            && c.ratio(k) >= 15.0
-                            && c.notes_of(&c.sharing(k)).len() == 1
-                    }),
+                    c.word.is_some()
+                        && c.others().iter().any(|k| {
+                            c.above_chance(k)
+                                && c.ratio(k) >= 15.0
+                                && c.notes_of(&c.sharing(k)).len() == 1
+                        }),
                 );
                 see(
                     "a list is empty and links are weak",

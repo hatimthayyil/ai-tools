@@ -18,7 +18,10 @@ const LIMIT: usize = 30;
 /// What is asked of an index, and how many words it lists.
 #[derive(Args, Debug)]
 pub struct Asked {
-    #[arg(value_name = "WORD", help = "a word, in any form")]
+    #[arg(
+        value_name = "WORD|ID",
+        help = "a word, in any form; or an id, as zoom takes, or of any run: 2048+300"
+    )]
     pub what: String,
     #[arg(
         short = 'm',

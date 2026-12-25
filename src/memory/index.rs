@@ -10,13 +10,15 @@ use crate::{
     },
     page,
     text::word,
+    tree::Coord,
 };
 
 /// What `index --help` shows after its options.
 pub const HELP: &str = "\
-The keywords are the words found in the same notes more often than chance would have it. Common words are not left out.
+For a word, the keywords are the words found in the same notes more often than chance would have it. For an id, they are the words that its notes hold more often than the other notes do: 2048+300 is notes 2048 to 2347, and 7 is note 7. Common words are not left out.
 
   with-WORD  how many notes hold both the keyword and the word asked about
+  in-ID      how many notes of the id hold the keyword
   notes      how many notes hold it in all
 
 Strongest first: the less likely it is that chance put a keyword there, the earlier it comes. A word is too weak to list when its log-likelihood ratio is under 15, or when only one note holds it with the word asked about.
@@ -25,7 +27,7 @@ The forms of a word count as one word, in upper or lower case: license, licensed
 
 The index counts whole words. It leaves out numbers, hashes, dates, and unbroken runs of more than 100 letters. grep also matches inside longer words, so it can find more notes than the index counts. Everything is counted from the notes on each run.
 
-Exit status: 0 for an answer, also when the word is not written. 1 for what is not one word, and when the notes cannot be read.";
+Exit status: 0 for an answer, also when the word is not written. 1 for an id that the memory does not have, for what is not one word, and when the notes cannot be read.";
 
 /// Prints what the index of the messages of `s` says to `asked`: whole when `whole`, else in
 /// parts, saved in `views` and read on with `ai page`.
@@ -79,5 +81,9 @@ fn answer<'a>(
             pieces: vec![m.text.as_str().into()],
         })
         .collect();
-    made(notes).word(&asked.what, asked.limit())
+    let index = made(notes);
+    match Coord::parse(&asked.what) {
+        Some((first, n)) => index.span(first as usize, n as usize, asked.limit()),
+        None => index.word(&asked.what, asked.limit()),
+    }
 }

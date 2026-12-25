@@ -45,7 +45,8 @@ impl Names<'_> {
     }
 }
 
-/// The index's `answer` to `asked`, as lines. An error when `asked` is not one word.
+/// The index's `answer` to `asked`, as lines. An error when `asked` is neither one
+/// word nor notes that there are.
 pub fn told(answer: &Answer, asked: &str, names: &Names) -> Result<String> {
     let note = names.note;
     match answer.said {
@@ -60,11 +61,19 @@ pub fn told(answer: &Answer, asked: &str, names: &Names) -> Result<String> {
             word(asked)
         ),
         Said::NotOneWord(n) => bail!("'{asked}' holds {n} words. Ask for one at a time."),
+        Said::NoSuchSpan(n) => {
+            let are = if n == 1 { "is" } else { "are" };
+            bail!("No {note}s {asked}: there {are} {}.", names.notes(n))
+        }
         _ => {}
     }
-    // The word as the index reads it, which a command can name bare.
-    let asked = words(asked).join(" ");
+    // The word as the index reads it, which a command can name bare, or the id as typed.
+    let (asked, first) = match answer.read {
+        Reading::Word(_) => (words(asked).join(" "), "with"),
+        _ => (asked.into(), "in"),
+    };
     let body = match &answer.said {
+        Said::NotWritten => String::new(),
         Said::Words(l) if l.shown.is_empty() => match l.weak {
             0 => "keywords: 0 (no other words)\n".into(),
             n => format!(
@@ -78,7 +87,7 @@ pub fn told(answer: &Answer, asked: &str, names: &Names) -> Result<String> {
                 of: "keywords",
                 order: "strongest first",
                 more: l.more,
-                titles: vec![format!("with-{asked}"), format!("{note}s")],
+                titles: vec![format!("{first}-{asked}"), format!("{note}s")],
                 rows: (l.shown.iter())
                     .map(|e| (numbers(e), e.forms.join(", ")))
                     .collect(),
@@ -91,18 +100,19 @@ pub fn told(answer: &Answer, asked: &str, names: &Names) -> Result<String> {
             (names.id)(*n)
         ),
         Said::WholeStore => format!("keywords: not computed (this is every {note})\n"),
-        Said::NotWritten | Said::NotOneWord(_) => String::new(),
+        _ => "keywords: not computed (no words)\n".into(),
     };
     Ok(format!("{}{body}", head(answer, &asked, names)))
 }
 
 /// The line of the store and its size, and that of what was `asked`.
 fn head(answer: &Answer, asked: &str, names: &Names) -> String {
-    let notes = match &answer.said {
-        Said::Words(l) => l.part_notes,
-        Said::InOneNote(_) => 1,
-        Said::WholeStore => answer.store_notes,
-        Said::NotWritten | Said::NotOneWord(_) => 0,
+    let notes = match (&answer.said, &answer.read) {
+        (Said::Words(l), _) => l.part_notes,
+        (Said::InOneNote(_), _) => 1,
+        (Said::WholeStore, _) => answer.store_notes,
+        (_, Reading::Span(notes)) => notes.len(),
+        _ => 0,
     };
     let forms = match (&answer.said, &answer.read) {
         (Said::NotWritten, _) => " as a word".into(),

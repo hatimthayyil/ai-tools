@@ -120,6 +120,7 @@ fn a_run_of_more_than_100_letters_is_no_word() {
             )
         );
     }
+    assert_eq!(refused("1+1"), "No notes 1+1: there is 1 note.\n");
 }
 
 /// "licence" and "license", "kilns" and "kiln's" are one word each.
@@ -145,6 +146,23 @@ fn any_form_asks_for_the_word() {
         let answer = index(root, &[of]);
         assert!(answer.contains(&format!("\n{is}")), "{answer}");
     }
+}
+
+#[test]
+fn an_id_lists_the_words_that_set_its_notes_apart() {
+    let tmp = home();
+    let root = tmp.path();
+    common::snapshot!(index(root, &["10+8"]));
+    // Not a line of the tree, and one note.
+    assert!(index(root, &["11+3"]).starts_with("memory: 60 notes\n11+3: 3 notes\n"));
+    assert_eq!(
+        index(root, &["58"]),
+        "memory: 60 notes\n58: 1 note\nkeywords: 0 (6 other words, too weak)\n"
+    );
+    assert_eq!(
+        index(root, &["0+60"]),
+        "memory: 60 notes\n0+60: 60 notes\nkeywords: not computed (this is every note)\n"
+    );
 }
 
 /// The commands that `answer` names, by what each is for: "all", "search" or "open".
@@ -204,6 +222,7 @@ fn the_commands_printed_run_as_printed() {
     let root = tmp.path();
     for (args, named) in [
         (&["kiln", "-m", "1"][..], &["all", "search"][..]),
+        (&["10+8", "-m", "1"], &["all", "search"]),
         (&["glazing"], &["search"]),
         (&["mooring"], &["open"]),
     ] {
@@ -233,11 +252,16 @@ fn answers_without_a_list_say_why() {
     ] {
         assert_eq!(index(root, &[asked]), format!("memory: 60 notes\n{said}"));
     }
+    ok(&memory(root, &["note", "2031"]));
+    assert_eq!(
+        index(root, &["60"]),
+        "memory: 61 notes\n60: 1 note\nkeywords: not computed (no words)\n"
+    );
     ok(&memory(root, &["note", "Raku!"]));
     ok(&memory(root, &["note", "Raku."]));
     assert_eq!(
         index(root, &["raku"]),
-        "memory: 62 notes\nraku: 2 notes\nkeywords: 0 (no other words)\n"
+        "memory: 63 notes\nraku: 2 notes\nkeywords: 0 (no other words)\n"
     );
 }
 
@@ -294,7 +318,7 @@ fn answer_is_of_one_moment_of_the_run() {
 }
 
 #[test]
-fn what_is_not_one_word_is_refused() {
+fn what_is_neither_a_word_nor_notes_that_there_are_is_refused() {
     let tmp = home();
     let root = tmp.path();
     let refused = |what: &str| {
@@ -306,6 +330,8 @@ fn what_is_not_one_word_is_refused() {
         refused("ash glaze"),
         "'ash glaze' holds 2 words. Ask for one at a time.\n"
     );
+    assert_eq!(refused("58+3"), "No notes 58+3: there are 60 notes.\n");
+    assert_eq!(refused("5+0"), "No notes 5+0: there are 60 notes.\n");
     assert_eq!(
         refused("2031-05-02"),
         "'2031-05-02' holds no word: numbers, hashes and dates are not counted. Search for it: \

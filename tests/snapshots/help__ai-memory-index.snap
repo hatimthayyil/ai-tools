@@ -2,21 +2,23 @@
 source: tests/help.rs
 expression: help
 ---
-list the words found with a word: what else to search for.
+list the words found with a word, or that set a run of notes apart: what to search for.
 
-Usage: ai memory index [OPTIONS] <WORD>
+Usage: ai memory index [OPTIONS] <WORD|ID>
 
 Arguments:
-  <WORD>  a word, in any form
+  <WORD|ID>  a word, in any form; or an id, as zoom takes, or of any run: 2048+300
 
 Options:
   -m, --max-count <N>  list at most N keywords [default: 30]
   -h, --help           Print help
 
-The keywords are the words found in the same notes more often than chance would have it. Common
-words are not left out.
+For a word, the keywords are the words found in the same notes more often than chance would have it.
+For an id, they are the words that its notes hold more often than the other notes do: 2048+300 is
+notes 2048 to 2347, and 7 is note 7. Common words are not left out.
 
   with-WORD  how many notes hold both the keyword and the word asked about
+  in-ID      how many notes of the id hold the keyword
   notes      how many notes hold it in all
 
 Strongest first: the less likely it is that chance put a keyword there, the earlier it comes. A word
@@ -33,5 +35,5 @@ The index counts whole words. It leaves out numbers, hashes, dates, and unbroken
 100 letters. grep also matches inside longer words, so it can find more notes than the index counts.
 Everything is counted from the notes on each run.
 
-Exit status: 0 for an answer, also when the word is not written. 1 for what is not one word, and
-when the notes cannot be read.
+Exit status: 0 for an answer, also when the word is not written. 1 for an id that the memory does
+not have, for what is not one word, and when the notes cannot be read.

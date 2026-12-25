@@ -1,0 +1,14 @@
+---
+source: tests/index_cli.rs
+expression: "index(root, &[\"10+8\"])"
+---
+memory: 60 notes
+10+8: 8 notes
+
+keywords: 3, strongest first
+in-10+8  notes  word
+      8      8  glaze, glazing
+      8      8  kiln
+      4      4  bisque
+
+search: ai memory grep -i -e glaze -e glazing

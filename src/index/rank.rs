@@ -5,6 +5,7 @@ use std::{
     borrow::Cow,
     cmp::Reverse,
     collections::{HashMap, HashSet},
+    ops::Range,
 };
 
 use crate::index::{
@@ -18,8 +19,9 @@ pub const MINIMUM: u64 = 15 * SCALE;
 /// How many units of a [`score`] a log-likelihood ratio of 1 is.
 const SCALE: u64 = 1_000_000;
 
-/// The fewest notes that a link between two words rests on.
+/// The fewest notes that a link between two words rests on, and a word that sets a span apart.
 const LINK: usize = 2;
+const APART: usize = 1;
 
 /// A note as the index reads it.
 #[derive(Clone, Debug)]
@@ -35,6 +37,8 @@ pub struct Note<'a> {
 pub enum Reading {
     /// As a word, whose forms the store has are these, the one in the most pieces first.
     Word(Vec<String>),
+    /// As an id, of these notes.
+    Span(Range<usize>),
     /// As neither a word nor an id.
     Neither,
 }
@@ -54,6 +58,10 @@ pub enum Said {
     Words(Listing),
     /// What was asked holds this many words, not one. A run too long for a word makes it none.
     NotOneWord(usize),
+    /// The store has this many notes, and those asked about are none, or go past them.
+    NoSuchSpan(usize),
+    /// The notes asked about have no words to count.
+    NoWordsThere,
     /// No note that is counted has the word in any form.
     NotWritten,
     /// Only this note has the word.
@@ -280,6 +288,24 @@ impl<'a> Index<'a> {
             Said::Words(self.list(&part, Some(key), LINK, limit))
         };
         self.answer(read, said)
+    }
+
+    /// The words that set `count` notes from `first` on apart from the rest, at most `limit`.
+    pub fn span(&self, first: usize, count: usize, limit: usize) -> Answer {
+        let notes = first..first.saturating_add(count);
+        let part: Vec<&Piece> = (self.pieces.iter())
+            .filter(|p| notes.contains(&p.note))
+            .collect();
+        let said = if notes.is_empty() || notes.end > self.notes.len() {
+            Said::NoSuchSpan(self.notes.len())
+        } else if part.iter().all(|p| p.keys.is_empty()) {
+            Said::NoWordsThere
+        } else if part.len() == self.pieces.len() {
+            Said::WholeStore
+        } else {
+            Said::Words(self.list(&part, None, APART, limit))
+        };
+        self.answer(Reading::Span(notes), said)
     }
 
     fn answer(&self, read: Reading, said: Said) -> Answer {

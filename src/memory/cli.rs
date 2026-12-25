@@ -155,7 +155,7 @@ enum Command {
     )]
     Grep(Grep),
     #[command(
-        about = "list the words found with a word: what else to search for.",
+        about = "list the words found with a word, or that set a run of notes apart: what to search for.",
         after_help = index::HELP
     )]
     Index(Asked),

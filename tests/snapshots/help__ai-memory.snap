@@ -12,7 +12,7 @@ Commands:
   build   build every summary that can be built now, with Claude Code.
   tree    list the memory's trees, or change them: rebuild, reroll, use, drop, diff.
   grep    search every message ever recorded, newest first.
-  index   list the words found with a word: what else to search for.
+  index   list the words found with a word, or that set a run of notes apart: what to search for.
   zoom    open a line of the view into the four lines two levels under it.
   show    show where one message or summary came from.
   config  show the memory's sizes.
