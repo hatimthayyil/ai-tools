@@ -12,10 +12,12 @@
 //! read are.
 //!
 //! One run goes at a time, under `~/.ai/backup.lock`; a second waits for the first. Each run
-//! leaves what it did in `~/.ai/backup.json`, so `ai backup status` tells of a failed run that
-//! had no terminal to say so on: one `ai backup watch` made, or one a session's end started. One
-//! `ai backup watch` goes at a time, holding `~/.ai/backup-watch.lock` while it lasts; `status`
-//! tells by that lock whether one is running.
+//! leaves what it did in `~/.ai/backup.json`, and its start in `~/.ai/backup-started` until then, so
+//! `ai backup status` tells of a run that failed or was stopped and had no terminal to say so on:
+//! one `ai backup watch` made, or one a session's end started. A check holds the same lock, and
+//! `~/.ai/backup-check.lock` too, by which `status` tells it from a run. One `ai backup watch` goes
+//! at a time, holding `~/.ai/backup-watch.lock` while it lasts; `status` tells by that lock whether
+//! one is running.
 
 pub mod config;
 pub mod db;
@@ -54,8 +56,10 @@ use crate::{
     settings_file::Homes,
 };
 
-/// The lock a run holds, in `~/.ai`.
+/// The lock a run holds, and a check, in `~/.ai`.
 const LOCK: &str = "backup.lock";
+/// The lock a check holds beside [`LOCK`], in `~/.ai`.
+const CHECK_LOCK: &str = "backup-check.lock";
 /// The lock `ai backup watch` holds while it lasts, in `~/.ai`.
 const WATCH_LOCK: &str = "backup-watch.lock";
 /// The local repository's password, in `~/.ai`, while no `password-command` names another.
@@ -64,6 +68,10 @@ const KEY: &str = "backup.key";
 const STAGING: &str = "backup-staging";
 /// What the last run did, in `~/.ai`.
 const STATE: &str = "backup.json";
+/// When the run began that has not ended yet, in `~/.ai`; left there by one that was stopped. It is
+/// no part of [`STATE`]: an earlier `ai` refuses a state with a field it does not know, and then
+/// backs up nothing.
+const STARTED: &str = "backup-started";
 
 #[derive(Args)]
 pub struct Cli {
@@ -397,8 +405,8 @@ fn gather(homes: &Homes, cfg: &Config, problems: &mut Vec<String>) -> Result<Vec
     Ok(paths.into_iter().collect())
 }
 
-/// Backs up once, waiting for a run in progress to end first, and leaves what it did in the
-/// state file. An error if anything went wrong, after doing all that could be done.
+/// Backs up once, waiting for a run in progress to end first, and leaves its start, then what
+/// it did, for `status`. An error if anything went wrong, after doing all that could be done.
 pub fn run(homes: &Homes, out: &mut dyn Write) -> Result<()> {
     fs::create_dir_all(&homes.machine).at(&homes.machine)?;
     let lock = homes.machine.join(LOCK);
@@ -411,6 +419,12 @@ pub fn run(homes: &Homes, out: &mut dyn Write) -> Result<()> {
     };
     let file = homes.machine.join(STATE);
     let mut state = State::load(&file)?;
+    let started = homes.machine.join(STARTED);
+    // A disk too full for this may still have room where the repository is. If the run is then
+    // stopped, or can't save its end either, `status` still shows the run before it.
+    if let Err(e) = file::replace(&started, format!("{}\n", Timestamp::now()).as_bytes()) {
+        writeln!(out, "{}", error::line(&e))?;
+    }
     let result = attempt(homes, &mut state, out);
     let now = Timestamp::now();
     state.ran = Some(now);
@@ -421,8 +435,15 @@ pub fn run(homes: &Homes, out: &mut dyn Write) -> Result<()> {
         }
         Err(e) => state.error = Some(error::line(e)),
     }
-    state.save(&file)?;
-    result
+    match (result, state.save(&file)) {
+        (result, Ok(())) => {
+            // Left there, it is older than the end just saved.
+            let _ = fs::remove_file(&started);
+            result
+        }
+        (Ok(()), Err(e)) => Err(e),
+        (Err(r), Err(e)) => bail!("{}\n{}", error::line(&r), error::line(&e)),
+    }
 }
 
 fn attempt(homes: &Homes, state: &mut State, out: &mut dyn Write) -> Result<()> {
@@ -538,10 +559,50 @@ pub fn at_session_end(homes: &Homes) -> Result<()> {
     Ok(())
 }
 
+/// The start of a run that has not ended by itself, from the file `p`; `None` without one.
+fn start(p: &Path) -> Result<Option<Timestamp>> {
+    match fs::read_to_string(p) {
+        Ok(t) => t
+            .trim()
+            .parse()
+            .map(Some)
+            .map_err(|e| anyhow!("{} is no start of a run ({e}). Delete it.", pretty(p))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).at(p),
+    }
+}
+
+/// What the last run left, whether one is in progress, and the start of one that was stopped, or
+/// could not save what it did: a start later than the last end, with no run in progress.
+fn last(homes: &Homes) -> Result<(State, bool, Option<Timestamp>)> {
+    let read = || -> Result<_> {
+        let state = State::load(&homes.machine.join(STATE))?;
+        let started = start(&homes.machine.join(STARTED))?.filter(|s| Some(*s) > state.ran);
+        Ok((state, started))
+    };
+    loop {
+        let (state, started) = read()?;
+        let running = file::held(&homes.machine.join(LOCK))? && !checking(homes)?;
+        if running {
+            return Ok((state, true, None));
+        }
+        // A run saves what it did before it gives up the lock: one that ended since the state was
+        // read has changed it.
+        if started.is_none() || read()? == (state.clone(), started) {
+            return Ok((state, false, started));
+        }
+    }
+}
+
+/// Whether a check is in progress.
+fn checking(homes: &Homes) -> Result<bool> {
+    file::held(&homes.machine.join(CHECK_LOCK))
+}
+
 /// Prints what is backed up, where to, and how the last run went; fails if it went wrong.
 pub fn status(homes: &Homes, out: &mut dyn Write) -> Result<ExitCode> {
     let cfg = Config::load(homes)?;
-    let state = State::load(&homes.machine.join(STATE))?;
+    let (state, running, stopped) = last(homes)?;
     let staging = homes.machine.join(STAGING);
     writeln!(
         out,
@@ -576,12 +637,18 @@ pub fn status(homes: &Homes, out: &mut dyn Write) -> Result<ExitCode> {
         };
         writeln!(out, "  {}{note}", pretty(&place.path))?;
     }
-    if file::held(&homes.machine.join(LOCK))? {
+    if running {
         writeln!(out, "A run is in progress.")?;
+    } else if checking(homes)? {
+        writeln!(out, "A check is in progress.")?;
     }
-    let Some(ran) = state.ran else {
-        writeln!(out, "No run yet.")?;
-        return Ok(ExitCode::SUCCESS);
+    let when = match (stopped, state.ran) {
+        (Some(started), _) => format!("started {started:.0}"),
+        (None, Some(ran)) => format!("{ran:.0}"),
+        (None, None) => {
+            writeln!(out, "No run yet.")?;
+            return Ok(ExitCode::SUCCESS);
+        }
     };
     let snapshot = match &state.snapshot {
         Some(id) => format!("newest snapshot {}", short(id)),
@@ -596,17 +663,21 @@ pub fn status(homes: &Homes, out: &mut dyn Write) -> Result<ExitCode> {
         (Some(_), _) => ", not yet copied to the remote",
         (None, _) => "",
     };
-    writeln!(out, "Last run: {ran:.0}, {snapshot}{copied}.")?;
-    match &state.error {
-        None => Ok(ExitCode::SUCCESS),
-        Some(e) => {
-            match state.ok {
-                Some(ok) => writeln!(out, "It failed; the last run without a problem: {ok:.0}.")?,
-                None => writeln!(out, "It failed; no run has gone without a problem yet.")?,
-            }
-            bail!("{e}")
-        }
+    writeln!(out, "Last run: {when}, {snapshot}{copied}.")?;
+    let (how, why) = match (stopped, &state.error) {
+        (Some(_), _) => (
+            "did not finish",
+            "The last run was stopped before its end, or could not save how it went: `ai backup \
+             run` backs up what it left.",
+        ),
+        (None, Some(e)) => ("failed", e.as_str()),
+        (None, None) => return Ok(ExitCode::SUCCESS),
+    };
+    match state.ok {
+        Some(ok) => writeln!(out, "It {how}; the last run without a problem: {ok:.0}.")?,
+        None => writeln!(out, "It {how}; no run has gone without a problem yet.")?,
     }
+    bail!("{why}")
 }
 
 /// When runs come, as `status` tells it: `every` apart under a watch while one is `watching`,
@@ -640,6 +711,7 @@ pub fn check(homes: &Homes, out: &mut dyn Write, read_data: bool) -> Result<Exit
         );
     }
     let _lock = file::lock(&homes.machine.join(LOCK))?;
+    let _check = file::lock(&homes.machine.join(CHECK_LOCK))?;
     let mut repos = vec![(pretty(&cfg.repository), local(homes, &cfg)?)];
     if let Some(r) = &cfg.remote {
         repos.push((restic::shown(r.repository.as_ref()), remote(r)?));

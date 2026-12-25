@@ -144,6 +144,17 @@ impl Machine {
         format!("{}:{}", bin.display(), common::path())
     }
 
+    /// `ai backup command`, started and come to where it waits for a restic that never ends.
+    fn waiting(&self, command: &str) -> Group {
+        let waits = self.home().join("waits");
+        let mut c = self.command(&["backup", command]);
+        c.env("PATH", self.stand_in("touch ~/waits; exec sleep 600"));
+        let started = Group::start(c);
+        until("restic to be started", || waits.exists());
+        fs::remove_file(waits).unwrap();
+        started
+    }
+
     /// What the last run left in `~/.ai/backup.json`.
     fn state(&self) -> Value {
         match fs::read(self.ai().join("backup.json")) {
@@ -1242,4 +1253,69 @@ fn a_check_goes_on_beside_a_killed_backups_lock_and_a_run_that_cant_tells_how_to
     let mut unlock = isolated("sh", &m.root);
     ok(&unlock.arg("-c").arg(told.expect(&e)).output().unwrap());
     ok(&m.backup(&["run"]));
+}
+
+#[test]
+fn a_run_that_was_killed_or_could_not_save_how_it_went_is_told_as_not_finished() {
+    let m = Machine::new();
+    let run = |restic: &str| {
+        let mut c = m.command(&["backup", "run"]);
+        c.env("PATH", m.stand_in(restic)).output().unwrap()
+    };
+
+    let mut first = m.waiting("run");
+    assert!(ok(&m.backup(&["status"])).ends_with("A run is in progress.\nNo run yet.\n"));
+    assert!(first.kill());
+    let o = m.backup(&["status"]);
+    let (out, e) = (stdout(&o), failed(&o));
+    assert!(out.contains("Last run: started "), "{out}");
+    assert!(
+        out.ends_with("It did not finish; no run has gone without a problem yet.\n"),
+        "{out}"
+    );
+    assert!(e.contains("stopped before its end"), "{e}");
+    assert!(m.state().is_null());
+
+    ok(&run(NOTHING_NEW));
+    let out = ok(&m.backup(&["status"]));
+    assert!(!out.contains("did not finish"), "{out}");
+    // An ai of v0.21.1 or before refuses backup.json with any other field, and then backs up
+    // nothing: the file has these alone, and a run that does not finish leaves it as it was.
+    let state = m.state();
+    let fields: BTreeSet<&str> = state.as_object().unwrap().keys().map(|k| &**k).collect();
+    assert_eq!(
+        fields,
+        BTreeSet::from(["copied", "error", "ok", "ran", "snapshot"])
+    );
+
+    // Nothing can be written in ~/.ai by the time the run ends, as on a disk it filled.
+    let o = run("chmod 500 ~/.ai; echo no room >&2; exit 1");
+    let root = fs::write(m.ai().join("probe"), "").is_ok();
+    fs::set_permissions(m.ai(), fs::Permissions::from_mode(0o700)).unwrap();
+    if root {
+        return; // Root writes everywhere.
+    }
+    let e = failed(&o);
+    assert!(e.contains("no room") && e.contains("~/.ai: "), "{e}");
+    assert_eq!(m.state(), state);
+    let o = m.backup(&["status"]);
+    let (out, _) = (stdout(&o), failed(&o));
+    assert!(
+        out.contains("It did not finish; the last run without a problem: "),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_run_that_did_not_finish_is_told_while_a_check_runs() {
+    let m = Machine::new();
+    append(&m.repo().join("config"), "made up\n");
+    fs::write(m.ai().join("backup.key"), "made up\n").unwrap();
+    assert!(m.waiting("run").kill());
+    let _check = m.waiting("check");
+    let o = m.backup(&["status"]);
+    let out = stdout(&o);
+    assert!(out.contains("A check is in progress.\n"), "{out}");
+    assert!(out.contains("It did not finish; "), "{out}");
+    failed(&o);
 }
