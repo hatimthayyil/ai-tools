@@ -20,6 +20,7 @@ use ai_tools::{
     thread::Store,
 };
 use jiff::Timestamp;
+use regex::Regex;
 use tempfile::TempDir;
 
 use common::{attach, create};
@@ -31,7 +32,7 @@ const MARKUP: &str = "<b title=\"x\">&amp;'";
 /// The name of a project's folder in Arabic.
 const ARABIC: &str = "مشروع";
 /// What the server answers at, but for the exchange of the secret.
-const PATHS: &[&str] = &["/index.json"];
+const PATHS: &[&str] = &["/", "/index.json", "/style.css"];
 
 /// A user's home with projects in it, each with a checkout beside the home. Its threads are read
 /// from the transcripts of `tests/fixtures/claude`.
@@ -770,4 +771,112 @@ fn the_json_is_the_index() {
         ],
     });
     assert_eq!(got, want);
+}
+
+/// A thread's row in the page: its name, last activity and turns.
+fn rows(page: &str) -> Vec<[String; 3]> {
+    let row = Regex::new(
+        "<tr><th scope=\"row\"><span dir=\"auto\">([^<]*)</span></th>\
+         <td>(?:<time datetime=\"[^\"]*\">)?([^<]*)(?:</time>)?</td>\
+         <td class=\"number\">([^<]*)</td></tr>",
+    )
+    .unwrap();
+    row.captures_iter(page)
+        .map(|c| c.extract::<3>().1.map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn the_page_says_what_ai_thread_list_says_of_each_project() {
+    let s = Sandbox::full();
+    let page = Server::start(&s).read("/");
+    let line = Regex::new(r"^(\S+) +(\d+) turns? +(-|\S+ \S+)").unwrap();
+    let sections: Vec<&str> = page.split("<section>").skip(1).collect();
+    assert_eq!(sections.len(), 4);
+    for (section, checkout) in sections.iter().zip(["arabic", "kiln", "markup", "quiet"]) {
+        let mut ai = common::ai(s.root());
+        let list = ai.current_dir(s.root().join(checkout));
+        let list = common::ok(&list.args(["thread", "list"]).output().unwrap());
+        let listed: Vec<[String; 3]> = list
+            .lines()
+            .filter(|l| !l.starts_with(' '))
+            .map(|l| {
+                let c = line.captures(l).expect("a thread's line");
+                [&c[1], &c[3], &c[2]].map(str::to_owned)
+            })
+            .collect();
+        assert!(!listed.is_empty());
+        assert_eq!(rows(section), listed, "{checkout}");
+    }
+    assert!(page.contains("4 projects, 7 threads. Read at <time datetime=\""));
+}
+
+#[test]
+fn names_and_errors_come_out_escaped_and_whole() {
+    let s = Sandbox::full();
+    let item = "{\"seq\": \"<script>&\\\"\"}\n";
+    fs::write(s.folder("kiln/threads/glaze/items.jsonl"), item).unwrap();
+    let page = Server::start(&s).read("/");
+    let markup = "<h2><span dir=\"auto\">&lt;b title=&quot;x&quot;&gt;&amp;amp;'</span></h2>";
+    assert!(page.contains(markup), "{page}");
+    assert!(
+        page.contains(&format!("<h2><span dir=\"auto\">{ARABIC}</span></h2>")),
+        "{page}"
+    );
+    // That one is <body>.
+    assert_eq!(page.matches("<b").count(), 1, "{page}");
+    // The error quotes what the file holds.
+    assert!(page.contains("&lt;script&gt;&amp;"), "{page}");
+    assert!(!page.contains("<script"), "{page}");
+}
+
+#[test]
+fn the_page_shows_each_error_beside_what_it_is_of() {
+    let s = Sandbox::full();
+    fs::write(s.folder("kiln/threads/glaze/items.jsonl"), "{}\n").unwrap();
+    fs::write(s.folder("quiet").join("format"), "8\n").unwrap();
+    let index = s.index();
+    let page = Server::start(&s).read("/");
+    assert!(page.contains("<p class=\"error\">2 errors, shown below.</p>"));
+    let glaze = project(&index, "kiln").threads[3].error.clone().unwrap();
+    let row = "<tr><th scope=\"row\"><span dir=\"auto\">glaze</span></th><td>-</td>\
+               <td class=\"number\">-</td></tr><tr><td class=\"error\" colspan=\"3\" dir=\"auto\">";
+    let (_, shown) = page
+        .split_once(row)
+        .expect("the thread's row and its error's");
+    assert!(shown.starts_with(&glaze.replace('"', "&quot;")), "{shown}");
+    assert!(page.contains(
+        "<h2><span dir=\"auto\">quiet</span></h2><p class=\"error\" dir=\"auto\">This thread \
+         store is format 8; this ai reads up to 7. Upgrade ai.</p>"
+    ));
+    // The rest is as it was.
+    assert_eq!(rows(&page).len(), 6);
+}
+
+/// The page has no script, and what it loads is the server's own.
+#[test]
+fn the_page_loads_its_style_sheet_and_nothing_else() {
+    let s = Sandbox::full();
+    let server = Server::start(&s);
+    let page = server.get("/", &[&server.cookie()]);
+    assert_eq!(
+        page.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    let loads = Regex::new("(?:src|href)=\"([^\"]*)\"").unwrap();
+    let loaded: Vec<&str> = loads
+        .captures_iter(&page.body)
+        .map(|c| c.extract::<1>().1[0])
+        .collect();
+    assert_eq!(loaded, ["/style.css"]);
+    let style = server.get("/style.css", &[&server.cookie()]);
+    assert_eq!(
+        style.header("content-type"),
+        Some("text/css; charset=utf-8")
+    );
+    let physical = Regex::new(r"\b(left|right|top|bottom|width|height)\b").unwrap();
+    assert!(
+        !physical.is_match(&style.body),
+        "sides and sizes are logical"
+    );
 }

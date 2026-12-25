@@ -6,6 +6,7 @@
 
 mod guard;
 mod index;
+mod page;
 mod wire;
 
 use std::{
@@ -20,9 +21,9 @@ use anyhow::{Context, Result, anyhow};
 use axum::{
     Json, Router,
     extract::State,
-    http::StatusCode,
+    http::{StatusCode, header::CONTENT_TYPE},
     middleware::{from_fn, from_fn_with_state},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::get,
 };
 use clap::Args;
@@ -104,7 +105,9 @@ fn listen(port: u16) -> Result<TcpListener> {
 fn router(index: Index, guard: Guard) -> Router {
     let guard = Arc::new(guard);
     Router::new()
+        .route("/", get(page))
         .route("/index.json", get(json))
+        .route("/style.css", get(style))
         .fallback(missing)
         .layer(from_fn_with_state(guard.clone(), guard::signed_in))
         .with_state(Arc::new(index))
@@ -116,9 +119,20 @@ fn router(index: Index, guard: Guard) -> Router {
         .layer(from_fn(guard::headed))
 }
 
+/// `GET /`.
+async fn page(State(index): State<Arc<Index>>) -> Response {
+    Html(page::index(&index).into_string()).into_response()
+}
+
 /// `GET /index.json`.
 async fn json(State(index): State<Arc<Index>>) -> Response {
     Json(wire::Index::from(&*index)).into_response()
+}
+
+/// `GET /style.css`.
+async fn style() -> impl IntoResponse {
+    let css = "text/css; charset=utf-8";
+    ([(CONTENT_TYPE, css)], include_str!("style.css"))
 }
 
 async fn missing() -> impl IntoResponse {
