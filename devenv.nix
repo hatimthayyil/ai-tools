@@ -34,6 +34,9 @@ in
     libghostty-vt.dev
   ];
 
+  # The compiler cache.
+  imports = [ ./nix/kache.nix ];
+
   # https://devenv.sh/languages/
   # languages.rust comes from dev/envs/rust (devenv.yaml).
 
