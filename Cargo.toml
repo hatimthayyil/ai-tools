@@ -38,7 +38,9 @@ rusqlite = { version = "0.41.1", default-features = false, features = ["backup",
 rustix = { version = "1.1.5", features = ["fs"] }
 schematic = { version = "~0.21.3", default-features = false, features = ["config", "toml"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+# quint-connect, a dev-dependency, turns `raw_value` on for test builds. Asking for it here too
+# keeps `cargo build` after a test build from compiling serde_json and all above it a second time.
+serde_json = { version = "1.0.151", features = ["raw_value"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros"] }
 toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }
@@ -48,8 +50,51 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 unicode-normalization = "0.1.25"
 uuid = { version = "1.28.0", features = ["v4"] }
 
+# Line tables keep file and line in backtraces of this project's code, at a fraction of the size of
+# full debug information; a debugger shows no variables. For full debug information in one build:
+#   cargo build --config 'profile.dev.debug=true' --config 'profile.dev.package."*".debug=true'
+[profile.dev]
+debug = "line-tables-only"
+
+# Dependencies are built unoptimised and without debug information, which makes a cold build much
+# cheaper: they are most of it, and some run only at compile time.
 [profile.dev.package."*"]
-opt-level = 3
+opt-level = 0
+debug = false
+
+# These work while `ai` and its tests run (reading git objects, hashing, compression, pattern search,
+# JSON, dates), so they stay optimised. Chosen by judgement, not by profiling.
+[profile.dev.package]
+gix-pack.opt-level = 3
+gix-odb.opt-level = 3
+gix-object.opt-level = 3
+gix-hash.opt-level = 3
+gix-features.opt-level = 3
+gix-index.opt-level = 3
+gix-ref.opt-level = 3
+gix-config.opt-level = 3
+gix-diff.opt-level = 3
+gix-traverse.opt-level = 3
+gix-zlib.opt-level = 3
+gix-bitmap.opt-level = 3
+gix-chunk.opt-level = 3
+gix-commitgraph.opt-level = 3
+gix-hashtable.opt-level = 3
+sha1dc.opt-level = 3
+sha1_smol.opt-level = 3
+zlib-rs.opt-level = 3
+memchr.opt-level = 3
+aho-corasick.opt-level = 3
+regex-automata.opt-level = 3
+bstr.opt-level = 3
+serde_json.opt-level = 3
+jiff.opt-level = 3
+winnow.opt-level = 3
+memmap2.opt-level = 3
+crc32fast.opt-level = 3
+hashbrown.opt-level = 3
+smallvec.opt-level = 3
+unicode-segmentation.opt-level = 3
 
 [dev-dependencies]
 insta = { version = "1.49.0", features = ["filters"] }
