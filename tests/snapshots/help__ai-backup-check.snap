@@ -9,3 +9,8 @@ Usage: ai backup check [OPTIONS]
 Options:
       --read-data  read and verify every byte the repositories hold
   -h, --help       Print help
+
+It waits for a run in progress to end, and a run waits for it. It locks the repository against no
+other restic: one you run by hand, or another machine writing to the remote, may make it report an
+error where there is none. So may the restic of a run whose ai alone was killed: it goes on without
+ai's lock. Check again once they have ended.

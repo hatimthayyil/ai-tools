@@ -4,9 +4,12 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{BufRead, BufReader, Write},
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::{
+        fs::{PermissionsExt, symlink},
+        process::{CommandExt, ExitStatusExt},
+    },
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -120,6 +123,36 @@ impl Machine {
     fn thread_backup(&self) -> (String, String, bool) {
         let o = self.command(&["thread", "backup"]).output().unwrap();
         (stdout(&o), stderr(&o), o.status.success())
+    }
+
+    /// How many locks of restic's the local repository holds: files named by a SHA-256. A restic
+    /// killed as it wrote one leaves a file of another name.
+    fn locks(&self) -> usize {
+        fs::read_dir(self.repo().join("locks"))
+            .unwrap()
+            .filter(|f| f.as_ref().unwrap().file_name().len() == 64)
+            .count()
+    }
+
+    /// A `PATH` whose `restic` is the shell script `script`.
+    fn stand_in(&self, script: &str) -> String {
+        let bin = self.root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let restic = bin.join("restic");
+        fs::write(&restic, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&restic, fs::Permissions::from_mode(0o755)).unwrap();
+        format!("{}:{}", bin.display(), common::path())
+    }
+
+    /// `ai backup command`, started and come to where it waits for a restic that never ends.
+    fn waiting(&self, command: &str) -> Group {
+        let waits = self.home().join("waits");
+        let mut c = self.command(&["backup", command]);
+        c.env("PATH", self.stand_in("touch ~/waits; exec sleep 600"));
+        let started = Group::start(c);
+        until("restic to be started", || waits.exists());
+        fs::remove_file(waits).unwrap();
+        started
     }
 
     /// What the last run left in `~/.ai/backup.json`.
@@ -1061,4 +1094,290 @@ fn thread_backup_tells_a_child_thread_by_its_address() {
         .unwrap();
     let said = format!("{}{}", stdout(&o), stderr(&o));
     assert!(said.contains("repo.dev.pair read"), "{said}");
+}
+
+/// What a stand-in for restic does as one that works and finds nothing new.
+const NOTHING_NEW: &str = r#"mkdir -p ~/.ai/backup && touch ~/.ai/backup/config
+case " $* " in
+*' snapshots '*) echo '[]' ;;
+*) echo '{"message_type":"summary","files_new":0,"files_changed":0,"data_added":0}' ;;
+esac"#;
+
+/// A key or a repository on a disk that is not mounted looks like one that is gone.
+#[test]
+fn no_key_is_made_in_the_place_of_one_that_is_out_of_reach() {
+    let m = Machine::new();
+    let key = m.ai().join("backup.key");
+    let disk = m.root.join("disk");
+    symlink(disk.join("key"), &key).unwrap();
+    let run = || {
+        let mut c = m.command(&["backup", "run"]);
+        c.env("PATH", m.stand_in(NOTHING_NEW)).output().unwrap()
+    };
+    let e = failed(&run());
+    assert!(
+        e.contains("~/.ai/backup.key is a link to a file that is gone"),
+        "{e}"
+    );
+    assert_eq!(fs::read_link(&key).unwrap(), disk.join("key"));
+    assert!(!m.repo().exists());
+
+    fs::create_dir(&disk).unwrap();
+    fs::write(disk.join("key"), "kept\n").unwrap();
+    ok(&run());
+    fs::remove_dir_all(m.repo()).unwrap();
+    fs::write(disk.join("key"), "").unwrap();
+    fs::remove_file(&key).unwrap();
+    let e = failed(&run());
+    assert!(e.contains("~/.ai/backup.json tells of a backup"), "{e}");
+    assert!(!key.exists() && !m.repo().exists());
+}
+
+/// A run stopped between making its key file and filling it left the file empty.
+#[test]
+fn an_empty_key_is_filled_unless_a_repository_was_made_with_another() {
+    let m = Machine::new();
+    append(&m.claude().join("s.jsonl"), "x\n");
+    let key = m.ai().join("backup.key");
+    File::create(&key).unwrap();
+    ok(&m.backup(&["run"]));
+    assert_eq!(fs::read_to_string(&key).unwrap().trim().len(), 64);
+    let mode = fs::metadata(&key).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(m.snapshots(&m.repo(), &m.key()).len(), 1);
+
+    File::create(&key).unwrap();
+    let e = failed(&m.backup(&["run"]));
+    assert!(
+        e.contains("~/.ai/backup.key is empty, and it holds the password of the repository"),
+        "{e}"
+    );
+    assert_eq!(fs::read(&key).unwrap(), b"", "no new key is made");
+    // Told as well with no record of a snapshot, which a run asks restic for.
+    fs::remove_file(m.ai().join("backup.json")).unwrap();
+    assert_eq!(failed(&m.backup(&["run"])), e);
+}
+
+/// A program and all it runs, in a process group of their own; killed when dropped.
+struct Group(Child);
+
+impl Group {
+    fn start(mut c: Command) -> Group {
+        Group(c.process_group(0).spawn().unwrap())
+    }
+
+    /// Kills the whole group at once, as a power cut or a service stopped by force does; whether
+    /// that ended the program, rather than it having ended by itself.
+    fn kill(&mut self) -> bool {
+        let group = self.0.id().try_into().unwrap();
+        // SAFETY: killpg takes a group and a signal; the group is this test's, and stands at
+        // least until the child it is named after has been waited for, below.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+        self.0.wait().unwrap().signal() == Some(libc::SIGKILL)
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if self.0.try_wait().is_ok_and(|ended| ended.is_none()) {
+            self.kill();
+        }
+    }
+}
+
+#[test]
+fn a_killed_check_leaves_no_lock_behind() {
+    let m = Machine::new();
+    let transcript = m.claude().join("s.jsonl");
+    append(&transcript, "one\n");
+    m.read_by("dev", &host().unwrap(), &transcript, 0, b"one\n");
+    ok(&m.backup(&["run"]));
+    until("a check killed before its end", || {
+        // Killed, restic leaves its cache for the check in TMPDIR.
+        let mut c = m.command(&["backup", "check", "--read-data"]);
+        c.stdout(Stdio::piped()).env("TMPDIR", &m.root);
+        let mut check = Group::start(c);
+        let out = BufReader::new(check.0.stdout.take().unwrap());
+        // restic says so once it has opened the repository, locked if it locks it.
+        assert!(out.lines().any(|l| l.unwrap() == "load indexes"));
+        check.kill()
+    });
+    assert_eq!(m.locks(), 0);
+
+    // A run, and all that reading a file back asks of restic, go on.
+    append(&transcript, "two\n");
+    assert!(ok(&m.backup(&["run"])).contains("1 file new or changed"));
+    fs::remove_file(&transcript).unwrap();
+    let (out, err, _) = m.thread_backup();
+    assert_eq!(out, "Threads in ~/ai read 1 file: 1 backed up.\n", "{err}");
+}
+
+/// A restic that was killed leaves its lock. `ai` removes none, since restic itself can't always
+/// tell a dead program's from a live one's.
+#[test]
+fn a_check_goes_on_beside_a_killed_backups_lock_and_a_run_that_cant_tells_how_to_remove_it() {
+    let m = Machine::new();
+    let transcript = m.claude().join("s.jsonl");
+    append(&transcript, "one\n");
+    ok(&m.backup(&["run"]));
+    let restic = |args: &[&str]| {
+        let mut c = isolated("restic", &m.root);
+        c.arg("--repo").arg(m.repo()).arg(m.key()).args(args);
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .env("TMPDIR", &m.root);
+        Group::start(c)
+    };
+
+    // A backup's lock lets others in, but for a check, which would have the repository alone.
+    let mut backup = restic(&["backup", "--stdin"]);
+    until("the backup's lock", || m.locks() == 1);
+    assert!(backup.kill());
+    let out = ok(&m.backup(&["check"]));
+    assert!(out.contains("no errors were found"), "{out}");
+    append(&transcript, "two\n");
+    ok(&m.backup(&["run"]));
+    assert_eq!(m.locks(), 1);
+
+    // The lock of a check run by hand lets no one in.
+    ok(&m.restic(&m.repo(), &m.key(), &["unlock"]));
+    until("the lock of a killed check", || {
+        let mut check = restic(&["check", "--read-data"]);
+        while m.locks() == 0 && check.0.try_wait().unwrap().is_none() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        check.kill() && m.locks() == 1
+    });
+    append(&transcript, "three\n");
+    let e = failed(&m.backup(&["run"]));
+    assert!(e.contains("already locked exclusively by PID"), "{e}");
+    assert_eq!(failed(&m.backup(&["status"])), e);
+    let told = e.split('`').find(|c| c.starts_with("restic --repo"));
+    let mut unlock = isolated("sh", &m.root);
+    ok(&unlock.arg("-c").arg(told.expect(&e)).output().unwrap());
+    ok(&m.backup(&["run"]));
+}
+
+#[test]
+fn a_run_that_was_killed_or_could_not_save_how_it_went_is_told_as_not_finished() {
+    let m = Machine::new();
+    let run = |restic: &str| {
+        let mut c = m.command(&["backup", "run"]);
+        c.env("PATH", m.stand_in(restic)).output().unwrap()
+    };
+
+    let mut first = m.waiting("run");
+    assert!(ok(&m.backup(&["status"])).ends_with("A run is in progress.\nNo run yet.\n"));
+    assert!(first.kill());
+    let o = m.backup(&["status"]);
+    let (out, e) = (stdout(&o), failed(&o));
+    assert!(out.contains("Last run: started "), "{out}");
+    assert!(
+        out.ends_with("It did not finish; no run has gone without a problem yet.\n"),
+        "{out}"
+    );
+    assert!(e.contains("stopped before its end"), "{e}");
+    assert!(m.state().is_null());
+
+    ok(&run(NOTHING_NEW));
+    let out = ok(&m.backup(&["status"]));
+    assert!(!out.contains("did not finish"), "{out}");
+    // An ai of v0.21.1 or before refuses backup.json with any other field, and then backs up
+    // nothing: the file has these alone, and a run that does not finish leaves it as it was.
+    let state = m.state();
+    let fields: BTreeSet<&str> = state.as_object().unwrap().keys().map(|k| &**k).collect();
+    assert_eq!(
+        fields,
+        BTreeSet::from(["copied", "error", "ok", "ran", "snapshot"])
+    );
+
+    // Nothing can be written in ~/.ai by the time the run ends, as on a disk it filled.
+    let o = run("chmod 500 ~/.ai; echo no room >&2; exit 1");
+    let root = fs::write(m.ai().join("probe"), "").is_ok();
+    fs::set_permissions(m.ai(), fs::Permissions::from_mode(0o700)).unwrap();
+    if root {
+        return; // Root writes everywhere.
+    }
+    let e = failed(&o);
+    assert!(e.contains("no room") && e.contains("~/.ai: "), "{e}");
+    assert_eq!(m.state(), state);
+    let o = m.backup(&["status"]);
+    let (out, _) = (stdout(&o), failed(&o));
+    assert!(
+        out.contains("It did not finish; the last run without a problem: "),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_run_that_did_not_finish_is_told_while_a_check_runs() {
+    let m = Machine::new();
+    append(&m.repo().join("config"), "made up\n");
+    fs::write(m.ai().join("backup.key"), "made up\n").unwrap();
+    assert!(m.waiting("run").kill());
+    let _check = m.waiting("check");
+    let o = m.backup(&["status"]);
+    let out = stdout(&o);
+    assert!(out.contains("A check is in progress.\n"), "{out}");
+    assert!(out.contains("It did not finish; "), "{out}");
+    failed(&o);
+}
+
+#[test]
+fn a_snapshot_a_killed_run_had_not_copied_yet_is_copied_by_the_next() {
+    let m = Machine::new();
+    let remote = m.root.join("remote");
+    m.settings(&format!(
+        "[backup.remote]\nrepository = \"{}\"\npassword-command = \"echo remote-password\"\n",
+        remote.display()
+    ));
+    let transcript = m.claude().join("s.jsonl");
+    append(&transcript, "one\n");
+    ok(&m.backup(&["run"]));
+
+    append(&transcript, "two\n");
+    let mut c = m.command(&["backup", "run"]);
+    c.env(
+        "PATH",
+        m.stand_in(
+            "case \" $* \" in *' copy '*) touch ~/waits; exec sleep 600 ;; esac\n\
+             PATH=${PATH#*:} exec restic \"$@\"",
+        ),
+    );
+    let mut run = Group::start(c);
+    until("the copy to start", || m.home().join("waits").exists());
+    assert!(run.kill());
+
+    let out = ok(&m.backup(&["run"]));
+    assert!(out.contains("Nothing changed"), "{out}");
+    assert!(out.contains("Copied every snapshot to"), "{out}");
+    let local = m.snapshots(&m.repo(), &m.key());
+    let copies = m.snapshots(&remote, "--password-command=echo remote-password");
+    assert_eq!((local.len(), copies.len()), (2, 2));
+    assert_eq!(m.state()["snapshot"], local[1]["id"]);
+}
+
+#[test]
+fn a_check_fails_on_a_backup_with_a_changed_byte_or_a_missing_file() {
+    let m = Machine::new();
+    // Enough of a transcript that its bytes are in the largest file of the repository.
+    let text: String = (0u32..1000).map(|n| sha256(&n.to_le_bytes())).collect();
+    append(&m.claude().join("s.jsonl"), &text);
+    ok(&m.backup(&["run"]));
+    let data = fs::read_dir(m.repo().join("data"))
+        .unwrap()
+        .flat_map(|d| fs::read_dir(d.unwrap().path()).unwrap())
+        .map(|f| f.unwrap().path())
+        .max_by_key(|f| fs::metadata(f).unwrap().len())
+        .unwrap();
+    let mut bytes = fs::read(&data).unwrap();
+    bytes[1000] ^= 1;
+    fs::remove_file(&data).unwrap();
+    fs::write(&data, &bytes).unwrap();
+    let e = failed(&m.backup(&["check", "--read-data"]));
+    assert!(e.contains("repository contains errors"), "{e}");
+
+    fs::remove_file(&data).unwrap();
+    let e = failed(&m.backup(&["check"]));
+    assert!(e.contains("repository contains errors"), "{e}");
 }

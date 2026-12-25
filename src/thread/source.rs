@@ -174,13 +174,17 @@ pub fn damaged<'a>(versions: &[&'a Version], host: &str) -> Result<Vec<&'a Versi
     Ok(out)
 }
 
+/// Files read back from the backup.
+pub struct Fetched<'a> {
+    /// Each file's path, and its bytes, whole.
+    pub files: Vec<(&'a Path, Vec<u8>)>,
+    /// What to tell of the backup itself ([`Backup::passed`]).
+    pub passed: Vec<String>,
+}
+
 /// What the thread read of each file of `damaged`, from the newest snapshot on the machine
 /// `host` that begins with it, whole; an error saying why if the backup can't give one.
-pub fn fetch<'a>(
-    homes: &Homes,
-    host: &str,
-    damaged: &[&'a Version],
-) -> Result<Vec<(&'a Path, Vec<u8>)>> {
+pub fn fetch<'a>(homes: &Homes, host: &str, damaged: &[&'a Version]) -> Result<Fetched<'a>> {
     let Some(mut backup) = Backup::open(homes, host)? else {
         bail!("there is no backup to bring it back from: `ai backup run` makes one");
     };
@@ -195,19 +199,27 @@ pub fn fetch<'a>(
             ),
         }
     }
-    Ok(files)
+    Ok(Fetched {
+        files,
+        passed: backup.passed().to_vec(),
+    })
+}
+
+/// What [`restore`] did.
+pub struct Restored {
+    /// Each file set aside, with where it went.
+    pub aside: Vec<(PathBuf, PathBuf)>,
+    /// How many files it put back.
+    pub files: usize,
+    /// What to tell of the backup itself ([`Backup::passed`]).
+    pub passed: Vec<String>,
 }
 
 /// The files of `damaged`, versions [`damaged`] found on the machine `host`, put back from the
 /// backup ([`fetch`]). Every file is fetched before any moves. One still there is first renamed
-/// aside, its name with `.damaged` added, so nothing is overwritten. Returns each file set aside
-/// with where it went, and how many files it put back.
-pub fn restore(
-    homes: &Homes,
-    host: &str,
-    damaged: &[&Version],
-) -> Result<(Vec<(PathBuf, PathBuf)>, usize)> {
-    let files = fetch(homes, host, damaged)?;
+/// aside, its name with `.damaged` added, so nothing is overwritten.
+pub fn restore(homes: &Homes, host: &str, damaged: &[&Version]) -> Result<Restored> {
+    let Fetched { files, passed } = fetch(homes, host, damaged)?;
     let mut aside = Vec::new();
     for (path, _) in &files {
         if fs::symlink_metadata(path).is_ok() {
@@ -230,7 +242,11 @@ pub fn restore(
             return Err(e).at(path);
         }
     }
-    Ok((aside, files.len()))
+    Ok(Restored {
+        aside,
+        files: files.len(),
+        passed,
+    })
 }
 
 #[cfg(test)]

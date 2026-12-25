@@ -8032,6 +8032,49 @@ fn restore_sets_aside_and_brings_back_every_damaged_file_of_the_session() {
 }
 
 #[test]
+fn restore_goes_to_the_remote_when_the_local_repository_is_damaged() {
+    let (s, transcript, _, text) = backed_up_session();
+    let ai = s.root.join("home/.ai");
+    let remote = s.root.join("remote");
+    let mut settings = fs::read_to_string(ai.join("ai.toml")).unwrap();
+    settings.push_str(&format!(
+        "[backup.remote]\nrepository = \"{}\"\npassword-command = \"echo remote-password\"\n",
+        remote.display()
+    ));
+    fs::write(ai.join("ai.toml"), settings).unwrap();
+    let o = s.top(None, &["backup", "run"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    fs::remove_dir_all(ai.join("backup/data")).unwrap();
+    fs::remove_file(&transcript).unwrap();
+
+    // Nothing is lost, and the damage is told.
+    let told = "Read from the remote repository, since the local one failed: restic ";
+    let o = s.ai(&["backup"]);
+    assert_eq!(code(&o), 1, "{}", stdout(&o));
+    assert!(!stdout(&o).contains("lost"), "{}", stdout(&o));
+    assert!(stderr(&o).starts_with(told), "{}", stderr(&o));
+    let o = s.ai(&["resume", "dev", "--restore"]);
+    let e = stderr(&o);
+    assert_eq!(code(&o), 0, "{e}");
+    assert!(e.starts_with(told), "{e}");
+    assert!(
+        e.ends_with("Brought 1 file of session s-1 back from the backup.\n"),
+        "{e}"
+    );
+    assert_eq!(fs::read_to_string(&transcript).unwrap(), text);
+
+    // With both damaged, each is named, and the bytes are not said to be in neither.
+    fs::remove_dir_all(remote.join("data")).unwrap();
+    fs::remove_dir_all(s.root.join("home/.cache")).unwrap();
+    fs::remove_file(&transcript).unwrap();
+    let e = stderr(&s.ai(&["resume", "dev"]));
+    assert!(e.contains("It can't be put back: restic "), "{e}");
+    for repo in [ai.join("backup"), remote] {
+        assert!(e.contains(&format!("on {}", repo.display())), "{e}");
+    }
+}
+
+#[test]
 fn restore_never_sets_a_file_aside_over_an_earlier_copy_and_loses_nothing_when_it_stops() {
     let (s, transcript, artifact, text) = backed_up_session();
     // An earlier restore's copy of the transcript is still there.

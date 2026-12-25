@@ -9,6 +9,9 @@
 //! rewritten or gone, so a repository holds them if and only if the machine's last snapshot
 //! before that time or its first one after does ([`probes`]). A search looks in those two and a
 //! few later ones, never in every snapshot.
+//!
+//! A local repository that can't be read is passed over for the remote one, and told of
+//! ([`Backup::passed`]). One that is not there is passed over without a word.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -17,7 +20,7 @@ use std::{
     path::PathBuf,
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use jiff::Timestamp;
 
 use super::{
@@ -25,6 +28,7 @@ use super::{
     restic::{self, In, Repo},
 };
 use crate::{
+    error,
     file::{AtPath, sha256},
     settings_file::Homes,
 };
@@ -115,6 +119,7 @@ pub struct Backup {
     remote: Option<Repo>,
     /// Each machine's snapshots in a repository, listed once.
     snapshots: HashMap<(From, String), Vec<(Timestamp, String)>>,
+    passed: Vec<String>,
 }
 
 impl Backup {
@@ -122,13 +127,14 @@ impl Backup {
     /// nothing to read: no local repository made yet, and no remote one set.
     pub fn open(homes: &Homes, host: &str) -> Result<Option<Backup>> {
         let cfg = Config::load(homes)?;
-        if !made(&cfg) && cfg.remote.is_none() {
+        if cfg.remote.is_none() && !made(&cfg)? {
             return Ok(None);
         }
         Ok(Some(Backup {
             local: None,
             remote: None,
             snapshots: HashMap::new(),
+            passed: Vec::new(),
             homes: homes.clone(),
             host: host.to_owned(),
             cfg,
@@ -136,14 +142,20 @@ impl Backup {
     }
 
     /// Whether a local repository has been made.
-    pub fn has_local(&self) -> bool {
+    pub fn has_local(&self) -> Result<bool> {
         made(&self.cfg)
+    }
+
+    /// Why the local repository could not give what the remote one then gave ([`Backup::fetch`]),
+    /// each reason once, for the user to be told.
+    pub fn passed(&self) -> &[String] {
+        &self.passed
     }
 
     fn repo(&mut self, from: From) -> Result<Option<&Repo>> {
         match from {
             From::Local => {
-                if self.local.is_none() && made(&self.cfg) {
+                if self.local.is_none() && made(&self.cfg)? {
                     self.local = Some(local(&self.homes, &self.cfg)?);
                 }
                 Ok(self.local.as_ref())
@@ -187,40 +199,65 @@ impl Backup {
 
     /// The file `want` tells of, whole, as the newest snapshot looked in ([`probes`]) whose
     /// file begins with the wanted bytes holds it, and the repository it came from: the local
-    /// one, else the remote. `None` if neither holds them.
+    /// one, else the remote. `None` if neither holds them; an error if neither gave them and one
+    /// could not be read, since that one may hold them.
     pub fn fetch(&mut self, want: &Want) -> Result<Option<(Vec<u8>, From)>> {
-        let paths = self.paths(want);
+        let mut failed = Vec::new();
         for from in [From::Local, From::Remote] {
-            if self.repo(from)?.is_none() {
-                continue;
-            }
-            let listed = (from, want.host.clone());
-            if !self.snapshots.contains_key(&listed) {
-                let repo = self.repo(from)?.expect("opened above");
-                let all = restic::snapshots(repo, &want.host)?;
-                self.snapshots.insert(listed.clone(), all);
-            }
-            let within = probes(&self.snapshots[&listed], want.at);
-            let repo = match from {
-                From::Local => self.local.as_ref(),
-                From::Remote => self.remote.as_ref(),
-            }
-            .expect("opened above");
-            // Each state of the file a snapshot holds that is long enough, newest first; of the
-            // snapshots that hold one state, any serves.
-            let mut states: BTreeMap<_, (String, PathBuf)> = BTreeMap::new();
-            restic::find(repo, &want.host, &paths, In::These(&within), &mut |f| {
-                if f.size >= want.len && paths.contains(&f.path) {
-                    states
-                        .entry((f.written, f.size, f.path.clone()))
-                        .or_insert((f.snapshot, f.path));
-                }
-            })?;
-            for (snapshot, path) in states.values().rev() {
-                let bytes = restic::dump(repo, snapshot, path)?;
-                if want.begins(&bytes) {
+            match self.fetch_from(from, want) {
+                Ok(Some(bytes)) => {
+                    for e in failed {
+                        let e = format!(
+                            "Read from the remote repository, since the local one failed: {e}"
+                        );
+                        if !self.passed.contains(&e) {
+                            self.passed.push(e);
+                        }
+                    }
                     return Ok(Some((bytes, from)));
                 }
+                Ok(None) => {}
+                Err(e) => failed.push(error::line(&e)),
+            }
+        }
+        match failed.is_empty() {
+            true => Ok(None),
+            false => bail!("{}", failed.join("\n")),
+        }
+    }
+
+    /// What [`Backup::fetch`] gives, of the repository `from` alone; `None` without one.
+    fn fetch_from(&mut self, from: From, want: &Want) -> Result<Option<Vec<u8>>> {
+        if self.repo(from)?.is_none() {
+            return Ok(None);
+        }
+        let paths = self.paths(want);
+        let listed = (from, want.host.clone());
+        if !self.snapshots.contains_key(&listed) {
+            let repo = self.repo(from)?.expect("opened above");
+            let all = restic::snapshots(repo, &want.host)?;
+            self.snapshots.insert(listed.clone(), all);
+        }
+        let within = probes(&self.snapshots[&listed], want.at);
+        let repo = match from {
+            From::Local => self.local.as_ref(),
+            From::Remote => self.remote.as_ref(),
+        }
+        .expect("opened above");
+        // Each state of the file a snapshot holds that is long enough, newest first; of the
+        // snapshots that hold one state, any serves.
+        let mut states: BTreeMap<_, (String, PathBuf)> = BTreeMap::new();
+        restic::find(repo, &want.host, &paths, In::These(&within), &mut |f| {
+            if f.size >= want.len && paths.contains(&f.path) {
+                states
+                    .entry((f.written, f.size, f.path.clone()))
+                    .or_insert((f.snapshot, f.path));
+            }
+        })?;
+        for (snapshot, path) in states.values().rev() {
+            let bytes = restic::dump(repo, snapshot, path)?;
+            if want.begins(&bytes) {
+                return Ok(Some(bytes));
             }
         }
         Ok(None)

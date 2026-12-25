@@ -12,10 +12,12 @@
 //! read are.
 //!
 //! One run goes at a time, under `~/.ai/backup.lock`; a second waits for the first. Each run
-//! leaves what it did in `~/.ai/backup.json`, so `ai backup status` tells of a failed run that
-//! had no terminal to say so on: one `ai backup watch` made, or one a session's end started. One
-//! `ai backup watch` goes at a time, holding `~/.ai/backup-watch.lock` while it lasts; `status`
-//! tells by that lock whether one is running.
+//! leaves what it did in `~/.ai/backup.json`, and its start in `~/.ai/backup-started` until then, so
+//! `ai backup status` tells of a run that failed or was stopped and had no terminal to say so on:
+//! one `ai backup watch` made, or one a session's end started. A check holds the same lock, and
+//! `~/.ai/backup-check.lock` too, by which `status` tells it from a run. One `ai backup watch` goes
+//! at a time, holding `~/.ai/backup-watch.lock` while it lasts; `status` tells by that lock whether
+//! one is running.
 
 pub mod config;
 pub mod db;
@@ -27,9 +29,9 @@ use std::{
     collections::BTreeSet,
     convert::Infallible,
     ffi::CStr,
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Write},
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{self, ExitCode, Stdio},
     thread,
@@ -54,8 +56,10 @@ use crate::{
     settings_file::Homes,
 };
 
-/// The lock a run holds, in `~/.ai`.
+/// The lock a run holds, and a check, in `~/.ai`.
 const LOCK: &str = "backup.lock";
+/// The lock a check holds beside [`LOCK`], in `~/.ai`.
+const CHECK_LOCK: &str = "backup-check.lock";
 /// The lock `ai backup watch` holds while it lasts, in `~/.ai`.
 const WATCH_LOCK: &str = "backup-watch.lock";
 /// The local repository's password, in `~/.ai`, while no `password-command` names another.
@@ -64,6 +68,10 @@ const KEY: &str = "backup.key";
 const STAGING: &str = "backup-staging";
 /// What the last run did, in `~/.ai`.
 const STATE: &str = "backup.json";
+/// When the run began that has not ended yet, in `~/.ai`; left there by one that was stopped. It is
+/// no part of [`STATE`]: an earlier `ai` refuses a state with a field it does not know, and then
+/// backs up nothing.
+const STARTED: &str = "backup-started";
 
 #[derive(Args)]
 pub struct Cli {
@@ -79,7 +87,10 @@ enum Command {
     Watch,
     #[command(about = "what is backed up, where to, and how the last run went.")]
     Status,
-    #[command(about = "have restic check the local repository, and the remote one if set.")]
+    #[command(
+        about = "have restic check the local repository, and the remote one if set.",
+        after_help = "It waits for a run in progress to end, and a run waits for it. It locks the repository against no other restic: one you run by hand, or another machine writing to the remote, may make it report an error where there is none. So may the restic of a run whose ai alone was killed: it goes on without ai's lock. Check again once they have ended."
+    )]
     Check {
         #[arg(long, help = "read and verify every byte the repositories hold")]
         read_data: bool,
@@ -222,9 +233,15 @@ fn local(homes: &Homes, cfg: &Config) -> Result<Repo> {
     Ok(Repo::local(&cfg.repository, password))
 }
 
-/// Whether the local repository of `cfg` has been made.
-fn made(cfg: &Config) -> bool {
-    cfg.repository.join("config").is_file()
+/// Whether the local repository of `cfg` has been made. One on a disk that is not mounted looks as
+/// if it had not; one that can't be looked at is an error.
+fn made(cfg: &Config) -> Result<bool> {
+    let config = cfg.repository.join("config");
+    match fs::metadata(&config) {
+        Ok(m) => Ok(m.is_file()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).at(&config),
+    }
 }
 
 /// The remote repository `r`, and what opens it; runs its `password-command` and `env-command`.
@@ -271,35 +288,75 @@ fn variables(command: &str) -> Result<Vec<(String, String)>> {
 }
 
 /// Makes the local repository if there is none, and with no `password-command`, its key file
-/// first: 32 random bytes in hex, readable by the user alone.
-fn ensure(homes: &Homes, cfg: &Config, repo: &Repo, out: &mut dyn Write) -> Result<()> {
+/// first: 32 random bytes in hex, readable by the user alone, put there whole. An empty file, which
+/// an earlier `ai` left when it was stopped before filling it, is no key. Whether it made the
+/// repository.
+///
+/// It makes no key where one may only be out of reach, as on a disk that is not mounted: through a
+/// link that leads nowhere, or when `state` tells of an earlier backup.
+fn ensure(
+    homes: &Homes,
+    cfg: &Config,
+    repo: &Repo,
+    state: &State,
+    out: &mut dyn Write,
+) -> Result<bool> {
     let key = homes.machine.join(KEY);
-    let keyless = cfg.password_command.is_none() && !key.try_exists().at(&key)?;
-    if made(cfg) {
-        if keyless {
+    let keyless = match (&cfg.password_command, fs::metadata(&key)) {
+        (Some(_), _) => None,
+        (None, Ok(m)) => (m.len() == 0).then_some("empty"),
+        (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => Some("gone"),
+        (None, Err(e)) => return Err(e).at(&key),
+    };
+    if made(cfg)? {
+        if let Some(how) = keyless {
             bail!(
-                "{} is gone, and it holds the password of the repository {}. Put it back, or \
+                "{} is {how}, and it holds the password of the repository {}. Put it back, or \
                  name the command that prints the password in [backup] password-command.",
                 pretty(&key),
                 pretty(&cfg.repository)
             );
         }
-        return Ok(());
+        return Ok(false);
     }
-    if keyless {
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).context("Cannot make the repository's key.")?;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&key)
-            .at(&key)?;
-        writeln!(f, "{}", file::hex(&bytes)).at(&key)?;
-        f.sync_all().at(&key)?;
+    if let Some(how) = keyless {
+        make_key(homes, cfg, state, &key, how)?;
     }
     restic::init(repo, None)?;
     writeln!(out, "Made the repository {}.", pretty(&cfg.repository))?;
+    Ok(true)
+}
+
+/// Makes the key file `key`, which is `how`, "empty" or "gone", as [`ensure`] tells.
+fn make_key(homes: &Homes, cfg: &Config, state: &State, key: &Path, how: &str) -> Result<()> {
+    if state.snapshot.is_some() || state.ok.is_some() {
+        let file = homes.machine.join(STATE);
+        bail!(
+            "{} tells of a backup, but {} is {how} and there is no repository at {}. If they are \
+             on a disk that is not mounted, mount it. To start over with a new key, delete {}.",
+            pretty(&file),
+            pretty(key),
+            pretty(&cfg.repository),
+            pretty(&file)
+        );
+    }
+    match fs::symlink_metadata(key) {
+        Ok(m) if m.is_symlink() => bail!(
+            "{} is a link to a file that is {how}, so no key is made. If the file is on a disk \
+             that is not mounted, mount it; else remove the link.",
+            pretty(key)
+        ),
+        // Its permissions are not the key's, whatever they are.
+        Ok(_) => fs::remove_file(key).at(key)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).at(key),
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).context("Cannot make the repository's key.")?;
+    let text = format!("{}\n", file::hex(&bytes));
+    if !file::create_via(&homes.machine, key, text.as_bytes())? {
+        bail!("Another program made {} meanwhile.", pretty(key));
+    }
     Ok(())
 }
 
@@ -349,8 +406,8 @@ fn gather(homes: &Homes, cfg: &Config, problems: &mut Vec<String>) -> Result<Vec
     Ok(paths.into_iter().collect())
 }
 
-/// Backs up once, waiting for a run in progress to end first, and leaves what it did in the
-/// state file. An error if anything went wrong, after doing all that could be done.
+/// Backs up once, waiting for a run in progress to end first, and leaves its start, then what
+/// it did, for `status`. An error if anything went wrong, after doing all that could be done.
 pub fn run(homes: &Homes, out: &mut dyn Write) -> Result<()> {
     fs::create_dir_all(&homes.machine).at(&homes.machine)?;
     let lock = homes.machine.join(LOCK);
@@ -363,7 +420,18 @@ pub fn run(homes: &Homes, out: &mut dyn Write) -> Result<()> {
     };
     let file = homes.machine.join(STATE);
     let mut state = State::load(&file)?;
-    let result = attempt(homes, &mut state, out);
+    let started = homes.machine.join(STARTED);
+    let cut = started.try_exists().at(&started)?;
+    // A disk too full for this may still have room where the repository is. If the run is then
+    // stopped, or can't save its end either, `status` still shows the run before it.
+    if let Err(e) = file::replace(&started, format!("{}\n", Timestamp::now()).as_bytes()) {
+        writeln!(out, "{}", error::line(&e))?;
+    }
+    if cut {
+        // The run that was stopped may have made a snapshot the remote lacks.
+        state.copied = None;
+    }
+    let result = attempt(homes, &mut state, cut, out);
     let now = Timestamp::now();
     state.ran = Some(now);
     match &result {
@@ -373,16 +441,31 @@ pub fn run(homes: &Homes, out: &mut dyn Write) -> Result<()> {
         }
         Err(e) => state.error = Some(error::line(e)),
     }
-    state.save(&file)?;
-    result
+    match (result, state.save(&file)) {
+        (result, Ok(())) => {
+            // Left there, it is older than the end just saved.
+            let _ = fs::remove_file(&started);
+            result
+        }
+        (Ok(()), Err(e)) => Err(e),
+        (Err(r), Err(e)) => bail!("{}\n{}", error::line(&r), error::line(&e)),
+    }
 }
 
-fn attempt(homes: &Homes, state: &mut State, out: &mut dyn Write) -> Result<()> {
+/// Backs up as [`run`] does; `cut` tells that the run before was stopped.
+fn attempt(homes: &Homes, state: &mut State, cut: bool, out: &mut dyn Write) -> Result<()> {
     let cfg = Config::load(homes)?;
     let host = host()?;
     let local = local(homes, &cfg)?;
-    ensure(homes, &cfg, &local, out)?;
+    let new = ensure(homes, &cfg, &local, state, out)?;
     let mut problems = Vec::new();
+    if !new && (cut || state.snapshot.is_none()) {
+        // The newest may be one no run lived to record.
+        match restic::snapshots(&local, &host) {
+            Ok(mut all) => state.snapshot = all.pop().map(|(_, id)| id),
+            Err(e) => problems.push(error::line(&e)),
+        }
+    }
     let paths = gather(homes, &cfg, &mut problems)?;
     if paths.is_empty() {
         writeln!(out, "Nothing to back up: no harness folder exists.")?;
@@ -474,7 +557,7 @@ pub fn watch(homes: &Homes, out: &mut dyn Write, err: &mut dyn Write) -> Result<
 /// session. The run is not waited for; `ai backup status` tells how it went.
 pub fn at_session_end(homes: &Homes) -> Result<()> {
     let cfg = Config::load(homes)?;
-    if !cfg.on_session_end || !made(&cfg) {
+    if !cfg.on_session_end || !made(&cfg)? {
         return Ok(());
     }
     let ai = std::env::current_exe().context("Cannot find this ai to start a backup run.")?;
@@ -490,18 +573,59 @@ pub fn at_session_end(homes: &Homes) -> Result<()> {
     Ok(())
 }
 
+/// The start of a run that has not ended by itself, from the file `p`; `None` without one.
+fn start(p: &Path) -> Result<Option<Timestamp>> {
+    match fs::read_to_string(p) {
+        Ok(t) => t
+            .trim()
+            .parse()
+            .map(Some)
+            .map_err(|e| anyhow!("{} is no start of a run ({e}). Delete it.", pretty(p))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).at(p),
+    }
+}
+
+/// What the last run left, whether one is in progress, and the start of one that was stopped, or
+/// could not save what it did: a start later than the last end, with no run in progress.
+fn last(homes: &Homes) -> Result<(State, bool, Option<Timestamp>)> {
+    let read = || -> Result<_> {
+        let state = State::load(&homes.machine.join(STATE))?;
+        let started = start(&homes.machine.join(STARTED))?.filter(|s| Some(*s) > state.ran);
+        Ok((state, started))
+    };
+    loop {
+        let (state, started) = read()?;
+        let running = file::held(&homes.machine.join(LOCK))? && !checking(homes)?;
+        if running {
+            return Ok((state, true, None));
+        }
+        // A run saves what it did before it gives up the lock: one that ended since the state was
+        // read has changed it.
+        if started.is_none() || read()? == (state.clone(), started) {
+            return Ok((state, false, started));
+        }
+    }
+}
+
+/// Whether a check is in progress.
+fn checking(homes: &Homes) -> Result<bool> {
+    file::held(&homes.machine.join(CHECK_LOCK))
+}
+
 /// Prints what is backed up, where to, and how the last run went; fails if it went wrong.
 pub fn status(homes: &Homes, out: &mut dyn Write) -> Result<ExitCode> {
     let cfg = Config::load(homes)?;
-    let state = State::load(&homes.machine.join(STATE))?;
+    let (state, running, stopped) = last(homes)?;
     let staging = homes.machine.join(STAGING);
     writeln!(
         out,
         "Repository: {}{}",
         pretty(&cfg.repository),
         match made(&cfg) {
-            true => "",
-            false => " (not made yet: `ai backup run` makes it)",
+            Ok(true) => String::new(),
+            Ok(false) => " (not made yet: `ai backup run` makes it)".to_owned(),
+            Err(e) => format!(" ({})", error::line(&e)),
         }
     )?;
     match &cfg.remote {
@@ -527,12 +651,18 @@ pub fn status(homes: &Homes, out: &mut dyn Write) -> Result<ExitCode> {
         };
         writeln!(out, "  {}{note}", pretty(&place.path))?;
     }
-    if file::held(&homes.machine.join(LOCK))? {
+    if running {
         writeln!(out, "A run is in progress.")?;
+    } else if checking(homes)? {
+        writeln!(out, "A check is in progress.")?;
     }
-    let Some(ran) = state.ran else {
-        writeln!(out, "No run yet.")?;
-        return Ok(ExitCode::SUCCESS);
+    let when = match (stopped, state.ran) {
+        (Some(started), _) => format!("started {started:.0}"),
+        (None, Some(ran)) => format!("{ran:.0}"),
+        (None, None) => {
+            writeln!(out, "No run yet.")?;
+            return Ok(ExitCode::SUCCESS);
+        }
     };
     let snapshot = match &state.snapshot {
         Some(id) => format!("newest snapshot {}", short(id)),
@@ -547,17 +677,21 @@ pub fn status(homes: &Homes, out: &mut dyn Write) -> Result<ExitCode> {
         (Some(_), _) => ", not yet copied to the remote",
         (None, _) => "",
     };
-    writeln!(out, "Last run: {ran:.0}, {snapshot}{copied}.")?;
-    match &state.error {
-        None => Ok(ExitCode::SUCCESS),
-        Some(e) => {
-            match state.ok {
-                Some(ok) => writeln!(out, "It failed; the last run without a problem: {ok:.0}.")?,
-                None => writeln!(out, "It failed; no run has gone without a problem yet.")?,
-            }
-            bail!("{e}")
-        }
+    writeln!(out, "Last run: {when}, {snapshot}{copied}.")?;
+    let (how, why) = match (stopped, &state.error) {
+        (Some(_), _) => (
+            "did not finish",
+            "The last run was stopped before its end, or could not save how it went: `ai backup \
+             run` backs up what it left.",
+        ),
+        (None, Some(e)) => ("failed", e.as_str()),
+        (None, None) => return Ok(ExitCode::SUCCESS),
+    };
+    match state.ok {
+        Some(ok) => writeln!(out, "It {how}; the last run without a problem: {ok:.0}.")?,
+        None => writeln!(out, "It {how}; no run has gone without a problem yet.")?,
     }
+    bail!("{why}")
 }
 
 /// When runs come, as `status` tells it: `every` apart under a watch while one is `watching`,
@@ -584,13 +718,14 @@ fn runs(every: SignedDuration, watching: bool, on_session_end: bool) -> String {
 /// progress to end first. Fails if either check does.
 pub fn check(homes: &Homes, out: &mut dyn Write, read_data: bool) -> Result<ExitCode> {
     let cfg = Config::load(homes)?;
-    if !made(&cfg) {
+    if !made(&cfg)? {
         bail!(
             "No repository at {} to check: `ai backup run` makes it.",
             pretty(&cfg.repository)
         );
     }
     let _lock = file::lock(&homes.machine.join(LOCK))?;
+    let _check = file::lock(&homes.machine.join(CHECK_LOCK))?;
     let mut repos = vec![(pretty(&cfg.repository), local(homes, &cfg)?)];
     if let Some(r) = &cfg.remote {
         repos.push((restic::shown(r.repository.as_ref()), remote(r)?));
