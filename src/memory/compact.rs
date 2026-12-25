@@ -46,7 +46,7 @@ fn step_text(step: &Step) -> String {
     match step {
         Step::Compress(m) => {
             format!(
-                "{scale}Here is one long text. Shorten it into a summary, in at most {WORDS} words:\n{m}"
+                "{scale}Here is one long text in place of two. Shorten it into a summary in the same way, in at most {WORDS} words:\n{m}"
             )
         }
         Step::Merge(a, b) => format!(
@@ -404,7 +404,7 @@ mod tests {
         );
         let c = step_text(&Step::Compress("tool: x\ny".into()));
         assert!(c.ends_with(
-            "Here is one long text. Shorten it into a summary, in at most 50 words:\ntool: x\ny"
+            "Here is one long text in place of two. Shorten it into a summary in the same way, in at most 50 words:\ntool: x\ny"
         ));
         assert!(!c.contains("bytes"));
     }

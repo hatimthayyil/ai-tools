@@ -291,7 +291,7 @@ impl Fake {
 fn tag(step: &str) -> String {
     let re = Regex::new(r"\n\w+: message (\d+) ").unwrap();
     match re.captures(step) {
-        Some(c) if step.contains("Here is one long text.") => format!("m{}", &c[1]),
+        Some(c) if step.contains("Here is one long text in place of two.") => format!("m{}", &c[1]),
         _ => "join".into(),
     }
 }

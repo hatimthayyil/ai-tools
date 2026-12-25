@@ -64,7 +64,7 @@ pub(super) fn retry_text(line: &str, target: usize) -> String {
     let words = line.split_whitespace().count();
     let want = (words * target * 73 / 10 / line.chars().count()).clamp(1, target);
     format!(
-        "That came to {words} words, which is too long to save. Write it again in at most {want} words, between the same tags. Say less about each subject before you drop any, and keep the meaning of what stays."
+        "That is too long to save. Write it again in at most {want} words, between the same tags. Shorten it as your instructions say, and keep the meaning of what stays."
     )
 }
 
@@ -181,10 +181,10 @@ mod tests {
     #[test]
     fn retries_ask_for_the_target_in_words() {
         let r = retry_text(&"word ".repeat(104), WORDS);
-        assert!(r.starts_with(
-            "That came to 104 words, which is too long to save. Write it again in at most 50 words, between the same tags."
-        ));
-        assert!(r.ends_with("keep the meaning of what stays.") && !r.contains("bytes"));
+        assert_eq!(
+            r,
+            "That is too long to save. Write it again in at most 50 words, between the same tags. Shorten it as your instructions say, and keep the meaning of what stays."
+        );
         let dense = retry_text("0123456789ab ".repeat(45).trim_end(), WORDS);
         assert!(dense.contains("at most 28 words,"), "{dense}");
         let long = retry_text(&"word ".repeat(300), 150);
