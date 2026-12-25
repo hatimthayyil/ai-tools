@@ -778,6 +778,8 @@ fn a_thread_is_named_else_attached_else_the_only_one_else_listed() {
     ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
     let dev = stdout(&s.ai(&["view", "dev"]));
     assert!(dev.starts_with("# Thread `dev`\n"), "{dev}");
+    let own = stdout(&s.ai_in("s-1", &["view"]));
+    assert_eq!(head_and_turns(&own).1, head_and_turns(&dev).1);
     ok(s.ai(&["view"]), &dev);
     ok(s.ai_in("s-2", &["view"]), &dev);
     let zoom = stdout(&s.ai(&["zoom", "-t", "dev", "0"]));
@@ -800,7 +802,8 @@ fn a_thread_is_named_else_attached_else_the_only_one_else_listed() {
             "This session is not attached to a thread. Attach it with `ai thread attach <name>`, or name one: ai thread zoom -t <name> <id>. {rows}"
         ),
     );
-    ok(s.ai_in("s-1", &["view"]), &dev);
+    ok(s.ai_in("s-1", &["view"]), &own);
+    ok(s.ai_in("s-1", &["view", "dev"]), &own);
     ok(s.ai_in("s-1", &["zoom", "0"]), &zoom);
     ok(
         s.ai_in("s-1", &["view", "other"]),
@@ -2917,8 +2920,8 @@ fn view_prints_a_thread_in_parts_from_one_state() {
     let (header, body, next) = part(&first);
     assert_eq!(header, "ai thread view long-one, part 1 of 3.");
     assert_eq!(
-        part(&stdout(&s.ai(&["view", "long-one"]))).1,
-        body,
+        head_and_turns(&paged(&s, None, &["thread", "view", "long-one"])).1,
+        head_and_turns(&view).1,
         "outside the session: the thread's newest branch, here the same"
     );
     let mut parts = body.to_string();
@@ -3174,11 +3177,19 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
         "{first}"
     );
     assert_eq!(paged(&s, Some("s-1"), &["view"]), both);
+    let named = stdout(&s.top(None, &["view", "dev", "--whole"]));
     assert_eq!(
         stdout(&s.top(None, &["view", "--whole"])),
-        both,
+        named,
         "outside a session, the repository's only thread"
     );
+    let (mem, other) = named.split_once("\n# Thread `dev`\n").expect(&named);
+    assert_eq!(
+        format!("{mem}You are awake.\n"),
+        alone,
+        "a view of a thread from elsewhere has the whole memory too"
+    );
+    assert_eq!(head_and_turns(other).1, head_and_turns(thread).1);
     assert_eq!(
         stdout(&s.top(Some("s-2"), &["view", "--whole"])),
         alone,
@@ -3186,7 +3197,7 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
     );
     assert_eq!(
         stdout(&s.top(Some("s-2"), &["view", "dev", "--whole"])),
-        both
+        named
     );
 
     s.transcript("s-3", &talk(3, |k| format!("other {k}")));
@@ -3206,7 +3217,7 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
             .lines()
             .filter(|l| l.contains(r#""cmd":"view","args":["--whole"]"#))
             .count(),
-        8,
+        9,
         "each ai view reads the memory once, after its thread is known: {usage}"
     );
 }
@@ -3259,12 +3270,28 @@ fn ai_view_lists_the_projects_threads_when_there_are_several() {
 
     let other = view(Some("s-2"), &[]);
     assert!(
-        other.contains("You are in `coding-2`,\n")
+        other.contains("You are in `coding-2`,\nthe line marked `*`. ")
             && other.contains("\n* coding-2  2026-10-14 11:00  3 turns\n")
             && other.contains("\n  dev       2026-10-14 10:00  2 turns\n"),
         "each session's view marks its own thread: {other}"
     );
-    assert_eq!(view(None, &["coding-2"]), other, "as does a named one");
+    assert_eq!(view(Some("s-2"), &["coding-2"]), other, "named or not");
+    let list = |view: &str| {
+        let (_, rest) = view.split_once("\n# Threads\n").expect(view);
+        let (threads, _) = rest.split_once("\n# Thread `coding-2`\n").expect(rest);
+        threads.to_string()
+    };
+    assert_eq!(
+        list(&view(Some("s-1"), &["coding-2"])),
+        threads,
+        "a view of another thread marks the session's own"
+    );
+    let unmarked = list(&view(None, &["coding-2"]));
+    insta::assert_snapshot!(
+        "threads_to_a_reader_in_none",
+        format!("# Threads\n{unmarked}")
+    );
+    assert_eq!(list(&view(Some("s-3"), &["coding-2"])), unmarked);
     let thread_view = stdout(&s.ai_in("s-1", &["view"]));
     assert!(
         !thread_view.contains("# Threads"),
@@ -7510,7 +7537,7 @@ fn head_and_turns(view: &str) -> (&str, &str) {
 
 /// A pair's view tells it its part, from its first session, however the session came to the
 /// thread; its parent's view tells it of its pair while the pair is there. No other thread's
-/// view, a child's included, says anything of a pair.
+/// view, a child's included, says anything of a pair, nor does theirs to a reader elsewhere.
 #[test]
 fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
     let s = Sandbox::new();
@@ -7558,16 +7585,22 @@ fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
         "Thread coding.x holds nothing yet.\n",
     );
 
-    let empty = stdout(&s.ai(&["view", "coding.pair"]));
+    ok(s.ai(&["resume", "coding.pair"]), "");
+    let id = s.argv()[1].clone();
+    let start = s.hook(started(&id, "startup"));
+    let empty = view_of(&start, "SessionStart", "coding.pair");
     assert!(
         empty.ends_with("\nThe thread holds nothing yet.\n"),
         "{empty}"
     );
     insta::assert_snapshot!("pair_view_empty", empty);
-    ok(s.ai(&["resume", "coding.pair"]), "");
-    let id = s.argv()[1].clone();
-    let start = s.hook(started(&id, "startup"));
-    assert_eq!(view_of(&start, "SessionStart", "coding.pair"), empty);
+    ok(s.ai_in(&id, &["view"]), &empty);
+    for o in [
+        s.ai(&["view", "coding.pair"]),
+        s.ai_in("s-1", &["view", "coding.pair"]),
+    ] {
+        ok(o, "Thread coding.pair holds nothing yet.\n");
+    }
     let whole = stdout(&s.top(Some(&id), &["view", "--whole"]));
     assert!(whole.contains(&format!("\n{empty}")), "{whole}");
 
@@ -7585,6 +7618,140 @@ fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
     );
     assert!(turns.contains("|user: check 0"), "{checked}");
     assert!(!head.contains(paired) && !parent.contains(pair));
+
+    for (o, theirs) in [
+        (s.ai_in("s-2", &["view", "coding"]), &parent),
+        (s.ai(&["view", "coding"]), &parent),
+        (s.ai_in("s-1", &["view", "coding.pair"]), &checked),
+        (s.ai(&["view", "coding.pair"]), &checked),
+    ] {
+        let view = stdout(&o);
+        let (head, turns) = head_and_turns(&view);
+        assert!(!head.contains(pair) && !head.contains(paired), "{view}");
+        assert_eq!(turns, head_and_turns(theirs).1);
+    }
+}
+
+/// A thread's view tells a session attached to it that the conversation is its own, at its start
+/// and at a fold too; any other reader, that it is another agent's, with commands that read that
+/// thread from where the reader is.
+#[test]
+fn a_view_tells_a_reader_elsewhere_whose_the_thread_is() {
+    let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["init"])), 0);
+    for (session, name) in [("s-1", "dev"), ("s-2", "other")] {
+        s.transcript(session, &talk(2, |k| format!("{name} {k}")));
+        assert_eq!(code(&s.ai(&["new", name])), 0);
+        assert_eq!(code(&s.ai_in(session, &["attach", name])), 0);
+    }
+
+    let own = view_of(&s.hook(event("Fold", "s-1")), "Fold", "dev");
+    let its =
+        "# Thread `dev`\n\nThis is the thread `dev`: your conversation with the user so far,\n";
+    assert!(own.starts_with(its), "{own}");
+    assert!(
+        own.contains("`ai thread grep -i <pattern>`") && own.contains("`ai thread zoom 8+4`"),
+        "{own}"
+    );
+    ok(s.ai_in("s-1", &["view"]), &own);
+    ok(s.ai_in("s-1", &["view", "dev"]), &own);
+    let path = s.transcript("s-1", &talk(2, |k| format!("dev {k}")));
+    let folded = s.top(
+        None,
+        &[
+            "view",
+            "--whole",
+            "--harness",
+            "claude",
+            "--session",
+            "s-1",
+            "--transcript",
+            path.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        stdout(&folded).contains(&format!("\n{own}")),
+        "as /fold asks for it: {folded:?}"
+    );
+    ok(s.ai(&["resume", "dev", "--new"]), "");
+    let id = s.argv()[1].clone();
+    let start = s.hook(started(&id, "startup"));
+    assert_eq!(view_of(&start, "SessionStart", "dev"), own);
+
+    let other = stdout(&s.ai_in("s-2", &["view", "dev"]));
+    let (head, turns) = head_and_turns(&other);
+    insta::assert_snapshot!("view_head_elsewhere", head);
+    assert_eq!(turns, head_and_turns(&own).1);
+    ok(s.ai_in("s-3", &["view", "dev"]), &other);
+    ok(s.ai(&["view", "dev"]), &other);
+    for session in [Some("s-2"), Some("s-3"), None] {
+        let whole = stdout(&s.top(session, &["view", "dev", "--whole"]));
+        assert!(
+            whole.contains(&format!("\n{other}")),
+            "{session:?}: {whole}"
+        );
+    }
+
+    let zoom = stdout(&s.ai_in("s-1", &["zoom", "0"]));
+    ok(s.ai_in("s-2", &["zoom", "-t", "dev", "0"]), &zoom);
+    let grep = stdout(&s.ai_in("s-2", &["grep", "-t", "dev", "-i", "DEV"]));
+    assert!(grep.contains("1.0|user: dev 1"), "{grep}");
+}
+
+/// `ai view` of a thread that holds nothing, read from elsewhere, still lists the project's
+/// threads, then says so, whether the thread has a pair, is one or neither.
+/// The thread's own session gets the memory alone.
+#[test]
+fn ai_view_says_of_a_thread_read_from_elsewhere_that_it_holds_nothing() {
+    let s = Sandbox::new();
+    assert_eq!(code(&s.top(None, &["init"])), 0);
+    let whole = |session: Option<&str>, args: &[&str]| {
+        let o = s.top(session, &[&["view", "--whole"][..], args].concat());
+        assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{args:?}");
+        stdout(&o)
+    };
+    let memory = whole(None, &[]);
+    let memory = memory.strip_suffix("You are awake.\n").expect(&memory);
+
+    assert_eq!(code(&s.ai(&["new", "lone"])), 0);
+    assert_eq!(
+        whole(None, &["lone"]),
+        format!("{memory}\nThread lone holds nothing yet.\n\nYou are awake.\n"),
+        "no list with one thread"
+    );
+
+    for name in ["dev", "dev.pair", "paired", "paired.pair"] {
+        assert_eq!(code(&s.ai(&["new", name])), 0, "{name}");
+    }
+    s.transcript("s-1", &talk(2, |k| format!("dev {k}")));
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    for session in [Some("s-1"), Some("s-2"), None] {
+        for name in ["lone", "dev.pair", "paired", "paired.pair"] {
+            let view = whole(session, &[name]);
+            let rest = view.strip_prefix(memory).expect(&view);
+            assert!(rest.starts_with("\n# Threads\n\n"), "{session:?}: {rest}");
+            for listed in ["lone", "dev", "dev.pair", "paired", "paired.pair"] {
+                assert!(rest.contains(&format!(" {listed} ")), "{listed}: {rest}");
+            }
+            assert!(
+                rest.ends_with(&format!(
+                    "\n\nThread {name} holds nothing yet.\n\nYou are awake.\n"
+                )),
+                "{session:?}: {rest}"
+            );
+        }
+    }
+
+    ok(s.ai(&["resume", "lone"]), "");
+    let own = s.argv()[1].clone();
+    ok(s.ai_in(&own, &["view"]), "Thread lone holds nothing yet.\n");
+    for args in [&[][..], &["lone"]] {
+        assert_eq!(
+            whole(Some(&own), args),
+            format!("{memory}You are awake.\n"),
+            "the thread's own session gets the memory alone, as /fold reads it: {args:?}"
+        );
+    }
 }
 
 /// A pair with no description of its own is listed as its parent's pair.

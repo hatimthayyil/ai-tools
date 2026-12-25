@@ -4,16 +4,36 @@ expression: empty
 ---
 # Thread `coding.pair`
 
-This is the thread `coding.pair`: your conversation so far, oldest first,
-standing in for the context you have lost.
+This is the thread `coding.pair`: your conversation with the user so far,
+oldest first. It stands in for the context you no longer have. As it
+grows, older turns are shown as summaries.
 
-A turn is one message to you, from the user or from an agent you
-started, and everything you did in reply. Each message, reply, tool
-call and output in a turn is an item. Turns and items both count from
-0: `12` is turn 12, `12.0` its message, and `12.3` its item 3.
+A summary leaves most things out, and what it keeps may be wrong or out
+of date: it shows where to look, not what to rely on. So when your work
+depends on something a summary says, read what it was written from
+before you go on:
+- Search for the names the summary uses, and for other words a later
+  line might use: `ai thread grep -i <pattern>`. The newest matches
+  print first, each cut around the word; zoom its id to read it whole.
+  Add `--tool-output` to search what tools printed.
+- Open the summary: `ai thread zoom 8+4` prints the lines beneath it.
+  Zoom the one that looks relevant, and again, until you reach the
+  items.
+What no line mentions may still be in the thread, so search before you
+conclude that something isn't there: the user should not have to tell
+you again what the thread holds. When two lines disagree about how
+something stands, the later one is current.
 
-Each line is `id|text`, and an item's text continues on lines indented
-by two spaces. Every turn appears once, in more detail the newer it is:
+A turn is one message to you, from the user or from another agent, and
+everything you did in reply. Each message, reply, tool call and output
+in a turn is an item. Turns and items both count from 0: `12` is turn
+12, `12.0` its message, and `12.3` its item 3.
+
+Each line starts with an id and a bar, and an item's text continues on
+lines indented by two spaces. `user:` is the user, `ai:` is you, and
+`agent <name>:` another agent; in a summary the words after them are
+the summariser's, apart from what it quotes. Every turn appears once,
+in more detail the newer it is:
 - The oldest turns share lines: `8+4|` summarises turns 8 to 11.
 - Older turns get a line each: `12|` summarises turn 12.
 - Recent turns show the message and your final reply word for word,
@@ -21,25 +41,22 @@ by two spaces. Every turn appears once, in more detail the newer it is:
   items 1 to 7 of turn 44.
 - The newest turns show every item: `.3|` under `60` is item 3 of turn
   60. Tool calls take a line each, and tool output shows only its size.
-A turn shown item by item opens with its number on a line of its own,
-and the ids under it leave the turn out.
+A turn shown item by item starts with its number alone on a line, and
+the ids under it leave the turn out. Put it back to zoom one: `44.1+7`.
 
 A summary cites the item that holds a detail by its number within the
 turn: [3] in the line for turn 12 points to `12.3`. Lines that cover
 several turns carry no citations. A line marked `(not summarised yet)`
 has no summary built; zoom it to read what it covers.
 
-Zoom a line to see what it was made from: `ai thread zoom 8+4`. You can
-zoom any turn, item or range. Zoom lists tool calls without their
-output; add `--tool-output` to include it. `ai thread grep <pattern>`
-searches the thread as grep would and takes the same flag. Long output
-comes in parts, and each part ends with the command for the next, so
-don't pipe it.
+Zoom takes any turn, item or range, and shows tool output only with
+`--tool-output`. Patterns are basic regexes, as in grep: for either of
+two words write `-E 'one|other'`. For fewer matches use `-m 5`, which
+keeps the newest five; `tail` would keep older ones instead.
 
-Before you act, guess or ask, find the latest mention of what you need
-and zoom until you have enough to act on. When two lines disagree,
-trust the later one. Summaries keep little tool output, so state in
-your replies what you learned that you will need later.
+Of what you write, only your final reply stays word for word in a
+recent turn. If you found out something you will need again, say it
+there, briefly.
 
 This thread is the pair of thread `coding`: a check on its work. You
 take the adversarial role to `coding`, and you are not contrarian for

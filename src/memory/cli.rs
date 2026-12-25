@@ -526,7 +526,7 @@ fn view_text(snap: &Snapshot, n: u64, meta: &Meta) -> Result<String> {
     let t = snap.log_len()?;
     if t == 0 {
         return Ok(format!(
-            "No memories yet. Record the first with: {ME} note \"<one line>\"\n{AWAKE}"
+            "The memory holds no notes yet. Write the first with: {ME} note \"<one line>\"\n{AWAKE}"
         ));
     }
     let mut lines = Vec::new();

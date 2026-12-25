@@ -42,8 +42,16 @@ const LISTING: Cut = Cut {
 
 const TURNS: &str = "Turns";
 
-/// The view's opening: what the thread is and how to read it; `{name}` is the thread.
+/// The view's instruction, filled in by [`instruction`]: `{opening}` is [`OWN`] or [`OTHER`],
+/// and `{-t}`, after the name of every `ai thread` command, is the thread's `-t` where the
+/// reader needs it.
 const INSTRUCTION: &str = include_str!("prompts/view.txt");
+
+/// What the thread is, to a session attached to it; `{name}` is the thread.
+const OWN: &str = include_str!("prompts/view-own.txt");
+
+/// What the thread is, to any other reader; `{name}` is the thread.
+const OTHER: &str = include_str!("prompts/view-other.txt");
 
 /// What a pair thread's view says of its role; `{thread}` is the thread whose work it checks.
 const PAIR: &str = include_str!("prompts/pair.txt");
@@ -59,6 +67,19 @@ pub fn role(name: &str, has_pair: bool) -> Option<String> {
         (None, Some(p)) if has_pair => Some(PAIRED.replace("{pair}", &p)),
         _ => None,
     }
+}
+
+/// What thread `name` is and how to read its view, to a session `attached` to the thread; to
+/// any other reader, whose thread it is, with commands that name the thread.
+fn instruction(name: &str, attached: bool) -> String {
+    let (opening, t) = match attached {
+        true => (OWN, ""),
+        false => (OTHER, " -t {name}"),
+    };
+    INSTRUCTION
+        .replace("{opening}", opening.trim_end())
+        .replace("{-t}", t)
+        .replace("{name}", name)
 }
 
 /// How much of a turn the view shows, least first.
@@ -193,20 +214,26 @@ impl Branch {
     /// The branch of session `b`: to its tip, else to its graft, the thread's newest item when
     /// it was attached.
     pub fn session(s: &Snapshot, b: &Binding, counts: Counts) -> Result<Branch> {
-        let mut branch = Branch::load(s, b.tip.or(b.graft), counts)?;
-        branch.attached = true;
-        Ok(branch)
+        Ok(Branch::load(s, b.tip.or(b.graft), counts)?.attached())
     }
 
-    /// The view, in the pieces a page may end between: the instruction and the thread's `role`
-    /// ([`role`]), then every turn once, oldest first, in the entries of [`Branch::levels`],
-    /// each whole.
+    /// This branch, read for the session attached to it.
+    pub fn attached(self) -> Branch {
+        Branch {
+            attached: true,
+            ..self
+        }
+    }
+
+    /// The view, in the pieces a page may end between: the [`instruction`], then every turn
+    /// once, oldest first, in the entries of [`Branch::levels`], each whole. The thread's `role`
+    /// ([`role`]) is for its own agent, so only the session attached to it is told that.
     pub fn entries(&self, thread: &str, role: Option<&str>) -> Vec<String> {
         let mut head = format!(
             "# Thread `{thread}`\n\n{}",
-            INSTRUCTION.replace("{name}", thread)
+            instruction(thread, self.attached)
         );
-        if let Some(role) = role {
+        if let Some(role) = role.filter(|_| self.attached) {
             head += &format!("\n{role}");
         }
         if self.xs.is_empty() {
@@ -1140,6 +1167,33 @@ mod tests {
         }
         let empty = branch(Vec::new(), &[]).entries("dev", None).concat();
         assert!(empty.ends_with("The thread holds nothing yet.\n"));
+    }
+
+    /// A command without its place for `-t` would open the reader's own thread.
+    #[test]
+    fn every_command_in_the_instruction_has_its_place_for_the_thread() {
+        for text in [INSTRUCTION, OWN, OTHER] {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            for w in words
+                .windows(3)
+                .filter(|w| w[0].ends_with("ai") && w[1] == "thread")
+            {
+                assert!(w[2].contains("{-t}"), "`{}` lacks {{-t}}", w.join(" "));
+            }
+        }
+        assert!(INSTRUCTION.contains("`ai thread grep{-t} "));
+    }
+
+    #[test]
+    fn the_instruction_differs_to_a_reader_elsewhere_in_its_opening_and_commands_alone() {
+        let own = instruction("dev", true);
+        let other = instruction("dev", false);
+        assert!(!own.contains('{') && !other.contains('{'), "{own}{other}");
+        let rest = own.strip_prefix(&OWN.replace("{name}", "dev")).unwrap();
+        let named = other.strip_prefix(&OTHER.replace("{name}", "dev")).unwrap();
+        assert!(rest.contains("`ai thread zoom 8+4`") && !rest.contains(" -t "));
+        assert!(named.contains("`ai thread zoom -t dev 8+4`"));
+        assert_eq!(named.replace(" -t dev", ""), rest);
     }
 
     #[test]

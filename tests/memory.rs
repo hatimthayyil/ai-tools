@@ -1261,7 +1261,10 @@ fn a_life_through_the_cli() {
     assert!(r.code == 1 && r.stderr.contains("one line"));
     assert_eq!(run(d, &["note", "   "]).code, 1);
     let r = run(d, &["view"]);
-    assert!(r.stdout.contains("No memories yet") && r.stdout.ends_with("You are awake.\n"));
+    assert!(
+        r.stdout.contains("The memory holds no notes yet")
+            && r.stdout.ends_with("You are awake.\n")
+    );
     assert_eq!(run(d, &["build"]).stdout, "Nothing to build.\n");
 
     let seed = d.join("seed.txt");

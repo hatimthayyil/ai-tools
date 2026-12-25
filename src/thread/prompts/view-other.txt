@@ -1,0 +1,5 @@
+This is the thread `{name}`: a conversation between the user and that
+thread's agent, oldest first. You are reading it from outside: its
+turns, its replies and the lines marked `ai:` are that agent's, though
+the text below speaks of them as yours. As it grows, older turns are
+shown as summaries.

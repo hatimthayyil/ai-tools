@@ -1,15 +1,33 @@
 $ view --whole
-This is your memory: what you and other agents noted while working for
-the user, oldest first, under UTC date headers. Each line is `id|text`.
-A line `id+n|text` summarises the n notes from id on, and the older a
-line, the more notes it covers. One that runs past its date header
-shows its last day: `256+8|..10-12|text`.
+This is your memory: the notes that you and other agents wrote while
+working for the user, across all their projects. It holds the user's
+standing rules, decisions with their reasons, and what earlier work
+found out. As it grows, older notes are shown as summaries.
 
-Zoom a line to read what it was made from: `ai memory zoom 256+8`.
-`ai memory grep <pattern>` searches every note as grep would; its output
-is bounded, so don't pipe it. When a line only mentions what your task
-needs, zoom it before you act, guess or ask. When two lines disagree,
-trust the later one.
+A summary leaves most things out, and what it keeps may be wrong or out
+of date: it shows where to look, not what to rely on. So when your work
+depends on something a summary says, read the notes before you go on:
+- Search for the names the summary uses, and for other words a later
+  note might use: `ai memory grep -i <pattern>`. The newest notes print
+  first.
+- Open the summary: `ai memory zoom 256+8` prints the lines beneath it.
+  Zoom the one that looks relevant, and again, until you reach the
+  notes.
+What no line mentions may still be in the notes, so search before you
+conclude that something isn't there: the user should not have to tell
+you again what the notes hold. When two notes disagree about the same
+thing, the later one holds.
+
+Each line starts with an id and a bar. A bare number is one note, as it
+was written. `256+8` is a summary of the 8 notes that begin at note
+256, and summaries of older notes span more. Lines follow the order the
+notes were written in, under the UTC date of their first note; a
+summary that reaches into later days also shows its last one:
+`256+8|..10-12|text`.
+
+Patterns are basic regexes, as in grep: for either of two words write
+`-E 'one|other'`. For fewer matches use `-m 5`, which keeps the newest
+five; `tail` would keep older ones instead.
 
 2026-10-01
 0+4|W-0..W-3 (sonnet): the widget team's notes on its cache, retries, release steps and review rota; each decision names its owner and reason, later notes overrule earlier ones where they disagree, and the open questions on defaults and timeouts are left for the next session.
