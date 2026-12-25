@@ -1,10 +1,11 @@
 //! Where a memory is kept, and its reads and writes. The memory's record is files: `format`;
 //! `notes.jsonl`, one line per note; one file per tree in `trees/`, `<n>.jsonl`, each line a
 //! change to one of its nodes; and `state`, naming the current tree, the one being built and
-//! the highest number given to one. Every file but `state` only grows; `state` is replaced
-//! whole. Writes hold one lock and write notes before the summaries over them; reads take no
-//! lock and read summaries before notes, so every summary read has its notes. Each kind of
-//! write is an operation: a value holding what the write needs, which its `apply` writes.
+//! the highest number given to one. Every file but `state` only grows: a write appends to it, or,
+//! for several notes at once, puts the longer file in its place; `state` is replaced whole. Writes
+//! hold one lock and write notes before the summaries over them; reads take no lock and read
+//! summaries before notes, so every summary read has its notes. Each kind of write is an operation:
+//! a value holding what the write needs, which its `apply` writes.
 
 use std::{
     cell::RefCell,
@@ -402,7 +403,7 @@ impl Store {
     /// would have them noted again. The next notes, or a build, write what the trees lack
     /// ([`Edit::fill`]).
     fn write(&self, ch: Changes) -> Result<()> {
-        jsonl::append(&self.root.join(NOTES), &ch.notes)?;
+        self.write_notes(&ch.notes)?;
         match self.write_rest(&ch) {
             Err(e) if !ch.notes.is_empty() => {
                 tell(format!(
@@ -414,6 +415,19 @@ impl Store {
             }
             r => r,
         }
+    }
+
+    /// Adds `notes` to the record: stopped at any point, it leaves all of them there or none.
+    /// One is appended, since a line cut short is not read. Several cut short would leave the first
+    /// of them, so the file is written again with them at its end and put in the old one's place.
+    fn write_notes(&self, notes: &[NoteLine]) -> Result<()> {
+        let p = self.root.join(NOTES);
+        if notes.len() < 2 {
+            return jsonl::append(&p, notes);
+        }
+        let mut all = jsonl::read(&p)?;
+        all.extend(jsonl::encode(notes)?);
+        file::replace_via(&self.site.scratch(), &p, &all)
     }
 
     /// Writes the parts of `ch` but its notes: the trees' lines, then a new tree, then the state,

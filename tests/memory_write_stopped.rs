@@ -174,6 +174,13 @@ fn words(i: usize) -> String {
     format!("note {i:02} in words")
 }
 
+/// A file of `n` notes to import, all of one day long after any test runs.
+fn dated(n: usize) -> String {
+    (0..n)
+        .map(|i| format!("2099-01-01 {}\n", words(i)))
+        .collect()
+}
+
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
@@ -342,4 +349,55 @@ fn a_note_is_saved_though_its_summariser_cannot_start() {
          ~/.ai/memory/summarise.log: Is a directory.\n"
     );
     assert_eq!(m.notes().len(), 2);
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds ai's background runs in /proc"
+)]
+fn an_import_that_a_full_disk_stops_adds_nothing_and_can_be_run_again() {
+    let m = Memory::holding(1);
+    let before = m.record();
+    let limit = m.len("notes.jsonl") * 10;
+    let o = common::refused_writing_past(&mut m.import(&dated(20)), limit);
+    assert_eq!((code(&o), stdout(&o).as_str()), (1, ""), "{}", text(&o));
+    assert!(stderr(&o).contains("File too large."), "{}", stderr(&o));
+    imported_again(&m, &before);
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds ai's background runs in /proc"
+)]
+fn an_import_killed_while_it_writes_the_notes_adds_nothing_and_can_be_run_again() {
+    let m = Memory::holding(1);
+    let before = m.record();
+    let limit = m.len("notes.jsonl") * 10;
+    let o = common::killed_writing_past(&mut m.import(&dated(20)), limit);
+    assert_eq!(text(&o), "");
+    // The kill came while it wrote the new notes file: that file is left, cut short.
+    let left: Vec<u64> = fs::read_dir(m.repo().join(".git"))
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_name().to_str().unwrap().starts_with(".tmp"))
+        .map(|e| e.metadata().unwrap().len())
+        .collect();
+    assert_eq!(left, [limit]);
+    imported_again(&m, &before);
+}
+
+/// `m`, whose import of 20 notes was stopped, holds what it did `before`, and the same import
+/// then adds all 20.
+fn imported_again(m: &Memory, before: &BTreeMap<PathBuf, String>) {
+    assert_eq!(m.record(), *before);
+    assert_eq!(
+        ok(&m.import(&dated(20)).output().unwrap()),
+        "Imported 20 notes, 1 to 20.\n"
+    );
+    let added: Vec<String> = (0..20).map(words).collect();
+    assert_eq!(m.notes(), [vec![words(0)], added].concat());
+    common::committed(&m.repo());
+    assert_eq!(m.committed_notes().lines().count(), 21);
 }
