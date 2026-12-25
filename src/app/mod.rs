@@ -7,6 +7,8 @@
 mod guard;
 mod index;
 mod page;
+#[cfg(test)]
+mod replay;
 mod wire;
 
 use std::{
