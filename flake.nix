@@ -44,6 +44,9 @@
             fileset = lib.fileset.unions [
               ./Cargo.toml
               ./Cargo.lock
+              # tests/plugin_prompts.rs reads these.
+              ./plugins/claude/prompts
+              ./plugins/claude/hooks/register.ts
               ./src
               ./tests
               ./tools/convert
