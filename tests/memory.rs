@@ -6,6 +6,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -604,13 +605,13 @@ fn short_messages_are_their_own_nodes() {
     );
     let m = Mem::load(&s.snapshot().unwrap(), VIEW).unwrap();
     assert_eq!(m.t(), 4);
-    assert!(m.all_built());
-    let ids: Vec<_> = m
-        .lines()
-        .iter()
-        .map(|l| l.split('|').next().unwrap().to_string())
-        .collect();
-    assert_eq!(ids, ["0", "1", "3"], "the view leaves out tool calls");
+    assert!((0..4).all(|i| m.built(Coord::leaf(i))));
+    let view = run(&d, &["view"]).stdout;
+    assert_eq!(
+        line_ids(body(&view)),
+        [(0, 1), (1, 1), (3, 1)],
+        "the view leaves out tool calls: {view}"
+    );
 }
 
 #[test]
@@ -707,8 +708,6 @@ fn the_compactor_builds_everything_and_settles() {
     .unwrap();
     let fake = Arc::new(Fake::summaries().meeting().jobs(3));
     let mut c = compactor(&s, &fake, opts(VIEW));
-    c.settle().unwrap();
-    assert!(c.mem().all_built());
     c.run(|_| Ok(())).unwrap();
     let log = fake.log.lock().unwrap().clone();
     let mut leaves: Vec<_> = log.iter().filter(|t| t.starts_with('m')).cloned().collect();
@@ -763,20 +762,82 @@ fn the_compactor_folds_the_view_under_its_budget() {
         }
         .apply(&s)
         .unwrap();
-        c.refresh().unwrap();
-        c.settle().unwrap();
+        c.run(|_| Ok(())).unwrap();
         check_tiles(c.mem());
         assert!(c.mem().size() <= 3000 || !mergeable(c.mem()));
     }
     assert!(c.mem().view().len() < 30);
+}
+
+#[test]
+fn notes_added_one_at_a_time_are_each_summarised_once() {
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
+    let fake = Arc::new(Fake::summaries());
+    let mut c = compactor(&s, &fake, opts(VIEW));
+    for i in 0..100 {
+        Append {
+            msg: "t".into(),
+            items: vec![msg(Kind::Ai, long(i))],
+        }
+        .apply(&s)
+        .unwrap();
+        c.run(|_| Ok(())).unwrap();
+        assert!(c.mem().built(Coord::leaf(i)), "note {i}");
+    }
+    let log = fake.log.lock().unwrap().clone();
+    let notes: Vec<_> = log.iter().filter(|t| t.starts_with('m')).cloned().collect();
+    assert_eq!(notes, (0..100).map(|i| format!("m{i}")).collect::<Vec<_>>());
+    assert_eq!(log.len(), 100 + 50 + 25 + 12 + 6 + 3 + 1);
+}
+
+/// A note is added while two calls run. The first call to end takes it in, and its own call
+/// starts beside the one still running.
+#[test]
+fn a_note_added_while_calls_run_is_summarised_once_and_beside_them() {
+    let (_home, d) = store();
+    let s = Store::open(&site(&d)).unwrap();
+    let add = |s: &Store, i| {
+        Append {
+            msg: "t".into(),
+            items: vec![msg(Kind::Ai, long(i))],
+        }
+        .apply(s)
+        .unwrap();
+    };
+    add(&s, 0);
+    add(&s, 1);
+    let (tx, rx) = mpsc::channel();
+    let rx = Mutex::new(rx);
+    let late = Arc::new(AtomicUsize::new(0));
+    let missed = late.clone();
+    let fake = Arc::new(Fake::new(move |step, _| {
+        let tag = tag(step);
+        match tag.as_str() {
+            // Runs until the added note's call does.
+            "m0" if rx.lock().unwrap().recv_timeout(MEET).is_err() => {
+                missed.fetch_add(1, Ordering::SeqCst);
+            }
+            "m1" => add(&Store::open(&site(&d)).unwrap(), 2),
+            "m2" => tx.send(()).unwrap(),
+            _ => {}
+        }
+        Ok(format!("{tag:.<300}"))
+    }));
+    let mut c = compactor(&s, &fake, opts(VIEW));
+    c.run(|_| Ok(())).unwrap();
+    let mut log = fake.log.lock().unwrap().clone();
+    log.sort();
     assert_eq!(
-        fake.log
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|t| t.starts_with('m'))
-            .count(),
-        100
+        log,
+        ["join", "m0", "m1", "m2"],
+        "one call for each note, and one for the summary of the first two"
+    );
+    assert!((0..3).all(|i| c.mem().built(Coord::leaf(i))));
+    assert_eq!(
+        late.load(Ordering::SeqCst),
+        0,
+        "no call for the added note started within {MEET:?}, while the first note's ran"
     );
 }
 
@@ -1187,7 +1248,7 @@ fn a_build_whose_store_folder_moves_away_ends_at_once() {
 }
 
 #[test]
-fn a_call_that_panics_fails_and_settle_gives_up() {
+fn a_call_that_panics_fails_and_the_compactor_gives_up() {
     let (_home, d) = store();
     Append {
         msg: "t".into(),
@@ -1195,16 +1256,16 @@ fn a_call_that_panics_fails_and_settle_gives_up() {
     }
     .apply(&Store::open(&site(&d)).unwrap())
     .unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let s = Store::open(&site(&d)).unwrap();
         let boom = Arc::new(Fake::new(|_, _| panic!("boom")));
-        let r = compactor(&s, &boom, opts(VIEW)).settle();
+        let r = compactor(&s, &boom, opts(VIEW)).run(|_| Ok(()));
         let _ = tx.send(r.map_err(|e| e.to_string()));
     });
     let r = rx
         .recv_timeout(Duration::from_secs(30))
-        .expect("settle returned");
+        .expect("the run returned");
     let e = r.unwrap_err();
     assert!(
         e.ends_with("after 4 failures in a row: the call panicked"),
@@ -1253,7 +1314,8 @@ fn a_summariser_on_a_dead_backend_gives_up_and_frees_the_lock() {
         "{log}"
     );
     assert!(!log.contains(" end "), "{log}");
-    assert!(!Mem::load(&s.snapshot().unwrap(), VIEW).unwrap().all_built());
+    let m = Mem::load(&s.snapshot().unwrap(), VIEW).unwrap();
+    assert!((0..2).all(|i| !m.built(Coord::leaf(i))));
     assert_eq!(ended(&run(&d, &["build"]).stdout), (3, 3, 0, None));
 }
 
