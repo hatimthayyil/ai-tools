@@ -3259,7 +3259,7 @@ fn ai_view_lists_the_projects_threads_when_there_are_several() {
 
     let other = view(Some("s-2"), &[]);
     assert!(
-        other.contains("You are in `coding-2`,\n")
+        other.contains("You are in `coding-2`,\nthe line marked `*`. ")
             && other.contains("\n* coding-2  2026-10-14 11:00  3 turns\n")
             && other.contains("\n  dev       2026-10-14 10:00  2 turns\n"),
         "each session's view marks its own thread: {other}"
