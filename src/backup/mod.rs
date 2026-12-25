@@ -289,7 +289,8 @@ fn variables(command: &str) -> Result<Vec<(String, String)>> {
 
 /// Makes the local repository if there is none, and with no `password-command`, its key file
 /// first: 32 random bytes in hex, readable by the user alone, put there whole. An empty file, which
-/// an earlier `ai` left when it was stopped before filling it, is no key.
+/// an earlier `ai` left when it was stopped before filling it, is no key. Whether it made the
+/// repository.
 ///
 /// It makes no key where one may only be out of reach, as on a disk that is not mounted: through a
 /// link that leads nowhere, or when `state` tells of an earlier backup.
@@ -299,7 +300,7 @@ fn ensure(
     repo: &Repo,
     state: &State,
     out: &mut dyn Write,
-) -> Result<()> {
+) -> Result<bool> {
     let key = homes.machine.join(KEY);
     let keyless = match (&cfg.password_command, fs::metadata(&key)) {
         (Some(_), _) => None,
@@ -316,14 +317,14 @@ fn ensure(
                 pretty(&cfg.repository)
             );
         }
-        return Ok(());
+        return Ok(false);
     }
     if let Some(how) = keyless {
         make_key(homes, cfg, state, &key, how)?;
     }
     restic::init(repo, None)?;
     writeln!(out, "Made the repository {}.", pretty(&cfg.repository))?;
-    Ok(())
+    Ok(true)
 }
 
 /// Makes the key file `key`, which is `how`, "empty" or "gone", as [`ensure`] tells.
@@ -420,12 +421,17 @@ pub fn run(homes: &Homes, out: &mut dyn Write) -> Result<()> {
     let file = homes.machine.join(STATE);
     let mut state = State::load(&file)?;
     let started = homes.machine.join(STARTED);
+    let cut = started.try_exists().at(&started)?;
     // A disk too full for this may still have room where the repository is. If the run is then
     // stopped, or can't save its end either, `status` still shows the run before it.
     if let Err(e) = file::replace(&started, format!("{}\n", Timestamp::now()).as_bytes()) {
         writeln!(out, "{}", error::line(&e))?;
     }
-    let result = attempt(homes, &mut state, out);
+    if cut {
+        // The run that was stopped may have made a snapshot the remote lacks.
+        state.copied = None;
+    }
+    let result = attempt(homes, &mut state, cut, out);
     let now = Timestamp::now();
     state.ran = Some(now);
     match &result {
@@ -446,12 +452,20 @@ pub fn run(homes: &Homes, out: &mut dyn Write) -> Result<()> {
     }
 }
 
-fn attempt(homes: &Homes, state: &mut State, out: &mut dyn Write) -> Result<()> {
+/// Backs up as [`run`] does; `cut` tells that the run before was stopped.
+fn attempt(homes: &Homes, state: &mut State, cut: bool, out: &mut dyn Write) -> Result<()> {
     let cfg = Config::load(homes)?;
     let host = host()?;
     let local = local(homes, &cfg)?;
-    ensure(homes, &cfg, &local, state, out)?;
+    let new = ensure(homes, &cfg, &local, state, out)?;
     let mut problems = Vec::new();
+    if !new && (cut || state.snapshot.is_none()) {
+        // The newest may be one no run lived to record.
+        match restic::snapshots(&local, &host) {
+            Ok(mut all) => state.snapshot = all.pop().map(|(_, id)| id),
+            Err(e) => problems.push(error::line(&e)),
+        }
+    }
     let paths = gather(homes, &cfg, &mut problems)?;
     if paths.is_empty() {
         writeln!(out, "Nothing to back up: no harness folder exists.")?;

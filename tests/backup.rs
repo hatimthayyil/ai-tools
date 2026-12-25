@@ -1153,6 +1153,9 @@ fn an_empty_key_is_filled_unless_a_repository_was_made_with_another() {
         "{e}"
     );
     assert_eq!(fs::read(&key).unwrap(), b"", "no new key is made");
+    // Told as well with no record of a snapshot, which a run asks restic for.
+    fs::remove_file(m.ai().join("backup.json")).unwrap();
+    assert_eq!(failed(&m.backup(&["run"])), e);
 }
 
 /// A program and all it runs, in a process group of their own; killed when dropped.
@@ -1318,4 +1321,38 @@ fn a_run_that_did_not_finish_is_told_while_a_check_runs() {
     assert!(out.contains("A check is in progress.\n"), "{out}");
     assert!(out.contains("It did not finish; "), "{out}");
     failed(&o);
+}
+
+#[test]
+fn a_snapshot_a_killed_run_had_not_copied_yet_is_copied_by_the_next() {
+    let m = Machine::new();
+    let remote = m.root.join("remote");
+    m.settings(&format!(
+        "[backup.remote]\nrepository = \"{}\"\npassword-command = \"echo remote-password\"\n",
+        remote.display()
+    ));
+    let transcript = m.claude().join("s.jsonl");
+    append(&transcript, "one\n");
+    ok(&m.backup(&["run"]));
+
+    append(&transcript, "two\n");
+    let mut c = m.command(&["backup", "run"]);
+    c.env(
+        "PATH",
+        m.stand_in(
+            "case \" $* \" in *' copy '*) touch ~/waits; exec sleep 600 ;; esac\n\
+             PATH=${PATH#*:} exec restic \"$@\"",
+        ),
+    );
+    let mut run = Group::start(c);
+    until("the copy to start", || m.home().join("waits").exists());
+    assert!(run.kill());
+
+    let out = ok(&m.backup(&["run"]));
+    assert!(out.contains("Nothing changed"), "{out}");
+    assert!(out.contains("Copied every snapshot to"), "{out}");
+    let local = m.snapshots(&m.repo(), &m.key());
+    let copies = m.snapshots(&remote, "--password-command=echo remote-password");
+    assert_eq!((local.len(), copies.len()), (2, 2));
+    assert_eq!(m.state()["snapshot"], local[1]["id"]);
 }
