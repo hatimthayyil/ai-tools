@@ -1077,7 +1077,7 @@ fn a_projects_ai_toml_overrides_the_users_key_by_key() {
         stdout(&config(&sub)),
         "view.lines    50      how many lines view prints (default 96)\n\
          note-chars    10      the length a note aims for, in characters; 40 more are accepted (default 280)\n\
-         source-levels 1       how many levels beneath a summary its writer is shown; 1 is the two texts it combines\n"
+         source-levels 4       how many levels beneath a summary its writer is shown; 1 is the two texts it combines\n"
     );
     assert!(stdout(&config(s.path())).contains("note-chars    100 "));
 

@@ -40,7 +40,7 @@ impl Knob {
         match self {
             Knob::ViewLines => 96,
             Knob::NoteChars => 280,
-            Knob::SourceLevels => 1,
+            Knob::SourceLevels => 4,
         }
     }
 

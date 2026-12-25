@@ -859,14 +859,15 @@ fn overshoots_are_retried_in_the_same_conversation() {
     );
 }
 
-/// What each call of a build is shown after its ruler, by the notes it covers, over 8 notes that
-/// are never joined free; `levels` is `source-levels`, a summary of notes 0 to 3 reads `s0-3`.
-fn shown(levels: Option<u64>) -> std::collections::BTreeMap<String, String> {
+/// What each call of a build is shown after its ruler, by the notes it covers, over `notes` notes
+/// that are never joined free, a power of two; `levels` is `source-levels`, a summary of notes 0
+/// to 3 reads `s0-3`.
+fn shown(notes: u64, levels: Option<u64>) -> std::collections::BTreeMap<String, String> {
     let (_home, d) = store();
     let note = |i| msg(Kind::Note, format!("n{i} {}", "x".repeat(300)));
     Append {
         msg: "t".into(),
-        items: (0..8).map(note).collect(),
+        items: (0..notes).map(note).collect(),
     }
     .apply(&Store::open(&site(&d)).unwrap())
     .unwrap();
@@ -897,7 +898,7 @@ fn shown(levels: Option<u64>) -> std::collections::BTreeMap<String, String> {
     let r = run_rt(&d, &rt, &["build"]);
     assert_eq!(r.code, 0, "{}", r.stdout);
     let steps = steps.lock().unwrap().clone();
-    assert_eq!(steps.len(), 7, "{steps:?}");
+    assert_eq!(steps.len() as u64, notes - 1, "{steps:?}");
     steps
 }
 
@@ -905,16 +906,34 @@ const TWO: &str = "Here are two texts, the earlier one first. Combine them into 
 const BELOW: &str = "\n\nBelow is what these two texts were made from, oldest first, with each text listed under the one it went into. Use it to check what the two texts mean, who decided each thing and whether it still stands, and to spell names as they were first written.\n\n";
 
 #[test]
-fn a_summary_s_writer_is_shown_only_the_two_texts_it_combines_unless_source_levels_is_set() {
-    let steps = shown(None);
+fn at_one_source_level_a_summary_s_writer_is_shown_only_the_two_texts_it_combines() {
+    let steps = shown(8, Some(1));
     assert_eq!(steps["s0-1"], format!("{TWO}Earlier: n0\nLater: n1"));
     assert_eq!(steps["s0-7"], format!("{TWO}Earlier: s0-3\nLater: s4-7"));
-    assert_eq!(steps, shown(Some(1)));
+}
+
+/// Over 32 notes, so that a fifth level, the notes, is left to show.
+#[test]
+fn a_summary_s_writer_is_shown_four_levels_unless_source_levels_is_set() {
+    let steps = shown(32, None);
+    assert_eq!(
+        steps["s0-31"],
+        format!(
+            "{TWO}Earlier: s0-15\nLater: s16-31{BELOW}\
+             The earlier text was made from:\n\
+             - s0-7\n  - s0-3\n    - s0-1\n    - s2-3\n  - s4-7\n    - s4-5\n    - s6-7\n\
+             - s8-15\n  - s8-11\n    - s8-9\n    - s10-11\n  - s12-15\n    - s12-13\n    - s14-15\n\n\
+             The later text was made from:\n\
+             - s16-23\n  - s16-19\n    - s16-17\n    - s18-19\n  - s20-23\n    - s20-21\n    - s22-23\n\
+             - s24-31\n  - s24-27\n    - s24-25\n    - s26-27\n  - s28-31\n    - s28-29\n    - s30-31"
+        )
+    );
+    assert_eq!(steps, shown(32, Some(4)));
 }
 
 #[test]
 fn source_levels_shows_a_summary_s_writer_the_texts_beneath_the_two_down_to_the_notes() {
-    let steps = shown(Some(2));
+    let steps = shown(8, Some(2));
     assert_eq!(
         steps["s0-7"],
         format!(
@@ -923,7 +942,7 @@ fn source_levels_shows_a_summary_s_writer_the_texts_beneath_the_two_down_to_the_
              The later text was made from:\n- s4-5\n- s6-7"
         )
     );
-    let steps = shown(Some(9));
+    let steps = shown(8, Some(9));
     assert_eq!(
         steps["s0-1"],
         format!("{TWO}Earlier: n0\nLater: n1"),
@@ -1719,7 +1738,7 @@ fn the_note_limit_is_a_knob() {
         run_sized(&d, ten, &["config"]).stdout,
         "view.lines    96      how many lines view prints\n\
          note-chars    10      the length a note aims for, in characters; 40 more are accepted (default 280)\n\
-         source-levels 1       how many levels beneath a summary its writer is shown; 1 is the two texts it combines\n"
+         source-levels 4       how many levels beneath a summary its writer is shown; 1 is the two texts it combines\n"
     );
 }
 
