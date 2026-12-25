@@ -24,7 +24,7 @@ use crate::{
 
 pub const COMPACT: &str = include_str!("prompts/compact.txt");
 /// What a call is told of the lines beneath its two texts.
-const BENEATH: &str = "Below is what these two texts were made from, oldest first, with each text listed under the one it went into. Use it to check what the two texts mean, and to make your summary specific, with names spelled as they were first written.";
+const BENEATH: &str = "Below is what these two texts were made from, oldest first, with each text listed under the one it went into. Use it to check what the two texts mean, who decided each thing and whether it still stands, and to spell names as they were first written.";
 pub const RETRY: Duration = Duration::from_secs(10);
 pub const RETRY_MAX: Duration = Duration::from_secs(300);
 pub const RETRIES: usize = 8;

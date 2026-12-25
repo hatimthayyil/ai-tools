@@ -902,7 +902,7 @@ fn shown(levels: Option<u64>) -> std::collections::BTreeMap<String, String> {
 }
 
 const TWO: &str = "Here are two texts, the earlier one first. Combine them into one summary, in at most 50 words:\n";
-const BELOW: &str = "\n\nBelow is what these two texts were made from, oldest first, with each text listed under the one it went into. Use it to check what the two texts mean, and to make your summary specific, with names spelled as they were first written.\n\n";
+const BELOW: &str = "\n\nBelow is what these two texts were made from, oldest first, with each text listed under the one it went into. Use it to check what the two texts mean, who decided each thing and whether it still stands, and to spell names as they were first written.\n\n";
 
 #[test]
 fn a_summary_s_writer_is_shown_only_the_two_texts_it_combines_unless_source_levels_is_set() {
