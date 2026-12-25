@@ -3,6 +3,7 @@
 //! It reads as `ai thread list` does, through the same functions, and only reads: it takes no lock,
 //! makes no file and starts no program. What cannot be read is in the index too, with the error in
 //! place of what it would have said, so one bad thread or project hides neither itself nor the rest.
+//! A folder whose name is no thread's is passed over, as `ai thread list` passes over it.
 
 use std::{
     cmp::Reverse,
