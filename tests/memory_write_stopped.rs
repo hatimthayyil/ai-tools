@@ -5,11 +5,15 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use ai_tools::{
+    file,
     memory::{Site, Store},
+    repo,
     settings_file::Homes,
     tree::Coord,
 };
@@ -179,6 +183,14 @@ fn dated(n: usize) -> String {
     (0..n)
         .map(|i| format!("2099-01-01 {}\n", words(i)))
         .collect()
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} never came");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -400,4 +412,87 @@ fn imported_again(m: &Memory, before: &BTreeMap<PathBuf, String>) {
     assert_eq!(m.notes(), [vec![words(0)], added].concat());
     common::committed(&m.repo());
     assert_eq!(m.committed_notes().lines().count(), 21);
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds ai's background runs in /proc"
+)]
+fn a_note_killed_before_its_place_in_the_tree_is_whole_and_the_next_note_commits_it() {
+    let m = Memory::holding(5);
+    let limit = m.len("trees/1.jsonl");
+    assert!(limit > m.len("notes.jsonl") + 200, "the note itself fits");
+    let o = common::killed_writing_past(&mut m.ai(&["memory", "note", &words(5)]), limit);
+    assert_eq!(text(&o), "");
+    assert_eq!(m.notes().last(), Some(&words(5)));
+    let found = m.ai(&["memory", "grep", &words(5)]).output().unwrap();
+    assert!(ok(&found).contains(&format!("5|{}", words(5))));
+    m.view();
+    assert_eq!(m.committed_notes().lines().count(), 5);
+
+    assert_eq!(m.note(&words(6)), "Saved as 6.\n");
+    common::committed(&m.repo());
+    assert_eq!(m.committed_notes().lines().count(), 7);
+    assert_eq!(m.git(&["status", "--porcelain"]), "");
+    let whole = Memory::holding(7);
+    assert_eq!(m.view(), whole.view());
+}
+
+/// A file where the queue's folder would be keeps the commit from being asked for, which leaves
+/// what a kill just before that does.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds ai's background runs in /proc"
+)]
+fn a_note_whose_commit_was_never_asked_for_is_committed_with_the_next() {
+    let m = Memory::holding(1);
+    let queue = m.repo().join(".git/ai-queue");
+    common::ended(&m.root);
+    fs::remove_dir(&queue).unwrap();
+    fs::write(&queue, "").unwrap();
+    let o = m.ai(&["memory", "note", &words(1)]).output().unwrap();
+    assert_eq!(ok(&o), "Saved as 1.\n");
+    assert!(
+        stderr(&o).starts_with("Cannot commit ~/ai/memory: "),
+        "{}",
+        stderr(&o)
+    );
+    fs::remove_file(&queue).unwrap();
+    assert_eq!(m.committed_notes().lines().count(), 1);
+    assert_eq!(m.notes(), [words(0), words(1)]);
+
+    assert_eq!(m.note(&words(2)), "Saved as 2.\n");
+    common::committed(&m.repo());
+    assert_eq!(m.committed_notes().lines().count(), 3);
+    assert_eq!(m.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds ai's background runs in /proc"
+)]
+fn a_note_whose_commit_was_killed_before_git_ran_is_committed_with_the_next() {
+    let m = Memory::holding(1);
+    common::ended(&m.root);
+    // While another holds the committer's lock, the note starts no committer.
+    let committer = file::lock(&m.repo().join(".git/ai-committer.lock")).unwrap();
+    assert_eq!(m.note(&words(1)), "Saved as 1.\n");
+    // The committer gets no further than the lock held here.
+    let held = repo::lock(&m.repo()).unwrap();
+    drop(committer);
+    let mut commit = m.ai(&["commit"]).stdout(Stdio::null()).spawn().unwrap();
+    until("the committer", || repo::committing(&m.repo()).unwrap());
+    commit.kill().unwrap();
+    commit.wait().unwrap();
+    drop(held);
+    assert_eq!(m.committed_notes().lines().count(), 1);
+    assert_eq!(m.notes(), [words(0), words(1)]);
+
+    assert_eq!(m.note(&words(2)), "Saved as 2.\n");
+    common::committed(&m.repo());
+    assert_eq!(m.committed_notes().lines().count(), 3);
+    assert_eq!(m.git(&["status", "--porcelain"]), "");
 }
