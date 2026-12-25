@@ -122,7 +122,7 @@ impl Backup {
     /// nothing to read: no local repository made yet, and no remote one set.
     pub fn open(homes: &Homes, host: &str) -> Result<Option<Backup>> {
         let cfg = Config::load(homes)?;
-        if !made(&cfg) && cfg.remote.is_none() {
+        if cfg.remote.is_none() && !made(&cfg)? {
             return Ok(None);
         }
         Ok(Some(Backup {
@@ -136,14 +136,14 @@ impl Backup {
     }
 
     /// Whether a local repository has been made.
-    pub fn has_local(&self) -> bool {
+    pub fn has_local(&self) -> Result<bool> {
         made(&self.cfg)
     }
 
     fn repo(&mut self, from: From) -> Result<Option<&Repo>> {
         match from {
             From::Local => {
-                if self.local.is_none() && made(&self.cfg) {
+                if self.local.is_none() && made(&self.cfg)? {
                     self.local = Some(local(&self.homes, &self.cfg)?);
                 }
                 Ok(self.local.as_ref())

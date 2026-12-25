@@ -79,7 +79,9 @@ fn states(
         };
         states.push(Some(state));
     }
-    if let Some(b) = backup.as_mut().filter(|b| b.has_local()) {
+    if let Some(b) = backup
+        && b.has_local()?
+    {
         let paths: Vec<PathBuf> = live
             .iter()
             .map(|&i| versions[i].read.path.clone())

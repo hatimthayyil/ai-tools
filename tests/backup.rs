@@ -122,6 +122,16 @@ impl Machine {
         (stdout(&o), stderr(&o), o.status.success())
     }
 
+    /// A `PATH` whose `restic` is the shell script `script`.
+    fn stand_in(&self, script: &str) -> String {
+        let bin = self.root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let restic = bin.join("restic");
+        fs::write(&restic, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&restic, fs::Permissions::from_mode(0o755)).unwrap();
+        format!("{}:{}", bin.display(), common::path())
+    }
+
     /// What the last run left in `~/.ai/backup.json`.
     fn state(&self) -> Value {
         match fs::read(self.ai().join("backup.json")) {
@@ -1061,4 +1071,63 @@ fn thread_backup_tells_a_child_thread_by_its_address() {
         .unwrap();
     let said = format!("{}{}", stdout(&o), stderr(&o));
     assert!(said.contains("repo.dev.pair read"), "{said}");
+}
+
+/// What a stand-in for restic does as one that works and finds nothing new.
+const NOTHING_NEW: &str = r#"mkdir -p ~/.ai/backup && touch ~/.ai/backup/config
+case " $* " in
+*' snapshots '*) echo '[]' ;;
+*) echo '{"message_type":"summary","files_new":0,"files_changed":0,"data_added":0}' ;;
+esac"#;
+
+/// A key or a repository on a disk that is not mounted looks like one that is gone.
+#[test]
+fn no_key_is_made_in_the_place_of_one_that_is_out_of_reach() {
+    let m = Machine::new();
+    let key = m.ai().join("backup.key");
+    let disk = m.root.join("disk");
+    symlink(disk.join("key"), &key).unwrap();
+    let run = || {
+        let mut c = m.command(&["backup", "run"]);
+        c.env("PATH", m.stand_in(NOTHING_NEW)).output().unwrap()
+    };
+    let e = failed(&run());
+    assert!(
+        e.contains("~/.ai/backup.key is a link to a file that is gone"),
+        "{e}"
+    );
+    assert_eq!(fs::read_link(&key).unwrap(), disk.join("key"));
+    assert!(!m.repo().exists());
+
+    fs::create_dir(&disk).unwrap();
+    fs::write(disk.join("key"), "kept\n").unwrap();
+    ok(&run());
+    fs::remove_dir_all(m.repo()).unwrap();
+    fs::write(disk.join("key"), "").unwrap();
+    fs::remove_file(&key).unwrap();
+    let e = failed(&run());
+    assert!(e.contains("~/.ai/backup.json tells of a backup"), "{e}");
+    assert!(!key.exists() && !m.repo().exists());
+}
+
+/// A run stopped between making its key file and filling it left the file empty.
+#[test]
+fn an_empty_key_is_filled_unless_a_repository_was_made_with_another() {
+    let m = Machine::new();
+    append(&m.claude().join("s.jsonl"), "x\n");
+    let key = m.ai().join("backup.key");
+    File::create(&key).unwrap();
+    ok(&m.backup(&["run"]));
+    assert_eq!(fs::read_to_string(&key).unwrap().trim().len(), 64);
+    let mode = fs::metadata(&key).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(m.snapshots(&m.repo(), &m.key()).len(), 1);
+
+    File::create(&key).unwrap();
+    let e = failed(&m.backup(&["run"]));
+    assert!(
+        e.contains("~/.ai/backup.key is empty, and it holds the password of the repository"),
+        "{e}"
+    );
+    assert_eq!(fs::read(&key).unwrap(), b"", "no new key is made");
 }

@@ -27,9 +27,9 @@ use std::{
     collections::BTreeSet,
     convert::Infallible,
     ffi::CStr,
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Write},
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{self, ExitCode, Stdio},
     thread,
@@ -222,9 +222,15 @@ fn local(homes: &Homes, cfg: &Config) -> Result<Repo> {
     Ok(Repo::local(&cfg.repository, password))
 }
 
-/// Whether the local repository of `cfg` has been made.
-fn made(cfg: &Config) -> bool {
-    cfg.repository.join("config").is_file()
+/// Whether the local repository of `cfg` has been made. One on a disk that is not mounted looks as
+/// if it had not; one that can't be looked at is an error.
+fn made(cfg: &Config) -> Result<bool> {
+    let config = cfg.repository.join("config");
+    match fs::metadata(&config) {
+        Ok(m) => Ok(m.is_file()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).at(&config),
+    }
 }
 
 /// The remote repository `r`, and what opens it; runs its `password-command` and `env-command`.
@@ -271,14 +277,29 @@ fn variables(command: &str) -> Result<Vec<(String, String)>> {
 }
 
 /// Makes the local repository if there is none, and with no `password-command`, its key file
-/// first: 32 random bytes in hex, readable by the user alone.
-fn ensure(homes: &Homes, cfg: &Config, repo: &Repo, out: &mut dyn Write) -> Result<()> {
+/// first: 32 random bytes in hex, readable by the user alone, put there whole. An empty file, which
+/// an earlier `ai` left when it was stopped before filling it, is no key.
+///
+/// It makes no key where one may only be out of reach, as on a disk that is not mounted: through a
+/// link that leads nowhere, or when `state` tells of an earlier backup.
+fn ensure(
+    homes: &Homes,
+    cfg: &Config,
+    repo: &Repo,
+    state: &State,
+    out: &mut dyn Write,
+) -> Result<()> {
     let key = homes.machine.join(KEY);
-    let keyless = cfg.password_command.is_none() && !key.try_exists().at(&key)?;
-    if made(cfg) {
-        if keyless {
+    let keyless = match (&cfg.password_command, fs::metadata(&key)) {
+        (Some(_), _) => None,
+        (None, Ok(m)) => (m.len() == 0).then_some("empty"),
+        (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => Some("gone"),
+        (None, Err(e)) => return Err(e).at(&key),
+    };
+    if made(cfg)? {
+        if let Some(how) = keyless {
             bail!(
-                "{} is gone, and it holds the password of the repository {}. Put it back, or \
+                "{} is {how}, and it holds the password of the repository {}. Put it back, or \
                  name the command that prints the password in [backup] password-command.",
                 pretty(&key),
                 pretty(&cfg.repository)
@@ -286,20 +307,44 @@ fn ensure(homes: &Homes, cfg: &Config, repo: &Repo, out: &mut dyn Write) -> Resu
         }
         return Ok(());
     }
-    if keyless {
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).context("Cannot make the repository's key.")?;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&key)
-            .at(&key)?;
-        writeln!(f, "{}", file::hex(&bytes)).at(&key)?;
-        f.sync_all().at(&key)?;
+    if let Some(how) = keyless {
+        make_key(homes, cfg, state, &key, how)?;
     }
     restic::init(repo, None)?;
     writeln!(out, "Made the repository {}.", pretty(&cfg.repository))?;
+    Ok(())
+}
+
+/// Makes the key file `key`, which is `how`, "empty" or "gone", as [`ensure`] tells.
+fn make_key(homes: &Homes, cfg: &Config, state: &State, key: &Path, how: &str) -> Result<()> {
+    if state.snapshot.is_some() || state.ok.is_some() {
+        let file = homes.machine.join(STATE);
+        bail!(
+            "{} tells of a backup, but {} is {how} and there is no repository at {}. If they are \
+             on a disk that is not mounted, mount it. To start over with a new key, delete {}.",
+            pretty(&file),
+            pretty(key),
+            pretty(&cfg.repository),
+            pretty(&file)
+        );
+    }
+    match fs::symlink_metadata(key) {
+        Ok(m) if m.is_symlink() => bail!(
+            "{} is a link to a file that is {how}, so no key is made. If the file is on a disk \
+             that is not mounted, mount it; else remove the link.",
+            pretty(key)
+        ),
+        // Its permissions are not the key's, whatever they are.
+        Ok(_) => fs::remove_file(key).at(key)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).at(key),
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).context("Cannot make the repository's key.")?;
+    let text = format!("{}\n", file::hex(&bytes));
+    if !file::create_via(&homes.machine, key, text.as_bytes())? {
+        bail!("Another program made {} meanwhile.", pretty(key));
+    }
     Ok(())
 }
 
@@ -381,7 +426,7 @@ fn attempt(homes: &Homes, state: &mut State, out: &mut dyn Write) -> Result<()> 
     let cfg = Config::load(homes)?;
     let host = host()?;
     let local = local(homes, &cfg)?;
-    ensure(homes, &cfg, &local, out)?;
+    ensure(homes, &cfg, &local, state, out)?;
     let mut problems = Vec::new();
     let paths = gather(homes, &cfg, &mut problems)?;
     if paths.is_empty() {
@@ -474,7 +519,7 @@ pub fn watch(homes: &Homes, out: &mut dyn Write, err: &mut dyn Write) -> Result<
 /// session. The run is not waited for; `ai backup status` tells how it went.
 pub fn at_session_end(homes: &Homes) -> Result<()> {
     let cfg = Config::load(homes)?;
-    if !cfg.on_session_end || !made(&cfg) {
+    if !cfg.on_session_end || !made(&cfg)? {
         return Ok(());
     }
     let ai = std::env::current_exe().context("Cannot find this ai to start a backup run.")?;
@@ -500,8 +545,9 @@ pub fn status(homes: &Homes, out: &mut dyn Write) -> Result<ExitCode> {
         "Repository: {}{}",
         pretty(&cfg.repository),
         match made(&cfg) {
-            true => "",
-            false => " (not made yet: `ai backup run` makes it)",
+            Ok(true) => String::new(),
+            Ok(false) => " (not made yet: `ai backup run` makes it)".to_owned(),
+            Err(e) => format!(" ({})", error::line(&e)),
         }
     )?;
     match &cfg.remote {
@@ -584,7 +630,7 @@ fn runs(every: SignedDuration, watching: bool, on_session_end: bool) -> String {
 /// progress to end first. Fails if either check does.
 pub fn check(homes: &Homes, out: &mut dyn Write, read_data: bool) -> Result<ExitCode> {
     let cfg = Config::load(homes)?;
-    if !made(&cfg) {
+    if !made(&cfg)? {
         bail!(
             "No repository at {} to check: `ai backup run` makes it.",
             pretty(&cfg.repository)
