@@ -1788,8 +1788,11 @@ fn resume(
         .collect();
     let damaged = source::damaged(&mine, &host)?;
     if restore && !damaged.is_empty() {
-        let (aside, n) = source::restore(store.homes(), &host, &damaged)?;
-        for (from, to) in aside {
+        let restored = source::restore(store.homes(), &host, &damaged)?;
+        for p in &restored.passed {
+            eprintln!("{p}");
+        }
+        for (from, to) in restored.aside {
             eprintln!(
                 "Set {} aside as {}.",
                 file::pretty(&from),
@@ -1798,7 +1801,7 @@ fn resume(
         }
         eprintln!(
             "Brought {} of session {} back from the backup.",
-            plural(n as u64, "file"),
+            plural(restored.files as u64, "file"),
             b.session
         );
         return resume(homes, cwd, name, harness, args, false, false);
@@ -1856,10 +1859,15 @@ fn resume(
     eprintln!("Cannot resume {name}: {why}.");
     if !damaged.is_empty() {
         match source::fetch(store.homes(), &host, &damaged) {
-            Ok(_) => eprintln!(
-                "The backup holds what the thread read. Put it back, then resume: \
-                 ai thread resume {name} --restore"
-            ),
+            Ok(fetched) => {
+                for p in &fetched.passed {
+                    eprintln!("{p}");
+                }
+                eprintln!(
+                    "The backup holds what the thread read. Put it back, then resume: \
+                     ai thread resume {name} --restore"
+                );
+            }
             Err(e) => eprintln!("It can't be put back: {}.", error::line(&e)),
         }
     }

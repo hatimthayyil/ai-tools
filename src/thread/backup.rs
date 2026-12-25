@@ -100,8 +100,9 @@ fn states(
 
 /// Prints how many files the threads in `homes`' repository read are backed up and how many
 /// are not, then each read on another machine that no repository here holds, on `out`; each
-/// file whose bytes are lost and each thread whose records can't be read go to `err`, and fail
-/// the check. A file counts once for each thread that read it, as its version that stands worst.
+/// file whose bytes are lost, each thread whose records can't be read and a local repository that
+/// can't be, though the remote one can, go to `err`, and fail the check. A file counts once for
+/// each thread that read it, as its version that stands worst.
 pub fn check(homes: &Homes, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     let host = host()?;
     let threads = everywhere(homes)?;
@@ -124,6 +125,10 @@ pub fn check(homes: &Homes, out: &mut dyn Write, err: &mut dyn Write) -> Result<
                 *w = (s, v);
             }
         }
+    }
+    for p in backup.iter().flat_map(Backup::passed) {
+        writeln!(err, "{p}")?;
+        failed = true;
     }
     if worst.is_empty() {
         writeln!(out, "No thread in {} has read a file.", pretty(&homes.repo))?;
