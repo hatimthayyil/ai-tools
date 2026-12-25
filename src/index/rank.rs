@@ -10,6 +10,7 @@ use std::{
 
 use crate::index::{
     forms::{Forms, Used},
+    near::{Near, near},
     words::{each_word, has_long_run, lowered, words},
 };
 
@@ -62,8 +63,8 @@ pub enum Said {
     NoSuchSpan(usize),
     /// The notes asked about have no words to count.
     NoWordsThere,
-    /// No note that is counted has the word in any form.
-    NotWritten,
+    /// No note that is counted has the word in any form. These words are near it.
+    NotWritten(Suggestions),
     /// Only this note has the word.
     InOneNote(usize),
     /// The part is the whole store, so nothing in it is above chance.
@@ -96,6 +97,27 @@ pub struct Entry {
     /// How many notes those pieces are of: of the part, and of the store.
     pub in_notes: usize,
     pub in_all_notes: usize,
+}
+
+/// The words of a store that are near one it does not hold: close in spelling, or containing it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestions {
+    /// The nearest first.
+    pub suggested: Vec<Suggestion>,
+    /// How many more are near it, cut from the end.
+    pub more: usize,
+    /// Whether `grep -i` finds what was typed in a note that is counted, though maybe in a string
+    /// that is no word.
+    pub found: bool,
+}
+
+/// A word near what was typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    /// Its form nearest to what was typed.
+    pub form: String,
+    /// How many notes hold it, in any form.
+    pub in_notes: usize,
 }
 
 /// What joins the forms of a word: each word to a key that they share.
@@ -263,7 +285,8 @@ impl<'a> Index<'a> {
         Index { by, ..self }
     }
 
-    /// The words found in the same pieces as the one word of `text`, at most `limit`.
+    /// The words found in the same pieces as the one word of `text`, or suggested in its place: at
+    /// most `limit`.
     pub fn word(&self, text: &str, limit: usize) -> Answer {
         // In a note such a run is cut into its parts, but none of them is what was typed.
         let asked = match has_long_run(text) {
@@ -274,7 +297,8 @@ impl<'a> Index<'a> {
             return self.answer(Reading::Neither, Said::NotOneWord(asked.len()));
         };
         let Some(&key) = self.keys.get(&(self.join)(asked)) else {
-            return self.answer(Reading::Word(Vec::new()), Said::NotWritten);
+            let near = self.suggestions(asked, limit);
+            return self.answer(Reading::Word(Vec::new()), Said::NotWritten(near));
         };
         let part: Vec<&Piece> = self.pieces.iter().filter(|p| p.has(key)).collect();
         let forms = self.written(&part, key).into_iter().map(|(w, _)| w);
@@ -306,6 +330,30 @@ impl<'a> Index<'a> {
             Said::Words(self.list(&part, None, APART, limit))
         };
         self.answer(Reading::Span(notes), said)
+    }
+
+    /// The words near `typed`, which the store does not hold, at most `limit`: the nearest first, then
+    /// the one in the most notes, then by the alphabet.
+    fn suggestions(&self, typed: &str, limit: usize) -> Suggestions {
+        let mut near: Vec<(Near, &String, usize)> = (self.words.iter().zip(&self.key_of))
+            .filter_map(|(w, &key)| Some((near(typed, w)?, w, key)))
+            .collect();
+        let in_notes = &self.in_all_notes;
+        near.sort_unstable_by_key(|&(how, w, key)| (how, Reverse(in_notes[key]), w));
+        let mut seen = HashSet::new();
+        near.retain(|&(_, _, key)| seen.insert(key));
+        let mut counted = self.notes.iter().filter(|n| !n.pieces.is_empty());
+        let typed = lowered(typed);
+        Suggestions {
+            more: near.len().saturating_sub(limit),
+            found: counted.any(|n| lowered(n.text).contains(&typed)),
+            suggested: (near.into_iter().take(limit))
+                .map(|(_, w, key)| Suggestion {
+                    form: w.clone(),
+                    in_notes: in_notes[key],
+                })
+                .collect(),
+        }
     }
 
     fn answer(&self, read: Reading, said: Said) -> Answer {

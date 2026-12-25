@@ -3,12 +3,15 @@
 //! what must be true from that in the plainest way, by going through every piece.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
-    sync::LazyLock,
+    sync::{LazyLock, Mutex},
 };
 
 use ai_tools::{
-    index::{Answer, Entry, Index, Listing, MINIMUM, Note, Reading, Said, score},
+    index::{
+        Answer, Entry, Index, Listing, MINIMUM, Note, Reading, Said, Suggestion, Suggestions, score,
+    },
     thread::Id,
     tree::Coord,
 };
@@ -37,6 +40,18 @@ const FAMILIES: &[&[&str]] = &[
     &["zinc"],
     &["lid.rs", "lid.rst"],
 ];
+
+/// Words that no note uses: mistyped, or a part of others.
+const UNUSED: &[&str] = &[
+    "ki", "li", "er", "st", "ns", "soc", "ravle", "stoped", "sotp", "licens", "mergde", "licensse",
+    "xylem", "كتا",
+];
+
+/// The groups that near words are suggested in, in their order: one change away from what was typed,
+/// containing it, and two changes away.
+const ONE_CHANGE: usize = 1;
+const CONTAINS: usize = 2;
+const TWO_CHANGES: usize = 3;
 
 /// Strings of the notes that are no words, among them ids.
 const NO_WORDS: &[&str] = &["0", "2026", "12.3", "8+4", "0f92569b1", "20ms"];
@@ -106,12 +121,11 @@ fn alphabet() -> Vec<&'static str> {
 fn made(r: &mut Random) -> Made {
     let words = alphabet();
     let how = r.below(3);
-    let keys = words
-        .iter()
+    let keys = (words.iter().chain(UNUSED))
         .map(|&w| {
-            let family = FAMILIES.iter().position(|f| f.contains(&w)).unwrap();
+            let family = FAMILIES.iter().position(|f| f.contains(&w));
             let key = match how {
-                0 => format!("family {family}"),
+                0 => family.map_or(w.into(), |f| format!("family {f}")),
                 1 => w.to_string(),
                 _ => r.below(40).to_string(),
             };
@@ -200,7 +214,9 @@ static GREPS: LazyLock<BTreeMap<&str, Regex>> = LazyLock::new(|| {
             .build()
             .unwrap()
     };
-    alphabet().into_iter().map(|w| (w, grep(w))).collect()
+    (alphabet().iter().chain(UNUSED))
+        .map(|&w| (w, grep(w)))
+        .collect()
 });
 
 impl Case {
@@ -213,10 +229,11 @@ impl Case {
         let id = r.below(3) == 0;
         // Mostly a word that the notes use, so that there is something to say of it.
         let used: Vec<&str> = pieces.iter().flat_map(|(_, ws)| ws).copied().collect();
-        let ask = if used.is_empty() || r.below(6) == 0 {
-            &words
-        } else {
-            &used
+        let ask = match r.below(8) {
+            0 | 1 => UNUSED,
+            2 => &words,
+            _ if used.is_empty() => &words,
+            _ => &used,
         };
         let how_many = match id {
             true => 0,
@@ -362,7 +379,7 @@ fn same(a: f64, b: f64) -> bool {
 /// Calls `f` with each of many questions to many stores.
 fn each_case(mut f: impl FnMut(&Case)) {
     let mut r = Random(11);
-    for _ in 0..800 {
+    for _ in 0..1200 {
         let made = made(&mut r);
         f(&Case::new(made, &mut r));
     }
@@ -538,7 +555,8 @@ fn every_form_gives_the_same_answer() {
         };
         let index = c.made.index();
         for (w, _) in c.made.keys.iter().filter(|(_, key)| *key == k) {
-            assert_eq!(index.word(w, c.limit), c.answer, "{w}");
+            let same = without_suggestions(index.word(w, c.limit));
+            assert_eq!(same, without_suggestions(c.answer.clone()), "{w}");
             let written = c.pieces.iter().any(|(_, ws)| ws.contains(w));
             unused += usize::from(!written && c.list().is_some());
         }
@@ -668,7 +686,7 @@ fn every_reason_for_no_list_is_true() {
                 assert!(c.span_is_there());
                 assert!(c.part.iter().all(|&p| c.pieces[p].1.is_empty()));
             }
-            Said::NotWritten => assert!(c.word.is_some() && c.part.is_empty()),
+            Said::NotWritten(_) => assert!(c.word.is_some() && c.part.is_empty()),
             Said::InOneNote(n) => assert!(c.word.is_some() && notes == BTreeSet::from([n])),
             Said::WholeStore => {
                 assert!(c.word.is_some() || c.span_is_there());
@@ -694,6 +712,216 @@ fn empty_list_says_whether_any_word_is_there() {
             assert_eq!(l.more, 0);
             assert_eq!(l.weak == 0, c.others().is_empty());
         }
+    });
+}
+
+// ----- Suggestions, for a word that is not written -----
+
+/// The strings one change away from `s`: a letter of `letters` added or put for another, a letter
+/// dropped, or two neighbours swapped; and `s`.
+fn changed(s: &str, letters: &[char]) -> BTreeSet<String> {
+    let s: Vec<char> = s.chars().collect();
+    let mut out = BTreeSet::from([s.clone()]);
+    for i in 0..=s.len() {
+        for &l in letters {
+            out.insert([&s[..i], &[l], &s[i..]].concat());
+            if i < s.len() {
+                out.insert([&s[..i], &[l], &s[i + 1..]].concat());
+            }
+        }
+        if i < s.len() {
+            out.insert([&s[..i], &s[i + 1..]].concat());
+        }
+        if i + 1 < s.len() {
+            out.insert([&s[..i], &[s[i + 1], s[i]], &s[i + 2..]].concat());
+        }
+    }
+    out.into_iter().map(|cs| cs.into_iter().collect()).collect()
+}
+
+/// The group of the word `w` that is near `typed`, if it is: by the fewest changes between them, up
+/// to two, found by making each one.
+fn group_of(typed: &str, w: &str) -> Option<usize> {
+    static KNOWN: Mutex<BTreeMap<(String, String), Option<usize>>> = Mutex::new(BTreeMap::new());
+    let mut known = KNOWN.lock().unwrap();
+    *known.entry((typed.into(), w.into())).or_insert_with(|| {
+        let letters: Vec<char> = typed.chars().chain(w.chars()).collect();
+        let most = match typed.chars().count() {
+            1 | 2 => 0,
+            3..=5 => 1,
+            _ => 2,
+        };
+        let (from, to) = (changed(typed, &letters), changed(w, &letters));
+        let changes = match typed == w {
+            true => 0,
+            false if from.contains(w) => 1,
+            false if !from.is_disjoint(&to) => 2,
+            false => 3,
+        };
+        match changes {
+            0 | 1 if changes <= most => Some(ONE_CHANGE),
+            _ if w.contains(typed) => Some(CONTAINS),
+            2 if changes <= most => Some(TWO_CHANGES),
+            _ => None,
+        }
+    })
+}
+
+fn without_suggestions(mut a: Answer) -> Answer {
+    if let Said::NotWritten(near) = &mut a.said {
+        *near = Suggestions {
+            suggested: Vec::new(),
+            more: 0,
+            found: false,
+        };
+    }
+    a
+}
+
+impl Case {
+    /// The forms near the word typed that the notes use, with their groups.
+    fn near(&self) -> BTreeMap<&'static str, usize> {
+        let typed = self.typed.first().unwrap();
+        let written: BTreeSet<&str> = self.pieces.iter().flat_map(|(_, ws)| ws).copied().collect();
+        (written.into_iter())
+            .filter_map(|w| Some((w, group_of(typed, w)?)))
+            .collect()
+    }
+
+    /// How many notes hold the word of the form `w`, in any form.
+    fn in_notes(&self, w: &str) -> usize {
+        self.notes_of(&self.holding(&self.made.keys[w])).len()
+    }
+}
+
+/// Calls `f` with each answer that a word is not written, what was typed, and the suggestions.
+fn each_unwritten(mut f: impl FnMut(&Case, &str, &Suggestions)) {
+    let (mut answers, mut suggested) = (0, 0);
+    each_case(|c| {
+        if let Said::NotWritten(near) = &c.answer.said {
+            f(c, c.typed.first().unwrap(), near);
+            answers += 1;
+            suggested += near.suggested.len();
+        }
+    });
+    assert!(answers > 100 && suggested > 100, "{answers} {suggested}");
+}
+
+#[test]
+fn every_suggestion_is_in_the_notes() {
+    each_unwritten(|c, _, near| {
+        for s in &near.suggested {
+            assert!((c.pieces.iter()).any(|(_, ws)| ws.contains(s.form.as_str())));
+            assert_eq!(s.in_notes, c.in_notes(&s.form));
+        }
+    });
+}
+
+#[test]
+fn every_suggestion_is_near_what_was_typed() {
+    each_unwritten(|_, typed, near| {
+        for s in &near.suggested {
+            assert!(group_of(typed, &s.form).is_some(), "{typed} {}", s.form);
+        }
+    });
+}
+
+#[test]
+fn no_word_is_suggested_twice() {
+    each_unwritten(|c, _, near| {
+        let keys: BTreeSet<&String> = (near.suggested.iter())
+            .map(|s| &c.made.keys[s.form.as_str()])
+            .collect();
+        assert_eq!(keys.len(), near.suggested.len());
+    });
+}
+
+#[test]
+fn every_suggestion_shows_the_nearest_form() {
+    each_unwritten(|c, typed, near| {
+        for s in &near.suggested {
+            for (w, group) in c.near() {
+                let one = c.made.keys[w] == c.made.keys[s.form.as_str()];
+                assert!(!one || group_of(typed, &s.form).unwrap() <= group);
+            }
+        }
+    });
+}
+
+#[test]
+fn every_near_word_is_accounted_for() {
+    each_unwritten(|c, _, near| {
+        let words: BTreeSet<&String> = c.near().keys().map(|w| &c.made.keys[w]).collect();
+        assert_eq!(near.suggested.len() + near.more, words.len());
+    });
+}
+
+#[test]
+fn suggestions_are_cut_only_at_the_limit() {
+    each_unwritten(|c, _, near| {
+        assert!(near.suggested.len() <= c.limit);
+        assert!(near.more == 0 || near.suggested.len() == c.limit);
+    });
+}
+
+#[test]
+fn only_one_order_of_suggestions_is_possible() {
+    each_unwritten(|_, typed, near| {
+        // By their groups, then by notes, the most first, then by the alphabet.
+        let place = |s: &Suggestion| {
+            let group = group_of(typed, &s.form).unwrap();
+            (group, Reverse(s.in_notes), s.form.clone())
+        };
+        for (i, a) in near.suggested.iter().enumerate() {
+            for b in &near.suggested[i + 1..] {
+                assert!(place(a) < place(b), "{typed}: {a:?} {b:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn suggestions_cut_are_no_better() {
+    each_unwritten(|c, typed, near| {
+        for (w, group) in c.near() {
+            let is_shown = |s: &Suggestion| c.made.keys[s.form.as_str()] == c.made.keys[w];
+            for s in &near.suggested {
+                let shown = group_of(typed, &s.form).unwrap();
+                assert!(
+                    near.suggested.iter().any(is_shown)
+                        || shown < group
+                        || shown == group && s.in_notes >= c.in_notes(w)
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn every_suggestion_can_be_asked_in_turn() {
+    each_unwritten(|c, _, near| {
+        let index = c.made.index();
+        for s in &near.suggested {
+            assert!(Coord::parse(&s.form).is_none() && Id::parse(&s.form).is_none());
+            let answer = index.word(&s.form, c.limit);
+            assert_eq!(notes_with_it(&answer), s.in_notes);
+            assert!(matches!(answer.read, Reading::Word(forms) if forms.contains(&s.form)));
+            let in_one = matches!(answer.said, Said::InOneNote(_));
+            assert_eq!(in_one, s.in_notes == 1);
+        }
+    });
+}
+
+/// Of the words of the notes. A string that is no word may have it too, which `found` tells.
+#[test]
+fn word_that_grep_still_finds_has_a_suggestion() {
+    each_unwritten(|c, typed, near| {
+        let mut words = c.pieces.iter().flat_map(|(_, ws)| ws);
+        if words.any(|w| w.contains(typed)) {
+            assert!(!near.suggested.is_empty() && near.found);
+        }
+        let mut counted = (0..c.made.notes.len()).filter(|&n| !c.made.notes[n].pieces.is_empty());
+        assert_eq!(near.found, counted.any(|n| c.made.grep_finds(n, typed)));
     });
 }
 
@@ -742,7 +970,46 @@ fn every_situation_comes_up() {
             Said::NotOneWord(n) => see(if *n == 0 { "no word" } else { "two words" }, true),
             Said::NoSuchSpan(n) => see("the span is not there", *n > 0),
             Said::NoWordsThere => see("the span has no words", true),
-            Said::NotWritten => see("the word is not written", c.answer.of_store > 0),
+            Said::NotWritten(l) => {
+                let typed = c.typed.first().unwrap();
+                let group = |i: usize| l.suggested.get(i).and_then(|s| group_of(typed, &s.form));
+                // Whether one of group `a` is followed by one of group `b`.
+                let followed = |a: usize, b: usize| {
+                    (1..l.suggested.len()).any(|i| (group(i - 1), group(i)) == (Some(a), Some(b)))
+                };
+                let notes = |i: usize| l.suggested.get(i).map(|s| s.in_notes);
+                let two = l.suggested.len() > 1;
+                let none = l.suggested.is_empty() && c.answer.of_store > 0;
+                see("no note has a near word", none);
+                see("suggestions are cut", l.more > 0);
+                see(
+                    "a word one change away comes before a longer one",
+                    followed(ONE_CHANGE, CONTAINS),
+                );
+                see(
+                    "a longer word comes before one two changes away",
+                    followed(CONTAINS, TWO_CHANGES),
+                );
+                see(
+                    "suggestions are ordered by their notes",
+                    two && group(0) == group(1) && notes(0) > notes(1),
+                );
+                see(
+                    "suggestions are ordered by the alphabet",
+                    two && group(0) == group(1) && notes(0) == notes(1),
+                );
+                see(
+                    "two near forms are one suggestion",
+                    c.near().len() > l.suggested.len() + l.more,
+                );
+                see(
+                    "a suggested word is in other forms too",
+                    l.suggested.iter().any(|s| {
+                        let found = |n: &usize| c.made.grep_finds(*n, &s.form);
+                        s.in_notes > (0..c.made.notes.len()).filter(found).count()
+                    }),
+                );
+            }
             Said::InOneNote(_) => see("one note has the word", c.pieces.len() > 1),
             Said::WholeStore => see("the part is the whole store", true),
             Said::Words(l) => {

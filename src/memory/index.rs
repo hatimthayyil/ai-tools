@@ -25,6 +25,8 @@ Strongest first: the less likely it is that chance put a keyword there, the earl
 
 The forms of a word count as one word, in upper or lower case: license, licensed and licence are one, approve and approval are two. A table of English tells the forms. A word that it lacks joins its plain form only when a note holds that: without restack, restacked and restacking are two words. A word that is written in capitals alone, like SAT, is a form of no other. The forms shown for a keyword are those that find the notes of its first number.
 
+For a word that is not written, there are suggestions. Nearest first: the words one change away, then those that contain what was typed, then those two changes away. A change is a letter added, dropped or replaced, or two neighbours swapped. For a short word, fewer changes are allowed. Words are compared without their accents, and Arabic and Hebrew ones without their vowel signs and other marks. One that differs in these alone comes first.
+
 The index counts whole words. It leaves out numbers, hashes, dates, and unbroken runs of more than 100 letters. grep also matches inside longer words, so it can find more notes than the index counts. Everything is counted from the notes on each run.
 
 Exit status: 0 for an answer, also when the word is not written. 1 for an id that the memory does not have, for what is not one word, and when the notes cannot be read.";

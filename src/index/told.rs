@@ -7,7 +7,7 @@ use regex::Regex;
 
 use crate::{
     index::{
-        Answer, Entry, Reading, Said,
+        Answer, Entry, Reading, Said, Suggestions,
         words::{LONGEST, has_long_run, words},
     },
     text::{plural, word},
@@ -73,7 +73,7 @@ pub fn told(answer: &Answer, asked: &str, names: &Names) -> Result<String> {
         _ => (asked.into(), "in"),
     };
     let body = match &answer.said {
-        Said::NotWritten => String::new(),
+        Said::NotWritten(near) => suggestions(near, &asked, names),
         Said::Words(l) if l.shown.is_empty() => match l.weak {
             0 => "keywords: 0 (no other words)\n".into(),
             n => format!(
@@ -115,7 +115,7 @@ fn head(answer: &Answer, asked: &str, names: &Names) -> String {
         _ => 0,
     };
     let forms = match (&answer.said, &answer.read) {
-        (Said::NotWritten, _) => " as a word".into(),
+        (Said::NotWritten(_), _) => " as a word".into(),
         (_, Reading::Word(forms)) if *forms != [asked] => format!(" ({})", forms.join(", ")),
         _ => String::new(),
     };
@@ -125,6 +125,27 @@ fn head(answer: &Answer, asked: &str, names: &Names) -> String {
         names.notes(answer.store_notes),
         names.notes(notes)
     )
+}
+
+/// The words `near` what was `typed`, and the search for that, if it finds any.
+fn suggestions(near: &Suggestions, typed: &str, names: &Names) -> String {
+    let search = match near.found {
+        true => names.search(&[typed.into()]),
+        false => String::new(),
+    };
+    if near.suggested.is_empty() {
+        return format!("suggestions: 0\n{search}");
+    }
+    let list = List {
+        of: "suggestions",
+        order: "nearest first",
+        more: near.more,
+        titles: vec![format!("{}s", names.note)],
+        rows: (near.suggested.iter())
+            .map(|s| (vec![s.in_notes], s.form.clone()))
+            .collect(),
+    };
+    list.told(typed, names, &search)
 }
 
 /// Words with their numbers, under a heading.

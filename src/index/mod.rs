@@ -3,19 +3,24 @@
 //! [`Index`], which is made anew for each question, and [`told`] writes its answer.
 
 pub mod forms;
+mod near;
 mod rank;
 mod told;
 pub mod words;
 
 use clap::Args;
 
-pub use rank::{Answer, Entry, Index, Listing, MINIMUM, Measures, Note, Reading, Said, score};
+pub use near::{Near, near};
+pub use rank::{
+    Answer, Entry, Index, Listing, MINIMUM, Measures, Note, Reading, Said, Suggestion, Suggestions,
+    score,
+};
 pub use told::{Names, told};
 
-/// How many words are listed at most, if `-m` gives no number.
+/// How many words are listed or suggested at most, if `-m` gives no number.
 const LIMIT: usize = 30;
 
-/// What is asked of an index, and how many words it lists.
+/// What is asked of an index, and how many words it lists or suggests.
 #[derive(Args, Debug)]
 pub struct Asked {
     #[arg(
@@ -29,13 +34,13 @@ pub struct Asked {
         value_name = "N",
         default_value_t = LIMIT as u64,
         value_parser = clap::value_parser!(u64).range(1..),
-        help = "list at most N keywords"
+        help = "list at most N keywords or suggestions"
     )]
     max: u64,
 }
 
 impl Asked {
-    /// The most words to list.
+    /// The most words to list, or to suggest.
     pub fn limit(&self) -> usize {
         self.max as usize
     }

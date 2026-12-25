@@ -91,13 +91,53 @@ fn m_cuts_the_list_and_says_so() {
 }
 
 #[test]
+fn a_word_not_written_brings_suggestions() {
+    let tmp = home();
+    let root = tmp.path();
+    common::snapshot!(index(root, &["glase"]));
+    // Inside a longer word, in one form of each word, up to the limit of a list.
+    common::snapshot!(index(root, &["ing"]));
+    assert!(index(root, &["ing", "-m", "2"]).contains("\nsuggestions: 2 of 5, nearest first\n"));
+    // Inside a date.
+    ok(&memory(root, &["note", "Fired in 20310502-raku-b."]));
+    assert_eq!(
+        index(root, &["raku-b"]),
+        "memory: 61 notes\nraku-b: 0 notes as a word\nsuggestions: 0\n\
+         search: ai memory grep -i raku-b\n"
+    );
+}
+
+#[test]
+fn a_word_of_the_same_letters_is_the_first_suggestion() {
+    let notes = [
+        "منزل كبير",
+        "منزل صغير",
+        "منشار",
+        "ذهبت مِن البيت",
+        "προσφορά",
+    ];
+    let tmp = home_with(&notes.map(String::from));
+    let root = tmp.path();
+    let answer = index(root, &["من", "-m", "1"]);
+    let first = "\nsuggestions: 1 of 3, nearest first\nnotes  word\n    1  مِن\n";
+    assert!(answer.contains(first), "{answer}");
+    // Typed in capitals it ends in a final sigma, which grep finds inside the word.
+    assert_eq!(
+        index(root, &["ΠΡΟΣ"]),
+        "memory: 5 notes\nπρος: 0 notes as a word\n\nsuggestions: 1, nearest first\n\
+         notes  word\n    1  προσφορά\n\nsearch: ai memory grep -i 'προς'\n"
+    );
+}
+
+#[test]
 fn a_run_of_more_than_100_letters_is_no_word() {
     let run = "glazekiln".repeat(2000);
     let tmp = home_with(&[format!("Key {run} is not in kiln.json, nor in any json.")]);
     let root = tmp.path();
     assert_eq!(
         index(root, &["glazek"]),
-        "memory: 1 note\nglazek: 0 notes as a word\n"
+        "memory: 1 note\nglazek: 0 notes as a word\nsuggestions: 0\n\
+         search: ai memory grep -i glazek\n"
     );
     let refused = |what: &str| stderr(&memory(root, &["index", what]));
     let typed = &run[..101];
@@ -207,8 +247,11 @@ fn run_as_printed(root: &Path, dir: &Path, asked: &str, answer: &str, named: &[&
             "search" => {
                 let matches = shell(&format!("{command} -c"));
                 let n: usize = matches.split(' ').next().unwrap().parse().unwrap();
-                // As many as the first number of the first row.
-                let least = table(answer)[1].split_whitespace().next().unwrap().parse();
+                // Of keywords, as many as the first number of the first row; else some.
+                let least = match answer.contains("\nkeywords: ") {
+                    true => table(answer)[1].split_whitespace().next().unwrap().parse(),
+                    false => Ok(1),
+                };
                 assert!(n >= least.unwrap(), "{command}: {found}");
             }
             _ => assert!(found.to_lowercase().contains(asked), "{command}: {found}"),
@@ -220,11 +263,18 @@ fn run_as_printed(root: &Path, dir: &Path, asked: &str, answer: &str, named: &[&
 fn the_commands_printed_run_as_printed() {
     let tmp = home();
     let root = tmp.path();
+    ok(&memory(
+        root,
+        &["note", "The word خزف is on the kiln's door."],
+    ));
     for (args, named) in [
         (&["kiln", "-m", "1"][..], &["all", "search"][..]),
         (&["10+8", "-m", "1"], &["all", "search"]),
         (&["glazing"], &["search"]),
         (&["mooring"], &["open"]),
+        (&["ing", "-m", "2"], &["all", "search"]),
+        (&["خز"], &["search"]),
+        (&["glase"], &[]),
     ] {
         run_as_printed(root, root, args[0], &index(root, args), named);
     }
@@ -240,7 +290,10 @@ fn answers_without_a_list_say_why() {
     let tmp = home();
     let root = tmp.path();
     for (asked, said) in [
-        ("(Porcelain)", "porcelain: 0 notes as a word\n"),
+        (
+            "(Porcelain)",
+            "porcelain: 0 notes as a word\nsuggestions: 0\n",
+        ),
         (
             "Mooring",
             "mooring: 1 note\nkeywords: not computed (1 note only)\nopen: ai memory zoom 58\n",
