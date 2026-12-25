@@ -93,3 +93,6 @@ fn answer<'a>(
         None => index.word(&asked.what, asked.limit()),
     }
 }
+
+#[cfg(test)]
+mod replay;

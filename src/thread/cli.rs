@@ -3130,6 +3130,9 @@ fn outcome(t: &Thread, out: &mut dyn Write, built: &Built) -> Result<ExitCode> {
 }
 
 #[cfg(test)]
+mod index_replay;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::harness::hook::Usage;

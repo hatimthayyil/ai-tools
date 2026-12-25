@@ -6,6 +6,8 @@ pub mod forms;
 mod near;
 mod pieces;
 mod rank;
+#[cfg(test)]
+pub(crate) mod replay;
 mod told;
 pub mod words;
 
