@@ -11,3 +11,6 @@ Arguments:
 
 Options:
   -h, --help  Print help
+
+Leave out today's date: it is recorded with the note, and shown above it. Leave out the state of git
+branches too: git shows it.

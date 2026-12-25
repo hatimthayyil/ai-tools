@@ -1566,7 +1566,7 @@ fn the_api_backend_without_its_key_fails_before_building() {
 
 /// A fake `claude`: answers every stream-json message with a fixed result.
 const FAKE_CLAUDE: &str = "while read -r line; do
-  printf '%s\\n' '{\"type\":\"result\",\"is_error\":false,\"result\":\"a fake summary\",\"stop_reason\":\"end_turn\",\"session_id\":\"fake-sess\"}'
+  printf '%s\\n' '{\"type\":\"result\",\"is_error\":false,\"result\":\"<summary>a fake summary</summary>\",\"stop_reason\":\"end_turn\",\"session_id\":\"fake-sess\"}'
 done
 ";
 

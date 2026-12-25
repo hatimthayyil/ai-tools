@@ -184,9 +184,9 @@ while IFS= read -r l; do
   fi
   case $mode in
     bad) printf '%s\n' '{{"type":"result","is_error":true,"result":"overloaded"}}' ;;
-    long) printf '{{"type":"result","result":"%s"}}\n' "$long" ;;
+    long) printf '{{"type":"result","result":"<summary>%s</summary>"}}\n' "$long" ;;
     topic) printf '%s\n' '{{"type":"result","result":"a scope\n\na gist"}}' ;;
-    good|slow) sleep {delay}; printf '%s\n' '{{"type":"result","result":"a line"}}' ;;
+    good|slow) sleep {delay}; printf '%s\n' '{{"type":"result","result":"<summary>a line</summary>"}}' ;;
   esac
 done
 "#,

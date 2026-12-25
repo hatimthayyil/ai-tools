@@ -76,4 +76,5 @@ meaning: tag each part with its speaker (user:, ai:, or the agent's
 name), credit each quote to its author, keep every "not" and "never",
 and report each thing as far as it got and no further.
 
-Reply with the line alone.
+Write the line between <summary> and </summary>. Only what is between
+them is saved as the line, so put no remarks of your own there.

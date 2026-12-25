@@ -45,10 +45,12 @@ fn step_text(step: &Step) -> String {
     let scale = ruler(WORDS);
     match step {
         Step::Compress(m) => {
-            format!("{scale}Compress this message into one line, in at most {WORDS} words:\n{m}")
+            format!(
+                "{scale}Here is one long text in place of two. Shorten it into a summary in the same way, in at most {WORDS} words:\n{m}"
+            )
         }
         Step::Merge(a, b) => format!(
-            "{scale}Merge these two lines into one, in at most {WORDS} words:\n{}\n{}",
+            "{scale}Here are two texts, the earlier one first. Combine them into one summary, in at most {WORDS} words:\nEarlier: {}\nLater: {}",
             flat(a),
             flat(b)
         ),
@@ -373,9 +375,15 @@ mod tests {
 
     #[test]
     fn prompts_are_the_spec_s() {
-        assert!(COMPACT.starts_with("Salam. Your task is to write one line of a shared memory."));
+        assert!(
+            COMPACT.starts_with("Salam. Your task is to combine two short texts into one summary.")
+        );
         assert!(!COMPACT.contains("OptChat") && !COMPACT.contains("bytes"));
-        assert!(COMPACT.trim_end().ends_with("labels or markdown."));
+        assert!(
+            COMPACT
+                .trim_end()
+                .ends_with("put no label or remarks of your own\nthere.")
+        );
     }
 
     #[test]
@@ -387,17 +395,17 @@ mod tests {
         let m = message(&job);
         assert_eq!(m.len(), 1, "the step alone: no context");
         assert!(m[0].text.starts_with(&format!(
-            "For scale only, this meaningless filler is exactly 50 words:\n{SCALE}\n\n"
+            "This is how long 50 words is. The text is filler and means nothing:\n{SCALE}\n\n"
         )));
         assert!(
             m[0].text.ends_with(
-                "Merge these two lines into one, in at most 50 words:\nuser: hi\nai: a b"
+                "Here are two texts, the earlier one first. Combine them into one summary, in at most 50 words:\nEarlier: user: hi\nLater: ai: a b"
             )
         );
         let c = step_text(&Step::Compress("tool: x\ny".into()));
-        assert!(
-            c.ends_with("Compress this message into one line, in at most 50 words:\ntool: x\ny")
-        );
+        assert!(c.ends_with(
+            "Here is one long text in place of two. Shorten it into a summary in the same way, in at most 50 words:\ntool: x\ny"
+        ));
         assert!(!c.contains("bytes"));
     }
 }

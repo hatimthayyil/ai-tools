@@ -79,10 +79,12 @@ the user will still need in months, with
   repeat, and its cause.
 
 Name what a later search would look for: projects, files, commands,
-people. Leave out the time, machine, repo, branch, agent, model and
-session, which the tool records, and whether work is pushed or merged.
-Name a repo only when the note is about another one. To correct a
-note, note the correction.
+people. Leave out today's date: it is recorded with the note, and
+shown above it. Leave out the state of git branches too: git shows it.
+Leave out the time, machine, repo, branch, agent, model and session
+too, which the tool records, and whether work is pushed or merged. Name
+a repo only when the note is about another one. To correct a note, note
+the correction.
 
 A fork ends its report with the notes it registered; do not register
 them again. When you spawn a fresh subagent, write: `You are a
@@ -114,7 +116,11 @@ enum Command {
         #[command(flatten)]
         meta: Meta,
     },
-    #[command(about = "record one memory: one short line.")]
+    #[command(
+        about = "record one memory: one short line.",
+        after_help = "Leave out today's date: it is recorded with the note, and shown above it. \
+                      Leave out the state of git branches too: git shows it."
+    )]
     Note {
         #[arg(allow_hyphen_values = true)]
         text: String,
