@@ -1,16 +1,14 @@
-This is the thread `{name}`: your conversation with the user so far,
-oldest first. It stands in for the context you no longer have. As it
-grows, older turns are shown as summaries.
+{opening}
 
 A summary leaves most things out, and what it keeps may be wrong or out
 of date: it shows where to look, not what to rely on. So when your work
 depends on something a summary says, read what it was written from
 before you go on:
 - Search for the names the summary uses, and for other words a later
-  line might use: `ai thread grep -i <pattern>`. The newest matches
+  line might use: `ai thread grep{-t} -i <pattern>`. The newest matches
   print first, each cut around the word; zoom its id to read it whole.
   Add `--tool-output` to search what tools printed.
-- Open the summary: `ai thread zoom 8+4` prints the lines beneath it.
+- Open the summary: `ai thread zoom{-t} 8+4` prints the lines beneath it.
   Zoom the one that looks relevant, and again, until you reach the
   items.
 What no line mentions may still be in the thread, so search before you

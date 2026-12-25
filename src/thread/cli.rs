@@ -936,9 +936,10 @@ fn read_branch(s: &Snapshot, c: Option<&Current>, counts: Counts) -> Result<Opti
 }
 
 /// The view of the branch `c` reads in snapshot `s` of thread `t` in `store`, by `counts`, as its
-/// [`Branch::entries`], with what it says of the thread's part beside its pair ([`role`]).
-/// `None` while that branch holds no item, unless the view has a role to tell: a new pair, and
-/// a new thread whose pair is made, have theirs from their first session.
+/// [`Branch::entries`], with what it says of the thread's part beside its pair ([`role`]) when
+/// `c`, the session attached to `t`, is there to be told. `None` while that branch holds no
+/// item, unless the view has a role to tell: a new pair, and a new thread whose pair is made,
+/// have theirs from their first session.
 fn view_in(
     store: &Store,
     t: &Thread,
@@ -951,12 +952,17 @@ fn view_in(
         None => false,
     };
     let role = role(t.name(), has_pair);
-    let branch = match (read_branch(s, c, counts)?, &role) {
-        (Some(b), _) => b,
-        (None, Some(_)) => Branch::load(s, None, counts)?,
-        (None, None) => return Ok(None),
+    let branch = match (read_branch(s, c, counts)?, c, &role) {
+        (Some(b), _, _) => b,
+        (None, Some(_), Some(_)) => Branch::load(s, None, counts)?.attached(),
+        _ => return Ok(None),
     };
     Ok(Some(branch.entries(t.name(), role.as_deref())))
+}
+
+/// What a reader is told in place of the view of thread `t`, which holds nothing.
+fn nothing_yet(t: &Thread) -> String {
+    format!("Thread {} holds nothing yet.\n", t.name())
 }
 
 /// The thread's latest snapshot, once the lines the view of `branch` (read in it) needs are
@@ -2428,15 +2434,16 @@ pub struct ThreadView {
     /// The project's threads with this one marked, as [`listing`] prints them; `None` when the
     /// project has no other, and then its `[threads.<name>]` tables are not read.
     pub threads: Option<String>,
-    /// The thread's view, as its [`Branch::entries`].
+    /// The thread's view, as its [`Branch::entries`], or that it holds nothing yet.
     pub entries: Vec<String>,
 }
 
 /// The thread view `ai view` prints after the memory: [`pick`]'s thread in `homes`, of the
 /// session's branch when it is attached there, else of the newest. Unnamed, a session reads only
-/// the thread it is attached to, and outside a project with threads there is none. `None` too
-/// while the branch holds no item, unless the view has a role to tell ([`view_in`]). It writes
-/// nothing to the thread: a turn of the session not synced yet is not in it. Outside a project,
+/// the thread it is attached to, and outside a project with threads there is none. `None` too for
+/// the session of a thread while its branch holds no item, unless the view has a role to tell
+/// ([`view_in`]); any other reader is told that the thread holds nothing yet. It writes nothing
+/// to the thread: a turn of the session not synced yet is not in it. Outside a project,
 /// and in one with no thread, the session is not asked for: no thread is there for it to read,
 /// so the memory's view prints wherever `ai view` runs.
 pub fn thread_view(
@@ -2464,8 +2471,10 @@ pub fn thread_view(
         }
     };
     let (store, t, c) = pick(homes, cwd, name, c, "ai view <name>")?;
-    let Some(entries) = view_in(&store, &t, &t.snapshot()?, c.as_ref(), counts(&store)?)? else {
-        return Ok(None);
+    let entries = match view_in(&store, &t, &t.snapshot()?, c.as_ref(), counts(&store)?)? {
+        Some(entries) => entries,
+        None if c.is_some() => return Ok(None),
+        None => vec![nothing_yet(&t)],
     };
     let all = store.list()?;
     let threads = match all.iter().any(|i| i.name != t.name()) {
@@ -2541,7 +2550,7 @@ fn view(
         counts(&store)?,
     )?
     else {
-        writeln!(out, "Thread {} holds nothing yet.", t.name())?;
+        write!(out, "{}", nothing_yet(&t))?;
         return Ok(ExitCode::SUCCESS);
     };
     let command = format!("ai thread view {}", t.name());

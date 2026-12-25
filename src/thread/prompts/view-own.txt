@@ -1,0 +1,3 @@
+This is the thread `{name}`: your conversation with the user so far,
+oldest first. It stands in for the context you no longer have. As it
+grows, older turns are shown as summaries.
