@@ -47,6 +47,8 @@
               ./src
               ./tests
               ./tools/convert
+              # Built into the program: `ai --notices` prints it.
+              ./THIRD-PARTY-NOTICES.txt
               (lib.fileset.maybeMissing ./spec)
             ];
           };

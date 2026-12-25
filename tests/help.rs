@@ -52,6 +52,15 @@ fn version_long_and_short() {
     assert_eq!(short, format!("ai {version}\n"));
 }
 
+/// `--notices` prints THIRD-PARTY-NOTICES.txt as it is, where `ai` was never set up.
+#[test]
+fn notices_need_no_setup() {
+    let tmp = TempDir::new().unwrap();
+    std::fs::create_dir(tmp.path().join("home")).unwrap();
+    let o = common::ai(tmp.path()).arg("--notices").output().unwrap();
+    assert_eq!(common::ok(&o), include_str!("../THIRD-PARTY-NOTICES.txt"));
+}
+
 /// Help written to a pipe is plain: no escape byte, though help is coloured on a terminal.
 #[test]
 fn help_to_a_pipe_is_plain() {

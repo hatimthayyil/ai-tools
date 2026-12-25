@@ -54,9 +54,12 @@ fn styles() -> Styles {
     about = "Memory, threads and transcript backup for AI coding agents.",
     styles = styles()
 )]
+#[command(arg_required_else_help = true)]
 struct Cli {
+    #[arg(long, help = "print the notices of the word tables built into ai")]
+    notices: bool,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -126,20 +129,26 @@ fn main() -> ExitCode {
              behind: {e}"
         );
     }
-    let result = match Cli::parse().command {
-        Command::Memory(cli) => cli.exec(),
-        Command::Notes(cli) => cli.exec(),
-        Command::Thread(cli) => cli.exec(),
-        Command::Resume(cli) => cli.exec(),
-        Command::View(cli) => cli.exec(),
-        Command::Page(cli) => cli.exec(),
-        Command::Init(cli) => cli.exec(),
-        Command::Commit(cli) => cli.exec(),
-        Command::Backup(cli) => cli.exec(),
-        Command::Git(cli) => cli.exec(),
-        Command::Convert(cli) => cli.exec(),
-        Command::Completions { shell } => completions(&shell),
-        Command::Man { dir } => man(&dir),
+    let cli = Cli::parse();
+    // Without `--notices`, clap gives a command: `arg_required_else_help` answers a bare `ai`.
+    // With it, a command is left unrun, as `--version` leaves one.
+    let result = match cli.command {
+        Some(command) if !cli.notices => match command {
+            Command::Memory(cli) => cli.exec(),
+            Command::Notes(cli) => cli.exec(),
+            Command::Thread(cli) => cli.exec(),
+            Command::Resume(cli) => cli.exec(),
+            Command::View(cli) => cli.exec(),
+            Command::Page(cli) => cli.exec(),
+            Command::Init(cli) => cli.exec(),
+            Command::Commit(cli) => cli.exec(),
+            Command::Backup(cli) => cli.exec(),
+            Command::Git(cli) => cli.exec(),
+            Command::Convert(cli) => cli.exec(),
+            Command::Completions { shell } => completions(&shell),
+            Command::Man { dir } => man(&dir),
+        },
+        _ => notices(),
     };
     match result {
         Ok(code) => code,
@@ -153,6 +162,13 @@ fn main() -> ExitCode {
             code
         }
     }
+}
+
+/// Prints THIRD-PARTY-NOTICES.txt as the file is. It is built into `ai`, so that a copy of the
+/// program alone carries the notices.
+fn notices() -> anyhow::Result<ExitCode> {
+    io::stdout().write_all(include_str!("../THIRD-PARTY-NOTICES.txt").as_bytes())?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Prints the script that registers `ai`'s completion with `shell`: on each Tab it runs the `ai`

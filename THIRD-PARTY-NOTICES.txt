@@ -1,5 +1,5 @@
-ai-tools is licensed under the Apache License 2.0 (LICENSE). Two files of it are made from the work
-of others, and hold it in changed form:
+ai-tools is licensed under the Apache License 2.0 (LICENSE in its source). Two files of it are made
+from the work of others, and hold it in changed form:
 
   src/index/american.txt     from VarCon 2020.12.07, http://wordlist.aspell.net/
   src/index/inflections.txt  from the English Speller Database (ESDB) of 2026-12-04,
