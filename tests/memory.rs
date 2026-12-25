@@ -2334,6 +2334,7 @@ fn stats_count_notes_from_the_store_and_reads_from_the_usage_log() {
         call("20200301T092000Z", "zoom", true, a.0, a.1, "s1"),
         call("20200301T092100Z", "zoom", true, a.0, a.1, "s1"),
         call("20200301T092200Z", "grep", false, a.0, a.1, "s1"),
+        call("20200301T092230Z", "index", true, a.0, a.1, "s1"),
         call("20200301T092300Z", "prompt-hook", true, a.0, a.1, "s1"),
         call("20200301T092400Z", "prompt-hook", true, a.0, a.1, "s1")
             .replace(r#""args":[]"#, r#""args":["reminded","periodic"]"#),
@@ -2342,6 +2343,7 @@ fn stats_count_notes_from_the_store_and_reads_from_the_usage_log() {
         call("20200302T095900Z", "view", true, b.0, b.1, "s2"),
         call("20200302T100500Z", "show", true, b.0, b.1, "s2"),
         call("20200302T120000Z", "view", true, b.0, b.1, "s3"),
+        call("20200302T120030Z", "index", false, b.0, b.1, "s3"),
         call("20200302T120100Z", "note", false, b.0, b.1, "s3"),
         call("20200302T120200Z", "note", true, b.0, b.1, "s3"),
         call("20200302T130000Z", "build", true, b.0, b.1, "s3"),
@@ -2350,18 +2352,18 @@ fn stats_count_notes_from_the_store_and_reads_from_the_usage_log() {
 
     let sessions = "\n\
          3 sessions, 3 woke.\n\
-         Per woken session: 1.0 notes, 0.7 zooms, 0.0 greps, 0.3 shows.\n\
-         Of these, 67% noted, 33% zoomed, 0% grepped, 33% showed.\n\
+         Per woken session: 1.0 notes, 0.7 zooms, 0.0 greps, 0.3 indexes, 0.3 shows.\n\
+         Of these, 67% noted, 33% zoomed, 0% grepped, 33% indexed, 33% showed.\n\
          2 prompts hooked, 1 reminded (1 periodic).\n\
-         Failed: 1 note, 1 grep.\n";
+         Failed: 1 note, 1 grep, 1 index.\n";
     let r = run(&d, &["stats", "--since", "2020-03-01"]);
     assert_eq!(
         r.stdout,
         "Since 2020-03-01, UTC.\n\
-         day         view  note  zoom  grep  show\n\
-         2020-03-01     1     2     2     0     0\n\
-         2020-03-02     2     2     0     0     1\n\
-         all            3     4     2     0     1\n"
+         day         view  note  zoom  grep index  show\n\
+         2020-03-01     1     2     2     0     1     0\n\
+         2020-03-02     2     2     0     0     0     1\n\
+         all            3     4     2     0     1     1\n"
             .to_string()
             + sessions,
         "{}",
@@ -2371,18 +2373,18 @@ fn stats_count_notes_from_the_store_and_reads_from_the_usage_log() {
     assert_eq!(
         r.stdout,
         "Since 2020-03-01, UTC.\n\
-         repo    view  note  zoom  grep  show\n\
-         acme/a     1     2     2     0     0\n\
-         acme/b     2     1     0     0     1\n\
-         -          0     1     0     0     0\n\
-         all        3     4     2     0     1\n"
+         repo    view  note  zoom  grep index  show\n\
+         acme/a     1     2     2     0     1     0\n\
+         acme/b     2     1     0     0     0     1\n\
+         -          0     1     0     0     0     0\n\
+         all        3     4     2     0     1     1\n"
             .to_string()
             + sessions
     );
     let r = run(&d, &["stats", "--since", "2020-02-01", "--by", "session"]);
     assert!(
         r.stdout
-            .contains("\ns0          1     1     0     0     0\n")
+            .contains("\ns0          1     1     0     0     0     0\n")
             && r.stdout.contains("\n4 sessions, 4 woke.\n"),
         "{}",
         r.stdout
@@ -2390,7 +2392,7 @@ fn stats_count_notes_from_the_store_and_reads_from_the_usage_log() {
     let r = run(&d, &["stats", "--since", "2020-03-02", "--by", "agent"]);
     assert!(
         r.stdout.contains(
-            "\ncodex     2     1     0     0     1\n-         0     1     0     0     0\n"
+            "\ncodex     2     1     0     0     0     1\n-         0     1     0     0     0     0\n"
         ),
         "{}",
         r.stdout

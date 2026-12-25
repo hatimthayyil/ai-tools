@@ -2,7 +2,8 @@
 //! which packs `~/ai` as `[store] gc-threshold` says.
 
 use std::{
-    collections::BTreeMap,
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
     env, fmt, fs,
     io::{self, IsTerminal, Read, Write},
     ops::Range,
@@ -19,6 +20,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use clap_complete::{ArgValueCandidates, ArgValueCompleter};
 use jiff::Timestamp;
+use regex::RegexBuilder;
 
 use crate::{
     backup, error,
@@ -28,6 +30,7 @@ use crate::{
         self, Harness, Launch, Launcher,
         hook::{Answer, Began, Event, Hook, Kind},
     },
+    index::{self, Asked, Index, Names, Note, Turns, pieces, told},
     page,
     progress::{About, Mode, Past, Progress},
     project::Project,
@@ -36,7 +39,7 @@ use crate::{
     settings_file::{FILE, Homes},
     summariser::{self, Backend, WAIT},
     tell::{gather, tell},
-    text::plural,
+    text::{plural, word},
     thread::{
         complete,
         id::Id,
@@ -203,6 +206,16 @@ enum Command {
         shown: Shown,
         #[arg(long, help = "also search tool output")]
         tool_output: bool,
+    },
+    #[command(
+        about = "list the words found with a word, or that set a run of turns apart: what to search for.",
+        after_help = INDEX_HELP
+    )]
+    Index {
+        #[command(flatten)]
+        targets: Targets,
+        #[command(flatten)]
+        asked: Asked,
     },
     #[command(
         about = "write a thread's summary lines that are ready, or one line, stopping at the first that fails."
@@ -435,6 +448,64 @@ struct Targets {
     session: Session,
 }
 
+/// A thread of a store, with the session when it is attached to that thread.
+type Picked = (Thread, Option<Current>);
+
+impl Targets {
+    /// The threads, as [`pick`] resolves each. `usage` shows how to name one.
+    fn pick(
+        self,
+        homes: &Homes,
+        cwd: &Path,
+        usage: &str,
+    ) -> Result<Vec<(Store, Thread, Option<Current>)>> {
+        let names = once(self.threads);
+        let c = self.session.current()?;
+        match names.is_empty() {
+            true => Ok(vec![pick(homes, cwd, None, c, usage)?]),
+            false => names
+                .into_iter()
+                .map(|n| pick(homes, cwd, Some(n), c.clone(), usage))
+                .collect(),
+        }
+    }
+
+    /// The store and the threads, each by itself: one that is not there, or whose attachments
+    /// cannot be read, is an error in its own place. Whether the session is attached to a thread
+    /// that is named is asked of that thread, so another that cannot be read is in no way of it,
+    /// where [`pick`] fails if any cannot be.
+    fn each(self, homes: &Homes, cwd: &Path, usage: &str) -> Result<(Store, Vec<Result<Picked>>)> {
+        let names = once(self.threads);
+        let c = self.session.current()?;
+        if names.is_empty() {
+            let (store, t, c) = pick(homes, cwd, None, c, usage)?;
+            return Ok((store, vec![Ok((t, c))]));
+        }
+        let store = Store::open_in(homes, cwd)?;
+        let named = |name: String| {
+            let t = store.existing(&name)?;
+            let here = match &c {
+                Some(c) => store.attached_to(&t, c.harness.name(), &c.session)?,
+                None => false,
+            };
+            Ok((t, c.clone().filter(|_| here)))
+        };
+        let each = names.into_iter().map(named).collect();
+        Ok((store, each))
+    }
+}
+
+/// `names`, each where it first comes.
+fn once(names: Vec<String>) -> Vec<String> {
+    let mut once: Vec<String> = Vec::new();
+    for n in names {
+        if !once.contains(&n) {
+            once.push(n);
+        }
+    }
+    once
+}
+
 /// A session a command names.
 #[derive(Clone)]
 struct Current {
@@ -575,7 +646,7 @@ impl Cli {
         }
     }
 
-    /// Runs in `cwd` on `homes`, printing to `out`; views, zooms and searches print whole on a
+    /// Runs in `cwd` on `homes`, printing to `out`; views, zooms, searches and indexes print whole on a
     /// `terminal`.
     /// Events commit the store: creating, renaming, moving or removing a thread, attaching,
     /// detaching, resuming, a build but the background summariser's, and the hook events of
@@ -619,6 +690,7 @@ impl Cli {
             | Command::View { .. }
             | Command::Zoom { .. }
             | Command::Grep { .. }
+            | Command::Index { .. }
             | Command::Build(_)
             | Command::Sync { .. }
             | Command::SessionName { .. }
@@ -682,6 +754,7 @@ impl Command {
                 tool_output,
                 terminal,
             ),
+            Command::Index { targets, asked } => index(homes, cwd, out, targets, &asked, terminal),
             Command::Build(a) => build_cmd(homes, cwd, out, a),
             Command::Backup => super::backup::check(homes, out, &mut io::stderr()),
             Command::Sync { session } => sync(homes, cwd, out, session),
@@ -2515,20 +2588,7 @@ fn grep(
     terminal: bool,
 ) -> Result<ExitCode> {
     let usage = "ai thread grep -t <name> <pattern>";
-    let c = targets.session.current()?;
-    let mut names: Vec<String> = Vec::new();
-    for n in targets.threads {
-        if !names.contains(&n) {
-            names.push(n);
-        }
-    }
-    let picked = match names.is_empty() {
-        true => vec![pick(homes, cwd, None, c, usage)?],
-        false => names
-            .into_iter()
-            .map(|n| pick(homes, cwd, Some(n), c.clone(), usage))
-            .collect::<Result<_>>()?,
-    };
+    let picked = targets.pick(homes, cwd, usage)?;
     let re = pat.regex()?;
     let several = picked.len() > 1;
     // A match shown: the thread it is in, the items its lines span, and its lines.
@@ -2608,6 +2668,145 @@ fn grep(
         render,
     )?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// What `ai thread index --help` shows after its options.
+const INDEX_HELP: &str = "\
+For a word, the keywords are the words found near it more often than chance would have it. For an id, they are the words that its turns or items hold more often than the rest of the thread does: 8+4 is turns 8 to 11, and 12.3+7 is items 3 to 9 of turn 12. Common words are not left out.
+
+  near-WORD  how many messages hold the keyword near the word asked about
+  in-ID      how many messages of the id hold the keyword
+  messages   how many messages of the thread hold it in all
+
+A long message is read in pieces of about 60 words, and two words are near each other when one piece holds both. Messages, replies and agents' reports are counted. Tool calls and their output are not.
+
+Strongest first: the less likely it is that chance put a keyword there, the earlier it comes. A word is too weak to list when its log-likelihood ratio is under 15, or when only one message holds it near the word asked about.
+
+The forms of a word count as one word, in upper or lower case: license, licensed and licence are one, approve and approval are two. A table of English tells the forms. A word that it lacks joins its plain form only when a message holds that: without restack, restacked and restacking are two words. A word that is written in capitals alone, like SAT, is a form of no other. The forms shown for a keyword are those that find the messages of its first number.
+
+For a word that is not written, there are suggestions. Nearest first: the words one change away, then those that contain what was typed, then those two changes away. A change is a letter added, dropped or replaced, or two neighbours swapped. For a short word, fewer changes are allowed. Words are compared without their accents, and Arabic and Hebrew ones without their vowel signs and other marks. One that differs in these alone comes first.
+
+The index counts whole words. It leaves out numbers, hashes, dates, and unbroken runs of more than 100 letters. grep also matches inside longer words, and searches tool calls and summary lines, so it can find more than the index counts. Everything is counted from the thread on each run.
+
+Exit status: 0 for an answer, also when the word is not written. 1 for what is not one word, and for a thread that is not there, cannot be read or lacks the id. Of several threads, the others still answer.";
+
+/// What the index of each picked thread's branch (the session's, else the newest) says to `asked`,
+/// thread by thread in the order named, an empty line between two: whole on a `terminal`, else in
+/// parts read on with `ai page`. A thread that is not there, cannot be read or lacks the id asked
+/// about is told on stderr, and makes the status 1.
+fn index(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    targets: Targets,
+    asked: &Asked,
+    terminal: bool,
+) -> Result<ExitCode> {
+    let (store, each) = targets.each(homes, cwd, "ai thread index -t <name> <word>")?;
+    let (counts, asked_of) = (counts(&store)?, each.len());
+    // The names of the projects: "quilts" is no form of "quilt".
+    let projects: HashSet<String> = (complete::folders(homes).iter())
+        .map(|p| p.to_lowercase())
+        .collect();
+    let id = Id::parse(&asked.what);
+    let (mut answers, mut command) = (Vec::new(), String::from("ai thread index"));
+    for picked in each {
+        let read = picked.and_then(|(t, session)| {
+            let branch = indexed(&t.snapshot()?, session.as_ref(), counts)?;
+            Ok((t, branch))
+        });
+        let (t, branch) = match read {
+            Ok(read) => read,
+            Err(e) if asked_of == 1 => return Err(e),
+            Err(e) => {
+                eprintln!("{}", error::line(&e));
+                continue;
+            }
+        };
+        let made = |notes| Index::new(notes, projects.clone());
+        command += &format!(" -t {}", t.name());
+        let Some(answer) = index_says(&branch, asked, made) else {
+            eprintln!("Thread {} has no {} on this branch.", t.name(), asked.what);
+            continue;
+        };
+        let names = Names {
+            ai: "ai thread",
+            pick: format!(" -t {}", t.name()),
+            store: format!("thread {}", t.name()),
+            note: "message",
+            beside: "near",
+            turns: Some(Turns {
+                store: branch.turns(),
+                part: id.and_then(|id| branch.turns_of(id)),
+            }),
+            id: &|n| branch.items_id(&(n..n + 1)).to_string(),
+            elsewhere: &|w| {
+                let re = RegexBuilder::new(&regex::escape(w))
+                    .case_insensitive(true)
+                    .build();
+                re.is_ok_and(|re| !branch.grep(&re, false, &Shown::default()).is_empty())
+            },
+        };
+        answers.push(told(&answer, &asked.what, &names)?);
+    }
+    let status = match answers.len() == asked_of {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    };
+    if answers.is_empty() {
+        return Ok(status);
+    }
+    for a in asked.args() {
+        command += &format!(" {}", word(&a));
+    }
+    page::print(
+        out,
+        &page::cache()?,
+        &command,
+        &answers.join("\n"),
+        terminal,
+    )?;
+    Ok(status)
+}
+
+/// The branch that `c` reads in `s`, with no items when the thread has none.
+fn indexed(s: &Snapshot, c: Option<&Current>, counts: Counts) -> Result<Branch> {
+    match read_branch(s, c, counts)? {
+        Some(b) => Ok(b),
+        None => Branch::load(s, None, counts),
+    }
+}
+
+/// What the index of the items of `branch` says to `asked`. Each is a note, and what it says is cut
+/// into pieces; `made` makes the index of the notes. None if `asked` is an id that the branch doesn't
+/// have.
+fn index_says<'a>(
+    branch: &'a Branch,
+    asked: &Asked,
+    made: impl FnOnce(Vec<Note<'a>>) -> Index<'a>,
+) -> Option<index::Answer> {
+    // No branch has an id of no turns, `5+0`, which `Id` does not read.
+    if let Some((first, n)) = asked.what.split_once('+')
+        && !n.is_empty()
+        && n.bytes().all(|b| b == b'0')
+        && Id::parse(first).is_some()
+    {
+        return None;
+    }
+    let notes = (branch.said())
+        .map(|text| Note {
+            text: text.unwrap_or_default(),
+            pieces: (text.map(pieces).unwrap_or_default().into_iter())
+                .map(Cow::Owned)
+                .collect(),
+        })
+        .collect();
+    let index = made(notes);
+    let Some(id) = Id::parse(&asked.what) else {
+        return Some(index.word(&asked.what, asked.limit()));
+    };
+    let r = branch.positions(id)?;
+    Some(index.span(r.start, r.len(), asked.limit()))
 }
 
 /// What `ai thread reply --help` shows after its options.
@@ -2929,6 +3128,9 @@ fn outcome(t: &Thread, out: &mut dyn Write, built: &Built) -> Result<ExitCode> {
     }
     Ok(ExitCode::FAILURE)
 }
+
+#[cfg(test)]
+mod index_replay;
 
 #[cfg(test)]
 mod tests {

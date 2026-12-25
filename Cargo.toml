@@ -4,8 +4,8 @@ version = "0.21.1"
 edition = "2024"
 description = "Memory, threads and transcript backup for AI coding agents"
 repository = "https://github.com/hatimthayyil/ai-tools"
-license = "Apache-2.0"
-include = ["/src", "/tests", "/tools/convert", "/LICENSE", "/README.md", "/Cargo.toml", "/Cargo.lock"]
+license = "Apache-2.0 AND BSD-Mark-Modifications AND WordNet AND LicenseRef-ESDB AND LicenseRef-VarCon"
+include = ["/src", "/tests", "/tools/convert", "/tools/word-tables", "/LICENSE", "/THIRD-PARTY-NOTICES.txt", "/README.md", "/Cargo.toml", "/Cargo.lock"]
 
 [[bin]]
 name = "ai"
@@ -45,6 +45,7 @@ toml = { version = "1.1.8", default-features = false, features = ["std", "serde"
 toml_edit = "0.25.17"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "std"] }
+unicode-normalization = "0.1.25"
 uuid = { version = "1.28.0", features = ["v4"] }
 
 [profile.dev.package."*"]

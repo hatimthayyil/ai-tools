@@ -1,0 +1,21 @@
+---
+source: tests/index_cli.rs
+expression: "thread_index(root, &[\"glazed\"])"
+---
+thread pots: 48 turns, 96 messages
+glazed: 8 messages (glaze, glazing, glazed, glazes)
+
+keywords: 10, strongest first
+near-glazed  messages  word
+          8         8  kiln
+          5         5  bisque
+          4         4  bowls
+          4         4  crawled, crawling, crawls
+          4         4  is
+          3         3  does, done
+          3         3  in
+          3         3  it
+          2         2  cone
+          2         2  not
+
+search: ai thread grep -t pots -i kiln

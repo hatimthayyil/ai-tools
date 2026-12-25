@@ -1,0 +1,13 @@
+---
+source: tests/index_cli.rs
+expression: "index(tmp.path(), &[\"kiln\"])"
+---
+memory: 60 notes
+kiln: 8 notes (kiln, kilns)
+
+keywords: 2, strongest first
+with-kiln  notes  word
+        8      8  glaze, glazing
+        4      4  bisque
+
+search: ai memory grep -i -e glaze -e glazing

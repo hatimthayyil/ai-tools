@@ -4,7 +4,7 @@ expression: help
 ---
 Memory, threads and transcript backup for AI coding agents.
 
-Usage: ai <COMMAND>
+Usage: ai [OPTIONS] [COMMAND]
 
 Commands:
   memory       Permanent memory for AI agents.
@@ -24,5 +24,6 @@ Commands:
   help         Print this message or the help of the given subcommand(s)
 
 Options:
+      --notices  print the notices of the word tables built into ai
   -h, --help     Print help
   -V, --version  Print version

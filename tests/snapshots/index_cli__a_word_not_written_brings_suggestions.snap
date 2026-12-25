@@ -1,0 +1,10 @@
+---
+source: tests/index_cli.rs
+expression: "index(root, &[\"glase\"])"
+---
+memory: 60 notes
+glase: 0 notes as a word
+
+suggestions: 1, nearest first
+notes  word
+    8  glaze

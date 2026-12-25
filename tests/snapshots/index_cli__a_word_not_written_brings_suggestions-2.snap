@@ -1,0 +1,16 @@
+---
+source: tests/index_cli.rs
+expression: "index(root, &[\"ing\"])"
+---
+memory: 60 notes
+ing: 0 notes as a word
+
+suggestions: 5, nearest first
+notes  word
+    2  in
+    8  glazing
+    3  crawling
+    1  firing
+    1  mooring
+
+search: ai memory grep -i ing

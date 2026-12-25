@@ -20,6 +20,7 @@ Commands:
   sync     copy this session's new entries into its thread.
   zoom     open a line of the view, or any turn, item or range.
   grep     search a thread: messages, replies, tool calls and summary lines, newest first.
+  index    list the words found with a word, or that set a run of turns apart: what to search for.
   build    write a thread's summary lines that are ready, or one line, stopping at the first that
            fails.
   backup   where the bytes every thread in ~/ai read of harness files are: backed up, not yet, or

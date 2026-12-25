@@ -15,7 +15,7 @@ use crate::{
     thread::{
         model::Transcript,
         record::Binding,
-        store::{Store, Thread},
+        store::{Store, Thread, only_one},
     },
 };
 
@@ -103,11 +103,32 @@ impl Store {
             return Ok(None);
         };
         let t = self.thread(&name)?;
-        let b = t.snapshot()?.binding(harness, session)?.with_context(|| {
-            format!(
-                "Session {harness} {session} is attached to {name}, which holds no record of it."
-            )
-        })?;
+        let b = bound(&t, harness, session)?;
         Ok(Some((t, b)))
     }
+
+    /// Whether `session` is attached to `t`, with the errors of [`Store::attached`] when it is: if
+    /// it is attached to another thread too, or `t` holds no record of it. Another thread whose
+    /// attachments cannot be read is passed over.
+    pub fn attached_to(&self, t: &Thread, harness: &str, session: &str) -> Result<bool> {
+        let _lock = self.session_lock(harness, session)?;
+        if !t.holds(harness, session)? {
+            return Ok(false);
+        }
+        let owners = (self.threads()?.into_iter())
+            .filter(|o| o.holds(harness, session).unwrap_or(false))
+            .map(|o| o.name().to_string())
+            .collect();
+        only_one(harness, session, owners)?;
+        bound(t, harness, session)?;
+        Ok(true)
+    }
+}
+
+/// The binding of `session`, which is attached to `t`, there.
+fn bound(t: &Thread, harness: &str, session: &str) -> Result<Binding> {
+    let name = t.name();
+    t.snapshot()?.binding(harness, session)?.with_context(|| {
+        format!("Session {harness} {session} is attached to {name}, which holds no record of it.")
+    })
 }

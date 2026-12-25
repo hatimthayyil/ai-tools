@@ -15,9 +15,11 @@ Threads run in Claude Code for now. A Codex or Pi session can be attached to a t
 
 `ai memory` is one memory shared by every agent in every project. An agent records what it learns with `ai memory note`. Older notes are folded into a tree of summaries, so `ai memory view` prints the whole memory as one short page. Any line of that page opens into the notes it was made from, and `ai memory grep` searches every note.
 
+Given a word, `ai memory index` lists keywords: the words found in the same notes more often than chance would have it. Given a span, such as `2048+128` for the 128 notes from note 2048 on, it lists the words distinctive of those notes. For a word that no note has, it suggests words that are spelled much like it or contain it. `-m` sets how many it lists. Unlike `grep`, it counts whole words, ignores case, and joins the forms of a word, such as `license` and `licensed`.
+
 ### Threads
 
-A thread is a named, long-running conversation in a project, such as `main` or `review`. Sessions attach to it, and every message, reply and tool call is recorded. The thread's view shows the newest turns in full and the older ones as summaries you can open. `/fold` ends a full session with a handoff and goes on in a new one, which starts from the memory and the thread's view.
+A thread is a named, long-running conversation in a project, such as `main` or `review`. Sessions attach to it, and every message, reply and tool call is recorded. The thread's view shows the newest turns in full and the older ones as summaries you can open. `ai thread index` lists keywords as `ai memory index` does, for a word or a span of turns. `/fold` ends a full session with a handoff and goes on in a new one, which starts from the memory and the thread's view.
 
 ### Backup
 
@@ -125,6 +127,7 @@ ai memory note "<text>"        # record one short line
 ai memory view                 # print the memory as one view
 ai memory zoom <id>            # open a line of the view
 ai memory grep <pattern>       # search every note, newest first
+ai memory index <word|id>      # list the words found with a word, or distinctive of a span of notes
 
 # Threads
 ai thread new <name>           # create an empty thread
@@ -133,6 +136,7 @@ ai thread list                 # list the project's threads and their sessions
 ai thread view [name]          # print a thread's view
 ai thread zoom <id>            # open a line of the view, or any turn
 ai thread grep <pattern>       # search a thread, newest first
+ai thread index <word|id>      # list the words found near a word, or distinctive of a span of turns
 ai thread attach <name>        # attach this session to a thread
 ai thread detach               # detach this session from its thread
 ai thread rename <old> <new>   # rename a thread
@@ -171,6 +175,8 @@ Each command's `--help` has the detail.
 
 `ai memory` ports Victor Taelin's [OptMem](https://github.com/VictorTaelin/OptMem) to Rust.
 
+`ai` has two word tables built in, made from [VarCon](http://wordlist.aspell.net/) and the [English Speller Database](https://github.com/en-wl/wordlist). `ai --notices` prints their notices.
+
 ## Licence
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE). The word tables built into `ai` are made from others' data, on the terms in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

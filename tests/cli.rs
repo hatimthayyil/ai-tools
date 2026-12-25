@@ -1351,13 +1351,13 @@ fn every_command_logs_one_usage_line() {
     exit_code: 0
     ----- stdout -----
     Since [DATE], UTC.
-    agent  view  note  zoom  grep  show
-    pi        1     1     1     1     1
-    all       1     1     1     1     1
+    agent  view  note  zoom  grep index  show
+    pi        1     1     1     1     0     1
+    all       1     1     1     1     0     1
 
     2 sessions, 1 woke.
-    Per woken session: 1.0 notes, 1.0 zooms, 1.0 greps, 0.0 shows.
-    Of these, 100% noted, 100% zoomed, 100% grepped, 0% showed.
+    Per woken session: 1.0 notes, 1.0 zooms, 1.0 greps, 0.0 indexes, 0.0 shows.
+    Of these, 100% noted, 100% zoomed, 100% grepped, 0% indexed, 0% showed.
     Failed: 1 note, 1 zoom.
 
     ----- stderr -----

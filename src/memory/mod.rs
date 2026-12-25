@@ -7,6 +7,7 @@ mod config;
 mod cover;
 mod grep;
 mod hook;
+mod index;
 mod meta;
 pub mod prov;
 mod record;
