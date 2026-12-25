@@ -1,0 +1,172 @@
+//! An index's answer as it is printed: a few lines of a name and its value, then a table.
+
+use std::{iter, sync::LazyLock};
+
+use anyhow::{Result, bail};
+use regex::Regex;
+
+use crate::{
+    index::{
+        Answer, Entry, Reading, Said,
+        words::{LONGEST, has_long_run, words},
+    },
+    text::{plural, word},
+};
+
+/// How the answers about a store name it and what is in it.
+pub struct Names<'a> {
+    /// The command of the store, `ai memory`, whose `index`, `grep` and `zoom` the answers name.
+    pub ai: &'static str,
+    /// The store: `memory`.
+    pub store: String,
+    /// What a note is called: "note".
+    pub note: &'static str,
+    /// The id of a note, given its number.
+    pub id: &'a dyn Fn(usize) -> String,
+}
+
+impl Names<'_> {
+    /// The line of the command that finds every note with one of `forms`.
+    fn search(&self, forms: &[String]) -> String {
+        let forms = match forms {
+            [w] => format!(" {}", word(w)),
+            ws => ws.iter().map(|w| format!(" -e {}", word(w))).collect(),
+        };
+        format!("search: {} grep -i{forms}\n", self.ai)
+    }
+
+    /// The line of the command that lists all `n` words of the answer to `asked`.
+    fn all(&self, asked: &str, n: usize) -> String {
+        format!("all: {} index {} -m {n}\n", self.ai, word(asked))
+    }
+
+    fn notes(&self, n: usize) -> String {
+        plural(n as u64, self.note)
+    }
+}
+
+/// The index's `answer` to `asked`, as lines. An error when `asked` is not one word.
+pub fn told(answer: &Answer, asked: &str, names: &Names) -> Result<String> {
+    let note = names.note;
+    match answer.said {
+        Said::NotOneWord(0) => bail!(
+            "'{asked}' {}. Search for it: {} grep -F {}{}",
+            match has_long_run(asked) {
+                true => format!("is not one word: a word has at most {LONGEST} letters"),
+                false => "holds no word: numbers, hashes and dates are not counted".into(),
+            },
+            names.ai,
+            if asked.starts_with('-') { "-- " } else { "" },
+            word(asked)
+        ),
+        Said::NotOneWord(n) => bail!("'{asked}' holds {n} words. Ask for one at a time."),
+        _ => {}
+    }
+    // The word as the index reads it, which a command can name bare.
+    let asked = words(asked).join(" ");
+    let body = match &answer.said {
+        Said::Words(l) if l.shown.is_empty() => match l.weak {
+            0 => "keywords: 0 (no other words)\n".into(),
+            n => format!(
+                "keywords: 0 ({}, too weak)\n",
+                plural(n as u64, "other word")
+            ),
+        },
+        Said::Words(l) => {
+            let numbers = |e: &Entry| vec![e.in_notes, e.in_all_notes];
+            let list = List {
+                of: "keywords",
+                order: "strongest first",
+                more: l.more,
+                titles: vec![format!("with-{asked}"), format!("{note}s")],
+                rows: (l.shown.iter())
+                    .map(|e| (numbers(e), e.forms.join(", ")))
+                    .collect(),
+            };
+            list.told(&asked, names, &names.search(&l.shown[0].forms))
+        }
+        Said::InOneNote(n) => format!(
+            "keywords: not computed (1 {note} only)\nopen: {} zoom {}\n",
+            names.ai,
+            (names.id)(*n)
+        ),
+        Said::WholeStore => format!("keywords: not computed (this is every {note})\n"),
+        Said::NotWritten | Said::NotOneWord(_) => String::new(),
+    };
+    Ok(format!("{}{body}", head(answer, &asked, names)))
+}
+
+/// The line of the store and its size, and that of what was `asked`.
+fn head(answer: &Answer, asked: &str, names: &Names) -> String {
+    let notes = match &answer.said {
+        Said::Words(l) => l.part_notes,
+        Said::InOneNote(_) => 1,
+        Said::WholeStore => answer.store_notes,
+        Said::NotWritten | Said::NotOneWord(_) => 0,
+    };
+    let forms = match (&answer.said, &answer.read) {
+        (Said::NotWritten, _) => " as a word".into(),
+        (_, Reading::Word(forms)) if *forms != [asked] => format!(" ({})", forms.join(", ")),
+        _ => String::new(),
+    };
+    format!(
+        "{}: {}\n{asked}: {}{forms}\n",
+        names.store,
+        names.notes(answer.store_notes),
+        names.notes(notes)
+    )
+}
+
+/// Words with their numbers, under a heading.
+struct List {
+    /// What the words are called.
+    of: &'static str,
+    order: &'static str,
+    /// How many more there are than rows.
+    more: usize,
+    /// The names of the numbers.
+    titles: Vec<String>,
+    /// The numbers of each word, and its forms.
+    rows: Vec<(Vec<usize>, String)>,
+}
+
+impl List {
+    /// The list as an answer to `asked`, with the command that lists all when it is cut, and the
+    /// line `search` after it.
+    fn told(self, asked: &str, names: &Names, search: &str) -> String {
+        let (shown, all) = (self.rows.len(), self.rows.len() + self.more);
+        let (count, whole) = match self.more {
+            0 => (shown.to_string(), String::new()),
+            _ => (format!("{shown} of {all}"), names.all(asked, all)),
+        };
+        let mut out = format!("\n{}: {count}, {}\n", self.of, self.order);
+        out += &table(self.titles, self.rows);
+        match format!("{whole}{search}") {
+            foot if foot.is_empty() => out,
+            foot => format!("{out}\n{foot}"),
+        }
+    }
+}
+
+/// Each row's numbers in columns under `titles`, then its word.
+fn table(titles: Vec<String>, rows: Vec<(Vec<usize>, String)>) -> String {
+    let rows: Vec<(Vec<String>, String)> = iter::once((titles, "word".into()))
+        .chain((rows.into_iter()).map(|(ns, w)| (ns.iter().map(usize::to_string).collect(), w)))
+        .collect();
+    let mut out = String::new();
+    for (row, word) in &rows {
+        for (c, n) in row.iter().enumerate() {
+            let widest = rows.iter().map(|(r, _)| width(&r[c])).max().unwrap_or(0);
+            out += &format!("{}{n}  ", " ".repeat(widest - width(n)));
+        }
+        out += &format!("{word}\n");
+    }
+    out
+}
+
+/// How many columns of a terminal `s` takes. A mark, such as an Arabic vowel sign, is on the letter
+/// before it.
+fn width(s: &str) -> usize {
+    static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{M}").expect("a regex"));
+    s.chars().count() - MARK.find_iter(s).count()
+}

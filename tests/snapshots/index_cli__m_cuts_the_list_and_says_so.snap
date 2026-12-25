@@ -1,0 +1,13 @@
+---
+source: tests/index_cli.rs
+expression: "index(tmp.path(), &[\"glazing\", \"-m\", \"1\"])"
+---
+memory: 60 notes
+glazing: 8 notes (glaze, glazing, glazed, glazes)
+
+keywords: 1 of 2, strongest first
+with-glazing  notes  word
+           8      8  kiln
+
+all: ai memory index glazing -m 2
+search: ai memory grep -i kiln

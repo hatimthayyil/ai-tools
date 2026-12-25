@@ -1,0 +1,37 @@
+---
+source: tests/help.rs
+expression: help
+---
+list the words found with a word: what else to search for.
+
+Usage: ai memory index [OPTIONS] <WORD>
+
+Arguments:
+  <WORD>  a word, in any form
+
+Options:
+  -m, --max-count <N>  list at most N keywords [default: 30]
+  -h, --help           Print help
+
+The keywords are the words found in the same notes more often than chance would have it. Common
+words are not left out.
+
+  with-WORD  how many notes hold both the keyword and the word asked about
+  notes      how many notes hold it in all
+
+Strongest first: the less likely it is that chance put a keyword there, the earlier it comes. A word
+is too weak to list when its log-likelihood ratio is under 15, or when only one note holds it with
+the word asked about.
+
+The forms of a word count as one word, in upper or lower case: license, licensed and licence are
+one, approve and approval are two. A table of English tells the forms. A word that it lacks joins
+its plain form only when a note holds that: without restack, restacked and restacking are two words.
+A word that is written in capitals alone, like SAT, is a form of no other. The forms shown for a
+keyword are those that find the notes of its first number.
+
+The index counts whole words. It leaves out numbers, hashes, dates, and unbroken runs of more than
+100 letters. grep also matches inside longer words, so it can find more notes than the index counts.
+Everything is counted from the notes on each run.
+
+Exit status: 0 for an answer, also when the word is not written. 1 for what is not one word, and
+when the notes cannot be read.

@@ -14,6 +14,7 @@ use crate::{
     error,
     file::{AtPath, pretty},
     grep::{self as pattern, Trouble},
+    index::Asked,
     log,
     memory::{
         compact::{Compactor, Event, GaveUp, Options},
@@ -21,6 +22,7 @@ use crate::{
         cover::cover,
         grep::{Grep, grep},
         hook::{REMINDED, hook},
+        index::{self, index},
         meta::{Line, Meta, dash, dated},
         prov::{self, Told},
         record::{Kind, Message, Node, Place, midnight},
@@ -152,6 +154,11 @@ enum Command {
         after_help = pattern::help("a whole message, not a line", "messages")
     )]
     Grep(Grep),
+    #[command(
+        about = "list the words found with a word: what else to search for.",
+        after_help = index::HELP
+    )]
+    Index(Asked),
     #[command(about = "open a line of the view into the four lines two levels under it.")]
     Zoom {
         #[arg(help = "a line's id, as printed: 2184+8, or 7 for message 7")]
@@ -269,6 +276,7 @@ impl Command {
             ),
             Command::Tree { cmd } => ("tree", cmd.as_ref().map(TreeCmd::typed).unwrap_or_default()),
             Command::Grep(g) => ("grep", g.typed()),
+            Command::Index(a) => ("index", a.args()),
             Command::Zoom { id, tree, meta } => (
                 "zoom",
                 std::iter::once(id.clone())
@@ -437,6 +445,7 @@ impl Command {
             },
             Command::Tree { cmd } => tree(s, out, cmd),
             Command::Grep(g) => grep(s, out, &g, rt.terminal, &(rt.views)()?),
+            Command::Index(a) => index(&s.snapshot()?, out, &a, rt.terminal, &(rt.views)()?),
             Command::Zoom { id, tree, meta } => zoom_cmd(&read_tree(s, tree)?, out, &id, rt, &meta),
             Command::Show { id } => show(&s.snapshot()?, out, &id),
             Command::Config => config(out, &(rt.config)()?),

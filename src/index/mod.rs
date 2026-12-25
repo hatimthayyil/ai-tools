@@ -1,5 +1,68 @@
 //! The index: which words the notes of a store use, so that a reader can learn a word to search
-//! for. `spec/index.qnt` specifies it.
+//! for. `spec/index.qnt` specifies it. The memory gives its notes to an
+//! [`Index`], which is made anew for each question, and [`told`] writes its answer.
 
 pub mod forms;
+mod rank;
+mod told;
 pub mod words;
+
+use clap::Args;
+
+pub use rank::{Answer, Entry, Index, Listing, MINIMUM, Measures, Note, Reading, Said, score};
+pub use told::{Names, told};
+
+/// How many words are listed at most, if `-m` gives no number.
+const LIMIT: usize = 30;
+
+/// What is asked of an index, and how many words it lists.
+#[derive(Args, Debug)]
+pub struct Asked {
+    #[arg(value_name = "WORD", help = "a word, in any form")]
+    pub what: String,
+    #[arg(
+        short = 'm',
+        long = "max-count",
+        value_name = "N",
+        default_value_t = LIMIT as u64,
+        value_parser = clap::value_parser!(u64).range(1..),
+        help = "list at most N keywords"
+    )]
+    max: u64,
+}
+
+impl Asked {
+    /// The most words to list.
+    pub fn limit(&self) -> usize {
+        self.max as usize
+    }
+
+    /// The arguments, as typed, or in an order that reads back as the same.
+    pub fn args(&self) -> Vec<String> {
+        let max = match self.limit() {
+            LIMIT => Vec::new(),
+            _ => vec!["-m".into(), self.max.to_string()],
+        };
+        match self.what.starts_with('-') {
+            true => [max, vec!["--".into(), self.what.clone()]].concat(),
+            false => [vec![self.what.clone()], max].concat(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_read_back_as_the_same() {
+        for (what, max, args) in [
+            ("ing", 30, &["ing"][..]),
+            ("ing", 9, &["ing", "-m", "9"]),
+            ("-ing", 9, &["-m", "9", "--", "-ing"]),
+        ] {
+            let what = what.into();
+            assert_eq!(Asked { what, max }.args(), args);
+        }
+    }
+}
