@@ -1,4 +1,6 @@
-//! `ai app`: what it reads of the store, whom it answers, and what it leaves alone.
+//! `ai app` as a program: what it prints and where it listens, that it leaves the store alone, and
+//! what its page and its headers say to a browser. Which threads it lists and whom it answers is in
+//! `spec/app.qnt`, and `src/app/replay.rs` tests it from there.
 
 use std::{
     collections::BTreeMap,
@@ -13,13 +15,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use ai_tools::{
-    app::{self, Index},
-    project::Project,
-    settings_file::Homes,
-    thread::Store,
-};
-use jiff::Timestamp;
+use ai_tools::{project::Project, settings_file::Homes, thread::Store};
 use regex::Regex;
 use tempfile::TempDir;
 
@@ -39,29 +35,25 @@ const PATHS: &[&str] = &["/", "/index.json", "/style.css"];
 struct Sandbox(TempDir);
 
 impl Sandbox {
-    fn new() -> Sandbox {
-        Sandbox(TempDir::new().unwrap())
+    /// A user with nothing of `ai`'s.
+    fn bare() -> Sandbox {
+        let s = Sandbox(TempDir::new().unwrap());
+        fs::create_dir(s.root().join("home")).unwrap();
+        s
     }
 
-    /// Four projects: `quiet`, whose one thread is empty; `kiln`, with the newest thread but one,
-    /// an older one and an empty one; [`MARKUP`], with the oldest; and [`ARABIC`], with the newest.
+    /// `kiln` has a thread that is whole, one that cannot be read and an empty one, and two projects
+    /// have names that `ai`'s own commands would not give them, but a rename by hand can.
     fn full() -> Sandbox {
-        let s = Sandbox::new();
-        s.project("quiet", &[("main", None)]);
-        s.project(
-            "kiln",
-            &[
-                ("aside", None),
-                ("glaze", Some(("plain", "08"))),
-                ("main", Some(("rewind", "15"))),
-                ("main.pair", Some(("tools", "12"))),
-            ],
-        );
-        s.project("markup", &[("main", Some(("plain", "07")))]);
-        s.project("arabic", &[("main", Some(("plain", "16")))]);
-        // As ai's own commands would not name them, but a rename by hand can.
-        s.rename("markup", MARKUP);
-        s.rename("arabic", ARABIC);
+        let s = Sandbox::bare();
+        s.project("kiln", &["glaze", "main"]);
+        create("aside").apply(&s.threads("kiln")).unwrap();
+        let glaze = s.folder("kiln").join("threads/glaze/items.jsonl");
+        fs::write(glaze, "{\"seq\": \"<script>&\"}\n").unwrap();
+        for (name, renamed) in [("markup", MARKUP), ("arabic", ARABIC)] {
+            s.project(name, &["main"]);
+            fs::rename(s.folder(name), s.folder(renamed)).unwrap();
+        }
         s
     }
 
@@ -78,195 +70,26 @@ impl Sandbox {
         self.homes().repo.join("projects").join(name)
     }
 
-    fn rename(&self, old: &str, new: &str) {
-        fs::rename(self.folder(old), self.folder(new)).unwrap();
-    }
-
-    /// Makes project `name` with `threads`, each empty or holding a session read from the fixture
-    /// given, as if it had run in the hour given.
-    fn project(&self, name: &str, threads: &[(&str, Option<(&str, &str)>)]) {
+    /// Makes project `name` with `threads`, each with a session.
+    fn project(&self, name: &str, threads: &[&str]) {
         let checkout = self.root().join(name);
         fs::create_dir(&checkout).unwrap();
         Project::init_in(&checkout, &self.homes()).unwrap();
-        let store = self.store(name);
-        for (thread, session) in threads {
+        let transcript =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/plain.jsonl");
+        for thread in threads {
+            let store = self.threads(name);
             create(thread).apply(&store).unwrap();
-            if let Some((fixture, hour)) = session {
-                let from = Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join(format!("tests/fixtures/claude/{fixture}.jsonl"));
-                let text = fs::read_to_string(from).unwrap();
-                let at = text.find("\"2026-10-14T").unwrap();
-                let text = text.replace(&text[at..at + 14], &format!("\"2026-10-14T{hour}"));
-                let session = format!("s-{name}-{thread}");
-                let transcript = self.root().join(format!("{session}.jsonl"));
-                fs::write(&transcript, text).unwrap();
-                attach(thread, "claude", &session, Some(&transcript))
-                    .apply(&store)
-                    .unwrap();
-            }
+            attach(thread, "claude", &format!("of-{thread}"), Some(&transcript))
+                .apply(&store)
+                .unwrap();
         }
     }
 
-    /// The threads of the project whose checkout is `checkout`, as `ai thread list` opens them.
-    fn store(&self, checkout: &str) -> Store {
+    /// The threads of the project whose checkout is `checkout`.
+    fn threads(&self, checkout: &str) -> Store {
         Store::open_in(&self.homes(), &self.root().join(checkout)).unwrap()
     }
-
-    fn index(&self) -> Index {
-        Index::read(&self.homes()).unwrap()
-    }
-
-    fn refusal(&self) -> String {
-        ai_tools::error::line(&Index::read(&self.homes()).unwrap_err())
-    }
-}
-
-fn folders(index: &Index) -> Vec<&str> {
-    index.projects.iter().map(|p| p.folder.as_str()).collect()
-}
-
-fn project<'i>(index: &'i Index, folder: &str) -> &'i app::Project {
-    let mut all = index.projects.iter();
-    all.find(|p| p.folder == folder).expect("the project is in")
-}
-
-#[test]
-fn the_index_holds_what_the_library_lists_of_every_project() {
-    let s = Sandbox::full();
-    let index = s.index();
-    assert_eq!(folders(&index), [ARABIC, "kiln", MARKUP, "quiet"]);
-    for (checkout, folder) in [
-        ("quiet", "quiet"),
-        ("kiln", "kiln"),
-        ("markup", MARKUP),
-        ("arabic", ARABIC),
-    ] {
-        let p = project(&index, folder);
-        let id = Project::require(&s.homes(), &s.root().join(checkout))
-            .unwrap()
-            .id;
-        assert_eq!((p.id.as_ref(), &p.error), (Some(&id), &None));
-        let listed: Vec<app::Thread> = s
-            .store(checkout)
-            .list()
-            .unwrap()
-            .into_iter()
-            .map(|t| app::Thread {
-                name: t.name,
-                turns: Some(t.turns),
-                last_active: t.newest.map(|h| h.ts),
-                error: None,
-            })
-            .collect();
-        assert_eq!(p.threads, listed);
-    }
-    let kiln: Vec<(&str, Option<usize>)> = project(&index, "kiln")
-        .threads
-        .iter()
-        .map(|t| (t.name.as_str(), t.turns))
-        .collect();
-    let want = [
-        // Of its three turns, one is on a branch the user rewound.
-        ("main", Some(2)),
-        ("main.pair", Some(1)),
-        ("glaze", Some(2)),
-        ("aside", Some(0)),
-    ];
-    assert_eq!(kiln, want);
-    assert_eq!((index.threads(), index.errors()), (7, 0));
-}
-
-#[test]
-fn a_thread_that_cannot_be_read_is_listed_with_its_error_among_the_others() {
-    let s = Sandbox::full();
-    let whole = s.index();
-    let threads = s.folder("kiln/threads");
-    fs::write(threads.join("glaze/items.jsonl"), "{\"seq\": \"<i>\"}\n").unwrap();
-    fs::write(threads.join("main/sources.jsonl"), "{}\n").unwrap();
-    let index = s.index();
-
-    let kiln = project(&index, "kiln");
-    let names: Vec<&str> = kiln.threads.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, ["main", "main.pair", "aside", "glaze"]);
-    let glaze = &kiln.threads[3];
-    assert_eq!((glaze.turns, glaze.last_active), (None, None));
-    let e = glaze.error.as_deref().unwrap();
-    assert!(e.starts_with("Thread glaze: item 0 is corrupt"), "{e}");
-
-    // What it read of its sessions' files is lost to it, and the rest of it is not.
-    let main = &kiln.threads[0];
-    let was = &project(&whole, "kiln").threads[0];
-    assert_eq!((main.turns, main.last_active), (was.turns, was.last_active));
-    assert!(main.error.is_some());
-
-    assert_eq!(kiln.threads[1], project(&whole, "kiln").threads[1]);
-    for other in [ARABIC, MARKUP, "quiet"] {
-        assert_eq!(project(&index, other), project(&whole, other));
-    }
-    assert_eq!((index.threads(), index.errors()), (7, 2));
-}
-
-#[test]
-fn a_project_that_cannot_be_read_is_listed_with_its_error_among_the_others() {
-    let s = Sandbox::full();
-    let whole = s.index();
-    fs::write(s.folder("kiln").join("format"), "8\n").unwrap();
-    fs::remove_file(s.folder("quiet").join("id")).unwrap();
-    // Neither is a project's: one holds nothing of a project, and the other is no folder.
-    fs::create_dir(s.folder("empty")).unwrap();
-    fs::write(s.folder("notes.txt"), "").unwrap();
-    let index = s.index();
-
-    assert_eq!(folders(&index), [ARABIC, MARKUP, "kiln", "quiet"]);
-    let kiln = project(&index, "kiln");
-    assert_eq!(kiln.id, project(&whole, "kiln").id);
-    assert_eq!(kiln.threads, []);
-    assert_eq!(
-        kiln.error.as_deref(),
-        Some("This thread store is format 8; this ai reads up to 7. Upgrade ai.")
-    );
-    let quiet = project(&index, "quiet");
-    assert_eq!((&quiet.id, quiet.threads.len()), (&None, 0));
-    let e = quiet.error.as_deref().unwrap();
-    assert!(e.contains("holds threads, but no id"), "{e}");
-    for other in [ARABIC, MARKUP] {
-        assert_eq!(project(&index, other), project(&whole, other));
-    }
-}
-
-#[test]
-fn two_folders_with_one_id_are_listed_and_each_names_the_other() {
-    let s = Sandbox::full();
-    fs::copy(s.folder("kiln/id"), s.folder("quiet/id")).unwrap();
-    let index = s.index();
-    for (one, other) in [("kiln", "quiet"), ("quiet", "kiln")] {
-        let p = project(&index, one);
-        assert!(!p.threads.is_empty());
-        let e = p.error.as_deref().unwrap();
-        assert!(
-            e.starts_with(&format!("Its id is also the id of {other}.")),
-            "{e}"
-        );
-    }
-    assert_eq!(index.errors(), 2);
-}
-
-#[test]
-fn an_index_with_nothing_to_show_is_an_error() {
-    let s = Sandbox::new();
-    let e = s.refusal();
-    assert!(e.contains("so there are no threads to show"), "{e}");
-
-    s.project("kiln", &[("main", None)]);
-    s.project("quiet", &[("main", None)]);
-    for p in ["kiln", "quiet"] {
-        fs::write(s.folder(p).join("format"), "8\n").unwrap();
-    }
-    let e = s.refusal();
-    assert!(e.starts_with("None of the projects in "), "{e}");
-    let first = "The first is kiln: This thread store is format 8; this ai reads up to 7. \
-                 Upgrade ai.";
-    assert!(e.ends_with(first), "{e}");
 }
 
 /// How long a test waits for what `ai app` does at once: to print its address, to answer, to end.
@@ -474,8 +297,6 @@ fn state(dir: &Path) -> BTreeMap<PathBuf, (SystemTime, u64, Vec<u8>)> {
 #[test]
 fn a_start_and_its_answers_leave_every_file_as_it_was() {
     let s = Sandbox::full();
-    // One that cannot be read is among them: an error writes nothing either.
-    fs::write(s.folder("kiln/threads/glaze/items.jsonl"), "{}\n").unwrap();
     let before = state(s.root());
     assert!(before.len() > 50, "only {} files", before.len());
     let server = Server::start(&s);
@@ -496,150 +317,18 @@ fn a_start_and_its_answers_leave_every_file_as_it_was() {
 }
 
 #[test]
-fn nothing_but_the_exchange_answers_without_the_secret() {
-    let s = Sandbox::full();
-    let server = Server::start(&s);
-    let secret = server.secret.as_str();
-    assert_eq!(secret.len(), 32, "128 bits in hex");
-    for path in [PATHS, &["/nothing", "/enter", "/enter/"]].concat() {
-        server.get(path, &[]).is_refused(path);
-    }
-    let one_off = match secret.strip_suffix('0') {
-        Some(rest) => format!("{rest}1"),
-        None => format!("{}0", &secret[..31]),
-    };
-    let wrong = [
-        &one_off,
-        &secret[..31],
-        &format!("{secret}0"),
-        &"0".repeat(32),
-    ];
-    for given in wrong {
-        let path = format!("/enter/{given}");
-        server.get(&path, &[]).is_refused(&path);
-    }
-
-    let cookie = server.cookie();
-    let (name, value) = cookie["Cookie: ".len()..].split_once('=').unwrap();
-    assert_eq!(value.len(), 64);
-    for wrong in [
-        format!("{name}="),
-        format!("{name}={}", &value[..63]),
-        format!("{name}={value}0"),
-        // The secret of the address opens the exchange alone.
-        format!("{name}={secret}"),
-        format!("other={value}"),
-        format!("other-{name}={value}"),
-        value.to_owned(),
-    ] {
-        for path in PATHS {
-            let header = format!("Cookie: {wrong}");
-            server.get(path, &[&header]).is_refused(&header);
-        }
-    }
-    let post = ["POST / HTTP/1.1", &format!("Host: {}", server.host())];
-    server.answer(&post).is_refused("POST /");
-
-    // Beside others, and after one of its own name that another server on 127.0.0.1 set.
-    let beside = format!("Cookie: a=b; {name}=x; {name}={value}; c");
-    for path in PATHS {
-        assert_eq!(server.get(path, &[&beside]).status, 200);
-    }
-}
-
-#[test]
 fn the_secret_is_exchanged_for_a_cookie_and_leaves_the_address() {
     let s = Sandbox::full();
     let server = Server::start(&s);
     let entered = server.get(&format!("/enter/{}", server.secret), &[]);
     assert_eq!(entered.status, 303);
+    assert_eq!(server.secret.len(), 32, "128 bits in hex");
     assert_eq!(entered.header("location"), Some("/"));
     let set = entered.header("set-cookie").unwrap();
     assert!(!set.contains(&server.secret), "{set}");
     let (cookie, attributes) = set.split_once("; ").unwrap();
     assert!(cookie.starts_with(&format!("ai-app-{}=", server.port)));
     assert_eq!(attributes, "Path=/; HttpOnly; SameSite=Strict");
-}
-
-#[test]
-fn each_start_has_a_secret_and_a_cookie_of_its_own() {
-    let s = Sandbox::full();
-    let (one, two) = (Server::start(&s), Server::start(&s));
-    assert_ne!(one.secret, two.secret);
-    let value = |s: &Server| s.cookie().split_once('=').unwrap().1.to_owned();
-    assert_ne!(value(&one), value(&two));
-}
-
-/// DNS rebinding: a site whose name is pointed at 127.0.0.1 reaches the server from its own page,
-/// and the browser takes the two for one origin. The host still names the site.
-#[test]
-fn a_request_for_another_host_is_refused() {
-    let s = Sandbox::full();
-    let server = Server::start(&s);
-    let (port, cookie) = (server.port, server.cookie());
-    let enter = format!("/enter/{}", server.secret);
-    let own = format!("Host: {}", server.host());
-    for path in [PATHS, &[enter.as_str()]].concat() {
-        let line = format!("GET {path} HTTP/1.1");
-        for host in [
-            format!("site.example:{port}"),
-            format!("localhost:{port}"),
-            format!("127.0.0.1.site.example:{port}"),
-            format!("[::1]:{port}"),
-            "127.0.0.1".into(),
-            "127.0.0.1:80".into(),
-            String::new(),
-        ] {
-            let host = format!("Host: {host}");
-            server.answer(&[&line, &host, &cookie]).is_refused(&host);
-            server
-                .answer(&[&line, &own, &host, &cookie])
-                .is_refused(&format!("{own}, {host}"));
-        }
-        server.answer(&[&line, &cookie]).is_refused("no host");
-        let whole = format!("GET http://site.example:{port}{path} HTTP/1.1");
-        server.answer(&[&whole, &own, &cookie]).is_refused(&whole);
-    }
-}
-
-#[test]
-fn a_request_another_page_made_is_refused() {
-    let s = Sandbox::full();
-    let server = Server::start(&s);
-    let cookie = server.cookie();
-    let enter = format!("/enter/{}", server.secret);
-    let other = match server.port {
-        u16::MAX => 1024,
-        p => p + 1,
-    };
-    for (path, status) in PATHS
-        .iter()
-        .map(|p| (*p, 200))
-        .chain([(enter.as_str(), 303)])
-    {
-        for header in [
-            "Origin: https://site.example".into(),
-            // The same site as the server's to a browser, and another origin.
-            format!("Origin: http://127.0.0.1:{other}"),
-            "Origin: http://127.0.0.1".into(),
-            format!("Origin: https://{}", server.host()),
-            format!("Origin: http://localhost:{}", server.port),
-            "Origin: null".into(),
-            "Sec-Fetch-Site: same-site".into(),
-            "Sec-Fetch-Site: cross-site".into(),
-            "Sec-Fetch-Site: anything".into(),
-        ] {
-            server.get(path, &[&cookie, &header]).is_refused(&header);
-        }
-        for header in [
-            format!("Origin: http://{}", server.host()),
-            "Sec-Fetch-Site: same-origin".into(),
-            "Sec-Fetch-Site: none".into(),
-        ] {
-            let a = server.get(path, &[&cookie, &header]);
-            assert_eq!(a.status, status, "{path}, {header}");
-        }
-    }
 }
 
 #[test]
@@ -711,8 +400,7 @@ fn a_port_in_use_is_told_by_its_number() {
 
 #[test]
 fn with_nothing_to_show_it_ends_before_it_prints_an_address() {
-    let s = Sandbox::new();
-    fs::create_dir(s.root().join("home")).unwrap();
+    let s = Sandbox::bare();
     let (status, out, err) = Running::start(&s, 0).end();
     assert_eq!((status.code(), out.as_str()), (Some(1), ""));
     let want = "There is no ~/ai/projects, so there are no threads to show. Run `ai init` in a \
@@ -739,83 +427,8 @@ fn ctrl_c_ends_it() {
 }
 
 #[test]
-fn the_json_is_the_index() {
-    let s = Sandbox::full();
-    fs::write(s.folder("kiln/threads/glaze/items.jsonl"), "{}\n").unwrap();
-    let index = s.index();
-    let server = Server::start(&s);
-    let mut got: serde_json::Value = serde_json::from_str(&server.read("/index.json")).unwrap();
-    let read: Timestamp = got["read_at"].take().as_str().unwrap().parse().unwrap();
-    assert!(index.read < read && read < Timestamp::now());
-    let id = |folder| project(&index, folder).id.clone();
-    let glaze = &project(&index, "kiln").threads[3];
-    let want = serde_json::json!({
-        "read_at": null,
-        "projects": [
-            {"id": id(ARABIC), "folder": ARABIC, "error": null, "threads": [
-                {"name": "main", "turns": 2, "last_active": "2026-10-14T16:02:04Z", "error": null},
-            ]},
-            {"id": id("kiln"), "folder": "kiln", "error": null, "threads": [
-                {"name": "main", "turns": 2, "last_active": "2026-10-14T15:02:04Z", "error": null},
-                {"name": "main.pair", "turns": 1, "last_active": "2026-10-14T12:00:30Z",
-                 "error": null},
-                {"name": "aside", "turns": 0, "last_active": null, "error": null},
-                {"name": "glaze", "turns": null, "last_active": null, "error": glaze.error},
-            ]},
-            {"id": id(MARKUP), "folder": MARKUP, "error": null, "threads": [
-                {"name": "main", "turns": 2, "last_active": "2026-10-14T07:02:04Z", "error": null},
-            ]},
-            {"id": id("quiet"), "folder": "quiet", "error": null, "threads": [
-                {"name": "main", "turns": 0, "last_active": null, "error": null},
-            ]},
-        ],
-    });
-    assert_eq!(got, want);
-}
-
-/// A thread's row in the page: its name, last activity and turns.
-fn rows(page: &str) -> Vec<[String; 3]> {
-    let row = Regex::new(
-        "<tr><th scope=\"row\"><span dir=\"auto\">([^<]*)</span></th>\
-         <td>(?:<time datetime=\"[^\"]*\">)?([^<]*)(?:</time>)?</td>\
-         <td class=\"number\">([^<]*)</td></tr>",
-    )
-    .unwrap();
-    row.captures_iter(page)
-        .map(|c| c.extract::<3>().1.map(str::to_owned))
-        .collect()
-}
-
-#[test]
-fn the_page_says_what_ai_thread_list_says_of_each_project() {
-    let s = Sandbox::full();
-    let page = Server::start(&s).read("/");
-    let line = Regex::new(r"^(\S+) +(\d+) turns? +(-|\S+ \S+)").unwrap();
-    let sections: Vec<&str> = page.split("<section>").skip(1).collect();
-    assert_eq!(sections.len(), 4);
-    for (section, checkout) in sections.iter().zip(["arabic", "kiln", "markup", "quiet"]) {
-        let mut ai = common::ai(s.root());
-        let list = ai.current_dir(s.root().join(checkout));
-        let list = common::ok(&list.args(["thread", "list"]).output().unwrap());
-        let listed: Vec<[String; 3]> = list
-            .lines()
-            .filter(|l| !l.starts_with(' '))
-            .map(|l| {
-                let c = line.captures(l).expect("a thread's line");
-                [&c[1], &c[3], &c[2]].map(str::to_owned)
-            })
-            .collect();
-        assert!(!listed.is_empty());
-        assert_eq!(rows(section), listed, "{checkout}");
-    }
-    assert!(page.contains("4 projects, 7 threads. Read at <time datetime=\""));
-}
-
-#[test]
 fn names_and_errors_come_out_escaped_and_whole() {
     let s = Sandbox::full();
-    let item = "{\"seq\": \"<script>&\\\"\"}\n";
-    fs::write(s.folder("kiln/threads/glaze/items.jsonl"), item).unwrap();
     let page = Server::start(&s).read("/");
     let markup = "<h2><span dir=\"auto\">&lt;b title=&quot;x&quot;&gt;&amp;amp;'</span></h2>";
     assert!(page.contains(markup), "{page}");
@@ -828,29 +441,6 @@ fn names_and_errors_come_out_escaped_and_whole() {
     // The error quotes what the file holds.
     assert!(page.contains("&lt;script&gt;&amp;"), "{page}");
     assert!(!page.contains("<script"), "{page}");
-}
-
-#[test]
-fn the_page_shows_each_error_beside_what_it_is_of() {
-    let s = Sandbox::full();
-    fs::write(s.folder("kiln/threads/glaze/items.jsonl"), "{}\n").unwrap();
-    fs::write(s.folder("quiet").join("format"), "8\n").unwrap();
-    let index = s.index();
-    let page = Server::start(&s).read("/");
-    assert!(page.contains("<p class=\"error\">2 errors, shown below.</p>"));
-    let glaze = project(&index, "kiln").threads[3].error.clone().unwrap();
-    let row = "<tr><th scope=\"row\"><span dir=\"auto\">glaze</span></th><td>-</td>\
-               <td class=\"number\">-</td></tr><tr><td class=\"error\" colspan=\"3\" dir=\"auto\">";
-    let (_, shown) = page
-        .split_once(row)
-        .expect("the thread's row and its error's");
-    assert!(shown.starts_with(&glaze.replace('"', "&quot;")), "{shown}");
-    assert!(page.contains(
-        "<h2><span dir=\"auto\">quiet</span></h2><p class=\"error\" dir=\"auto\">This thread \
-         store is format 8; this ai reads up to 7. Upgrade ai.</p>"
-    ));
-    // The rest is as it was.
-    assert_eq!(rows(&page).len(), 6);
 }
 
 /// The page has no script, and what it loads is the server's own.
