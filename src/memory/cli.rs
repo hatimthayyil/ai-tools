@@ -39,6 +39,7 @@ use crate::{
     project::Project,
     settings::Settings,
     summariser::{self, CALLS, MakeBackend, Spend, Who},
+    tell::tell,
     text::plural,
     tree::{Coord, LEVELS, ancestors, overlapping},
 };
@@ -576,13 +577,24 @@ fn note(
     }
     .apply(s)?;
     writeln!(out, "Saved as {i}.")?;
+    // The note is saved whatever happens to its summariser, so a problem is only told.
     if config.summarise_in_background()
-        && pending(s)?
-        && summariser::usable((rt.summariser)()).is_some()
+        && let Err(e) = summarise_later(s, rt)
     {
-        spawn_summariser("memory", s.dir(), |c| s.site().name_to(c))?;
+        tell(format!(
+            "No summariser started, so summaries stay out of date until this is fixed: {}",
+            error::line(&e)
+        ));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Starts the summariser in the background if a node can be built now and the settings make one.
+fn summarise_later(s: &Store, rt: &Runtime) -> Result<()> {
+    if pending(s)? && summariser::usable((rt.summariser)()).is_some() {
+        spawn_summariser("memory", s.dir(), |c| s.site().name_to(c))?;
+    }
+    Ok(())
 }
 
 /// The compactor's lock is taken: another summariser is building, and will see the new messages.

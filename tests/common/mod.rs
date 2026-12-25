@@ -119,21 +119,48 @@ pub fn ended(root: &Path) {
 /// Runs `c`, an `ai`, under a limit of 0 bytes on the files it writes, which kills it at the first
 /// byte it writes to one: a file it makes empty and then writes is left empty.
 pub fn killed_writing(c: &mut Command) {
-    // SAFETY: setrlimit is async-signal-safe, and the closure touches no other state.
+    killed_writing_past(c, 0);
+}
+
+/// Runs `c`, an `ai`, killed at the first write that would take a file past its first `bytes`
+/// bytes. A write that starts before them is cut short there, and the next one kills. A file
+/// already longer can be read, replaced and shortened, not added to.
+pub fn killed_writing_past(c: &mut Command, bytes: u64) -> Output {
+    let killed = limit_files(c, bytes, libc::SIG_DFL).output().unwrap();
+    assert_eq!(
+        killed.status.signal(),
+        Some(libc::SIGXFSZ),
+        "{}",
+        text(&killed)
+    );
+    killed
+}
+
+/// Runs `c` as [`killed_writing_past`] does, but the write fails with an error ("File too large")
+/// instead, as on a full disk, and `c` runs on. What `c` starts, such as a commit in the
+/// background, runs under the same limit.
+pub fn refused_writing_past(c: &mut Command, bytes: u64) -> Output {
+    limit_files(c, bytes, libc::SIG_IGN).output().unwrap()
+}
+
+/// Has `c` run under a limit of `bytes` bytes on each file it writes, and take the signal that a
+/// write past it sends as `action` says: by default it kills; ignored, the write returns an error.
+fn limit_files(c: &mut Command, bytes: u64, action: libc::sighandler_t) -> &mut Command {
+    // SAFETY: setrlimit and signal are async-signal-safe, and the closure touches no other state.
     unsafe {
-        c.pre_exec(|| {
-            let none = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
+        c.pre_exec(move || {
+            let limit = libc::rlimit {
+                rlim_cur: bytes,
+                rlim_max: bytes,
             };
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &none) == -1 {
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == -1
+                || libc::signal(libc::SIGXFSZ, action) == libc::SIG_ERR
+            {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
-        });
+        })
     }
-    let killed = c.output().unwrap();
-    assert_eq!(killed.status.signal(), Some(libc::SIGXFSZ));
 }
 
 pub fn stdout(o: &Output) -> String {
