@@ -11,6 +11,7 @@ use std::{
 use ai_tools::{
     memory::{Site, Store},
     settings_file::Homes,
+    tree::Coord,
 };
 use common::{code, ok, stderr, stdout, text};
 use tempfile::TempDir;
@@ -122,6 +123,25 @@ impl Memory {
         notes
     }
 
+    /// The text of every line of the summary tree that is written, by its place.
+    fn tree(&self) -> BTreeMap<Coord, String> {
+        let s = Store::open(&Site(self.homes())).unwrap();
+        let snap = s.snapshot().unwrap();
+        (0..8)
+            .flat_map(|l| {
+                let level = snap.level(l).unwrap().into_iter().enumerate();
+                level.map(move |(i, n)| (Coord::new(l, i as u64), n))
+            })
+            .filter_map(|(c, n)| Some((c, n?.text)))
+            .collect()
+    }
+
+    /// Whether the tree's file holds each line of the tree once.
+    fn tree_written_once(&self) -> bool {
+        let file = fs::read_to_string(self.file("trees/1.jsonl")).unwrap();
+        file.lines().count() == self.tree().len()
+    }
+
     fn git(&self, args: &[&str]) -> String {
         let mut c = common::isolated("git", &self.root);
         ok(&c.current_dir(self.repo()).args(args).output().unwrap())
@@ -215,4 +235,84 @@ fn a_refused_import_leaves_the_memory_as_it_was() {
     }
     common::ended(&m.root);
     assert_eq!(m.git(&["status", "--porcelain"]), "");
+}
+
+/// Of note 5's two lines in the tree, its own and its pair's with note 4, a full disk keeps
+/// neither, or the first.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds ai's background runs in /proc"
+)]
+fn a_note_saved_without_its_place_in_the_tree_says_so_and_the_next_note_fills_the_gap() {
+    let whole = Memory::holding(7);
+    for fit in [0, 150] {
+        let m = Memory::holding(5);
+        let limit = m.len("trees/1.jsonl") + fit;
+        assert!(limit > m.len("notes.jsonl") + 200, "the note itself fits");
+        let o = common::refused_writing_past(&mut m.ai(&["memory", "note", &words(5)]), limit);
+        assert_eq!(
+            (code(&o), stdout(&o).as_str()),
+            (0, "Saved as 5.\n"),
+            "{}",
+            text(&o)
+        );
+        let warned = "What was noted is saved, but its place in the summary tree is not: \
+                      ~/ai/memory/trees/1.jsonl: File too large. The next note writes it.\n";
+        assert!(stderr(&o).starts_with(warned), "{}", stderr(&o));
+        assert!(!m.tree().contains_key(&Coord::new(1, 2)));
+        assert_eq!(m.tree().contains_key(&Coord::leaf(5)), fit > 0);
+        assert_eq!(m.notes().last(), Some(&words(5)));
+        // The commit it asked for ran under the same limit.
+        common::ended(&m.root);
+
+        assert_eq!(m.note(&words(6)), "Saved as 6.\n");
+        assert_eq!(m.tree(), whole.tree());
+        assert!(m.tree_written_once());
+        assert_eq!(m.view(), whole.view());
+        common::committed(&m.repo());
+        assert_eq!(m.git(&["status", "--porcelain"]), "");
+    }
+}
+
+/// The gaps are note 1 with the two lines over it, and note 5 alone, whose pair's line is there.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds ai's background runs in /proc"
+)]
+fn the_next_note_fills_every_gap_in_the_tree_and_writes_nothing_twice() {
+    let m = Memory::holding(7);
+    let tree = m.file("trees/1.jsonl");
+    let gaps = [(0, 1), (1, 0), (2, 0), (0, 5)].map(|(l, i)| format!(r#""l":{l},"i":{i},"#));
+    let kept: String = fs::read_to_string(&tree)
+        .unwrap()
+        .split_inclusive('\n')
+        .filter(|line| !gaps.iter().any(|gap| line.contains(gap)))
+        .collect();
+    fs::write(&tree, kept).unwrap();
+    assert_eq!(m.tree().len(), 11 - gaps.len());
+
+    assert_eq!(m.note(&words(7)), "Saved as 7.\n");
+    assert_eq!(m.tree(), Memory::holding(8).tree());
+    assert!(m.tree_written_once());
+}
+
+/// Without the note's own text in the tree, a build would have the model write a line for it.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds ai's background runs in /proc"
+)]
+fn a_build_fills_the_gap_a_stopped_note_left_with_the_notes_own_text_and_no_model() {
+    let m = Memory::holding(5);
+    let limit = m.len("trees/1.jsonl");
+    common::refused_writing_past(&mut m.ai(&["memory", "note", &words(5)]), limit);
+    common::ended(&m.root);
+    assert!(!m.tree().contains_key(&Coord::leaf(5)));
+
+    // The `claude` on this test's PATH fails.
+    let o = m.ai(&["memory", "build"]).output().unwrap();
+    assert_eq!(ok(&o), "Nothing to build.\n");
+    assert_eq!(m.tree(), Memory::holding(6).tree());
 }

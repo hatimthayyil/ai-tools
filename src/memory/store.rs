@@ -31,6 +31,7 @@ use crate::{
     repo,
     settings_file::Homes,
     summariser::Who,
+    tell::tell,
     text::flat,
     tree::{Coord, LEVELS},
 };
@@ -396,11 +397,29 @@ impl Store {
         Ok((r, after))
     }
 
-    /// Writes `ch`, each part on disk before the next: notes, then the trees' lines, then a new
-    /// tree, then the state, then a tree's drop, once the state no longer names it.
+    /// Writes `ch`, each part on disk before the next: notes, then the rest ([`Store::write_rest`]).
+    /// Notes once written are permanent, so an error in the rest is then only told: a failure
+    /// would have them noted again. The next notes, or a build, write what the trees lack
+    /// ([`Edit::fill`]).
     fn write(&self, ch: Changes) -> Result<()> {
-        let scratch = self.site.scratch();
         jsonl::append(&self.root.join(NOTES), &ch.notes)?;
+        match self.write_rest(&ch) {
+            Err(e) if !ch.notes.is_empty() => {
+                tell(format!(
+                    "What was noted is saved, but its place in the summary tree is not: {} The \
+                     next note writes it.",
+                    error::line(&e)
+                ));
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    /// Writes the parts of `ch` but its notes: the trees' lines, then a new tree, then the state,
+    /// then a tree's drop, once the state no longer names it.
+    fn write_rest(&self, ch: &Changes) -> Result<()> {
+        let scratch = self.site.scratch();
         if !ch.lines.is_empty() || ch.copy.is_some() {
             self.make_trees()?;
         }
@@ -491,8 +510,8 @@ impl Init {
     }
 }
 
-/// Appends messages to the log in order, with every free node they complete, in the tree being
-/// built and the current one. A message without an origin gets the store's, one without a ts
+/// Appends messages to the log in order, with every free node they complete or that is missing
+/// before them, in the tree being built and the current one. A message without an origin gets the store's, one without a ts
 /// the time it lands, never before the last message's: the log is in time order. Every other
 /// field is kept as given, its whitespace as `_` ([`field`]).
 #[derive(Clone, Debug)]
@@ -509,6 +528,7 @@ impl Append {
         let ((first, built), snap) = s.mutate(&self.msg, |snap| {
             let mut ed = Edit::new(snap, snap.mirrors())?;
             let first = ed.t;
+            ed.fill()?;
             for m in &self.items {
                 ed.push(m)?;
             }
@@ -577,21 +597,17 @@ impl CopyTree {
     }
 }
 
-/// Writes into the tree being built every free node that the messages make and it lacks. Nothing
-/// without a tree being built, and no write when nothing is missing.
+/// Writes into the tree being built, and the current one, every free node that the messages make
+/// and it lacks. No write when nothing is missing.
 #[derive(Clone, Copy, Debug)]
 pub struct CompleteTree;
 
 impl CompleteTree {
     /// Writes it to the memory `s`.
     pub fn apply(self, s: &Store) -> Result<()> {
-        let Some(tree) = s.snapshot()?.state().building else {
-            return Ok(());
-        };
         s.mutate("tree: free nodes", |snap| {
-            let mut ed = Edit::new(snap, vec![tree])?;
-            let end = ed.t;
-            snap.scan(end, |i, m| ed.leaf(i, &m))?;
+            let mut ed = Edit::new(snap, snap.mirrors())?;
+            ed.fill()?;
             Ok(((), ed.finish().1))
         })?;
         Ok(())
@@ -1175,6 +1191,27 @@ impl<'a, 's> Edit<'a, 's> {
         self.ch.notes.push(NoteLine::new(i, &stored));
         self.t += 1;
         self.leaf(i, &stored)
+    }
+
+    /// Writes into each of its trees every free node that the messages before this edit make and
+    /// it lacks: those that a write stopped between its notes and its trees left out, and those a
+    /// copy or an old tree has not had.
+    fn fill(&mut self) -> Result<()> {
+        let end = self.t;
+        for i in 0..end {
+            if self.order.iter().any(|&n| !self.fresh(n, Coord::leaf(i))) {
+                self.leaf(i, &self.snap.message(i)?)?;
+            }
+        }
+        // A leaf may be there and the line it makes with its neighbour not.
+        for tree in self.order.clone() {
+            for l in 0..end.checked_ilog2().unwrap_or(0) {
+                for i in 0..end >> (l + 1) {
+                    self.cascade(tree, Coord::new(l, 2 * i))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Writes leaf `i`, of message `m`, into each tree that lacks it, if the message is free.
