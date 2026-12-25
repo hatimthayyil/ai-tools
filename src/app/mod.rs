@@ -84,6 +84,9 @@ fn run(homes: &Homes, port: u16, out: &mut dyn Write) -> Result<ExitCode> {
         guard.address()
     )?;
     let app = router(index, guard);
+    // It takes HTTP/2 too, though Cargo.toml asks axum for HTTP/1 alone: another dependency turns that
+    // on in hyper-util, which they share, and axum::serve cannot turn it off. The gate is in the router,
+    // so it holds for both.
     runtime
         .block_on(async { axum::serve(tokio::net::TcpListener::from_std(listener)?, app).await })?;
     Ok(ExitCode::SUCCESS)
