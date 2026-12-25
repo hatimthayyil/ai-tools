@@ -1,9 +1,10 @@
 //! The index: which words the notes of a store use, so that a reader can learn a word to search
-//! for. `spec/index.qnt` specifies it. The memory gives its notes to an
+//! for. `spec/index.qnt` specifies it. The memory and a thread each give their notes to one
 //! [`Index`], which is made anew for each question, and [`told`] writes its answer.
 
 pub mod forms;
 mod near;
+mod pieces;
 mod rank;
 mod told;
 pub mod words;
@@ -11,11 +12,12 @@ pub mod words;
 use clap::Args;
 
 pub use near::{Near, near};
+pub use pieces::{LENGTH, pieces};
 pub use rank::{
     Answer, Entry, Index, Listing, MINIMUM, Measures, Note, Reading, Said, Suggestion, Suggestions,
     score,
 };
-pub use told::{Names, told};
+pub use told::{Names, Turns, told};
 
 /// How many words are listed or suggested at most, if `-m` gives no number.
 const LIMIT: usize = 30;

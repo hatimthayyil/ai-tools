@@ -13,7 +13,7 @@ use crate::{
         id::Id,
         model::{Item, Tree, Turn},
         record::{Binding, Key, pair, paired},
-        render::{Cut, WHOLE, item_line, item_text, searched},
+        render::{Cut, WHOLE, item_line, item_text, said, searched},
         rollup::{self, chunk_last},
         store::Snapshot,
         table::Counts,
@@ -418,7 +418,7 @@ impl Branch {
     }
 
     /// The positions on the path `id` names; `None` if it is not on this branch.
-    fn positions(&self, id: Id) -> Option<Range<usize>> {
+    pub fn positions(&self, id: Id) -> Option<Range<usize>> {
         match id {
             Id::Turns { first, n } => {
                 let end = first.checked_add(n)?;
@@ -432,6 +432,19 @@ impl Branch {
                 (b <= x.span.end).then_some(a..b)
             }
         }
+    }
+
+    /// How many turns it has.
+    pub fn turns(&self) -> usize {
+        self.xs.len()
+    }
+
+    /// How many turns the items that `id` names are of; `None` if it is not on this branch.
+    pub fn turns_of(&self, id: Id) -> Option<usize> {
+        self.positions(id).map(|_| match id {
+            Id::Turns { n, .. } => n as usize,
+            Id::Items { .. } => 1,
+        })
     }
 
     /// How many turns are closed: all but an open newest one.
@@ -448,8 +461,13 @@ impl Branch {
         (0..self.path.len()).map(|p| self.item(p)).collect()
     }
 
+    /// What each of its items says in the conversation ([`said`]), from the root to its tip.
+    pub fn said(&self) -> impl Iterator<Item = Option<&str>> {
+        (0..self.path.len()).map(|p| said(self.item(p)))
+    }
+
     /// The id of the items at positions `r`, all in one turn.
-    fn items_id(&self, r: &Range<usize>) -> Id {
+    pub fn items_id(&self, r: &Range<usize>) -> Id {
         let p = self.tree.place(self.path[r.start]);
         Id::Items {
             turn: p.turn,
@@ -1140,6 +1158,21 @@ mod tests {
             assert_eq!(t.matches("\n.4|").count(), 1, "turn {e} whole: {t}");
         }
         assert!(turns[..26].iter().all(|t| !t.starts_with('.')));
+    }
+
+    #[test]
+    fn turns_are_counted_in_a_branch_and_in_an_id() {
+        let b = branch(chain(&"ucrte".repeat(3), short), &[]);
+        assert_eq!(b.turns(), 3);
+        for (id, turns) in [
+            ("1", Some(1)),
+            ("1+2", Some(2)),
+            ("1.1+3", Some(1)),
+            ("2+2", None),
+            ("0.5", None),
+        ] {
+            assert_eq!(b.turns_of(Id::parse(id).unwrap()), turns, "{id}");
+        }
     }
 
     #[test]

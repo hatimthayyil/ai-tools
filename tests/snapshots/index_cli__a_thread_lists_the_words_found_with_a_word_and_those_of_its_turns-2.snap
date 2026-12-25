@@ -1,0 +1,14 @@
+---
+source: tests/index_cli.rs
+expression: "thread_index(root, &[\"10+8\", \"-m\", \"2\"])"
+---
+thread pots: 48 turns, 96 messages
+10+8: 8 turns, 16 messages
+
+keywords: 2 of 8, strongest first
+in-10+8  messages  word
+     12        12  on
+      8         8  glaze, glazing
+
+all: ai thread index 10+8 -t pots -m 8
+search: ai thread grep -t pots -i on

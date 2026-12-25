@@ -430,16 +430,7 @@ impl Store {
     /// attachment attached it. An error if several did, which no command of ai records but a
     /// merge of `~/ai` can leave; detaching the session clears it.
     pub(super) fn owner(&self, harness: &str, session: &str) -> Result<Option<String>> {
-        let mut owners = self.owners(harness, session)?;
-        match owners.len() {
-            0 | 1 => Ok(owners.pop()),
-            _ => bail!(
-                "Session {harness} {session} is attached to {}. Detach it, which detaches it \
-                 from each (ai thread detach --harness {harness} --session {session}), then \
-                 attach it to one.",
-                owners.join(" and ")
-            ),
-        }
+        only_one(harness, session, self.owners(harness, session)?)
     }
 
     /// Every thread `session` is attached to, by name. The caller holds the session's lock,
@@ -448,16 +439,11 @@ impl Store {
     pub(super) fn owners(&self, harness: &str, session: &str) -> Result<Vec<String>> {
         let mut owners = Vec::new();
         for t in self.threads()? {
-            let events = match t.events() {
-                Ok(e) => e,
-                Err(_) if !t.exists()? => continue,
+            match t.holds(harness, session) {
+                Ok(true) => owners.push(t.name),
+                Ok(false) => {}
+                Err(_) if !t.exists()? => {}
                 Err(e) => return Err(e),
-            };
-            let last = events
-                .into_iter()
-                .rfind(|e| e.harness == harness && e.session == session);
-            if last.is_some_and(|e| e.state == State::Attached) {
-                owners.push(t.name);
             }
         }
         Ok(owners)
@@ -788,6 +774,14 @@ impl Thread {
         events(&self.name, &bytes)
     }
 
+    /// Whether `session` is attached here: whether its last change of attachment to this thread
+    /// attached it.
+    pub(super) fn holds(&self, harness: &str, session: &str) -> Result<bool> {
+        let last =
+            (self.events()?.into_iter()).rfind(|e| e.harness == harness && e.session == session);
+        Ok(last.is_some_and(|e| e.state == State::Attached))
+    }
+
     /// The sessions attached here, by harness and session id, in order: those whose last
     /// change of attachment to this thread attached them, as [`Store::owners`] finds them.
     pub(super) fn attached(&self) -> Result<Vec<(String, String)>> {
@@ -832,6 +826,23 @@ impl Thread {
     /// Where the compactor keeps its calls to the model: `threads/<name>/calls`.
     pub(super) fn calls_dir(&self) -> PathBuf {
         self.dir.join(CALLS)
+    }
+}
+
+/// The one thread of `owners`, which `session` is attached to, if any; an error if they are several.
+pub(super) fn only_one(
+    harness: &str,
+    session: &str,
+    mut owners: Vec<String>,
+) -> Result<Option<String>> {
+    match owners.len() {
+        0 | 1 => Ok(owners.pop()),
+        _ => bail!(
+            "Session {harness} {session} is attached to {}. Detach it, which detaches it \
+             from each (ai thread detach --harness {harness} --session {session}), then \
+             attach it to one.",
+            owners.join(" and ")
+        ),
     }
 }
 

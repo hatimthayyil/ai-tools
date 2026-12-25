@@ -134,8 +134,8 @@ impl Pattern {
 
 /// Which matches a search shows, and what around each: GNU grep's `-m`, `-c`, `-A`, `-B` and
 /// `-C`. A match's neighbours are the units next to it in its source that don't match; each
-/// command's help says what its unit is.
-#[derive(Args, Debug)]
+/// command's help says what its unit is. The default is every match, alone.
+#[derive(Args, Debug, Default)]
 pub struct Shown {
     #[arg(
         short = 'm',

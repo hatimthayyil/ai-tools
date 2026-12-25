@@ -17,12 +17,30 @@ use crate::{
 pub struct Names<'a> {
     /// The command of the store, `ai memory`, whose `index`, `grep` and `zoom` the answers name.
     pub ai: &'static str,
-    /// The store: `memory`.
+    /// The argument that tells the store from others, after a space: ` -t pots`. The memory has none.
+    pub pick: String,
+    /// The store: `memory`, or `thread pots`.
     pub store: String,
-    /// What a note is called: "note".
+    /// What a note is called: "note", or "message".
     pub note: &'static str,
+    /// How a keyword of a word is to it in the notes that its first number counts: "with", when both
+    /// are anywhere in the note, or "near".
+    pub beside: &'static str,
+    /// The turns that the notes are of, when the store has turns.
+    pub turns: Option<Turns>,
     /// The id of a note, given its number.
     pub id: &'a dyn Fn(usize) -> String,
+    /// Whether the store's `grep -i` finds a string in what the index does not count.
+    pub elsewhere: &'a dyn Fn(&str) -> bool,
+}
+
+/// How many turns there are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Turns {
+    /// In the whole thread.
+    pub store: usize,
+    /// In the span, when an id was asked about.
+    pub part: Option<usize>,
 }
 
 impl Names<'_> {
@@ -32,12 +50,13 @@ impl Names<'_> {
             [w] => format!(" {}", word(w)),
             ws => ws.iter().map(|w| format!(" -e {}", word(w))).collect(),
         };
-        format!("search: {} grep -i{forms}\n", self.ai)
+        format!("search: {} grep{} -i{forms}\n", self.ai, self.pick)
     }
 
     /// The line of the command that lists all `n` words of the answer to `asked`.
     fn all(&self, asked: &str, n: usize) -> String {
-        format!("all: {} index {} -m {n}\n", self.ai, word(asked))
+        let asked = word(asked);
+        format!("all: {} index {asked}{} -m {n}\n", self.ai, self.pick)
     }
 
     fn notes(&self, n: usize) -> String {
@@ -51,12 +70,13 @@ pub fn told(answer: &Answer, asked: &str, names: &Names) -> Result<String> {
     let note = names.note;
     match answer.said {
         Said::NotOneWord(0) => bail!(
-            "'{asked}' {}. Search for it: {} grep -F {}{}",
+            "'{asked}' {}. Search for it: {} grep{} -F {}{}",
             match has_long_run(asked) {
                 true => format!("is not one word: a word has at most {LONGEST} letters"),
                 false => "holds no word: numbers, hashes and dates are not counted".into(),
             },
             names.ai,
+            names.pick,
             if asked.starts_with('-') { "-- " } else { "" },
             word(asked)
         ),
@@ -69,7 +89,7 @@ pub fn told(answer: &Answer, asked: &str, names: &Names) -> Result<String> {
     }
     // The word as the index reads it, which a command can name bare, or the id as typed.
     let (asked, first) = match answer.read {
-        Reading::Word(_) => (words(asked).join(" "), "with"),
+        Reading::Word(_) => (words(asked).join(" "), names.beside),
         _ => (asked.into(), "in"),
     };
     let body = match &answer.said {
@@ -95,8 +115,9 @@ pub fn told(answer: &Answer, asked: &str, names: &Names) -> Result<String> {
             list.told(&asked, names, &names.search(&l.shown[0].forms))
         }
         Said::InOneNote(n) => format!(
-            "keywords: not computed (1 {note} only)\nopen: {} zoom {}\n",
+            "keywords: not computed (1 {note} only)\nopen: {} zoom{} {}\n",
             names.ai,
+            names.pick,
             (names.id)(*n)
         ),
         Said::WholeStore => format!("keywords: not computed (this is every {note})\n"),
@@ -107,12 +128,22 @@ pub fn told(answer: &Answer, asked: &str, names: &Names) -> Result<String> {
 
 /// The line of the store and its size, and that of what was `asked`.
 fn head(answer: &Answer, asked: &str, names: &Names) -> String {
+    let sized = |turns: Option<usize>, notes: Option<usize>| {
+        let turns = turns.map(|n| plural(n as u64, "turn"));
+        let sizes: Vec<String> = turns
+            .into_iter()
+            .chain(notes.map(|n| names.notes(n)))
+            .collect();
+        sizes.join(", ")
+    };
     let notes = match (&answer.said, &answer.read) {
-        (Said::Words(l), _) => l.part_notes,
-        (Said::InOneNote(_), _) => 1,
-        (Said::WholeStore, _) => answer.store_notes,
-        (_, Reading::Span(notes)) => notes.len(),
-        _ => 0,
+        (Said::Words(l), _) => Some(l.part_notes),
+        (Said::InOneNote(_), _) => Some(1),
+        (Said::NotWritten(_), _) => Some(0),
+        (Said::WholeStore, _) => Some(answer.store_notes),
+        // In a thread, the notes of an id include tool calls, which are not counted.
+        (_, Reading::Span(notes)) if names.turns.is_none() => Some(notes.len()),
+        _ => None,
     };
     let forms = match (&answer.said, &answer.read) {
         (Said::NotWritten(_), _) => " as a word".into(),
@@ -122,14 +153,14 @@ fn head(answer: &Answer, asked: &str, names: &Names) -> String {
     format!(
         "{}: {}\n{asked}: {}{forms}\n",
         names.store,
-        names.notes(answer.store_notes),
-        names.notes(notes)
+        sized(names.turns.map(|t| t.store), Some(answer.store_notes)),
+        sized(names.turns.and_then(|t| t.part), notes)
     )
 }
 
 /// The words `near` what was `typed`, and the search for that, if it finds any.
 fn suggestions(near: &Suggestions, typed: &str, names: &Names) -> String {
-    let search = match near.found {
+    let search = match near.found || (names.elsewhere)(typed) {
         true => names.search(&[typed.into()]),
         false => String::new(),
     };

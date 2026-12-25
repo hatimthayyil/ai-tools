@@ -1,12 +1,15 @@
-//! `ai memory index` as it is run: what it prints, and what it refuses.
+//! `ai memory index` and `ai thread index` as they are run: what they print, and what they refuse.
 
 use std::{fs, path::Path, process::Output, thread};
 
 use ai_tools::{
     index::{Index, Names, Note, told},
     memory::{Append, Kind, Message, Place, Site, Store},
+    project::Project,
     settings_file::Homes,
+    thread::Store as Threads,
 };
+use serde_json::json;
 use tempfile::TempDir;
 
 mod common;
@@ -283,6 +286,20 @@ fn the_commands_printed_run_as_printed() {
     let refusal = stderr(&memory(root, &["index", "--", "--"]));
     let (_, search) = refusal.split_once(" Search for it: ").unwrap();
     assert!(shell(root, root, search).contains("Vent -- then cool."));
+    let tmp = project(true);
+    let (root, repo) = (tmp.path(), tmp.path().join("repo"));
+    for (args, named) in [
+        (&["glazed", "-m", "2"][..], &["all", "search"][..]),
+        (&["10+8", "-m", "2"], &["all", "search"]),
+        (&["zaffre"], &["open"]),
+        (&["ing", "-m", "2"], &["all", "search"]),
+        // In a tool call, and in the output of one.
+        (&["stoker"], &["search"]),
+        (&["embers"], &[]),
+    ] {
+        let answer = thread_index(root, &[&["-t", "pots"], args].concat());
+        run_as_printed(root, &repo, args[0], &answer, named);
+    }
 }
 
 #[test]
@@ -328,9 +345,13 @@ fn of_kiln(messages: &[Message]) -> String {
         .collect();
     let names = Names {
         ai: "ai memory",
+        pick: String::new(),
         store: "memory".into(),
         note: "note",
+        beside: "with",
+        turns: None,
         id: &|n| n.to_string(),
+        elsewhere: &|_| false,
     };
     let answer = Index::new(notes, Default::default()).word("kiln", 30);
     told(&answer, "kiln", &names).unwrap()
@@ -392,12 +413,285 @@ fn what_is_neither_a_word_nor_notes_that_there_are_is_refused() {
     );
 }
 
-/// "kilns" is a form of "kiln", but "bowls", the name of a repository, is none of "bowl".
-#[test]
-fn a_projects_name_is_a_form_of_no_word() {
+/// A project with thread `pots`, and with thread `plots` when `both`. Turns 10 to 17 of `pots` are on
+/// pottery, the last with a long report; the others are on an allotment. Words that are only in tool
+/// calls and their output are "stoker" and "embers".
+fn project(both: bool) -> Root {
     let tmp = Root(TempDir::new().unwrap());
     let root = tmp.path();
+    let (homes, repo) = (Homes::at(&root.join("home")), root.join("repo"));
+    fs::create_dir_all(&repo).unwrap();
+    Project::init_in(&repo, &homes).unwrap();
+    let store = Threads::find_in(&homes, &repo).unwrap().unwrap();
+    let mut said: Vec<[String; 2]> = (0..40)
+        .map(|i| {
+            [
+                format!("And row {i}?"),
+                format!("Row {i}: peas, beans and the trellis."),
+            ]
+        })
+        .collect();
+    let pottery = (POTTERY.iter()).map(|n| ["Go on.".into(), n.to_string()]);
+    said.splice(10..10, pottery);
+    said[17][1] = format!("{}\nZaffre: not now.", POTTERY.join("\n"));
+    for (name, turns) in [("pots", &said[..]), ("plots", &said[..9])] {
+        if name == "pots" || both {
+            let path = root.join(format!("{name}.jsonl"));
+            fs::write(&path, transcript(turns)).unwrap();
+            common::create(name).apply(&store).unwrap();
+            common::attach(name, "claude", name, Some(&path))
+                .apply(&store)
+                .unwrap();
+        }
+    }
+    tmp
+}
+
+/// A transcript of turns of a message, a tool call with its output, and a reply.
+fn transcript(turns: &[[String; 2]]) -> String {
+    let mut out = String::new();
+    let mut parent = json!(null);
+    let mut entry = |id: String, role: &str, content| {
+        let line = json!({
+            "type": role, "uuid": id, "parentUuid": parent, "timestamp": "2031-05-02T10:00:00.000Z",
+            "origin": {"kind": "human"},
+            "message": {"model": "claude-opus-5-5", "role": role, "content": content},
+        });
+        out += &format!("{line}\n");
+        parent = json!(id);
+    };
+    for (k, [ask, reply]) in turns.iter().enumerate() {
+        let call = json!([{"type": "tool_use", "id": format!("t{k}"), "name": "Bash",
+            "input": {"command": "stoker --kiln"}}]);
+        let result = json!([{"type": "tool_result", "tool_use_id": format!("t{k}"),
+            "content": "embers in the kiln"}]);
+        entry(format!("u{k}"), "user", json!(ask));
+        entry(format!("c{k}"), "assistant", call);
+        entry(format!("r{k}"), "user", result);
+        entry(
+            format!("a{k}"),
+            "assistant",
+            json!([{"type": "text", "text": reply}]),
+        );
+    }
+    out
+}
+
+fn thread_cmd(root: &Path, args: &[&str]) -> Output {
+    ai(root)
+        .current_dir(root.join("repo"))
+        .arg("thread")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// Runs `ai thread index` with `args` in the session `session` of Claude Code.
+fn in_session(root: &Path, session: &str, args: &[&str]) -> Output {
+    (ai(root).current_dir(root.join("repo")))
+        .args(["thread", "index"])
+        .args(args)
+        .env("CLAUDE_CODE_SESSION_ID", session)
+        .output()
+        .unwrap()
+}
+
+/// What `ai thread index` prints for `args`, which it does not refuse.
+fn thread_index(root: &Path, args: &[&str]) -> String {
+    ok(&thread_cmd(root, &[&["index"], args].concat()))
+}
+
+#[test]
+fn a_thread_lists_the_words_found_with_a_word_and_those_of_its_turns() {
+    let tmp = project(false);
+    let root = tmp.path();
+    common::snapshot!(thread_index(root, &["glazed"]));
+    common::snapshot!(thread_index(root, &["10+8", "-m", "2"]));
+    let turn = thread_index(root, &["12"]);
+    assert_eq!(
+        turn.replace("12: ", "12.0+4: ")
+            .replace("in-12 ", "in-12.0+4 "),
+        thread_index(root, &["12.0+4"])
+    );
+    for (id, size) in [("12", "1 turn, 2 messages"), ("12.3", "1 turn, 1 message")] {
+        let answer = thread_index(root, &[id]);
+        let head = format!("thread pots: 48 turns, 96 messages\n{id}: {size}\n");
+        assert!(answer.starts_with(&head), "{answer}");
+    }
+}
+
+#[test]
+fn a_thread_counts_what_is_said_alone() {
+    let tmp = project(false);
+    let root = tmp.path();
+    let says = |asked: &str, said: &str| {
+        assert_eq!(
+            thread_index(root, &[asked]),
+            format!("thread pots: 48 turns, 96 messages\n{said}")
+        );
+    };
+    let none = "0 messages as a word\nsuggestions: 0\n";
+    // In the tool calls, which grep searches, and in their output, which it leaves out.
+    says(
+        "stoker",
+        &format!("stoker: {none}search: ai thread grep -t pots -i stoker\n"),
+    );
+    says("embers", &format!("embers: {none}"));
+    says(
+        "12.1+2",
+        "12.1+2: 1 turn\nkeywords: not computed (no words)\n",
+    );
+    says(
+        "zaffre",
+        "zaffre: 1 message\nkeywords: not computed (1 message only)\n\
+         open: ai thread zoom -t pots 17.3\n",
+    );
+}
+
+#[test]
+fn each_thread_named_answers_by_itself() {
+    let tmp = project(true);
+    let root = tmp.path();
+    let answer = thread_index(root, &["-t", "plots", "-t", "pots", "kiln"]);
+    let pots = thread_index(root, &["-t", "pots", "kiln"]);
+    assert_eq!(
+        answer,
+        format!(
+            "thread plots: 9 turns, 18 messages\nkiln: 0 messages as a word\nsuggestions: 0\n\
+             search: ai thread grep -t plots -i kiln\n\n{pots}"
+        )
+    );
+    // "plots" has no turn 10.
+    let o = thread_cmd(root, &["index", "-t", "plots", "-t", "pots", "10"]);
+    assert_eq!(
+        (common::code(&o), stderr(&o), stdout(&o)),
+        (
+            1,
+            "Thread plots has no 10 on this branch.\n".into(),
+            thread_index(root, &["-t", "pots", "10"])
+        )
+    );
+}
+
+/// The threads of the project of [`project`].
+fn threads(root: &Path) -> Threads {
     let homes = Homes::at(&root.join("home"));
+    Threads::find_in(&homes, &root.join("repo"))
+        .unwrap()
+        .unwrap()
+}
+
+/// A session reads its own branch of its own thread, and the newest of any other.
+#[test]
+fn a_session_reads_its_own_branch() {
+    let tmp = project(true);
+    let root = tmp.path();
+    let late = root.join("late.jsonl");
+    let turns = [["Go on.".to_string(), "Raku, late.".into()]];
+    fs::write(
+        &late,
+        transcript(&turns).replace("\"uuid\":\"", "\"uuid\":\"late-"),
+    )
+    .unwrap();
+    common::attach("pots", "claude", "late", Some(&late))
+        .apply(&threads(root))
+        .unwrap();
+    for (session, said) in [
+        ("pots", "raku: 0 messages as a word\n"),
+        ("late", "raku: 1 message\n"),
+        ("plots", "raku: 1 message\n"),
+    ] {
+        let answer = ok(&in_session(root, session, &["-t", "pots", "raku"]));
+        assert!(answer.contains(said), "{session}: {answer}");
+    }
+}
+
+/// A thread that a session is wrongly attached to does not answer it as if it were empty, and the
+/// others answer.
+#[test]
+fn a_session_that_is_attached_wrongly_is_told_so() {
+    let tmp = project(true);
+    let root = tmp.path();
+    let plots = thread_index(root, &["-t", "plots", "peas"]);
+    let dir = threads(root).dir().join("threads");
+    let refused = |said: &str| {
+        let args = ["-t", "plots", "-t", "pots", "peas"];
+        let o = in_session(root, "pots", &args);
+        let told = (common::code(&o), stderr(&o), stdout(&o));
+        assert_eq!(told, (1, format!("{said}\n"), plots.clone()));
+        let o = in_session(root, "pots", &args[2..]);
+        assert_eq!((common::code(&o), stdout(&o)), (1, String::new()));
+        assert!(stderr(&o).contains(said), "{}", stderr(&o));
+    };
+    let sessions = fs::read(dir.join("pots/sessions.jsonl")).unwrap();
+    fs::write(dir.join("pots/sessions.jsonl"), "").unwrap();
+    refused("Session claude pots is attached to pots, which holds no record of it.");
+    fs::write(dir.join("pots/sessions.jsonl"), sessions).unwrap();
+    // Attached to a third thread too, which only a merge can leave.
+    common::create("shed").apply(&threads(root)).unwrap();
+    fs::copy(
+        dir.join("pots/attachments.jsonl"),
+        dir.join("shed/attachments.jsonl"),
+    )
+    .unwrap();
+    refused(
+        "Session claude pots is attached to pots and shed. Detach it, which detaches it from each \
+         (ai thread detach --harness claude --session pots), then attach it to one.",
+    );
+}
+
+/// "plots" is corrupt, in its messages or in what says which sessions are attached to it.
+#[test]
+fn a_thread_that_cannot_be_read_keeps_no_other_from_answering() {
+    for file in ["items.jsonl", "attachments.jsonl"] {
+        let tmp = project(true);
+        let root = tmp.path();
+        let pots = thread_index(root, &["-t", "pots", "10"]);
+        fs::write(threads(root).dir().join("threads/plots").join(file), "?\n").unwrap();
+        let args = ["-t", "plots", "-t", "shed", "-t", "pots", "10"];
+        let o = in_session(root, "pots", &args);
+        assert_eq!((common::code(&o), stdout(&o)), (1, pots), "{}", stderr(&o));
+        let told = stderr(&o);
+        let [plots, shed] = told.lines().collect::<Vec<_>>()[..] else {
+            panic!("{told}");
+        };
+        assert!(plots.starts_with("Thread plots: "), "{told}");
+        assert!(
+            shed.starts_with("No thread shed in this project."),
+            "{told}"
+        );
+    }
+}
+
+#[test]
+fn a_thread_refuses_turns_that_it_does_not_have() {
+    let tmp = project(false);
+    let root = tmp.path();
+    for (id, said) in [
+        ("47+2", "Thread pots has no 47+2 on this branch.\n"),
+        ("12.9", "Thread pots has no 12.9 on this branch.\n"),
+        ("5+0", "Thread pots has no 5+0 on this branch.\n"),
+        (
+            "raku glaze",
+            "'raku glaze' holds 2 words. Ask for one at a time.\n",
+        ),
+        (
+            "12.3.4",
+            "'12.3.4' holds no word: numbers, hashes and dates are not counted. Search for it: \
+             ai thread grep -t pots -F 12.3.4\n",
+        ),
+    ] {
+        let o = thread_cmd(root, &["index", id]);
+        assert_eq!((common::code(&o), stderr(&o).as_str()), (1, said));
+    }
+}
+
+/// "kilns" is a form of "kiln", but "bowls", the name of a project, is none of "bowl".
+#[test]
+fn a_projects_name_is_a_form_of_no_word() {
+    let tmp = project(false);
+    let root = tmp.path();
+    let (homes, repo) = (Homes::at(&root.join("home")), root.join("repo"));
     let said = [
         "A bowl from the kiln.",
         "The bowls wait for two kilns.",
@@ -405,6 +699,20 @@ fn a_projects_name_is_a_form_of_no_word() {
         "All bowls, all kilns.",
         "Peas.",
     ];
+    let bowls = root.join("bowls");
+    fs::create_dir(&bowls).unwrap();
+    Project::init_in(&bowls, &homes).unwrap();
+
+    let threads = Threads::find_in(&homes, &repo).unwrap().unwrap();
+    let path = root.join("names.jsonl");
+    let turns = said.map(|s| ["Go on.".to_string(), s.into()]);
+    fs::write(&path, transcript(&turns)).unwrap();
+    common::create("names").apply(&threads).unwrap();
+    common::attach("names", "claude", "names", Some(&path))
+        .apply(&threads)
+        .unwrap();
+    let thread = |w: &str| thread_index(root, &["-t", "names", w]);
+
     ok(&ai(root).arg("init").output().unwrap());
     let notes = Append {
         msg: "note".into(),
@@ -419,12 +727,12 @@ fn a_projects_name_is_a_form_of_no_word() {
             .into(),
     };
     notes.apply(&Store::open(&Site(homes)).unwrap()).unwrap();
+    let memory = |w: &str| index(root, &[w]);
 
-    for (word, said) in [
-        ("kilns", "\nkilns: 4 notes (kiln, kilns)\n"),
-        ("bowls", "\nbowls: 2 notes\n"),
-    ] {
-        let answer = index(root, &[word]);
-        assert!(answer.contains(said), "{answer}");
+    let (four, two) = ("\nkilns: 4 notes (kiln, kilns)\n", "\nbowls: 2 notes\n");
+    for (word, said) in [("kilns", four), ("bowls", two)] {
+        let (thread, memory) = (thread(word).replace("message", "note"), memory(word));
+        assert!(memory.contains(said), "{memory}");
+        assert!(thread.contains(said), "{thread}");
     }
 }

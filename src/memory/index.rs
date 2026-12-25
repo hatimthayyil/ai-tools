@@ -48,9 +48,13 @@ pub fn index(
         .collect();
     let names = Names {
         ai: ME,
+        pick: String::new(),
         store: "memory".into(),
         note: "note",
+        beside: "with",
+        turns: None,
         id: &|n| n.to_string(),
+        elsewhere: &|_| false,
     };
     let answer = answer(&messages, asked, |notes| Index::new(notes, repos));
     let text = told(&answer, &asked.what, &names)?;

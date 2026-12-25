@@ -86,7 +86,7 @@ pub fn addresses(current: &OsStr) -> Vec<CompletionCandidate> {
 
 /// The names of the folders of `~/ai/projects` in `homes` that a project's id holds; none on an
 /// error.
-fn folders(homes: &Homes) -> Vec<String> {
+pub fn folders(homes: &Homes) -> Vec<String> {
     let Ok(entries) = fs::read_dir(homes.repo.join(PROJECTS)) else {
         return Vec::new();
     };

@@ -79,6 +79,15 @@ pub fn searched(item: &Item, output: bool) -> Option<(String, String)> {
     Some((label(&item.kind), text))
 }
 
+/// What an item says in the conversation, as the index counts it: the words of a message, a reply
+/// or an agent's report, and none of a tool call, its output or a marker.
+pub fn said(item: &Item) -> Option<&str> {
+    match &item.kind {
+        Kind::User(t) | Kind::Text(t) | Kind::Work { text: t, .. } => Some(t),
+        Kind::ToolCall { .. } | Kind::ToolResult { .. } | Kind::Marker(_) => None,
+    }
+}
+
 /// An item's kind as printed before its text.
 fn label(kind: &Kind) -> String {
     match kind {
