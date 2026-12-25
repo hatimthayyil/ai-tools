@@ -316,3 +316,30 @@ fn a_build_fills_the_gap_a_stopped_note_left_with_the_notes_own_text_and_no_mode
     assert_eq!(ok(&o), "Nothing to build.\n");
     assert_eq!(m.tree(), Memory::holding(6).tree());
 }
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds ai's background runs in /proc"
+)]
+fn a_note_is_saved_though_its_summariser_cannot_start() {
+    let m = Memory::new();
+    m.settings("");
+    fs::create_dir(m.homes().machine.join("memory/summarise.log")).unwrap();
+    let long = "word ".repeat(60);
+    assert_eq!(m.note(&long), "Saved as 0.\n");
+    // The two are too long to join without a summariser.
+    let o = m.ai(&["memory", "note", &long]).output().unwrap();
+    assert_eq!(
+        (code(&o), stdout(&o).as_str()),
+        (0, "Saved as 1.\n"),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(
+        stderr(&o),
+        "No summariser started, so summaries stay out of date until this is fixed: \
+         ~/.ai/memory/summarise.log: Is a directory.\n"
+    );
+    assert_eq!(m.notes().len(), 2);
+}
