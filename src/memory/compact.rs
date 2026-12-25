@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 
 use crate::{
@@ -262,7 +262,7 @@ impl<'s> Compactor<'s> {
     }
 
     /// Takes in what other processes wrote since, then pumps.
-    pub fn refresh(&mut self) -> Result<()> {
+    fn refresh(&mut self) -> Result<()> {
         self.mem.absorb(&self.store.working()?)?;
         self.pump()
     }
@@ -392,18 +392,6 @@ impl<'s> Compactor<'s> {
         let now = Instant::now();
         self.waits.retain(|w| w.0 > now);
         self.pump()
-    }
-
-    /// Runs until every line of the view is a summary.
-    pub fn settle(&mut self) -> Result<()> {
-        self.pump()?;
-        while !self.mem.all_built() {
-            if self.idle() {
-                bail!("The view has an unbuilt line and nothing is due: rule 3 broken.");
-            }
-            self.step(Duration::from_secs(60))?;
-        }
-        Ok(())
     }
 
     /// Runs until no node can be built on the latest snapshot; `each` after every step.
