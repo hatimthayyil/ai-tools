@@ -111,7 +111,8 @@ module app {
   //   is written meanwhile can be in one row and not in another.
   // A time is a number from 1. An error is only there or not: its words are the code's.
   // Methods other than GET, the headers of an answer, and the port are left out. The test asks with
-  //   POST too for what is refused, so that no method is a way past the gate.
+  //   POST too for what is refused, but not for the exchange, which answers GET alone and tells
+  //   another method so (405).
 
   // ===== The store and the index =====
 

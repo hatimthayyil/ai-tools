@@ -510,7 +510,8 @@ impl Replay {
             }
         };
         let cookies = self.cookies(start, &request.cookies);
-        // What is refused is refused to every method.
+        // What is refused is asked with POST too, but for the exchange: it answers GET alone, and may
+        // tell POST so (405) in place of a refusal.
         let methods = match (spec, request.route) {
             (Reply::Refused, r) if !matches!(r, Route::Enter(_)) => vec![Method::GET, Method::POST],
             _ => vec![Method::GET],
