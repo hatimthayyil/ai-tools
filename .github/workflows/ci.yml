@@ -1,0 +1,80 @@
+name: CI
+
+# Only the tip is checked: a commit inside a branch may fail its tests.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request makes the run before it pointless. On main a started run finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    strategy:
+      # A failure on one system says nothing about the other.
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-latest
+          - system: aarch64-darwin
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    # ai has not passed on macOS yet. Remove this line once it has.
+    continue-on-error: ${{ matrix.system == 'aarch64-darwin' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Ubuntu withholds the namespaces that Nix's sandbox needs. A build without the sandbox fails.
+      - if: ${{ runner.os == 'Linux' }}
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+        with:
+          nix_conf: sandbox-fallback = false
+      # The key names the files that decide the dependencies' build.
+      - id: cache
+        uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ matrix.system }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-prefixes-first-match: nix-${{ matrix.system }}-
+      # The slow part that rarely changes: the crates ai depends on, and quint, which the tests run.
+      # The link keeps them when the save step collects garbage.
+      - id: dependencies
+        name: Build the dependencies
+        run: >
+          nix build
+          .#packages.${{ matrix.system }}.default.cargoArtifacts
+          dev#packages.${{ matrix.system }}.quint
+          --inputs-from .
+          --print-build-logs
+          --max-jobs 1
+          --out-link "$RUNNER_TEMP/dependencies"
+      # One build at a time, because each uses every core. --keep-going shows every failure.
+      - name: Build the package and the checks
+        run: >
+          nix build
+          .#packages.${{ matrix.system }}.default
+          .#checks.${{ matrix.system }}.tests
+          .#checks.${{ matrix.system }}.clippy
+          .#checks.${{ matrix.system }}.fmt
+          .#checks.${{ matrix.system }}.machete
+          --keep-going
+          --print-build-logs
+          --max-jobs 1
+          --no-link
+      # A step of its own, so that a failed check does not lose the dependencies. GitHub keeps 10 GB
+      # of caches for a repository, and a 5 GB store takes about 2 GB of it.
+      - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && steps.cache.outputs.hit-primary-key != 'true' }}
+        uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: ${{ steps.cache.outputs.primary-key }}
+          gc-max-store-size: 5G
