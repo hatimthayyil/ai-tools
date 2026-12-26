@@ -5,3 +5,12 @@ edition = "2024"
 description = "What `ai app` has open and what is on its screen"
 license = "Apache-2.0"
 publish = false
+
+[dependencies]
+# Its default feature is only the macros. They write a few lines of src/request.rs, and bring four
+# crates, of which proc-macro-error is no longer maintained.
+crux_core = { git = "https://github.com/redbadger/crux", rev = "c2be878a60422c57cb2e1691cd8f651a2ffdd58d", default-features = false }
+jiff = "0.2.37"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "sync"] }
