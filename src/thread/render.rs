@@ -104,7 +104,7 @@ fn label(kind: &Kind) -> String {
 }
 
 /// What a marker is, as a line shows it in brackets.
-fn marker(m: &Marker) -> &'static str {
+pub fn marker(m: &Marker) -> &'static str {
     match m {
         Marker::Compaction => "the harness compacted its context here",
         Marker::Summary => "the harness's summary of the context it compacted",
