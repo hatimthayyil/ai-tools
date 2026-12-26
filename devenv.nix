@@ -6,9 +6,18 @@
   ...
 }:
 
+let
+  needsClaude = ''
+    command -v claude >/dev/null || {
+      echo "claude (Claude Code) is not on the PATH; the plugin's checks run with it" >&2
+      exit 1
+    }
+  '';
+in
 {
   # https://devenv.sh/packages/
   packages = [
+    pkgs.git
     pkgs.cargo-insta
     pkgs.cargo-machete
     pkgs.git-cliff
@@ -56,6 +65,7 @@
   git-hooks.hooks.treefmt.enable = true;
 
   # https://devenv.sh/tasks/
+  # `devenv test` runs the tests, and nothing else.
   tasks = {
     # By default devenv formats every file on shell entry, and runs the git hooks on every file in
     # `devenv test`. Sessions share the checkout, so files are formatted at commit only.
@@ -65,12 +75,21 @@
     # Linked worktrees share one installed hook, and it names the checkout that installed it. In a
     # linked worktree `.git` is a file: leave the hook to the main checkout, which stays.
     "devenv:git-hooks:install".status = ''test -f "$DEVENV_ROOT/.git"'';
-  };
 
-  # https://devenv.sh/tests/
-  enterTest = ''
-    cargo nextest run
-  '';
+    "test:cli" = {
+      description = "The CLI's tests";
+      before = [ "devenv:enterTest" ];
+      cwd = config.devenv.root;
+      exec = "cargo nextest run --locked";
+      showOutput = true;
+    };
+    "test:plugin" = {
+      description = "The Claude Code plugin's tests; needs claude on the PATH";
+      before = [ "devenv:enterTest" ];
+      cwd = config.devenv.root;
+      exec = needsClaude + "claude plugin test plugins/claude";
+    };
+  };
 
   # See full reference at https://devenv.sh/reference/options/
 }
