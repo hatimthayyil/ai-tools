@@ -10,8 +10,11 @@ Options:
       --port <N>  the port to listen on; 0 for any free one [default: 7424]
   -h, --help      Print help
 
-It reads every project and thread of ~/ai once, prints an address, and answers there until Ctrl-C
-ends it. What changes in ~/ai after that shows once it is started again. It writes nothing.
+It lists the projects and threads of ~/ai, prints an address, and answers there until Ctrl-C ends
+it. A click on a thread opens it at its newest part, up to 250 messages, replies and runs of tool
+calls. The list is read once, at the start, and a thread when a page first opens it: what changes in
+~/ai after that shows once ai app is started again, and in a thread once its page is loaded again.
+It writes nothing.
 
 The address holds a secret, new at each start, which lets in the browser that opens it. Copy it into
 the address bar: a link to it on a web page is refused. The browser stays let in until it is closed
