@@ -14,7 +14,9 @@
 //! Every request for data is to be resolved, with an error when it fails. One that is dropped leaves
 //! what it asked for waiting for good.
 //!
-//! One task is to hold it. Several may call it, but when two do at once, the effects of both can
+//! [`tabs::Tabs`] holds the cores of all pages, for a server that many pages ask.
+//!
+//! One task is to hold a core. Several may call it, but when two do at once, the effects of both can
 //! come back from either call.
 //!
 //! [`Core::process_event`]: crux_core::Core::process_event
@@ -25,6 +27,7 @@ mod index;
 mod list;
 mod request;
 mod state;
+pub mod tabs;
 mod view;
 
 pub use self::{
