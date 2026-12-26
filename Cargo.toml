@@ -1,3 +1,9 @@
+# `ai` is the package at the root; crates/ holds parts of it. A cargo command that names no package
+# means them all.
+[workspace]
+members = ["crates/*"]
+default-members = [".", "crates/*"]
+
 [package]
 name = "ai-tools"
 version = "0.21.1"

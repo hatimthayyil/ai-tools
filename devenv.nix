@@ -84,7 +84,7 @@ in
     "devenv:git-hooks:install".status = ''test -f "$DEVENV_ROOT/.git"'';
 
     "test:cli" = {
-      description = "The CLI's tests";
+      description = "The tests of the CLI and its crates";
       before = [ "devenv:enterTest" ];
       cwd = config.devenv.root;
       exec = "cargo nextest run --locked";
@@ -98,12 +98,12 @@ in
     };
 
     "lint:cli" = {
-      description = "Clippy on the CLI; a warning fails";
+      description = "Clippy on the CLI and its crates; a warning fails";
       cwd = config.devenv.root;
       exec = "cargo clippy --locked --all-targets -- --deny warnings";
     };
     "lint:dependencies" = {
-      description = "Unused dependencies, of the CLI";
+      description = "Unused dependencies, of the CLI and its crates";
       cwd = config.devenv.root;
       exec = "cargo machete";
     };
@@ -121,7 +121,7 @@ in
     "lint:format:rust" = {
       description = "Formatting of the Rust files";
       cwd = config.devenv.root;
-      exec = "cargo fmt --check";
+      exec = "cargo fmt --all --check";
     };
     "lint:format:nix" = {
       description = "Formatting of the Nix files";
