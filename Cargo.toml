@@ -21,13 +21,15 @@ path = "src/main.rs"
 anstream = "1.0.0"
 anstyle = "1.0.14"
 anyhow = "1.0.104"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+app-core = { path = "crates/app-core" }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 backon = { version = "1.6.0", default-features = false, features = ["std"] }
 bytesize = "2.7.0"
 clap = { version = "4.6.7", features = ["derive", "string", "wrap_help"] }
 # Pinned exactly: `unstable-dynamic`, the completion engine `ai` runs on each Tab, may change in any release.
 clap_complete = { version = "=4.6.12", features = ["unstable-dynamic"] }
 clap_mangen = "0.3.4"
+datastar = { version = "0.4.3", default-features = false, features = ["axum"] }
 dialoguer = { version = "0.12.0", default-features = false }
 genai = "0.7.1"
 getrandom = "0.4.3"
@@ -40,6 +42,8 @@ maud = "0.28.0"
 memchr = "2.8.3"
 miette = { version = "7.6.0", default-features = false, features = ["fancy-no-backtrace"] }
 mti = "1.1.2"
+percent-encoding = "2.3.2"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 regex = "1.13.1"
 ring = "0.17.14"
 rusqlite = { version = "0.41.1", default-features = false, features = ["backup", "bundled"] }
@@ -52,6 +56,7 @@ serde_json = { version = "1.0.151", features = ["raw_value"] }
 subtle = "2.6.1"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+tokio-stream = { version = "0.1.19", default-features = false }
 toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }
 toml_edit = "0.25.17"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }

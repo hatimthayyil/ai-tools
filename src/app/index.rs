@@ -4,14 +4,16 @@
 //! makes no file and starts no program. What cannot be read is in the index too, with the error in
 //! place of what it would have said, so one bad thread or project hides neither itself nor the rest.
 //! A folder whose name is no thread's is passed over, as `ai thread list` passes over it.
+//!
+//! It has no order: the core puts the projects and threads in the sidebar's.
 
 use std::{
-    cmp::Reverse,
     fs, io,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Result, anyhow, bail};
+use app_core::{Project, Thread};
 use jiff::Timestamp;
 
 use crate::{
@@ -27,32 +29,7 @@ use crate::{
 pub struct Index {
     /// When the reading began.
     pub read: Timestamp,
-    /// The project whose thread was active last comes first; those with no active thread come last,
-    /// by folder.
     pub projects: Vec<Project>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Project {
-    /// Its lasting id; `None` when that is what cannot be read.
-    pub id: Option<String>,
-    /// The name of its folder of `~/ai/projects`, which its threads' addresses begin with.
-    pub folder: String,
-    /// Why the project cannot be read, or what is wrong with it.
-    pub error: Option<String>,
-    /// In the order of [`Store::list`]: the last active first, then those with no turn, by name.
-    pub threads: Vec<Thread>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Thread {
-    pub name: String,
-    /// The turns on its newest branch; `None` when they cannot be read.
-    pub turns: Option<usize>,
-    /// The time of its newest item; `None` while it has none, or when it cannot be read.
-    pub last_active: Option<Timestamp>,
-    /// Why the thread, or its record of what it read of its sessions' files, cannot be read.
-    pub error: Option<String>,
 }
 
 impl Index {
@@ -61,12 +38,12 @@ impl Index {
     pub fn read(homes: &Homes) -> Result<Index> {
         let read = Timestamp::now();
         let dir = homes.repo.join(PROJECTS);
-        let mut projects: Vec<Project> = folders(&dir)?
+        let mut all: Vec<(Option<String>, Project)> = folders(&dir)?
             .into_iter()
-            .filter_map(|folder| Project::read(homes, folder))
+            .filter_map(|folder| project(homes, folder))
             .collect();
-        if projects.iter().all(|p| p.error.is_some())
-            && let Some(first) = projects.first()
+        if all.iter().all(|(_, p)| p.error.is_some())
+            && let Some((_, first)) = all.first()
             && let Some(e) = &first.error
         {
             bail!(
@@ -75,8 +52,8 @@ impl Index {
                 first.folder
             );
         }
-        tell_shared_ids(&mut projects);
-        projects.sort_by_key(|p| Reverse(p.threads.first().and_then(|t| t.last_active)));
+        tell_shared_ids(&mut all);
+        let projects = all.into_iter().map(|(_, p)| p).collect();
         Ok(Index { read, projects })
     }
 
@@ -113,15 +90,15 @@ fn folders(dir: &Path) -> Result<Vec<PathBuf>> {
 
 /// Gives each project whose id another folder holds too an error that says so: `ai` refuses such a
 /// project in its checkout, and an id that is not one project's cannot tell projects apart.
-fn tell_shared_ids(projects: &mut [Project]) {
+fn tell_shared_ids(projects: &mut [(Option<String>, Project)]) {
     let ids: Vec<(Option<String>, String)> = projects
         .iter()
-        .map(|p| (p.id.clone(), p.folder.clone()))
+        .map(|(id, p)| (id.clone(), p.folder.clone()))
         .collect();
-    for p in projects.iter_mut().filter(|p| p.error.is_none()) {
+    for (own, p) in projects.iter_mut().filter(|(_, p)| p.error.is_none()) {
         let others: Vec<&str> = ids
             .iter()
-            .filter(|(id, folder)| *id == p.id && *folder != p.folder)
+            .filter(|(id, folder)| id == own && *folder != p.folder)
             .map(|(_, folder)| folder.as_str())
             .collect();
         if !others.is_empty() {
@@ -134,58 +111,54 @@ fn tell_shared_ids(projects: &mut [Project]) {
     }
 }
 
-impl Project {
-    /// The project whose folder is `root`; `None` when `root` holds neither a project's id nor
-    /// threads, so is no project's.
-    fn read(homes: &Homes, root: PathBuf) -> Option<Project> {
-        let folder = root.file_name().unwrap_or_default().to_string_lossy();
-        let folder = folder.into_owned();
-        let (id, threads) = match read_id(&root) {
-            Ok(Some(id)) => {
-                let store = Store::in_folder(homes, root, id.clone(), &homes.repo);
-                (Some(id), store.and_then(|s| s.threads()))
-            }
-            Ok(None) if [THREADS, OLD_DIR].iter().any(|d| root.join(d).exists()) => {
-                let e = anyhow!(
-                    "{} holds threads, but no id to say which project's they are.",
-                    pretty(&root)
-                );
-                (None, Err(e))
-            }
-            Ok(None) => return None,
-            Err(e) => (None, Err(e)),
-        };
-        let (threads, error) = match threads {
-            Ok(threads) => (threads, None),
-            Err(e) => (Vec::new(), Some(error::line(&e))),
-        };
-        let mut threads: Vec<Thread> = threads.iter().map(Thread::read).collect();
-        threads.sort_by_key(|t| Reverse(t.last_active));
-        Some(Project {
-            id,
-            folder,
-            error,
-            threads,
-        })
-    }
+/// The project whose folder is `root`, with its lasting id, which is `None` when that is what cannot
+/// be read. `None` when `root` holds neither a project's id nor threads, so is no project's.
+fn project(homes: &Homes, root: PathBuf) -> Option<(Option<String>, Project)> {
+    let folder = root.file_name().unwrap_or_default().to_string_lossy();
+    let folder = folder.into_owned();
+    let (id, threads) = match read_id(&root) {
+        Ok(Some(id)) => {
+            let store = Store::in_folder(homes, root, id.clone(), &homes.repo);
+            (Some(id), store.and_then(|s| s.threads()))
+        }
+        Ok(None) if [THREADS, OLD_DIR].iter().any(|d| root.join(d).exists()) => {
+            let e = anyhow!(
+                "{} holds threads, but no id to say which project's they are.",
+                pretty(&root)
+            );
+            (None, Err(e))
+        }
+        Ok(None) => return None,
+        Err(e) => (None, Err(e)),
+    };
+    let (threads, error) = match threads {
+        Ok(threads) => (threads.iter().map(row).collect(), None),
+        Err(e) => (Vec::new(), Some(error::line(&e))),
+    };
+    let project = Project {
+        folder,
+        error,
+        threads,
+    };
+    Some((id, project))
 }
 
-impl Thread {
-    fn read(thread: &thread::Thread) -> Thread {
-        let name = thread.name().to_owned();
-        match thread.info() {
-            Ok(info) => Thread {
-                name,
-                turns: Some(info.turns),
-                last_active: info.newest.map(|h| h.ts),
-                error: info.sources.err(),
-            },
-            Err(e) => Thread {
-                name,
-                turns: None,
-                last_active: None,
-                error: Some(error::line(&e)),
-            },
-        }
+/// A thread's row: the turns on its newest branch, and the time of its newest item. An error can be
+/// of its record of what it read of its sessions' files alone, and then stands beside them.
+fn row(thread: &thread::Thread) -> Thread {
+    let name = thread.name().to_owned();
+    match thread.info() {
+        Ok(info) => Thread {
+            name,
+            turns: Some(info.turns),
+            last_active: info.newest.map(|h| h.ts),
+            error: info.sources.err(),
+        },
+        Err(e) => Thread {
+            name,
+            turns: None,
+            last_active: None,
+            error: Some(error::line(&e)),
+        },
     }
 }
