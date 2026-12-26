@@ -5,6 +5,9 @@
 //! [`router`], without a port. A request in the specification stands for several real ones, such as
 //! each way to name another host, and each of them must get the reply.
 //!
+//! The order of the rows is left out: the core gives it, and `spec/app_core.qnt` is its
+//! specification. So are the projects' lasting ids, which the index does not hold.
+//!
 //! Needs `quint` on the PATH.
 
 use std::{
@@ -13,27 +16,30 @@ use std::{
 };
 
 use anyhow::{Context, bail, ensure};
+use app_core::ThreadId;
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{
-        Method, StatusCode,
-        header::{COOKIE, HOST, ORIGIN, SET_COOKIE},
-        request,
+        Method, Request, StatusCode,
+        header::{CONTENT_TYPE, COOKIE, HOST, ORIGIN, SET_COOKIE},
     },
 };
 use jiff::Timestamp;
 use quint_connect::{Config, Driver, Result, Step, quint_test, switch};
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::{Value as Json, json};
+use serde_json::json;
 use tempfile::TempDir;
+use tokio_stream::StreamExt;
 use tower::ServiceExt;
 
 use super::{
+    address,
     guard::{ENTER, Guard},
-    index::{self, Index},
-    router,
+    index::Index,
+    page, router,
+    tab::Tabs,
 };
 use crate::{
     error,
@@ -96,7 +102,6 @@ struct Thread {
 #[serde(rename_all = "camelCase")]
 struct Project {
     folder: String,
-    id: String,
     has_error: bool,
     threads: Vec<Thread>,
 }
@@ -134,8 +139,9 @@ enum Value {
 #[serde(tag = "tag", content = "value")]
 enum Route {
     Page,
-    Json,
-    Sheet,
+    Stream,
+    Send,
+    Asset,
     NoSuchPath,
     Enter(Value),
 }
@@ -167,7 +173,7 @@ enum MadeBy {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Request {
+struct Asked {
     route: Route,
     cookies: BTreeSet<Value>,
     host: Host,
@@ -181,8 +187,9 @@ enum Reply {
     NotAsked,
     Refused,
     Cookie(i64),
+    Blank,
     Index(Vec<Project>),
-    Style,
+    File,
     NothingThere,
 }
 
@@ -205,8 +212,6 @@ struct Replay {
     /// The name of the sequence.
     name: String,
     dir: TempDir,
-    /// The specification's id of each project, by the id it was given.
-    ids: BTreeMap<String, String>,
     running: Option<Running>,
     /// By the number of the start. Those of start 0 are of a server that no sequence starts.
     keys: BTreeMap<i64, Keys>,
@@ -218,10 +223,11 @@ impl Replay {
         let mut replay = Replay {
             name,
             dir: TempDir::new()?,
-            ids: BTreeMap::new(),
             running: None,
             keys: BTreeMap::new(),
-            runtime: tokio::runtime::Builder::new_current_thread().build()?,
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?,
         };
         let nothing = Index {
             read: Timestamp::now(),
@@ -277,7 +283,6 @@ impl Replay {
             } else if let Some(first) = given.get(folder.id.as_str()) {
                 fs::write(id, first)?;
             } else {
-                self.ids.insert(project.id.clone(), folder.id.clone());
                 given.insert(&folder.id, project.id);
             }
         }
@@ -333,9 +338,9 @@ impl Replay {
     fn start(&mut self, spec: &Server) -> Result<()> {
         match (Index::read(&self.homes()), spec) {
             (Ok(index), Server::Serving(spec)) => {
-                let read = self.told(&index);
+                let read = told(&index);
                 ensure!(
-                    read == spec.index,
+                    read == by_name(&spec.index),
                     "In the sequence '{}', the specification has: {:#?}\nThe index has: {read:#?}",
                     self.name,
                     spec.index
@@ -358,40 +363,17 @@ impl Replay {
         }
     }
 
-    /// The index in the specification's terms.
-    fn told(&self, index: &Index) -> Vec<Project> {
-        let number = |n: Option<usize>| n.map_or(Number::None, Number::Some);
-        let thread = |t: &index::Thread| Thread {
-            name: t.name.clone(),
-            turns: number(t.turns),
-            last_active: number(t.last_active.map(|at| minute(&at.to_string()))),
-            has_error: t.error.is_some(),
-        };
-        let project = |p: &index::Project| Project {
-            folder: p.folder.clone(),
-            id: self.id(p.id.as_deref()),
-            has_error: p.error.is_some(),
-            threads: p.threads.iter().map(thread).collect(),
-        };
-        index.projects.iter().map(project).collect()
-    }
-
-    /// The specification's id for `id`; an id it did not give stays as it is.
-    fn id(&self, id: Option<&str>) -> String {
-        let id = id.unwrap_or_default();
-        self.ids.get(id).map_or(id, String::as_str).to_owned()
-    }
-
     /// Serves `index` as start `start`, and keeps what it gives out.
     fn serve(&mut self, start: i64, index: Index) -> Result<()> {
         let guard = Guard::new(PORT)?;
         let address = guard.address();
         let (_, secret) = address.split_once(ENTER).context("no secret")?;
-        let router = router(index, guard);
+        let router = router(Tabs::new(self.homes(), index).into(), guard);
         // A request from no sequence, which changes nothing in the server.
-        let enter = request::Builder::new()
+        let enter = Request::builder()
             .uri(format!("{ENTER}{secret}"))
-            .header(HOST, format!("127.0.0.1:{PORT}"));
+            .header(HOST, format!("127.0.0.1:{PORT}"))
+            .body(String::new())?;
         let (_, cookie, _) = self.answer(&router, enter)?;
         let cookie = cookie.context("no cookie")?;
         let (pair, _) = cookie.split_once(';').context("no attributes")?;
@@ -406,28 +388,34 @@ impl Replay {
         Ok(())
     }
 
-    /// The router's answer to `request`: its status, the cookie it sets, and its body.
+    /// The router's answer to `request`: its status, the cookie it sets, and its body. A stream's body
+    /// is taken to the end of its first drawing.
     fn answer(
         &self,
         router: &Router,
-        request: request::Builder,
+        request: Request<String>,
     ) -> Result<(StatusCode, Option<String>, String)> {
-        let request = request.body(Body::empty())?;
         self.runtime.block_on(async {
-            let answer = router.clone().oneshot(request).await?;
+            let answer = router.clone().oneshot(request.map(Body::from)).await?;
             let cookie = answer.headers().get(SET_COOKIE);
             let cookie = cookie.map(|c| c.to_str().map(str::to_owned)).transpose()?;
             let status = answer.status();
-            let body = to_bytes(answer.into_body(), usize::MAX).await?;
-            Ok((status, cookie, String::from_utf8(body.to_vec())?))
+            let (mut body, mut parts) = (Vec::new(), answer.into_body().into_data_stream());
+            while let Some(part) = parts.next().await {
+                body.extend_from_slice(&part?);
+                if body.starts_with(b"event: ") && body.ends_with(b"}\n\n") {
+                    break;
+                }
+            }
+            Ok((status, cookie, String::from_utf8(body)?))
         })
     }
 
     /// An error unless each real request that `request` stands for gets `spec`.
-    fn compare(&self, request: &Request, spec: &Reply) -> Result<()> {
+    fn compare(&self, request: &Asked, spec: &Reply) -> Result<()> {
         let Running { start, router } = self.running.as_ref().context("no server")?;
         for said in self.said(*start, request, spec) {
-            let shown = format!("{said:?}");
+            let (shown, path) = (format!("{said:?}"), said.uri().path().to_owned());
             let (status, cookie, body) = self.answer(router, said)?;
             let sets = |n: &i64| {
                 let Keys { name, value, .. } = &self.keys[n];
@@ -438,14 +426,12 @@ impl Replay {
                 Reply::NotAsked => false,
                 Reply::Refused => status == StatusCode::FORBIDDEN && cookie.is_none(),
                 Reply::Cookie(n) => status == StatusCode::SEE_OTHER && sets(n),
-                Reply::Index(index) => {
-                    status == StatusCode::OK
-                        && match request.route {
-                            Route::Json => self.json_is(&body, index)?,
-                            _ => page_is(&body, index),
-                        }
+                Reply::Blank => {
+                    let blank = page::whole(address::thread(&path).as_ref());
+                    status == StatusCode::OK && body == blank.into_string()
                 }
-                Reply::Style => status == StatusCode::OK && body == include_str!("style.css"),
+                Reply::Index(index) => status == StatusCode::OK && shows(&body, index),
+                Reply::File => status == StatusCode::OK && body == file(&path),
                 Reply::NothingThere => status == StatusCode::NOT_FOUND,
             };
             ensure!(
@@ -460,7 +446,7 @@ impl Replay {
 
     /// The real requests that `request` stands for while start `start` serves. Each header takes in
     /// turn every value that the specification makes one, beside the others' next.
-    fn said(&self, start: i64, request: &Request, spec: &Reply) -> Vec<request::Builder> {
+    fn said(&self, start: i64, request: &Asked, spec: &Reply) -> Vec<Request<String>> {
         let own = format!("127.0.0.1:{PORT}");
         let host = |s: &str| (String::new(), vec![s.to_owned()]);
         // What comes before the path, and the `Host` headers.
@@ -498,11 +484,27 @@ impl Replay {
             MadeBy::OwnPage => vec![Some("same-origin")],
             MadeBy::OtherPage => vec![Some("same-site"), Some("cross-site"), Some("anything")],
         };
+        let at = |project: &str, name: &str| {
+            address::of(&ThreadId {
+                project: project.into(),
+                name: name.into(),
+            })
+        };
         let paths = match request.route {
-            Route::Page => vec!["/".into()],
-            Route::Json => vec!["/index.json".into()],
-            Route::Sheet => vec!["/style.css".into()],
-            Route::NoSuchPath => vec!["/nothing".into(), "/enter".into(), ENTER.into()],
+            Route::Page => vec!["/".into(), at("kiln", "main"), at("<b>", "no such")],
+            // As Datastar asks for it: `{"tab": "", "address": "/", "shown": 0}`.
+            Route::Stream => vec![format!(
+                "/events?datastar={}",
+                "%7B%22tab%22%3A%22%22%2C%22address%22%3A%22%2F%22%2C%22shown%22%3A0%7D"
+            )],
+            Route::Send => vec!["/events".into(), "/leave".into()],
+            Route::Asset => ASSETS.map(|(path, _)| path.into()).into(),
+            Route::NoSuchPath => vec![
+                "/nothing".into(),
+                "/enter".into(),
+                ENTER.into(),
+                "/threads/kiln".into(),
+            ],
             Route::Enter(v) => {
                 let secret = &self.keys[&start].secret;
                 let values = self.values(v, secret).into_iter();
@@ -510,10 +512,18 @@ impl Replay {
             }
         };
         let cookies = self.cookies(start, &request.cookies);
-        // What is refused is asked with POST too, but for the exchange: it answers GET alone, and may
-        // tell POST so (405) in place of a refusal.
+        // What is refused is asked with other methods too, but for the exchange: it answers GET alone,
+        // and may tell another so (405) in place of a refusal.
         let methods = match (spec, request.route) {
-            (Reply::Refused, r) if !matches!(r, Route::Enter(_)) => vec![Method::GET, Method::POST],
+            (Reply::Refused, r) if !matches!(r, Route::Enter(_)) => vec![
+                Method::GET,
+                Method::POST,
+                Method::HEAD,
+                Method::PUT,
+                Method::DELETE,
+                Method::OPTIONS,
+            ],
+            (_, Route::Send) => vec![Method::POST],
             _ => vec![Method::GET],
         };
         let most = [
@@ -526,7 +536,7 @@ impl Replay {
         let most = most.into_iter().max().unwrap_or(0);
         let one = |i: usize, method: &Method| {
             let (before, names) = &hosts[i % hosts.len()];
-            let mut said = request::Builder::new()
+            let mut said = Request::builder()
                 .method(method)
                 .uri(format!("{before}{}", paths[i % paths.len()]));
             for name in names {
@@ -541,7 +551,11 @@ impl Replay {
             if let Some(cookie) = &cookies[i % cookies.len()] {
                 said = said.header(COOKIE, cookie);
             }
-            said
+            // An event of a page, or its goodbye, for a tab that there is not.
+            let event = json!({"tab": "b", "number": 1, "open": at("kiln", "main")});
+            said.header(CONTENT_TYPE, "application/json")
+                .body(event.to_string())
+                .expect("a request")
         };
         (0..most)
             .flat_map(|i| methods.iter().map(move |m| (i, m)))
@@ -586,46 +600,18 @@ impl Replay {
             })
             .collect()
     }
+}
 
-    /// Whether `body` is the JSON of `index`, field by field. Of an error it says only whether there
-    /// is one, as the specification does.
-    fn json_is(&self, body: &str, index: &[Project]) -> Result<bool> {
-        let mut got: Json = serde_json::from_str(body)?;
-        got["read_at"]
-            .take()
-            .as_str()
-            .context("no time")?
-            .parse::<Timestamp>()?;
-        let is_there = |error: &mut Json| *error = json!(!error.take().is_null());
-        for p in got["projects"].as_array_mut().context("no projects")? {
-            is_there(&mut p["error"]);
-            p["id"] = json!(self.id(p["id"].as_str()));
-            for t in p["threads"].as_array_mut().context("no threads")? {
-                is_there(&mut t["error"]);
-            }
-        }
-        let thread = |t: &Thread| {
-            json!({
-                "name": t.name,
-                "turns": match t.turns { Number::None => json!(null), Number::Some(n) => json!(n) },
-                "last_active": match t.last_active {
-                    Number::None => json!(null),
-                    Number::Some(n) => json!(time(n)),
-                },
-                "error": t.has_error,
-            })
-        };
-        let project = |p: &Project| {
-            json!({
-                "id": p.id,
-                "folder": p.folder,
-                "error": p.has_error,
-                "threads": p.threads.iter().map(thread).collect::<Vec<_>>(),
-            })
-        };
-        let projects: Vec<Json> = index.iter().map(project).collect();
-        Ok(got == json!({"read_at": null, "projects": projects}))
-    }
+/// The files that the page asks for.
+const ASSETS: [(&str, &str); 3] = [
+    ("/style.css", include_str!("style.css")),
+    ("/page.js", include_str!("page.js")),
+    ("/datastar.js", include_str!("datastar.js")),
+];
+
+fn file(path: &str) -> &'static str {
+    let mut all = ASSETS.into_iter().filter(|(p, _)| *p == path);
+    all.next().map(|(_, text)| text).expect("an asset")
 }
 
 /// The time that the specification writes `n`: `n` minutes into a day.
@@ -638,42 +624,70 @@ fn minute(time: &str) -> usize {
     time[14..16].parse().unwrap()
 }
 
-/// Whether `body` is the page of `index`: its projects, and under each its threads, with the times
-/// as `ai thread list` writes them, and an error with each that has one. A page shows no id.
-fn page_is(body: &str, index: &[Project]) -> bool {
+/// The index in the specification's terms, by name.
+fn told(index: &Index) -> Vec<Project> {
+    let number = |n: Option<usize>| n.map_or(Number::None, Number::Some);
+    let thread = |t: &app_core::Thread| Thread {
+        name: t.name.clone(),
+        turns: number(t.turns),
+        last_active: number(t.last_active.map(|at| minute(&at.to_string()))),
+        has_error: t.error.is_some(),
+    };
+    let project = |p: &app_core::Project| Project {
+        folder: p.folder.clone(),
+        has_error: p.error.is_some(),
+        threads: p.threads.iter().map(thread).collect(),
+    };
+    by_name(&index.projects.iter().map(project).collect::<Vec<_>>())
+}
+
+fn by_name(index: &[Project]) -> Vec<Project> {
+    let mut index = index.to_vec();
+    for p in &mut index {
+        p.threads.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    index.sort_by(|a, b| a.folder.cmp(&b.folder));
+    index
+}
+
+/// Whether `body`, the first drawing of a stream, has the sidebar of `index`: its projects, and under
+/// each its threads, with their turns and their times, and an error with each that has one.
+fn shows(body: &str, index: &[Project]) -> bool {
     let row = Regex::new(
-        "<tr><th scope=\"row\"><span dir=\"auto\">([^<]*)</span></th>\
-         <td>(?:-|<time datetime=\"[^\"]*\">(2026-01-01 00:[0-9]{2})</time>)</td>\
-         <td class=\"number\">(-|[0-9]+)</td></tr>(<tr><td class=\"error\")?",
+        "<li><div class=\"row\"><a class=\"name\" href=\"/threads/[^\"/]+/([^\"/]+)\" dir=\"auto\">([^<]*)</a>\
+         (?:<span class=\"turns\">([0-9]+) turns?</span>)?\
+         (?:<time datetime=\"(2026-01-01T00:[0-9]{2}):00Z\">[^<]+</time>)?</div>\
+         (<p class=\"error\"[^>]*>[^<]+</p>)?</li>",
     )
     .unwrap();
-    let thread = |c: regex::Captures| Thread {
-        name: c[1].into(),
-        last_active: match c.get(2) {
-            None => Number::None,
-            Some(at) => Number::Some(minute(at.as_str())),
-        },
-        turns: c[3].parse().map_or(Number::None, Number::Some),
-        has_error: c.get(4).is_some(),
+    let thread = |c: regex::Captures| {
+        assert_eq!(c[1], c[2], "a link leads to its own thread");
+        Thread {
+            name: c[2].into(),
+            last_active: match c.get(4) {
+                None => Number::None,
+                Some(at) => Number::Some(minute(at.as_str())),
+            },
+            turns: c
+                .get(3)
+                .map_or(Number::None, |n| Number::Some(n.as_str().parse().unwrap())),
+            has_error: c.get(5).is_some(),
+        }
     };
     let mut shown = Vec::new();
-    for section in body.split("<section>").skip(1) {
-        let heading = section.strip_prefix("<h2><span dir=\"auto\">");
-        let Some((folder, rest)) = heading.and_then(|h| h.split_once("</span></h2>")) else {
+    for section in body.split("<section class=\"project\">").skip(1) {
+        let section = section.split_once("</section>").map_or(section, |(s, _)| s);
+        let heading = section.strip_prefix("<div class=\"row\"><h2 class=\"name\" dir=\"auto\">");
+        let Some((folder, rest)) = heading.and_then(|h| h.split_once("</h2></div>")) else {
             return false;
         };
         shown.push(Project {
             folder: folder.into(),
-            id: String::new(),
             has_error: rest.starts_with("<p class=\"error\""),
             threads: row.captures_iter(rest).map(thread).collect(),
         });
     }
-    let without_id = |p: &Project| Project {
-        id: String::new(),
-        ..p.clone()
-    };
-    shown == index.iter().map(without_id).collect::<Vec<_>>()
+    by_name(&shown) == by_name(index)
 }
 
 impl Driver for Replay {
@@ -695,8 +709,8 @@ impl Driver for Replay {
                 self.lay_out(&store)?;
             },
             Started(server: Server) => self.start(&server)?,
-            Asked(request: Request, reply: Reply) => self.compare(&request, &reply)?,
-            AskedAll(replies: BTreeMap<Request, Reply>) => {
+            Asked(request: Asked, reply: Reply) => self.compare(&request, &reply)?,
+            AskedAll(replies: BTreeMap<Asked, Reply>) => {
                 for (request, reply) in &replies {
                     self.compare(request, reply)?;
                 }

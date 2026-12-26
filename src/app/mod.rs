@@ -1,15 +1,21 @@
 //! `ai app`: the user's projects and threads, for reading in a browser.
 //!
 //! A web server that this machine alone can reach. At start it reads every project and thread into
-//! an [`Index`], which it then holds in memory and answers from. It writes nothing: not to the
-//! store, and nowhere else. [`guard`] says whom it answers.
+//! an [`Index`], which it then holds in memory; a thread itself is read when it is opened. It writes
+//! nothing: not to the store, and nowhere else. [`guard`] says whom it answers.
+//!
+//! What a page shows is decided by the core, the crate `app-core`. Each page has a tab here with a core
+//! of its own, in [`tab`], and Datastar puts on the page what the tab's stream sends.
 
+mod address;
+mod blocks;
 mod guard;
 mod index;
+mod markdown;
 mod page;
 #[cfg(test)]
 mod replay;
-mod wire;
+mod tab;
 
 use std::{
     io::{self, Write},
@@ -21,17 +27,16 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use axum::{
-    Json, Router,
-    extract::State,
-    http::{StatusCode, header::CONTENT_TYPE},
+    Router,
+    http::{StatusCode, Uri, header::CONTENT_TYPE},
     middleware::{from_fn, from_fn_with_state},
-    response::{Html, IntoResponse, Response},
-    routing::get,
+    response::{Html, IntoResponse},
+    routing::{MethodRouter, get, post},
 };
 use clap::Args;
 
-use self::guard::Guard;
-pub use self::index::{Index, Project, Thread};
+pub use self::index::Index;
+use self::{guard::Guard, tab::Tabs};
 use crate::{log::secs, settings_file::Homes, text::plural};
 
 /// The port it listens on unless told another. The same at each start, so that a page left open
@@ -83,12 +88,15 @@ fn run(homes: &Homes, port: u16, out: &mut dyn Write) -> Result<ExitCode> {
         },
         guard.address()
     )?;
-    let app = router(index, guard);
+    let tabs = Arc::new(Tabs::new(homes.clone(), index));
+    let app = router(tabs.clone(), guard);
     // It takes HTTP/2 too, though Cargo.toml asks axum for HTTP/1 alone: another dependency turns that
     // on in hyper-util, which they share, and axum::serve cannot turn it off. The gate is in the router,
     // so it holds for both.
-    runtime
-        .block_on(async { axum::serve(tokio::net::TcpListener::from_std(listener)?, app).await })?;
+    runtime.block_on(async {
+        tokio::spawn(tabs.keep_time());
+        axum::serve(tokio::net::TcpListener::from_std(listener)?, app).await
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -107,15 +115,25 @@ fn listen(port: u16) -> Result<TcpListener> {
 
 /// The routes. A layer covers the routes added before it, so all but [`guard::enter`] need the
 /// cookie, and every one has the other two; the fallback is a route like the rest.
-fn router(index: Index, guard: Guard) -> Router {
+fn router(tabs: Arc<Tabs>, guard: Guard) -> Router {
     let guard = Arc::new(guard);
     Router::new()
         .route("/", get(page))
-        .route("/index.json", get(json))
-        .route("/style.css", get(style))
+        .route(
+            &format!("{}{{project}}/{{thread}}", address::THREADS),
+            get(page),
+        )
+        .route("/events", get(tab::stream).post(tab::event))
+        .route("/leave", post(tab::leave))
+        .route("/style.css", file("text/css", include_str!("style.css")))
+        .route("/page.js", file("text/javascript", include_str!("page.js")))
+        .route(
+            "/datastar.js",
+            file("text/javascript", include_str!("datastar.js")),
+        )
         .fallback(missing)
         .layer(from_fn_with_state(guard.clone(), guard::signed_in))
-        .with_state(Arc::new(index))
+        .with_state(tabs)
         .route(
             &format!("{}{{secret}}", guard::ENTER),
             get(guard::enter).with_state(guard.clone()),
@@ -124,20 +142,16 @@ fn router(index: Index, guard: Guard) -> Router {
         .layer(from_fn(guard::headed))
 }
 
-/// `GET /`.
-async fn page(State(index): State<Arc<Index>>) -> Response {
-    Html(page::index(&index).into_string()).into_response()
+/// `GET /` and `GET /threads/<project>/<thread>`: the page before its stream has said anything. Its
+/// script asks for the stream, and names the address there.
+async fn page(uri: Uri) -> impl IntoResponse {
+    Html(page::whole(address::thread(uri.path()).as_ref()).into_string())
 }
 
-/// `GET /index.json`.
-async fn json(State(index): State<Arc<Index>>) -> Response {
-    Json(wire::Index::from(&*index)).into_response()
-}
-
-/// `GET /style.css`.
-async fn style() -> impl IntoResponse {
-    let css = "text/css; charset=utf-8";
-    ([(CONTENT_TYPE, css)], include_str!("style.css"))
+/// Answers with `text`, a file of the program, of type `mime`.
+fn file(mime: &str, text: &'static str) -> MethodRouter<Arc<Tabs>> {
+    let mime = format!("{mime}; charset=utf-8");
+    get(async move || ([(CONTENT_TYPE, mime)], text))
 }
 
 async fn missing() -> impl IntoResponse {

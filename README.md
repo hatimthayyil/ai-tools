@@ -21,6 +21,8 @@ Given a word, `ai memory index` lists keywords: the words found in the same note
 
 A thread is a named, long-running conversation in a project, such as `main` or `review`. Sessions attach to it, and every message, reply and tool call is recorded. The thread's view shows the newest turns in full and the older ones as summaries you can open. `ai thread index` lists keywords as `ai memory index` does, for a word or a span of turns. `/fold` ends a full session with a handoff and goes on in a new one, which starts from the memory and the thread's view.
 
+`ai app` shows every project's threads in a browser. A click opens a thread at its newest part, with its Markdown rendered. It reads and never writes, and only the browser that opens the address it prints is answered.
+
 ### Backup
 
 `ai backup` backs up the transcripts of Claude Code, Codex, pi, DSH (DeepSeek Harness), Gemini, Antigravity, opencode and Hermes with [restic](https://restic.net). It keeps every snapshot, so a transcript can be restored after a harness rewrites or deletes it. A remote repository is optional and receives a copy of every snapshot.
@@ -152,7 +154,7 @@ ai backup check                # have restic check the repositories
 
 # Projects and the rest
 ai view                        # the whole memory, the project's threads, then the thread's view
-ai app                         # every project and its threads in a browser, for this machine only
+ai app                         # every project and its threads in a browser, to open and read, for this machine only
 ai git status                  # the GitButler workspace in plain text, from but status --json
 ai page <view>:<part>          # print one part of a long output
 ai commit                      # commit what waits to be committed to ~/ai
@@ -176,8 +178,8 @@ Each command's `--help` has the detail.
 
 `ai memory` ports Victor Taelin's [OptMem](https://github.com/VictorTaelin/OptMem) to Rust.
 
-`ai` has two word tables built in, made from [VarCon](http://wordlist.aspell.net/) and the [English Speller Database](https://github.com/en-wl/wordlist). `ai --notices` prints their notices.
+`ai` has two word tables built in, made from [VarCon](http://wordlist.aspell.net/) and the [English Speller Database](https://github.com/en-wl/wordlist). `ai app` sends the browser [Datastar](https://data-star.dev), which is built in too. `ai --notices` prints the notices of all three.
 
 ## Licence
 
-[Apache-2.0](LICENSE). The word tables built into `ai` are made from others' data, on the terms in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+[Apache-2.0](LICENSE). The word tables built into `ai` are made from others' data, and Datastar is its authors', on the terms in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

@@ -166,6 +166,29 @@ pub trait Adapter {
     /// How `ai thread hook` reads its hooks' input and answers them; `None` for a harness whose
     /// hooks ai does not answer.
     fn hook(&self) -> Option<&dyn Hook>;
+
+    /// Tells the words of another agent from what the harness put around them in `message`, a message
+    /// from an agent as the store keeps it. A reader wants the words; the rest is for the model.
+    fn open(&self, message: &str) -> Framed;
+}
+
+/// A message from another agent, opened by the harness that brought it ([`Adapter::open`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Framed {
+    /// What the harness says of it.
+    pub notice: Option<String>,
+    /// The agent's words.
+    pub body: String,
+}
+
+impl Framed {
+    /// A message that the harness put nothing around.
+    pub fn bare(message: &str) -> Framed {
+        Framed {
+            notice: None,
+            body: message.into(),
+        }
+    }
 }
 
 /// A session another one went on in ([`Adapter::went_on_in`]).

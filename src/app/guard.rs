@@ -37,14 +37,15 @@ use crate::file::hex;
 pub const ENTER: &str = "/enter/";
 
 /// The headers of every answer, refusals too. The page may load this server's style sheet and
-/// nothing else, run no script, send no form and stand in no other page's frame; no other page may
-/// load an answer; the browser keeps none, guesses no type, and tells no one the address.
+/// scripts, and ask it for more. It runs no script that stands in its HTML and makes none out of text,
+/// loads nothing else, sends no form and stands in no other page's frame. No other page may load an
+/// answer; the browser keeps none, guesses no type, and tells no one the address.
 const HEADERS: [(HeaderName, HeaderValue); 5] = [
     (
         CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; \
-             frame-ancestors 'none'",
+            "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; \
+             base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ),
     ),
     (

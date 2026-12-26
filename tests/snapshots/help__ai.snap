@@ -25,6 +25,6 @@ Commands:
   help         Print this message or the help of the given subcommand(s)
 
 Options:
-      --notices  print the notices of the word tables built into ai
+      --notices  print the notices of what is built into ai of the work of others
   -h, --help     Print help
   -V, --version  Print version

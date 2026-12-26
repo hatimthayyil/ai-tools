@@ -56,7 +56,10 @@ fn styles() -> Styles {
 )]
 #[command(arg_required_else_help = true)]
 struct Cli {
-    #[arg(long, help = "print the notices of the word tables built into ai")]
+    #[arg(
+        long,
+        help = "print the notices of what is built into ai of the work of others"
+    )]
     notices: bool,
     #[command(subcommand)]
     command: Option<Command>,
@@ -79,7 +82,7 @@ enum Command {
     View(ai_tools::view::Cli),
     #[command(
         about = "Your projects and threads in a browser, from a server only this machine reaches.",
-        after_help = "It reads every project and thread of ~/ai once, prints an address, and answers there until Ctrl-C ends it. What changes in ~/ai after that shows once it is started again. It writes nothing.\n\nThe address holds a secret, new at each start, which lets in the browser that opens it. Copy it into the address bar: a link to it on a web page is refused. The browser stays let in until it is closed or the server ends."
+        after_help = "It lists the projects and threads of ~/ai, prints an address, and answers there until Ctrl-C ends it. A click on a thread opens it at its newest part, up to 250 messages, replies and runs of tool calls. The list is read once, at the start, and a thread when a page first opens it: what changes in ~/ai after that shows once ai app is started again, and in a thread once its page is loaded again. It writes nothing.\n\nThe address holds a secret, new at each start, which lets in the browser that opens it. Copy it into the address bar: a link to it on a web page is refused. The browser stays let in until it is closed or the server ends."
     )]
     App(ai_tools::app::Cli),
     #[command(

@@ -14,7 +14,7 @@ use std::{
 use anyhow::Result;
 
 use crate::{
-    harness::{Adapter, Env, Launcher, Naming, Onward, hook::Hook, last_model},
+    harness::{Adapter, Env, Framed, Launcher, Naming, Onward, hook::Hook, last_model},
     thread::model::{Item, Transcript},
 };
 
@@ -145,6 +145,11 @@ impl Adapter for Pi {
     /// None: ai answers no event of Pi's yet.
     fn hook(&self) -> Option<&dyn Hook> {
         None
+    }
+
+    /// Whole: ai knows of nothing that Pi puts around one.
+    fn open(&self, message: &str) -> Framed {
+        Framed::bare(message)
     }
 }
 

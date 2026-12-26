@@ -1,59 +1,62 @@
-// The specification of `ai app` as far as its first piece goes: which projects and threads the server
-// lists, in what order, and which requests it answers.
+// The specification of the server of `ai app`: which projects and threads it lists, and which requests
+// it answers. The order they are shown in is the core's: `app_core.qnt`.
 //
-//   ai app      reads every project and thread once, prints an address with a secret, and answers
+//   ai app      lists every project and thread once, prints an address with a secret, and answers
 //
-// `app_replay.qnt` has fixed sequences of its steps, which are to be repeated on the code.
+// `app_replay.qnt` has fixed sequences of its steps, which are to be repeated on the code. `init` and
+// `step` take any steps in any order. `app_check.qnt` has examples for checking it.
 module app {
 
   // ===== Properties =====
 
   // ----- What the index holds. `found` is the folders of the store as it was at the start -----
+  // What makes a folder a project's, or readable, is said in full here, and not by the names that the
+  // server's rules have for it, so that a fault in those cannot hide.
 
-  // Every folder that is a project's is listed once, and no other is.
-  invariant everyProjectIsListedOnce = serving((_, index, found) => and {
-    names(index, p => p.folder) == found.keys().filter(f => isProject(found.get(f))),
+  // Every folder that is a project's is listed once, and no other is: it has an id, or threads.
+  invariant everyProjectIsListedOnce = serving(server, readFrom, (_, index, found) => and {
+    names(index, p => p.folder) ==
+      found.keys().filter(f => found.get(f).id != "" or found.get(f).threads.keys() != Set()),
     index.length() == names(index, p => p.folder).size(),
   })
 
-  // Every thread of a project that can be read is listed once, also one that cannot be read itself.
-  invariant everyThreadIsListedOnce = serving((_, index, found) => items(index).forall(p => and {
-    names(p.threads, t => t.name) ==
-      if (isReadable(found.get(p.folder))) found.get(p.folder).threads.keys() else Set(),
-    p.threads.length() == names(p.threads, t => t.name).size(),
-  }))
+  // Every thread of a project that can be read is listed once, also one that cannot be read itself. A
+  // project can be read if it has an id and this `ai` does not refuse it.
+  invariant everyThreadIsListedOnce = serving(server, readFrom, (_, index, found) =>
+    items(index).forall(p => and {
+      names(p.threads, t => t.name) ==
+        if (found.get(p.folder).id == "" or found.get(p.folder).isRefused) Set()
+        else found.get(p.folder).threads.keys(),
+      p.threads.length() == names(p.threads, t => t.name).size(),
+    }))
 
   // An error stands exactly where something is wrong, and changes nothing beside it: a thread that is
-  // whole shows its turns and its time, whatever is wrong elsewhere.
-  invariant errorsStandWhereTheyBelong = serving((_, index, found) => items(index).forall(p => and {
-    p.id == found.get(p.folder).id,
-    p.hasError iff not(isReadable(found.get(p.folder))) or sharesItsId(found, p.folder),
-    items(p.threads).forall(t => match found.get(p.folder).threads.get(t.name) {
-      | Whole(k) => t == { name: t.name, turns: Some(k.turns), lastActive: k.newest, hasError: false }
-      | NoSources(k) => t == { name: t.name, turns: Some(k.turns), lastActive: k.newest, hasError: true }
-      | Damaged => t == { name: t.name, turns: None, lastActive: None, hasError: true }
-    }),
-  }))
-
-  // The thread active last comes first, those without a time come last, and the name decides between
-  // equals. So does the project whose newest thread is the newest, and then its folder. Only one
-  // order is possible.
-  invariant theLastActiveComesFirst = serving((_, index, _) => and {
-    inOrder(index.foldl([], (l, p) => l.append(
-      { name: p.folder, time: max(items(p.threads).map(t => timeOf(t.lastActive))) }))),
-    items(index).forall(p => inOrder(p.threads.foldl([], (l, t) => l.append(
-      { name: t.name, time: timeOf(t.lastActive) })))),
-  })
+  // whole shows its turns and its time, whatever is wrong elsewhere. What is wrong with a project is
+  // that it cannot be read, or that another folder has its id.
+  invariant errorsStandWhereTheyBelong = serving(server, readFrom, (_, index, found) =>
+    items(index).forall(p => and {
+      p.id == found.get(p.folder).id,
+      p.hasError iff or {
+        p.id == "", found.get(p.folder).isRefused,
+        found.keys().exists(f => f != p.folder and found.get(f).id == p.id),
+      },
+      items(p.threads).forall(t => match found.get(p.folder).threads.get(t.name) {
+        | Whole(k) => t == { name: t.name, turns: Some(k.turns), lastActive: k.newest, hasError: false }
+        | NoSources(k) => t == { name: t.name, turns: Some(k.turns), lastActive: k.newest, hasError: true }
+        | Damaged => t == { name: t.name, turns: None, lastActive: None, hasError: true }
+      }),
+    }))
 
   // ----- Whom the server answers. Each holds of every request that could be made now -----
 
   // No request without the secret is answered. The exchange needs the secret of this start, and gives
   // the cookie of this start. Every other answer needs that cookie.
-  invariant nothingIsAnsweredWithoutTheSecret = everyRequest((start, r, reply) => match reply {
+  invariant nothingIsAnsweredWithoutTheSecret = everyRequest(server, (start, r, reply) => match reply {
     | Cookie(n) => n == start and r.route == Enter(SecretOf(start))
     | Refused => true
+    | Blank => r.cookies.contains(CookieOf(start))
     | Index(_) => r.cookies.contains(CookieOf(start))
-    | Style => r.cookies.contains(CookieOf(start))
+    | File => r.cookies.contains(CookieOf(start))
     | NothingThere => r.cookies.contains(CookieOf(start))
     | NotAsked => false
   })
@@ -62,45 +65,56 @@ module app {
   invariant theSecretComesBeforeTheIndex = isIndex(reply) implies letIn.contains(starts)
 
   // A request that another page made, or that names another host, is refused whatever it brings.
-  invariant noOtherPageIsAnswered = everyRequest((_, r, reply) =>
+  invariant noOtherPageIsAnswered = everyRequest(server, (_, r, reply) =>
     (r.host != ThisHost or r.origin == OtherOrigin or r.madeBy == OtherPage) implies reply == Refused)
 
-  // The gate opens: whoever opens the address gets the cookie, and with it the index.
-  invariant theAddressLetsTheUserIn = everyRequest((start, r, reply) =>
+  // The gate opens to the user: whoever opens the address gets the cookie, and with it the page.
+  invariant theAddressLetsTheUserIn = everyRequest(server, (start, r, reply) =>
     (r.host == ThisHost and r.origin == NoOrigin and r.madeBy == TheUser) implies and {
       r.route == Enter(SecretOf(start)) implies reply == Cookie(start),
-      (r.route == Page and r.cookies.contains(CookieOf(start))) implies isIndex(reply),
+      (r.route == Page and r.cookies.contains(CookieOf(start))) implies reply == Blank,
+    })
+
+  // It opens to the page then: it gets its files, and the index on its stream, and what it sends is
+  // not refused. A browser names the origin of what a page sends, and not of all that it asks for.
+  invariant theOwnPageIsAnswered = everyRequest(server, (start, r, reply) => and {
+      r.host == ThisHost, r.origin != OtherOrigin, r.madeBy == OwnPage,
+      r.cookies.contains(CookieOf(start)),
+    } implies and {
+      r.route == Asset implies reply == File,
+      r.route == Stream implies isIndex(reply),
+      r.route == Send implies reply != Refused,
     })
 
   // ----- The server's life -----
 
-  // The server answers from one reading, made before it told its address. What changes in the store
-  // after that is not in any answer.
-  invariant everyAnswerIsOfTheStart = everyRequest((_, _, reply) => match reply {
+  // The index is of one reading, made before the server told its address. What changes in the store
+  // after that is not in any index.
+  invariant everyAnswerIsOfTheStart = everyRequest(server, (_, _, reply) => match reply {
     | Index(i) => i == indexOf(foldersOf(readFrom))
     | _ => true
   })
 
   // It ends without an address exactly when nothing can be read: there is no folder of projects, or
   // there are projects and none is readable. No project at all is an index too, with no rows.
-  invariant itEndsWhenNothingCanBeRead = match server {
-    | Off => true
-    | Serving(_) => match readFrom {
-        | NoFolder => false
-        | Folders(fs) => projectsOf(fs) == Set() or projectsOf(fs).exists(f => isReadable(fs.get(f)))
-      }
-    | Ended(why) => match readFrom {
-        | NoFolder => why == NoProjects
-        | Folders(fs) => why == NoneReadable and projectsOf(fs) != Set() and
-            projectsOf(fs).forall(f => not(isReadable(fs.get(f))))
-      }
+  invariant itEndsWhenNothingCanBeRead = {
+    val found = foldersOf(readFrom)
+    val projects = found.keys().filter(f =>
+      found.get(f).id != "" or found.get(f).threads.keys() != Set())
+    val readable = projects.filter(f => found.get(f).id != "" and not(found.get(f).isRefused))
+    match server {
+      | Off => true
+      | Serving(_) => readFrom != NoFolder and (projects == Set() or readable != Set())
+      | Ended(why) => why == (if (readFrom == NoFolder) NoProjects else NoneReadable) and
+          (readFrom != NoFolder implies projects != Set() and readable == Set())
+    }
   }
 
   // Every property, for a sequence to check at once.
   val everyRuleHolds = and {
     everyProjectIsListedOnce, everyThreadIsListedOnce, errorsStandWhereTheyBelong,
-    theLastActiveComesFirst, nothingIsAnsweredWithoutTheSecret, theSecretComesBeforeTheIndex,
-    noOtherPageIsAnswered, theAddressLetsTheUserIn, everyAnswerIsOfTheStart,
+    nothingIsAnsweredWithoutTheSecret, theSecretComesBeforeTheIndex, noOtherPageIsAnswered,
+    theAddressLetsTheUserIn, theOwnPageIsAnswered, everyAnswerIsOfTheStart,
     itEndsWhenNothingCanBeRead,
   }
 
@@ -109,41 +123,38 @@ module app {
   //   a cookie only once the server gave it.
   // The store is read at one moment. The code reads thread after thread and takes no lock, so what
   //   is written meanwhile can be in one row and not in another.
+  // The rows stand by name here, so that there is one index to compare with. The server promises no
+  //   order.
   // A time is a number from 1. An error is only there or not: its words are the code's.
-  // Methods other than GET, the headers of an answer, and the port are left out. The test asks with
-  //   POST too for what is refused, but not for the exchange, which answers GET alone and tells
-  //   another method so (405).
+  // A stream goes on for as long as its page is open. Its reply here is what it says first, and what an
+  //   event does to it is in `app_tab.qnt`. So what a page sends here is for a tab that is not held.
+  // A thread is read when it is opened, and its text comes later on the stream. It is not in the model.
+  // The headers of an answer and the port are left out, and so are methods: `Send` is a POST, and the
+  //   rest are GET. What is refused is to be refused for every method, and the test asks with each. The
+  //   exchange answers GET alone, and may tell another method so (405).
 
   // ===== The store and the index =====
 
   type Number = None | Some(int)
 
   // What `ai` finds of a thread: all of it, all but its record of its sessions' files, or nothing.
-  type Kept =
+  type Stored =
     | Whole({ turns: int, newest: Number })
     | NoSources({ turns: int, newest: Number })
     | Damaged
 
   // A folder of `~/ai/projects`. `id` is "" if it has none; `isRefused` if this `ai` cannot read its
   // threads, as when a later one wrote them.
-  type Folder = { id: str, isRefused: bool, threads: str -> Kept }
+  type Folder = { id: str, isRefused: bool, threads: str -> Stored }
   type Store = NoFolder | Folders(str -> Folder)
 
-  type Thread = { name: str, turns: Number, lastActive: Number, hasError: bool }
+  type ThreadRow = { name: str, turns: Number, lastActive: Number, hasError: bool }
   // `id` is "" when it cannot be read, or is not there.
-  type Project = { folder: str, id: str, hasError: bool, threads: List[Thread] }
+  type Project = { folder: str, id: str, hasError: bool, threads: List[ThreadRow] }
 
   // Every name of a folder or a thread, in the order of their bytes.
   pure val ALPHABET = ["anvil", "aside", "bench", "glaze", "kiln", "main", "main.pair", "oven", "wheel"]
-  pure def placeOf(n: str): int =
-    ALPHABET.indices().fold(0, (acc, i) => if (ALPHABET[i] == n) acc + i else acc)
   pure def inAlphabet(ns: Set[str]): List[str] = ALPHABET.select(n => ns.contains(n))
-
-  pure def timeOf(n: Number): int = match n {
-    | None => 0
-    | Some(t) => t
-  }
-  pure def max(ts: Set[int]): int = ts.fold(0, (a, b) => if (a > b) a else b)
 
   // A folder with neither an id nor threads is no project's.
   pure def isProject(f: Folder): bool = f.id != "" or f.threads.keys() != Set()
@@ -156,33 +167,21 @@ module app {
     | Folders(fs) => fs
   }
 
-  pure def rowOf(name: str, kept: Kept): Thread = match kept {
+  pure def rowOf(name: str, kept: Stored): ThreadRow = match kept {
     | Whole(k) => { name: name, turns: Some(k.turns), lastActive: k.newest, hasError: false }
     | NoSources(k) => { name: name, turns: Some(k.turns), lastActive: k.newest, hasError: true }
     | Damaged => { name: name, turns: None, lastActive: None, hasError: true }
   }
 
-  // The rows by their times, the latest first. Equals stay in the order they come in.
-  pure def byTime(l: List[{ time: int, row: a }]): List[a] = l.foldl([], (sorted, e) => {
-      val before = sorted.select(x => x.time >= e.time)
-      before.append(e).concat(sorted.slice(before.length(), sorted.length()))
-    }).foldl([], (rows, e) => rows.append(e.row))
-
-  pure def threadsOf(f: Folder): List[Thread] = if (not(isReadable(f))) [] else
-    byTime(inAlphabet(f.threads.keys()).foldl([], (l, n) => {
-      val row = rowOf(n, f.threads.get(n))
-      l.append({ time: timeOf(row.lastActive), row: row })
-    }))
+  pure def threadsOf(f: Folder): List[ThreadRow] = if (not(isReadable(f))) [] else
+    inAlphabet(f.threads.keys()).foldl([], (l, n) => l.append(rowOf(n, f.threads.get(n))))
 
   // A project whose id another folder holds too keeps its threads, beside the error.
   pure def indexOf(fs: str -> Folder): List[Project] =
-    byTime(inAlphabet(projectsOf(fs)).foldl([], (l, name) => {
-      val threads = threadsOf(fs.get(name))
-      val hasError = not(isReadable(fs.get(name))) or sharesItsId(fs, name)
-      l.append({
-        time: if (threads.length() == 0) 0 else timeOf(threads[0].lastActive),
-        row: { folder: name, id: fs.get(name).id, hasError: hasError, threads: threads },
-      })
+    inAlphabet(projectsOf(fs)).foldl([], (l, name) => l.append({
+      folder: name, id: fs.get(name).id,
+      hasError: not(isReadable(fs.get(name))) or sharesItsId(fs, name),
+      threads: threadsOf(fs.get(name)),
     }))
 
   // ===== The gate =====
@@ -191,7 +190,9 @@ module app {
   type Value = SecretOf(int) | CookieOf(int) | Guess
 
   // `Enter` is the address that is printed: it exchanges the secret for the cookie.
-  type Route = Page | Json | Sheet | NoSuchPath | Enter(Value)
+  // `Page` is the page, at any thread's address too, and `Stream` what it shows. `Send` is an event of
+  // the page, or its goodbye. `Asset` is a style sheet or a script.
+  type Route = Page | Stream | Send | Asset | NoSuchPath | Enter(Value)
 
   // What the headers say. `OtherHost` is also `localhost`, no `Host`, and two of them. `OtherOrigin`
   // is also another port of this machine. `madeBy` is `Sec-Fetch-Site`: `TheUser` opened the address
@@ -201,39 +202,41 @@ module app {
   type MadeBy = NotSaid | TheUser | OwnPage | OtherPage
 
   // `cookies` are those with this server's name: another server of this machine can set one too.
-  type Request = { route: Route, cookies: Set[Value], host: Host, origin: Origin, madeBy: MadeBy }
+  type HttpRequest = { route: Route, cookies: Set[Value], host: Host, origin: Origin, madeBy: MadeBy }
 
   type Reply =
     | NotAsked
     | Refused
     | Cookie(int)              // and the browser is sent on to the page
-    | Index(List[Project])     // as the page, or as JSON
-    | Style
+    | Blank                    // the page before its stream said anything: nothing of the store
+    | Index(List[Project])     // on the page's stream
+    | File
     | NothingThere
 
   // Whether the request is made to this server, and by no other page. What a header does not say is
   // no reason to refuse: a program that is no browser sends none, and needs the cookie all the same.
-  pure def isOwn(r: Request): bool = and {
+  pure def isOwn(r: HttpRequest): bool = and {
     r.host == ThisHost,
     r.origin == NoOrigin or r.origin == ThisOrigin,
     r.madeBy != OtherPage,
   }
 
-  pure def replyTo(start: int, index: List[Project], r: Request): Reply =
+  pure def replyTo(start: int, index: List[Project], r: HttpRequest): Reply =
     if (not(isOwn(r))) Refused
     else match r.route {
       | Enter(v) => if (v == SecretOf(start)) Cookie(start) else Refused
-      | Page => ifLetIn(start, r, Index(index))
-      | Json => ifLetIn(start, r, Index(index))
-      | Sheet => ifLetIn(start, r, Style)
+      | Page => ifLetIn(start, r, Blank)
+      | Stream => ifLetIn(start, r, Index(index))
+      | Send => ifLetIn(start, r, NothingThere)
+      | Asset => ifLetIn(start, r, File)
       | NoSuchPath => ifLetIn(start, r, NothingThere)
     }
-  pure def ifLetIn(start: int, r: Request, reply: Reply): Reply =
+  pure def ifLetIn(start: int, r: HttpRequest, reply: Reply): Reply =
     if (r.cookies.contains(CookieOf(start))) reply else Refused
 
   // Every request that differs in something that matters, for the server's start `n`.
-  pure def requestsAt(n: int): Set[Request] = tuples(
-      Set(Page, Json, Sheet, NoSuchPath, Enter(SecretOf(n)), Enter(SecretOf(n - 1)),
+  pure def requestsAt(n: int): Set[HttpRequest] = tuples(
+      Set(Page, Stream, Send, Asset, NoSuchPath, Enter(SecretOf(n)), Enter(SecretOf(n - 1)),
         Enter(CookieOf(n)), Enter(Guess)),
       Set(Set(), Set(CookieOf(n)), Set(CookieOf(n - 1)), Set(SecretOf(n)), Set(Guess, CookieOf(n))),
       Set(ThisHost, OtherHost), Set(NoOrigin, ThisOrigin, OtherOrigin),
@@ -254,6 +257,28 @@ module app {
   var starts: int              // how often it was started
   var letIn: Set[int]          // the starts whose cookie was given, for their secret
   var reply: Reply             // to the last request
+
+  action init = {
+    nondet s = STORES.oneOf()
+    initWith(s)
+  }
+  action step = any {
+    start,
+    stop,
+    { nondet s = STORES.oneOf() change(s) },
+    { nondet r = requestsAt(starts).oneOf() ask(r) },
+  }
+
+  // No folder of projects, or two folders, each with one of the things that a folder can be.
+  pure val STORES: Set[Store] = Set("kiln", "oven").setOfMaps(Set(
+    { id: "", isRefused: false, threads: Map() },
+    { id: "", isRefused: false, threads: Map("main" -> Damaged) },
+    { id: "a", isRefused: false, threads: Map() },
+    { id: "a", isRefused: true, threads: Map("main" -> Damaged) },
+    { id: "b", isRefused: false, threads: Map(
+      "main" -> Whole({ turns: 1, newest: Some(2) }), "aside" -> NoSources({ turns: 3, newest: Some(1) }),
+      "bench" -> Damaged) },
+  )).map(fs => Folders(fs)).union(Set(NoFolder, Folders(Map())))
 
   action initWith(s) = all {
     store' = s, readFrom' = s, server' = Off, starts' = 0, letIn' = Set(), reply' = NotAsked,
@@ -280,8 +305,8 @@ module app {
     isServing(server),
     r.cookies.union(match r.route { | Enter(v) => Set(v) | _ => Set() })
       .forall(v => match v { | CookieOf(n) => letIn.contains(n) | _ => true }),
-    reply' = replyNow(r),
-    letIn' = match replyNow(r) { | Cookie(n) => letIn.union(Set(n)) | _ => letIn },
+    reply' = replyNow(server, r),
+    letIn' = match replyNow(server, r) { | Cookie(n) => letIn.union(Set(n)) | _ => letIn },
     store' = store, readFrom' = readFrom, server' = server, starts' = starts,
   }
 
@@ -296,7 +321,8 @@ module app {
     store' = store, readFrom' = readFrom, starts' = starts, letIn' = letIn,
   }
 
-  // ----- What the properties are said with -----
+  // ----- What the properties are said with. Only they and the actions read the state, and give it to
+  // these: Veil, with which this is checked, needs it so -----
 
   pure def isServing(s: Server): bool = match s {
     | Serving(_) => true
@@ -306,22 +332,19 @@ module app {
     | Index(_) => true
     | _ => false
   }
-  def replyNow(r: Request): Reply = match server {
+  pure def replyNow(v: Server, r: HttpRequest): Reply = match v {
     | Serving(s) => replyTo(s.start, s.index, r)
     | _ => NotAsked
   }
-  def serving(p: (int, List[Project], str -> Folder) => bool): bool = match server {
-    | Serving(s) => p(s.start, s.index, foldersOf(readFrom))
+  pure def serving(v: Server, read: Store, p: (int, List[Project], str -> Folder) => bool): bool = match v {
+    | Serving(s) => p(s.start, s.index, foldersOf(read))
     | _ => true
   }
-  def everyRequest(p: (int, Request, Reply) => bool): bool = serving((start, _, _) =>
-    requestsAt(start).forall(r => p(start, r, replyNow(r))))
+  pure def everyRequest(v: Server, p: (int, HttpRequest, Reply) => bool): bool = match v {
+    | Serving(s) => requestsAt(s.start).forall(r => p(s.start, r, replyNow(v, r)))
+    | _ => true
+  }
 
   pure def items(l: List[a]): Set[a] = l.indices().map(i => l[i])
   pure def names(l: List[a], name: (a) => str): Set[str] = items(l).map(x => name(x))
-  pure def inOrder(l: List[{ name: str, time: int }]): bool =
-    l.indices().forall(i => l.indices().forall(j => i < j implies or {
-      l[i].time > l[j].time,
-      l[i].time == l[j].time and placeOf(l[i].name) < placeOf(l[j].name),
-    }))
 }
