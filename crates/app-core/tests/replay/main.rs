@@ -5,7 +5,11 @@
 //! with that number. Crux refuses to resolve one a second time. There the specification must have a
 //! step that changes nothing and asks for nothing.
 //!
+//! [`tabs`] does the same for the machine that holds the tabs.
+//!
 //! Needs `quint` on the PATH.
+
+mod tabs;
 
 use std::collections::BTreeMap;
 
