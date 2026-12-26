@@ -140,8 +140,11 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 name = "app-core"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "crux_core",
  "jiff",
+ "quint-connect",
+ "serde",
  "tokio",
 ]
 
