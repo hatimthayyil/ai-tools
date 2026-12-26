@@ -17,7 +17,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    harness::{Adapter, Env, Launcher, Naming, Onward, hook::Hook, last_model},
+    harness::{Adapter, Env, Framed, Launcher, Naming, Onward, hook::Hook, last_model},
     thread::model::{Item, Transcript},
 };
 
@@ -155,6 +155,11 @@ impl Adapter for Codex {
     /// None: ai does not read Codex's hook input yet.
     fn hook(&self) -> Option<&dyn Hook> {
         None
+    }
+
+    /// Whole: ai knows of nothing that Codex puts around one.
+    fn open(&self, message: &str) -> Framed {
+        Framed::bare(message)
     }
 }
 
