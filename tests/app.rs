@@ -27,8 +27,14 @@ mod common;
 const MARKUP: &str = "<b title=\"x\">&amp;'";
 /// The name of a project's folder in Arabic.
 const ARABIC: &str = "مشروع";
-/// What the server answers at, but for the exchange of the secret.
-const PATHS: &[&str] = &["/", "/index.json", "/style.css"];
+/// What the server answers at, but for the exchange of the secret and the stream of a page.
+const PATHS: &[&str] = &[
+    "/",
+    "/threads/kiln/main",
+    "/style.css",
+    "/page.js",
+    "/datastar.js",
+];
 
 /// A user's home with projects in it, each with a checkout beside the home. Its threads are read
 /// from the transcripts of `tests/fixtures/claude`.
@@ -205,12 +211,12 @@ impl Server {
         format!("127.0.0.1:{}", self.port)
     }
 
-    /// The answer to `lines`, a request's first line and headers.
-    fn answer(&self, lines: &[&str]) -> Answer {
+    /// The answer to `lines`, a request's first line and headers, and `body`.
+    fn answer(&self, lines: &[&str], body: &str) -> Answer {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         stream.set_write_timeout(Some(LIMIT)).unwrap();
-        let request = format!("{}\r\nConnection: close\r\n\r\n", lines.join("\r\n"));
+        let request = format!("{}\r\nConnection: close\r\n\r\n{body}", lines.join("\r\n"));
         stream.write_all(request.as_bytes()).unwrap();
         let mut text = String::new();
         stream.read_to_string(&mut text).unwrap();
@@ -233,7 +239,7 @@ impl Server {
             format!("GET {path} HTTP/1.1"),
             format!("Host: {}", self.host()),
         );
-        self.answer(&[&[line.as_str(), host.as_str()], headers].concat())
+        self.answer(&[&[line.as_str(), host.as_str()], headers].concat(), "")
     }
 
     /// The header that brings the cookie its address gives.
@@ -243,11 +249,55 @@ impl Server {
         format!("Cookie: {}", set.split(';').next().unwrap())
     }
 
-    /// What a browser it let in gets at `path`.
-    fn read(&self, path: &str) -> String {
-        let a = self.get(path, &[&self.cookie()]);
-        assert_eq!(a.status, 200, "{path}: {}", a.body);
-        a.body
+    /// A stream for a page at `address`, as its script asks for it. `tab` is the id of the tab it has, or
+    /// nothing, and `shown` the last request to bring a block into sight that it carried out.
+    fn stream(&self, tab: &str, address: &str, shown: u64) -> Stream {
+        let page = format!("{{\"tab\":\"{tab}\",\"address\":\"{address}\",\"shown\":{shown}}}");
+        let page: String = page.bytes().map(|b| format!("%{b:02X}")).collect();
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        // In HTTP/1.0 a body goes on until the connection ends, and is not cut into chunks.
+        let request = format!(
+            "GET /events?datastar={page} HTTP/1.0\r\nHost: {}\r\n{}\r\n\r\n",
+            self.host(),
+            self.cookie()
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        Stream(BufReader::new(stream))
+    }
+
+    /// The status of the answer to event `number` of the page `tab`: the reader picked the thread at
+    /// `address`.
+    fn pick(&self, tab: &str, number: u64, address: &str) -> u16 {
+        let event = format!("{{\"tab\":\"{tab}\",\"number\":{number},\"open\":\"{address}\"}}");
+        self.post("/events", &event)
+    }
+
+    /// The status of the answer to a page that sends `event` to `path`.
+    fn post(&self, path: &str, event: &str) -> u16 {
+        let lines: [&str; 5] = [
+            &format!("POST {path} HTTP/1.1"),
+            &format!("Host: {}", self.host()),
+            &self.cookie(),
+            "Content-Type: application/json",
+            &format!("Content-Length: {}", event.len()),
+        ];
+        self.answer(&lines, event).status
+    }
+}
+
+/// What a page is sent for as long as it is open.
+struct Stream(BufReader<TcpStream>);
+
+impl Stream {
+    /// What it says up to the end of the line that holds `text`.
+    fn until(&mut self, text: &str) -> String {
+        let mut said = String::new();
+        while !said.contains(text) {
+            let read = self.0.read_line(&mut said).expect(text);
+            assert_ne!(read, 0, "it ended without {text}: {said}");
+        }
+        said
     }
 }
 
@@ -306,6 +356,8 @@ fn a_start_and_its_answers_leave_every_file_as_it_was() {
         server.get(path, &[]).is_refused(path);
     }
     assert_eq!(server.get("/nothing", &[&cookie]).status, 404);
+    let mut stream = server.stream("", "/threads/kiln/main", 0);
+    stream.until("README.md");
     drop(server);
     let after = state(s.root());
     let changed: Vec<&PathBuf> = before
@@ -346,8 +398,8 @@ fn every_answer_has_the_headers_that_keep_it_to_its_own_page() {
         for (name, value) in [
             (
                 "content-security-policy",
-                "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; \
-                 frame-ancestors 'none'",
+                "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; \
+                 base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             ),
             ("cross-origin-resource-policy", "same-origin"),
             ("cache-control", "no-store"),
@@ -416,7 +468,7 @@ fn ctrl_c_ends_it() {
     let server = Server::start(&s);
     let port = server.port;
     let cookie = server.cookie();
-    assert_eq!(server.get("/index.json", &[&cookie]).status, 200);
+    assert_eq!(server.get("/", &[&cookie]).status, 200);
     // SAFETY: kill takes a pid and a signal; the pid is our own unreaped child's.
     let sent = unsafe { libc::kill(server.ai.child.id() as i32, libc::SIGINT) };
     assert_eq!(sent, 0);
@@ -429,23 +481,68 @@ fn ctrl_c_ends_it() {
 #[test]
 fn names_and_errors_come_out_escaped_and_whole() {
     let s = Sandbox::full();
-    let page = Server::start(&s).read("/");
-    let markup = "<h2><span dir=\"auto\">&lt;b title=&quot;x&quot;&gt;&amp;amp;'</span></h2>";
+    let page = Server::start(&s).stream("", "/", 0).until("</nav>");
+    let markup = "<h2 class=\"name\" dir=\"auto\">&lt;b title=&quot;x&quot;&gt;&amp;amp;'</h2>";
     assert!(page.contains(markup), "{page}");
+    let link = "<a class=\"name\" href=\"/threads/%3Cb%20title%3D%22x%22%3E%26amp%3B%27/main\"";
+    assert!(page.contains(link), "{page}");
     assert!(
-        page.contains(&format!("<h2><span dir=\"auto\">{ARABIC}</span></h2>")),
+        page.contains(&format!("<h2 class=\"name\" dir=\"auto\">{ARABIC}</h2>")),
         "{page}"
     );
-    // That one is <body>.
-    assert_eq!(page.matches("<b").count(), 1, "{page}");
+    assert_eq!(page.matches("<b").count(), 0, "{page}");
     // The error quotes what the file holds.
     assert!(page.contains("&lt;script&gt;&amp;"), "{page}");
     assert!(!page.contains("<script"), "{page}");
 }
 
-/// The page has no script, and what it loads is the server's own.
+/// A page is sent each thread that the reader picks, whatever its project is named, and one that cannot
+/// be read shows why. It follows its address to no thread too, and to one that there is not. While the
+/// page is hidden it has no stream, and its tab goes on: what was picked last is there when it comes
+/// back. The tab ends with the page's goodbye. The rest of what a tab does is in `spec/app_tab.qnt`.
 #[test]
-fn the_page_loads_its_style_sheet_and_nothing_else() {
+fn a_page_follows_the_reader_and_comes_back_to_where_it_was() {
+    let s = Sandbox::full();
+    let server = Server::start(&s);
+    let mut stream = server.stream("", "/", 0);
+    let first = stream.until("\"tab\":\"");
+    let (_, tab) = first.rsplit_once("\"tab\":\"").unwrap();
+    let (tab, _) = tab.split_once('"').unwrap();
+    let arabic: String = ARABIC.bytes().map(|b| format!("%{b:02X}")).collect();
+    assert_eq!(server.pick(tab, 1, &format!("/threads/{arabic}/main")), 204);
+    stream.until("README.md has no slop to remove.");
+    assert!(stream.until("\"show\"").contains("\"number\":1"));
+    assert_eq!(server.pick(tab, 2, "/threads/kiln/glaze"), 204);
+    let failed = stream.until("Try again");
+    assert!(failed.contains("&lt;script&gt;&amp;"), "{failed}");
+    assert_eq!(server.pick(tab, 9, "/threads/kiln/main"), 409);
+    assert_eq!(server.pick(tab, 3, "/threads/kiln/gone"), 204);
+    let missing = stream.until("</main>");
+    assert!(missing.contains("There is no thread <b dir=\"auto\">gone</b>"));
+    assert_eq!(server.pick(tab, 4, "/"), 204);
+    stream.until("No thread is open.");
+    // An address that is no text is no thread's either.
+    assert_eq!(server.pick(tab, 5, "/threads/kiln/main"), 204);
+    stream.until("README.md has no slop to remove.");
+    assert_eq!(server.pick(tab, 6, "/threads/kiln/%FF"), 204);
+    stream.until("No thread is open.");
+    drop(stream);
+    assert_eq!(server.pick(tab, 7, "/threads/kiln/main"), 204);
+    let mut stream = server.stream(tab, "/threads/kiln/glaze", 1);
+    let back = stream.until("README.md has no slop to remove.");
+    assert!(!back.contains("Try again"), "{back}");
+    assert!(stream.until("\"show\"").contains("\"number\":3"));
+    let goodbye = format!("{{\"tab\":\"{tab}\"}}");
+    assert_eq!(server.post("/leave", &goodbye), 204);
+    let mut rest = String::new();
+    stream.0.read_to_string(&mut rest).unwrap();
+    assert_eq!(server.pick(tab, 8, "/threads/kiln/main"), 404);
+    assert_eq!(server.post("/leave", "{\"tab\":\"none\"}"), 404);
+}
+
+/// What the page loads is the server's own, and no script stands in it.
+#[test]
+fn the_page_loads_its_style_sheet_and_its_script_and_nothing_else() {
     let s = Sandbox::full();
     let server = Server::start(&s);
     let page = server.get("/", &[&server.cookie()]);
@@ -458,7 +555,7 @@ fn the_page_loads_its_style_sheet_and_nothing_else() {
         .captures_iter(&page.body)
         .map(|c| c.extract::<1>().1[0])
         .collect();
-    assert_eq!(loaded, ["/style.css"]);
+    assert_eq!(loaded, ["/style.css", "/page.js"]);
     let style = server.get("/style.css", &[&server.cookie()]);
     assert_eq!(
         style.header("content-type"),
