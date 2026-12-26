@@ -10,7 +10,7 @@ version = "0.21.1"
 edition = "2024"
 description = "Memory, threads and transcript backup for AI coding agents"
 repository = "https://github.com/hatimthayyil/ai-tools"
-license = "Apache-2.0 AND BSD-Mark-Modifications AND WordNet AND LicenseRef-ESDB AND LicenseRef-VarCon"
+license = "Apache-2.0 AND MIT AND BSD-Mark-Modifications AND WordNet AND LicenseRef-ESDB AND LicenseRef-VarCon"
 include = ["/src", "/tests", "/tools/convert", "/tools/word-tables", "/LICENSE", "/THIRD-PARTY-NOTICES.txt", "/README.md", "/Cargo.toml", "/Cargo.lock"]
 
 [[bin]]

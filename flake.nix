@@ -151,11 +151,13 @@
               meta = {
                 description = "Memory, threads and transcript backup for AI coding agents";
                 homepage = "https://github.com/hatimthayyil/ai-tools";
-                # ai's own licence, then those of the data in the word tables built into it, whose
-                # notices are in THIRD-PARTY-NOTICES.txt. They are plain sets: lib.licenses has no
-                # attribute for most of them, and nixpkgs 25.11 has none for WordNet either.
+                # ai's own licence, then that of Datastar and those of the data in the word tables, all
+                # built into it. Their notices are in THIRD-PARTY-NOTICES.txt. The last are plain sets:
+                # lib.licenses has no attribute for most of them, and nixpkgs 25.11 has none for WordNet
+                # either.
                 license = [
                   lib.licenses.asl20
+                  lib.licenses.mit
                   {
                     shortName = "bsdMarkModifications";
                     spdxId = "BSD-Mark-Modifications";

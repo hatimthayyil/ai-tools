@@ -1,12 +1,16 @@
-ai-tools is licensed under the Apache License 2.0 (LICENSE in its source). Two files of it are made
-from the work of others, and hold it in changed form:
+ai-tools is licensed under the Apache License 2.0 (LICENSE in its source). Three files of it are the
+work of others. Two hold it in changed form:
 
   src/index/american.txt     from VarCon 2020.12.07, http://wordlist.aspell.net/
   src/index/inflections.txt  from the English Speller Database (ESDB) of 2026-12-04,
                              https://github.com/en-wl/wordlist
 
 tools/word-tables/generate.py makes them: it selects words, and writes them in a form of its own. The
-`ai` program contains both. Their notices follow. Each heading ends with the identifier of the
+third is as its authors published it:
+
+  src/app/datastar.js        Datastar 1.0.5, https://github.com/starfederation/datastar
+
+The `ai` program contains all three. Their notices follow. Each heading ends with the identifier of the
 licence below it.
 
 
@@ -148,3 +152,26 @@ WordNet was used to help with the initial POS assignment:
   and/or database.  Title to copyright in this software, database and
   any associated documentation shall at all times remain with
   Princeton University and LICENSEE agrees to preserve same.
+
+
+=== src/app/datastar.js: Datastar (MIT) ===
+
+Copyright © Star Federation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
