@@ -1,4 +1,4 @@
-// The rules about the trunk, stacks, bases and views.
+// The rules about the trunk, stacks, bases, views and deleted branches.
 module branch_rules {
   import turn.Id from "./turn"
   import segment.Ended from "./segment"
@@ -10,12 +10,15 @@ module branch_rules {
   import thread.Thread from "./thread"
   import list.asSet from "./list"
   import thread_segments.branchesOf from "./thread_segments"
+  import thread_segments.deletedOf from "./thread_segments"
+  import thread_segments.notDeletedOf from "./thread_segments"
   import thread_segments.segmentsOf from "./thread_segments"
   import branch_acts.canFoldBranch from "./branch_acts"
   import branch_acts.canLandBranch from "./branch_acts"
   import branch_acts.foldBranch from "./branch_acts"
   import branch_acts.landBranch from "./branch_acts"
   import rule_helpers.eachOnce from "./rule_helpers"
+  import rule_helpers.idsOf from "./rule_helpers"
 
   // A segment is in one place: on the trunk, in one stack, or in one
   // sidethread.
@@ -136,4 +139,23 @@ module branch_rules {
       onTrunk.indices().forall(i => seen.indices().forall(j =>
         onTrunk[i].id == seen[j].id implies i == j))
     })
+
+  // A deleted branch is among the deleted ones only once, and is not one of the
+  // thread's branches too.
+  //
+  // `noBranchHasTwoNames` is about the thread's branches among themselves.
+  pure def aDeletedBranchIsInOnePlace(thread: Thread): bool = and {
+    eachOnce(deletedOf(thread)),
+    idsOf(asSet(deletedOf(thread))).intersect(idsOf(notDeletedOf(thread)))
+      == Set(),
+  }
+
+  // Nothing in a deleted branch is open.
+  //
+  // This follows from `aDeletedBranchIsInOnePlace`, with
+  // `aBranchIsDeletedAsItIs`, `deletedBranchesStayAsTheyAre` and
+  // `aNewBranchStartsAtTheTip`. It is kept because Add a turn and Add an item
+  // rely on it: they change no deleted branch.
+  pure def aDeletedBranchHasNothingOpen(thread: Thread): bool =
+    asSet(deletedOf(thread)).forall(branch => not(hasOpenSegment(branch.stack)))
 }
