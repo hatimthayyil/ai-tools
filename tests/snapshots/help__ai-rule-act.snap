@@ -1,0 +1,16 @@
+---
+source: tests/help.rs
+expression: help
+---
+set the patterns that identify an act in a Bash command.
+
+Usage: ai rule act [OPTIONS] <ACT> [PATTERN]...
+
+Arguments:
+  <ACT>         the act, as the rules name it
+  [PATTERN]...  the first words of a command, quoted as one argument: ai rule act commit "but
+                commit" "git commit"
+
+Options:
+      --none  leave the act with no pattern
+  -h, --help  Print help

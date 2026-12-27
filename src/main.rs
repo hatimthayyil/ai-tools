@@ -71,6 +71,8 @@ enum Command {
     Memory(ai_tools::memory::Cli),
     #[command(about = "A global knowledge store for AI agents.")]
     Notes(ai_tools::notes::Cli),
+    #[command(about = "The rule book that you and your agents keep.")]
+    Rule(ai_tools::rule::Cli),
     #[command(about = "Named threads that span harness sessions, kept in this project.")]
     Thread(ai_tools::thread::Cli),
     #[command(about = "Continue a thread's newest session, else start one: ai thread resume.")]
@@ -144,6 +146,7 @@ fn main() -> ExitCode {
         Some(command) if !cli.notices => match command {
             Command::Memory(cli) => cli.exec(),
             Command::Notes(cli) => cli.exec(),
+            Command::Rule(cli) => cli.exec(),
             Command::Thread(cli) => cli.exec(),
             Command::Resume(cli) => cli.exec(),
             Command::View(cli) => cli.exec(),

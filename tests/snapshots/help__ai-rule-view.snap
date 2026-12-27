@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+print the rules by act, with each act's patterns (the default).
+
+Usage: ai rule view
+
+Options:
+  -h, --help  Print help

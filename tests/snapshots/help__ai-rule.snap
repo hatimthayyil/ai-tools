@@ -1,0 +1,20 @@
+---
+source: tests/help.rs
+expression: help
+---
+The rule book that you and your agents keep.
+
+Usage: ai rule [COMMAND]
+
+Commands:
+  view    print the rules by act, with each act's patterns (the default).
+  add     enter a rule under a new name.
+  change  change the fields you give of a rule.
+  remove  take a rule out of the book.
+  act     set the patterns that identify an act in a Bash command.
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+The book is ~/ai/rule/book.toml, which you may also edit by hand.
