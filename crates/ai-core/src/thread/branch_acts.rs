@@ -1,4 +1,4 @@
-//! The acts on a thread's branches: Start, Fold and Land.
+//! The acts on a thread's branches: Start, Fold, Land, Delete and Restore.
 
 use super::{
     Branch, Id, LandedSegment, Refused, Stack, Thread,
@@ -62,5 +62,47 @@ impl Thread {
             .extend(landed.map(|segment| LandedSegment { segment, branch_id }));
         branch.base = tip(&self.trunk);
         Ok(())
+    }
+
+    pub fn can_delete_branch(&self, name: &str) -> bool {
+        self.branches.contains_key(name)
+    }
+
+    /// Delete: on one of a thread's branches: ends the open segment of its stack, if there is one,
+    /// and moves the branch from the thread's branches to the end of its deleted branches.
+    pub fn delete_branch(&mut self, name: &str) -> Result<(), Refused> {
+        if !self.can_delete_branch(name) {
+            return Err(Refused);
+        }
+        let (name, mut branch) = self.branches.remove_entry(name).ok_or(Refused)?;
+        end_open_segment(&mut branch.stack);
+        self.deleted_branches.push((name, branch));
+        Ok(())
+    }
+
+    pub fn can_restore_branch(&self, old_name: &str, new_name: &str) -> bool {
+        self.last_deleted(old_name).is_some() && !self.branches.contains_key(new_name)
+    }
+
+    /// Restore: moves the last of a thread's deleted branches that had a given name back to its
+    /// branches, under a name that none of the thread's branches has.
+    ///
+    /// The new name may be the old one. The branch has the base and the stack that it was deleted
+    /// with.
+    pub fn restore_branch(&mut self, old_name: &str, new_name: &str) -> Result<(), Refused> {
+        if !self.can_restore_branch(old_name, new_name) {
+            return Err(Refused);
+        }
+        let position = self.last_deleted(old_name).ok_or(Refused)?;
+        let (_, branch) = self.deleted_branches.remove(position);
+        self.branches.insert(new_name.to_owned(), branch);
+        Ok(())
+    }
+
+    /// The position of the last deleted branch that had this name, if one had it.
+    fn last_deleted(&self, name: &str) -> Option<usize> {
+        self.deleted_branches
+            .iter()
+            .rposition(|(had, _)| had == name)
     }
 }

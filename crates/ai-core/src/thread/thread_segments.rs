@@ -1,11 +1,18 @@
-//! The segments of a thread, wherever they are: on the trunk and in the stacks of its branches.
+//! The segments of a thread, wherever they are: on the trunk and in the stacks of its branches, the
+//! deleted ones too.
 
-use super::{Id, Segment, State, Thread, Turn, segments_of_trunk};
+use super::{Branch, Id, Segment, State, Thread, Turn, segments_of_trunk};
 
 impl Thread {
+    /// The branches, the deleted ones too.
+    fn branches_and_deleted(&self) -> impl Iterator<Item = &Branch> {
+        let deleted = self.deleted_branches.iter().map(|(_, branch)| branch);
+        self.branches.values().chain(deleted)
+    }
+
     pub(super) fn segments(&self) -> impl Iterator<Item = &Segment> {
-        segments_of_trunk(&self.trunk)
-            .chain(self.branches.values().flat_map(|branch| &branch.stack))
+        let on_stacks = self.branches_and_deleted().flat_map(|branch| &branch.stack);
+        segments_of_trunk(&self.trunk).chain(on_stacks)
     }
 
     /// Whether some segment of the thread names this session.
@@ -33,8 +40,8 @@ impl Thread {
         self.open_segments().find(|open| open.id == id)
     }
 
-    /// The same, to be changed where it is: in the stack of one of the branches. The trunk has no
-    /// open segment.
+    /// The same, to be changed where it is: in the stack of one of the branches. The trunk and
+    /// the deleted branches have no open segment.
     pub(super) fn open_segment_by_id_mut(&mut self, id: Id) -> Option<&mut Segment> {
         self.branches
             .values_mut()

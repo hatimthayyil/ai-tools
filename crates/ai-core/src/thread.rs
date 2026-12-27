@@ -33,13 +33,17 @@ pub use self::{
     turn::{Id, Item, Turn},
 };
 
-/// An id, a trunk and a set of branches. Each of its branches has its own name.
+/// An id, a trunk, a set of branches and an ordered list of deleted branches. Each of its branches
+/// has its own name. Each deleted branch has the name it had.
 ///
-/// The specification's thread also has deleted branches and sidethreads. They are not here yet.
+/// The specification's thread also has sidethreads. They are not here yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thread {
     pub id: Id,
     pub trunk: Trunk,
     /// By name, so that no two have the same one.
     pub branches: BTreeMap<String, Branch>,
+    /// Each with the name it had, in the order in which they were deleted. Two of them may have had
+    /// the same name.
+    pub deleted_branches: Vec<(String, Branch)>,
 }
