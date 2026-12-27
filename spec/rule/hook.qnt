@@ -1,4 +1,5 @@
-// The hook: which rules an agent is shown when it is about to make a tool call.
+// The hook: which rules an agent is shown for a tool call that it makes. It
+// reads them beside the call's result.
 module hook {
   import rule.* from "./rule"
   import word_list.WordList from "./word_list"

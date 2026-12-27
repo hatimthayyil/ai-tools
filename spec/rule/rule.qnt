@@ -2,17 +2,18 @@
 // specification of `ai rule`.
 //
 // The specification models a rule book: a small list of rules that Hatim and
-// his agents keep. When an agent is about to make a tool call, a hook shows it
-// the rules that speak to what the call does. The hook only shows them. It does
-// not allow or refuse a call.
+// his agents keep. When an agent makes a tool call, a hook shows the rules that
+// speak to what the call does, and the agent reads them beside the call's
+// result. The hook only shows them. It does not allow or refuse a call.
 //
-//   rule.qnt           a rule and the book
-//   rule_book.qnt      Add, Change and Remove
-//   word_list.qnt      which acts a tool call is recognised as
-//   hook.qnt           which rules the hook shows for a tool call
-//   outcome.qnt        what an operation tells the one who asked for it
-//   machine.qnt        all of it, changed by one operation at a time
-//   machine_small.qnt  the machine at a small size, with what always holds
+//   rule.qnt            a rule and the book
+//   rule_book.qnt       Add, Change and Remove
+//   word_list.qnt       which acts a tool call is recognised as
+//   hook.qnt            which rules the hook shows for a tool call
+//   outcome.qnt         what an operation tells the one who asked for it
+//   machine.qnt         all of it, changed by one operation at a time
+//   machine_small.qnt   the machine at a small size, with what always holds
+//   machine_replay.qnt  runs of the machine for a test to repeat in Rust
 //
 // What it leaves out:
 // - What shart, mani and hikma say. They are words for the agent to read, and
@@ -37,7 +38,7 @@ module rule {
   // Hukm: How binding a rule is.
   type Hukm = Wajib | Mandub | Mubah | Makruh | Haram
 
-  // Rule: What to show an agent that is about to do something. In shart, mani
+  // Rule: What to show an agent about something that it does. In shart, mani
   // and hikma, "" means none.
   type Rule = {
     // What the agent is about to do, such as "commit". It triggers the rule.
