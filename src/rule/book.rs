@@ -12,7 +12,9 @@ use std::{
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use toml::Spanned;
-use toml_edit::{Array, Decor, Document, DocumentMut, InlineTable, Item, Table, TableLike, Value};
+use toml_edit::{
+    Array, Decor, Document, DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value,
+};
 
 use crate::{
     error::{self, Located},
@@ -89,6 +91,7 @@ struct WrittenRule {
 }
 
 /// The book that `text`, the text of the file at `path`, holds. The texts of a rule are trimmed.
+/// A name with spaces at its ends is a mistake: the commands and the hook would not find it.
 pub fn parse(path: &Path, text: &str) -> Result<Book> {
     let mistake =
         |span: Range<usize>, message: String| Located::new(path, text, Some(span), &message);
@@ -99,6 +102,10 @@ pub fn parse(path: &Path, text: &str) -> Result<Book> {
         let (span, act) = (act.span(), act.into_inner());
         if act.trim().is_empty() {
             return Err(mistake(span, "An act has an empty name.".into()).into());
+        }
+        if act != act.trim() {
+            let message = format!("The act '{act}' has spaces at the ends of its name.");
+            return Err(mistake(span, message).into());
         }
         if patterns.get_ref().is_empty() {
             let message = format!("The act '{act}' has no pattern.");
@@ -133,6 +140,10 @@ pub fn parse(path: &Path, text: &str) -> Result<Book> {
             mani: written.mani.trim().into(),
             hikma: written.hikma.trim().into(),
         };
+        if !name.trim().is_empty() && name != name.trim() {
+            let message = format!("The rule '{name}' has spaces at the ends of its name.");
+            return Err(mistake(span, message).into());
+        }
         if !is_valid(name.trim(), &rule) {
             let (span, message) = if name.trim().is_empty() {
                 (span, "A rule has an empty name.".into())
@@ -194,7 +205,11 @@ fn edited(text: &str, before: &Book, after: &Book) -> Result<String> {
                 let acts = table_at_end(&mut doc);
                 doc.insert(ACTS, Item::Table(acts));
             }
-            set(table(doc.as_table_mut(), ACTS)?, act, list(patterns));
+            let acts = table(doc.as_table_mut(), ACTS)?;
+            match acts.get_mut(act).and_then(Item::as_array_mut) {
+                Some(old) => relist(old, patterns),
+                None => set(acts, act, list(patterns)),
+            }
         }
     }
     for (name, rule) in &after.rules {
@@ -242,6 +257,88 @@ fn list(patterns: &BTreeSet<Pattern>) -> Value {
         .map(String::as_str)
         .collect::<Array>()
         .into()
+}
+
+/// Makes `array` list `patterns`: one that it lacks goes at its end, in the set's order, and one
+/// that is not among them goes, with the comment beside it and the one directly above it. The
+/// rest stays as it is written.
+fn relist(array: &mut Array, patterns: &BTreeSet<Pattern>) {
+    let raw = |r: Option<&RawString>| {
+        r.and_then(RawString::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    // Each element with what is written before it, from the comma or the bracket on, and what is
+    // written after the last.
+    let mut items: Vec<(String, Value)> = array
+        .iter()
+        .map(|v| (raw(v.decor().prefix()), v.clone()))
+        .collect();
+    let mut tail = String::new();
+    if !array.trailing_comma()
+        && let Some((_, last)) = items.last_mut()
+    {
+        tail = raw(last.decor().suffix());
+        last.decor_mut().set_suffix("");
+    }
+    tail.push_str(&raw(Some(array.trailing())));
+
+    let written: BTreeSet<&str> = array.iter().filter_map(Value::as_str).collect();
+    let indent = items
+        .iter()
+        .rev()
+        .find_map(|(before, _)| before.rsplit_once('\n'))
+        .map_or("  ", |(_, indent)| indent)
+        .to_string();
+    for new in patterns.iter().filter(|p| !written.contains(p.as_str())) {
+        let before = match tail.rsplit_once('\n') {
+            Some((above, close)) => {
+                let before = format!("{above}\n{indent}");
+                tail = format!("\n{close}");
+                before
+            }
+            None => " ".into(),
+        };
+        items.push((before, new.as_str().into()));
+    }
+
+    let mut i = 0;
+    while i < items.len() {
+        if items[i].1.as_str().is_some_and(|p| patterns.contains(p)) {
+            i += 1;
+            continue;
+        }
+        let (before, _) = items.remove(i);
+        let last = i == items.len();
+        let after = items.get_mut(i).map_or(&mut tail, |(before, _)| before);
+        *after = joined(&before, after, i == 0, last);
+    }
+
+    array.clear();
+    for (before, mut value) in items {
+        value.decor_mut().set_prefix(before);
+        array.push_formatted(value);
+    }
+    array.set_trailing(tail);
+}
+
+/// What is left between the neighbours of an element of an array that is removed, which had
+/// `before` and `after` on its two sides. A comment on a line that the element shares with
+/// another one stays.
+fn joined(before: &str, after: &str, first: bool, last: bool) -> String {
+    match (before.rsplit_once('\n'), after.find('\n')) {
+        (Some((mut above, _)), end) if end.is_some() || last => {
+            while let Some((rest, line)) = above.rsplit_once('\n')
+                && line.trim_start().starts_with('#')
+            {
+                above = rest;
+            }
+            format!("{above}{}", end.map_or("\n", |end| &after[end..]))
+        }
+        (None, Some(end)) if first => after[end..].into(),
+        (None, _) if !first && (last || after.contains('\n')) => after.into(),
+        _ => before.into(),
+    }
 }
 
 /// The table under `key` in `parent`, however it is written.
@@ -297,23 +394,26 @@ fn without(text: &str, path: &[&str]) -> Result<String> {
     let Some((key, item)) = parent.get_key_value(name) else {
         return Ok(text.into());
     };
+    let placed = |span: Option<Range<usize>>| {
+        span.with_context(|| format!("Cannot find where {} is written.", path.join(".")))
+    };
     let mut parts: Vec<(&Decor, Range<usize>)> = Vec::new();
     match item {
         Item::Table(table) if !table.is_dotted() => {
-            let values = table.get_values();
-            let header = table.span().unwrap_or_default();
-            let ends = values.iter().filter_map(|(_, v)| Some(v.span()?.end));
-            let end = ends.fold(header.end, usize::max);
-            parts.push((table.decor(), header.start..end));
+            let mut whole = placed(table.span())?;
+            for (_, value) in table.get_values() {
+                whole.end = whole.end.max(placed(value.span())?.end);
+            }
+            parts.push((table.decor(), whole));
         }
         // `name.act = ".."` and so on: a line for each, which need not be together.
         Item::Table(table) => {
             for (keys, value) in table.get_values() {
-                let decor = keys.last().map(|k| k.leaf_decor());
-                parts.extend(decor.zip(value.span()));
+                let key = keys.last().context("A value has no key.")?;
+                parts.push((key.leaf_decor(), placed(value.span())?));
             }
         }
-        item => parts.extend(item.span().map(|span| (key.leaf_decor(), span))),
+        item => parts.push((key.leaf_decor(), placed(item.span())?)),
     }
     parts.sort_by_key(|(_, span)| span.start);
     let mut out = text.to_string();
@@ -570,6 +670,54 @@ hikma = "It cannot be undone."
     }
 
     #[test]
+    fn an_edit_of_patterns_keeps_the_comments_among_them() {
+        let text = r#"[acts]
+commit = [
+  "git commit", # plain git
+  # GitButler
+  "but commit",
+]
+"#;
+        let set = |text: &str, to: &[&str]| {
+            edit(text, |b| {
+                b.acts.insert("commit".into(), patterns(to));
+            })
+        };
+        let added = set(
+            text,
+            &["git commit", "but commit", "jj commit", "hg commit"],
+        );
+        let but = "  \"but commit\",\n";
+        let new = "  \"hg commit\",\n  \"jj commit\",\n";
+        assert_eq!(added, text.replace(but, &format!("{but}{new}")));
+        let removed = set(&added, &["git commit", "jj commit"]);
+        assert_eq!(
+            removed,
+            r#"[acts]
+commit = [
+  "git commit", # plain git
+  "jj commit",
+]
+"#
+        );
+        let removed = set(text, &["but commit"]);
+        let git = "  \"git commit\", # plain git\n";
+        assert_eq!(removed, text.replace(git, ""));
+
+        // The last element has no comma, and a comment beside it.
+        let text = "[acts]\ncommit = [\n  \"a\",\n  \"b\" # of b\n]\n";
+        assert_eq!(
+            set(text, &["a", "b", "c"]),
+            "[acts]\ncommit = [\n  \"a\",\n  \"b\", # of b\n  \"c\"\n]\n"
+        );
+        assert_eq!(set(text, &["a"]), "[acts]\ncommit = [\n  \"a\"\n]\n");
+        // Two share a line and its comment.
+        let text = "[acts]\ncommit = [\n  # Both.\n  \"a\", \"b\", # of git\n]\n";
+        assert_eq!(set(text, &["a"]), text.replace(" \"b\",", ""));
+        assert_eq!(set(text, &["b"]), text.replace("\"a\", ", ""));
+    }
+
+    #[test]
     fn tables_written_another_way_can_be_edited() {
         let inline = r#"acts = { commit = ["git commit"], push = ["git push"] }
 rules = { a = { act = "commit", hukm = "wajib", says = "A.", hikma = "H." }, b = { act = "push", hukm = "haram", says = "B." } }
@@ -679,6 +827,14 @@ hikma = "The workspace is shared."
             (
                 "[acts]\npush = [\"git push\"]\ncommit = []\n".into(),
                 "3: The act 'commit' has no pattern.",
+            ),
+            (
+                "\n[rules.\" x \"]\nact = \"commit\"\nhukm = \"wajib\"\nsays = \"A.\"\n".into(),
+                "2: The rule ' x ' has spaces at the ends of its name.",
+            ),
+            (
+                "[acts]\n\"commit \" = [\"git commit\"]\n".into(),
+                "2: The act 'commit ' has spaces at the ends of its name.",
             ),
             (
                 "[acts]\n\"\" = [\"x\"]\n".into(),
