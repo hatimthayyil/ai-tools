@@ -3,7 +3,9 @@
 
 mod book;
 mod cli;
+mod hook;
 pub mod logic;
+mod matcher;
 #[cfg(test)]
 mod replay;
 

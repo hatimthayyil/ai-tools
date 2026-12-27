@@ -2,10 +2,12 @@
 
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::{Output, Stdio},
 };
 
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 mod common;
@@ -75,6 +77,25 @@ impl Sandbox {
         assert_eq!(common::stdout(&o), "", "{args:?}");
         assert_eq!(fs::read(self.book()).unwrap(), before, "{args:?}");
         common::stderr(&o)
+    }
+
+    /// The stdout of `ai rule hook harness` given `input`, which must succeed and say nothing on
+    /// stderr.
+    fn hook(&self, harness: &str, input: &str) -> String {
+        let mut run = common::ai(self.path())
+            .args(["rule", "hook", harness])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = run.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        let o = run.wait_with_output().unwrap();
+        let out = common::ok(&o);
+        assert_eq!(common::stderr(&o), "", "{input}");
+        out
     }
 
     fn git(&self, args: &[&str]) -> String {
@@ -305,4 +326,83 @@ fn a_failed_commit_is_told() {
     );
     let told = common::stderr(&o);
     assert!(told.starts_with("The last commit of ~/ai failed"), "{told}");
+}
+
+/// A Bash call as Claude Code's hook tells it.
+const COMMITS: &str = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cd x && but commit -m y"}}"#;
+
+/// A rule on commit.
+const ON_COMMIT: &str = r#"[acts]
+commit = ["but commit"]
+
+[rules.name-the-files]
+act = "commit"
+hukm = "wajib"
+says = "Name the files to commit."
+"#;
+
+/// The answer to [`COMMITS`] with the book [`ON_COMMIT`].
+fn on_commit() -> Value {
+    let text = "\
+The user's rule book (ai rule) has rules on what this call does: commit.
+- Reminder (wajib), name-the-files: Name the files to commit.
+Showing them did not change or stop the call.";
+    json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}})
+}
+
+/// The one line of JSON that `answer` is.
+fn json_line(answer: &str) -> Value {
+    assert_eq!(answer.find('\n'), Some(answer.len() - 1), "{answer}");
+    serde_json::from_str(answer).unwrap()
+}
+
+#[test]
+fn the_hook_answers_a_bash_call() {
+    let s = Sandbox::with_book(ON_COMMIT);
+    assert_eq!(json_line(&s.hook("claude", COMMITS)), on_commit());
+}
+
+#[test]
+fn the_hook_says_nothing_when_no_rule_is_shown() {
+    let s = Sandbox::new();
+    assert_eq!(s.hook("claude", COMMITS), "");
+    assert!(!s.repo().exists());
+
+    let s = Sandbox::with_book(ON_COMMIT);
+    let ls = COMMITS.replace("but commit", "ls");
+    assert_eq!(s.hook("claude", &ls), "");
+    let edit =
+        r#"{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"/x"}}"#;
+    assert_eq!(s.hook("claude", edit), "");
+
+    fs::write(s.book(), ON_COMMIT.replace("wajib", "mubah")).unwrap();
+    assert_eq!(s.hook("claude", COMMITS), "");
+}
+
+#[test]
+fn a_book_that_cannot_be_read_is_told() {
+    let s = Sandbox::with_book("[rules.x]\nact = \"commit\"\nhukm = \"must\"\nsays = \"A.\"\n");
+    let answer = json_line(&s.hook("claude", COMMITS));
+    let told = answer["systemMessage"].as_str().unwrap();
+    let start = "ai cannot show the rules on this call: ~/ai/rule/book.toml:3: ";
+    assert!(told.starts_with(start), "{told}");
+    assert_eq!(answer, json!({"systemMessage": told}));
+
+    assert_eq!(
+        json_line(&s.hook("claude", "but commit")),
+        json!({"systemMessage": "ai cannot show the rules on this call: the hook's input is not Claude Code's hook JSON."})
+    );
+    assert_eq!(
+        json_line(&s.hook("codex", COMMITS)),
+        json!({"systemMessage": "ai answers no rule hook of codex yet."})
+    );
+}
+
+#[test]
+fn the_hook_needs_no_settings() {
+    let s = Sandbox::with_book(ON_COMMIT);
+    let machine = s.path().join("home/.ai");
+    fs::create_dir_all(&machine).unwrap();
+    fs::write(machine.join("ai.toml"), "not toml").unwrap();
+    assert_eq!(json_line(&s.hook("claude", COMMITS)), on_commit());
 }

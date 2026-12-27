@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeSet,
-    io::{self, Write},
+    io::{self, Read, Write},
     process::ExitCode,
 };
 
@@ -15,6 +15,7 @@ use clap::{
 use crate::{
     rule::{
         book::{Book, BookFile, HUKMS, hukm_name, hukm_named},
+        hook,
         logic::{
             Hukm, Refusal, Rule, RuleBook, add_rule, change_rule, remove_rule, rules_on,
             set_patterns,
@@ -66,6 +67,15 @@ enum Command {
         patterns: Vec<String>,
         #[arg(long, help = "leave the act with no pattern")]
         none: bool,
+    },
+    #[command(
+        hide = true,
+        about = "plumbing: answer a harness's hook, before a tool call, with the rules on what the call does."
+    )]
+    Hook {
+        // Any text: clap ends `ai` with code 2 on a value it refuses, which stops the call.
+        #[arg(help = "the harness whose hook runs it")]
+        harness: String,
     },
 }
 
@@ -134,17 +144,26 @@ fn hukms() -> impl TypedValueParser<Value = Hukm> {
 impl Cli {
     /// Runs on the user's book, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
-        let file = BookFile::of(&Homes::user()?);
+        let file = || Homes::user().map(|homes| BookFile::of(&homes));
         let out = &mut io::stdout().lock();
         match self.command.unwrap_or(Command::View) {
-            Command::View => view(&file.read()?, out)?,
-            Command::Add(a) => add(&file, out, a)?,
-            Command::Change { name, fields } => change(&file, out, name.trim(), fields)?,
-            Command::Remove { name } => remove(&file, out, name.trim())?,
-            Command::Act { act, patterns, .. } => set_act(&file, out, act.trim(), &patterns)?,
+            Command::Hook { harness } => answer_hook(&harness, out),
+            Command::View => view(&file()?.read()?, out)?,
+            Command::Add(a) => add(&file()?, out, a)?,
+            Command::Change { name, fields } => change(&file()?, out, name.trim(), fields)?,
+            Command::Remove { name } => remove(&file()?, out, name.trim())?,
+            Command::Act { act, patterns, .. } => set_act(&file()?, out, act.trim(), &patterns)?,
         }
         Ok(ExitCode::SUCCESS)
     }
+}
+
+/// Answers the hook input on stdin. Nothing here is an error, since a harness may stop the call
+/// when its hook fails: input that cannot be read is answered as input that is not the hook's.
+fn answer_hook(harness: &str, out: &mut dyn Write) {
+    let mut input = Vec::new();
+    let _ = io::stdin().lock().read_to_end(&mut input);
+    let _ = out.write_all(hook::answer(harness, Homes::user(), &input).as_bytes());
 }
 
 /// `text` trimmed, "" for none.
