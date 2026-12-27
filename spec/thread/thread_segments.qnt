@@ -53,6 +53,16 @@ module thread_segments {
   pure def openSegmentsOf(thread: Thread): Set[Segment] =
     asSet(segmentsOf(thread)).filter(segment => segment.state == Open)
 
+  // The ids of the items of a segment, in all its turns.
+  pure def itemIdsOfSegment(segment: Segment): Set[Id] =
+    asSet(segment.turns).map(turn => asSet(turn.items).map(held => held.id))
+      .flatten()
+
+  // The ids of the items of a thread, in all its segments.
+  pure def itemIdsOfThread(thread: Thread): Set[Id] =
+    asSet(segmentsOf(thread)).map(segment => itemIdsOfSegment(segment))
+      .flatten()
+
   // The open segment with this id. The thread must have it.
   pure def openSegmentById(thread: Thread, id: Id): Segment =
     openSegmentsOf(thread).filter(open => open.id == id).getOnlyElement()
