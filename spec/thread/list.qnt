@@ -9,4 +9,9 @@ module list {
   // The things in a list, without their order.
   pure def asSet(things: List[a]): Set[a] =
     things.indices().map(i => things[i])
+
+  // The things in a list, in their order, without the one at this position.
+  pure def withoutPosition(things: List[a], position: int): List[a] =
+    things.slice(0, position)
+      .concat(things.slice(position + 1, things.length()))
 }
