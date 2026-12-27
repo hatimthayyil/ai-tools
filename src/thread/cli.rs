@@ -589,22 +589,6 @@ impl Current {
     }
 }
 
-/// Tells ([`tell`]) why the last commit of `~/ai` failed, while no commit has succeeded since:
-/// what the store's events wrote since waits uncommitted.
-fn tell_failed(homes: &Homes) {
-    match repo::failed(&homes.repo) {
-        Ok(None) => {}
-        Ok(Some(why)) => tell(format!(
-            "The last commit of ~/ai failed, so what ai wrote since waits uncommitted: {why} \
-             Once that is fixed, the next event commits it, or run: ai commit"
-        )),
-        Err(e) => tell(format!(
-            "Cannot read whether the last commit of ~/ai failed: {}",
-            error::line(&e)
-        )),
-    }
-}
-
 /// Runs `op`, then applies `commit` to the thread store in `homes` of the project at or above
 /// `cwd`, whatever `op` returned, so what it wrote before failing is kept. `op`'s error comes
 /// first, the commit's then told ([`tell`]). A store this ai cannot read fails before `op` runs.
@@ -622,7 +606,7 @@ fn committing<T>(
         let when = commit.when;
         commit.apply(s)?;
         if when == When::Later {
-            tell_failed(s.homes());
+            repo::tell_failed(s.homes());
         }
         Ok(())
     });
@@ -707,7 +691,7 @@ impl Cli {
             | Command::Sync { .. }
             | Command::SessionName { .. }
             | Command::PairName { .. } => {
-                tell_failed(homes);
+                repo::tell_failed(homes);
                 return command.dispatch(homes, cwd, out, terminal);
             }
         };
@@ -2269,7 +2253,7 @@ fn act(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
                 match way.last() {
                     Some((from, _)) => after(from, &|c| carry_along(homes, cwd, c, &way)),
                     None => {
-                        tell_failed(homes);
+                        repo::tell_failed(homes);
                         tell(FORKED);
                         (String::new(), Ok(Answer::none()))
                     }
@@ -2291,7 +2275,7 @@ fn act(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
             later("start", &|c| viewed(homes, cwd, c)),
         ),
         Kind::Start { .. } | Kind::TurnEnd => {
-            tell_failed(homes);
+            repo::tell_failed(homes);
             let synced = sync_into(homes, cwd, c.clone());
             (
                 "ai could not copy this session's new entries into its thread".into(),

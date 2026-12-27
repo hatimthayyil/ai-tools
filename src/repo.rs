@@ -26,6 +26,7 @@ use crate::{
     file::{self, AtPath, pretty},
     git, log,
     settings_file::Homes,
+    tell::tell,
     text::{quote, word},
 };
 
@@ -224,6 +225,22 @@ pub fn failed(dir: &Path) -> Result<Option<String>> {
         Ok(why) => Ok(Some(why.trim_end().to_string())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).at(&path),
+    }
+}
+
+/// Tells ([`tell`]) why the last commit of `~/ai` failed, while no commit has succeeded since:
+/// what the store's events wrote since waits uncommitted.
+pub fn tell_failed(homes: &Homes) {
+    match failed(&homes.repo) {
+        Ok(None) => {}
+        Ok(Some(why)) => tell(format!(
+            "The last commit of ~/ai failed, so what ai wrote since waits uncommitted: {why} \
+             Once that is fixed, the next event commits it, or run: ai commit"
+        )),
+        Err(e) => tell(format!(
+            "Cannot read whether the last commit of ~/ai failed: {}",
+            error::line(&e)
+        )),
     }
 }
 
