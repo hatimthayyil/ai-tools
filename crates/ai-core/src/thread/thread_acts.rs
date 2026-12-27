@@ -1,0 +1,16 @@
+//! The act that makes a thread: New thread. It is always possible, so it has no condition.
+
+use std::collections::BTreeMap;
+
+use super::{Id, Thread, Trunk};
+
+impl Thread {
+    /// New thread: makes a thread with an empty trunk and no branches.
+    pub fn new(id: Id) -> Self {
+        Self {
+            id,
+            trunk: Trunk::new(),
+            branches: BTreeMap::new(),
+        }
+    }
+}

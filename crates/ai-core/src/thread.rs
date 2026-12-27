@@ -1,20 +1,31 @@
 //! A thread: one long conversation and all its work in progress.
 //!
-//! The Rust of `spec/thread/`. Each file has the name of the specification's file that it
-//! follows, and each type has its definition from there.
+//! The Rust of `spec/thread/`. Each file but `refused.rs` has the name of the specification's file
+//! that it follows, and each type and act has its definition from there.
+//!
+//! An act is a method that changes the [`Thread`]. Its condition is the method `can_…` beside it.
+//! An act whose condition does not hold is [`Refused`] and changes nothing. The caller gives the
+//! ids.
 //!
 //! The sessions stay with the harness, so they are not here. A type may not enforce all of its
 //! definition: that no two things have the same id is up to the caller.
 
 mod branch;
+mod branch_acts;
+mod refused;
 mod segment;
+mod segment_acts;
+mod thread_acts;
+mod thread_segments;
 mod trunk;
 mod turn;
+mod turn_acts;
 
 use std::collections::BTreeMap;
 
 pub use self::{
     branch::{Base, Branch, Stack},
+    refused::Refused,
     segment::{Segment, State},
     trunk::{LandedSegment, Trunk, segments_of_trunk, tip},
     turn::{Id, Item, Turn},
