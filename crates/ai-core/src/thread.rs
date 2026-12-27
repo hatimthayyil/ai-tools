@@ -16,6 +16,8 @@ mod number;
 mod refused;
 mod segment;
 mod segment_acts;
+mod sidethread;
+mod sidethread_acts;
 mod thread_acts;
 mod thread_segments;
 mod trunk;
@@ -29,14 +31,13 @@ pub use self::{
     number::{item_number, segment_number, turn_number},
     refused::Refused,
     segment::{Segment, State},
+    sidethread::{Link, Sidethread},
     trunk::{LandedSegment, Trunk, segments_of_trunk, tip},
     turn::{Id, Item, Turn},
 };
 
-/// An id, a trunk, a set of branches and an ordered list of deleted branches. Each of its branches
-/// has its own name. Each deleted branch has the name it had.
-///
-/// The specification's thread also has sidethreads. They are not here yet.
+/// An id, a trunk, a set of branches, an ordered list of deleted branches, and a set of
+/// sidethreads. Each of its branches has its own name. Each deleted branch has the name it had.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thread {
     pub id: Id,
@@ -46,4 +47,6 @@ pub struct Thread {
     /// Each with the name it had, in the order in which they were deleted. Two of them may have had
     /// the same name.
     pub deleted_branches: Vec<(String, Branch)>,
+    /// A set: their order has no meaning. `==` does compare it.
+    pub sidethreads: Vec<Sidethread>,
 }

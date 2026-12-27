@@ -5,13 +5,15 @@ use std::collections::BTreeMap;
 use super::{Id, Thread, Trunk};
 
 impl Thread {
-    /// New thread: makes a thread with an empty trunk, no branches and no deleted branches.
+    /// New thread: makes a thread with an empty trunk, no branches, no deleted branches and no
+    /// sidethreads.
     pub fn new(id: Id) -> Self {
         Self {
             id,
             trunk: Trunk::new(),
             branches: BTreeMap::new(),
             deleted_branches: Vec::new(),
+            sidethreads: Vec::new(),
         }
     }
 }

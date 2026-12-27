@@ -1,8 +1,10 @@
-//! The acts that add to an open segment: Add a turn and Add an item. Both name the segment by its
-//! id, and do not ask where it is.
+//! The acts that add to an open segment: Add a turn and Add an item.
 //!
-//! The turn or the item goes to the end of the segment's session too, which is for the
-//! caller to see to.
+//! The open segment is a branch's or a sidethread's. Both acts name it by its id, and do not ask
+//! which it is.
+//!
+//! The turn or the item goes to the end of the segment's session too, which is for the caller to
+//! see to.
 
 use super::{Id, Item, Refused, Thread, Turn};
 
