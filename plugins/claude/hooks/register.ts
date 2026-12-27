@@ -1099,9 +1099,10 @@ export const register: Register = on => {
   })
 
   // The recall guard's `.catch` answers for this handler too, and refuses a call that has not gone to
-  // `next`. So nothing before `next` may fail: `rulesOn` is async, and what fails in it is met after.
+  // `next`. So nothing before `next` may fail: `rulesOn` is async, and a rejection of it gives no rules.
+  // It is caught here, not where it is awaited, or it would be unhandled when `next` rejects first.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const asked = rulesOn($, e.command)
+    const asked = rulesOn($, e.command).catch(() => undefined)
     const ran = await next(e)
     const rules = await asked
     if (ran.deny !== undefined || rules === undefined || rules === '') return ran

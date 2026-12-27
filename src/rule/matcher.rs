@@ -13,10 +13,17 @@ const OPENERS: [&str; 10] = [
 /// The patterns of `list` that match `script`, a Bash text: those whose words are the first words
 /// of a command in it.
 ///
-/// The text is split into words, not parsed. Missed are a command in a double-quoted `$(...)`, in
-/// `bash -c '...'`, behind `sudo` or `timeout`, or with options between its words, such as
-/// `git -C dir commit`. The words after a `$(...)` are taken for a command of their own, and a
-/// double quote in a double-quoted `$(...)` for the end of the outer one.
+/// The text is split into words, not parsed. Its limits:
+///
+/// - Missed is a command in a double-quoted `$(...)`, in `bash -c '...'` or in the body of
+///   `bash <<EOF`; behind `sudo`, `timeout`, `>f` or `function f {`; or with options between its
+///   words, such as `git -C dir commit`.
+/// - Missed are commands on the lines after `$((1 << 2))`, which is read as a heredoc, and after
+///   `$'it\'s'`.
+/// - Matched, though no command, are the words in `A=(but commit)` and in
+///   `[[ $x =~ (but commit) ]]`, and those after an unquoted `$(...)`.
+/// - A double quote in a double-quoted `$(...)` is taken for the end of the outer one. So one in
+///   the text of `"$(cat <<'EOF' ...)"` can hide what follows, or match a mention.
 pub fn matched(list: &WordList, script: &str) -> ToolCall {
     let commands = commands(script);
     list.values()

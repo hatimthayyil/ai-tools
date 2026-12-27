@@ -11,10 +11,12 @@ Commands:
   add     enter a rule under a new name.
   change  change the fields you give of a rule.
   remove  take a rule out of the book.
-  act     set the patterns that identify an act in a Bash command.
+  act     set the patterns that identify an act in a Bash command, in place of those it has.
   help    Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
 
-The book is ~/ai/rule/book.toml, which you may also edit by hand.
+The book is ~/ai/rule/book.toml, which you may also edit by hand; a hand edit is committed with the
+next change that a command makes. In Claude Code, the ai plugin shows an agent the rules on the acts
+of a Bash command, beside the command's result. It stops nothing.

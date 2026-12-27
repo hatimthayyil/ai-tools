@@ -162,10 +162,11 @@ function engine(on: On, answer: (args: Call) => Answer) {
   const running: { fails: boolean; holds?: (args: Call) => Promise<void> | undefined } = { fails: false }
   /** Each run that told ai of a resumed session's start, kept out of `calls`, and what it answers: on no thread. */
   const resumed: { asked: Call[]; answer: Answer } = { asked: [], answer: said() }
-  /** Each run of `ai rule`, kept out of `calls`: what it was asked on its stdin, its limit, and what it answers: no rule. */
-  const ruled: { asked: unknown[]; limits: (number | undefined)[]; answer: Answer } = {
+  /** Each run of `ai rule`, kept out of `calls`: what it was asked on its stdin, its limit, and what it answers: no rule. `fails`: each rejects. */
+  const ruled: { asked: unknown[]; limits: (number | undefined)[]; fails: boolean; answer: Answer } = {
     asked: [],
     limits: [],
+    fails: false,
     answer: said(),
   }
   const spawns: Call[] = []
@@ -183,6 +184,8 @@ function engine(on: On, answer: (args: Call) => Answer) {
     if (e.argv[1] === 'rule') {
       ruled.asked.push(JSON.parse(e.init?.stdin ?? 'null'))
       ruled.limits.push(e.init?.timeoutMs)
+      // The kit skips a hook that throws, so the run finds no implementation and rejects, as for no ai.
+      if (ruled.fails) throw new Error('ai: not found')
       const [exitCode, stdout, stderr] = ruled.answer
       return { value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } }
     }
@@ -2333,4 +2336,8 @@ test('a rule hook that fails is told once and stops nothing', async ($, on) => {
   world.ruled.answer = said({ systemMessage })
   await twice()
   expect(world.logs).toEqual([older, systemMessage])
+  world.ruled.fails = true
+  await twice()
+  expect(world.logs).toHaveLength(3)
+  expect(world.logs[2]).toMatch(/^ai rule hook failed: .+/)
 })

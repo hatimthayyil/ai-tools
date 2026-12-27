@@ -27,7 +27,7 @@ pub enum Hukm {
     Haram,
 }
 
-/// What to show an agent that is about to do something. In shart, mani and hikma, "" means none.
+/// What to show an agent about something that it does. In shart, mani and hikma, "" means none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     /// What the agent is about to do, such as "commit". It triggers the rule.

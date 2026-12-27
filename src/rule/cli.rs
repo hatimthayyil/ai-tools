@@ -29,7 +29,10 @@ use crate::{
 #[command(
     name = "rule",
     about = "The rule book that you and your agents keep.",
-    after_help = "The book is ~/ai/rule/book.toml, which you may also edit by hand."
+    after_help = "The book is ~/ai/rule/book.toml, which you may also edit by hand; a hand edit is \
+                  committed with the next change that a command makes. In Claude Code, the ai plugin \
+                  shows an agent the rules on the acts of a Bash command, beside the command's \
+                  result. It stops nothing."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -54,7 +57,9 @@ enum Command {
         #[arg(help = "the rule's name")]
         name: String,
     },
-    #[command(about = "set the patterns that identify an act in a Bash command.")]
+    #[command(
+        about = "set the patterns that identify an act in a Bash command, in place of those it has."
+    )]
     Act {
         #[arg(help = "the act, as the rules name it")]
         act: String,
@@ -70,7 +75,7 @@ enum Command {
     },
     #[command(
         hide = true,
-        about = "plumbing: answer a harness's hook, before a tool call, with the rules on what the call does."
+        about = "plumbing: answer a harness's hook with the rules on what a tool call does."
     )]
     Hook {
         // Any text: clap ends `ai` with code 2 on a value it refuses, which stops the call.
@@ -297,7 +302,7 @@ fn view(book: &Book, out: &mut dyn Write) -> Result<()> {
         }
         let patterns = match book.acts.get(act) {
             Some(patterns) => quoted(patterns),
-            None => "no pattern, so the hook does not raise it".into(),
+            None => "no pattern, so its rules are not shown".into(),
         };
         writeln!(out, "{}: {patterns}", flat(act))?;
         let rules = rules_on(&book.rules, act);

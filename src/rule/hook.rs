@@ -103,7 +103,7 @@ fn text(acts: &BTreeSet<String>, answer: &Answer) -> String {
             }
         }
     }
-    lines.push("Showing them did not change or stop the call.".into());
+    lines.push("The call has run. Showing them did not change or stop it.".into());
     lines.join("\n")
 }
 
@@ -156,7 +156,7 @@ The user's rule book (ai rule) has rules on what this call does: commit, push.
   hikma (the reason): Other files may be someone else's.
 - Note (makruh), half-done: Avoid pushing half-done work.
   shart (the condition): Others read the branch.
-Showing them did not change or stop the call."
+The call has run. Showing them did not change or stop it."
         );
     }
 }

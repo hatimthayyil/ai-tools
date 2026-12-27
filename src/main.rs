@@ -98,7 +98,7 @@ enum Command {
     Init(ai_tools::init::Cli),
     #[command(
         about = "Commit what waits to be committed to ~/ai, after any commit under way.",
-        after_help = "Claude Code's hooks and memory writes commit in the background: each asks for a commit, and a committer of its own makes it. When one fails, every ai thread command tells why until a commit succeeds; once the cause is fixed, the next event commits what waits, or this does now."
+        after_help = "Claude Code's hooks, memory writes and changes to the rule book commit in the background: each asks for a commit, and a committer of its own makes it. When one fails, every ai thread command tells why until a commit succeeds; once the cause is fixed, the next event commits what waits, or this does now."
     )]
     Commit(ai_tools::thread::Commit),
     #[command(

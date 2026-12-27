@@ -94,6 +94,8 @@ impl Driver for Replay {
                 let answer = answer_to(&self.book, &self.word_list, &call);
                 self.outcome = Outcome::Answered { call, answer };
             },
+            // `switch!` passes over a field that is not named here, so a new variable of the machine
+            // that `Look` carries is compared only once it is added.
             Look(book: spec::RuleBook, wordList: WordList, outcome: spec::Outcome) => {
                 compare("the book", &self.book, &spec::book(book))?;
                 compare("the word list", &self.word_list, &wordList)?;
@@ -103,8 +105,9 @@ impl Driver for Replay {
     }
 }
 
-/// The specification's types, as Quint writes their values, and what each is in Rust. A field that
-/// a type here does not name fails the test, so that a new one is not passed over.
+/// The specification's types, as Quint writes their values, and what each is in Rust. A value of
+/// one of these types with a field that the type here does not name fails the test. That does not
+/// hold of the fields of an action itself.
 mod spec {
     use std::collections::BTreeMap;
 

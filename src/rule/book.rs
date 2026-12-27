@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use toml::Spanned;
 use toml_edit::{
@@ -493,6 +493,9 @@ impl BookFile {
     /// committed as `rule: <msg>`, in the background. Changes at once wait for each other. An
     /// error of `change`, and a change that leaves the book as it was, leave the file as it is.
     ///
+    /// The new text is read back before it is written. If it does not hold the changed book, that is
+    /// an error, and the file stays as it is.
+    ///
     /// The change stands whatever happens to its commit, so a problem with that is only told.
     pub fn change<R>(&self, msg: &str, change: impl FnOnce(&mut Book) -> Result<R>) -> Result<R> {
         let homes = &self.homes;
@@ -509,6 +512,13 @@ impl BookFile {
         }
         let text = edited(&text, &before, &after)
             .with_context(|| format!("Cannot edit {}", pretty(&p)))?;
+        if !parse(&p, &text).is_ok_and(|held| held == after) {
+            bail!(
+                "Cannot edit {}: the new text would not hold the book as changed. The book was left \
+                 as it is. This is a fault in ai: please report it, with the book.",
+                pretty(&p)
+            );
+        }
         make_parent(&p)?;
         file::replace_via(&repo::git_dir(&homes.repo), &p, text.as_bytes())?;
         drop(held);

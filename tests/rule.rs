@@ -187,7 +187,7 @@ commit: \"but commit\", \"git commit\"
   say-why (makruh): Say why in the message.
     shart: Others read it.
 
-delete a file: no pattern, so the hook does not raise it
+delete a file: no pattern, so its rules are not shown
   keep-unsaved (haram): Do not delete unsaved work.
     mani': It is yours.
 "
@@ -196,6 +196,22 @@ delete a file: no pattern, so the hook does not raise it
     assert_eq!(
         s.ok(&["act", "commit", "--none"]),
         "commit has no pattern now.\n"
+    );
+    s.ok(&["act", "push", "git push"]);
+    assert_eq!(
+        s.ok(&["view"]),
+        "\
+commit: no pattern, so its rules are not shown
+  name-the-files (wajib): Name the files.
+    hikma: The workspace is shared.
+
+delete a file: no pattern, so its rules are not shown
+  keep-unsaved (haram): Do not delete unsaved work.
+    mani': It is yours.
+
+push: \"git push\"
+  No rule.
+"
     );
 
     common::committed(&s.repo());
@@ -302,7 +318,7 @@ fn changes_at_once_are_all_kept() {
         .collect();
     assert_eq!(
         s.ok(&["view"]),
-        format!("commit: no pattern, so the hook does not raise it\n{rules}")
+        format!("commit: no pattern, so its rules are not shown\n{rules}")
     );
 }
 
@@ -346,7 +362,7 @@ fn on_commit() -> Value {
     let text = "\
 The user's rule book (ai rule) has rules on what this call does: commit.
 - Reminder (wajib), name-the-files: Name the files to commit.
-Showing them did not change or stop the call.";
+The call has run. Showing them did not change or stop it.";
     json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}})
 }
 

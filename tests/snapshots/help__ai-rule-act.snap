@@ -2,7 +2,7 @@
 source: tests/help.rs
 expression: help
 ---
-set the patterns that identify an act in a Bash command.
+set the patterns that identify an act in a Bash command, in place of those it has.
 
 Usage: ai rule act [OPTIONS] <ACT> [PATTERN]...
 
