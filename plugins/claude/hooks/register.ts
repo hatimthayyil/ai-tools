@@ -13,6 +13,8 @@ const NOT_ATTACHED = 3
 const NO_PAIR = 4
 const LONG_MS = 600_000
 const FLUSH_MS = 1_100
+/** How long `ai rule hook claude` may take: a Bash call that ends sooner waits for it. */
+const RULES_MS = 5_000
 const USAGE = 'Usage: /ai new <name> | /ai attach <name> | /ai detach'
 /** What `/fold` sends the session as the user's words, before its direction, once the command has left the model the instructions for a handoff. */
 const REQUEST = 'Fold this session.'
@@ -178,8 +180,8 @@ function tell($: EngineInterface, lines: string[]): void {
   if (fresh.length > 0) $.ui.log(fresh.join('\n'))
 }
 
-/** The answer `ai thread hook claude` printed, `stdout`. */
-function answered(stdout: string): Answer {
+/** The answer `stdout` that `ai thread hook claude` printed, or the run of `ai` that `by` names. */
+function answered(stdout: string, by = 'ai thread hook'): Answer {
   if (stdout.trim() === '') return {}
   const isObject = (v: unknown): v is Record<string, unknown> =>
     typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -199,7 +201,28 @@ function answered(stdout: string): Answer {
   } catch {
     // Answered below.
   }
-  return { failed: `ai thread hook answered what the plugin cannot read: ${stdout.trim()}` }
+  return { failed: `${by} answered what the plugin cannot read: ${stdout.trim()}` }
+}
+
+/** The failures of `rulesOn` told so far: each is logged once while the plugin is loaded, not at each call. */
+const toldOfRules = new Set<string>()
+
+/**
+ * The rules that the user's rule book has on what `command`, a Bash call's, does: the text for the
+ * model, none or '' for no rule. A failure is logged and gives none.
+ */
+async function rulesOn($: EngineInterface, command: string): Promise<string | undefined> {
+  const call = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }
+  const ran = await ai($, ['rule', 'hook', 'claude'], RULES_MS, `${JSON.stringify(call)}\n`)
+  const { view, failed }: Answer =
+    ran.exitCode === 0
+      ? answered(ran.stdout, 'ai rule hook')
+      : { failed: `ai rule hook failed: ${ran.stderr.trim() || `ai exited with code ${ran.exitCode}.`}` }
+  if (failed !== undefined && !toldOfRules.has(failed)) {
+    toldOfRules.add(failed)
+    $.ui.log(failed)
+  }
+  return view
 }
 
 /** The event of session `id`, of transcript `path` when known, called `name`. */
@@ -1073,6 +1096,16 @@ export const register: Register = on => {
     const state = await recalled($)
     if (state.prompts.includes(e.text)) await $.state.set(recalls, known(state, e.text, e.agentId))
     return next(e)
+  })
+
+  // The recall guard's `.catch` answers for this handler too, and refuses a call that has not gone to
+  // `next`. So nothing before `next` may fail: `rulesOn` is async, and what fails in it is met after.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const asked = rulesOn($, e.command)
+    const ran = await next(e)
+    const rules = await asked
+    if (ran.deny !== undefined || rules === undefined || rules === '') return ran
+    return { ...ran, context: [...(ran.context ?? []), rules] }
   })
 
   on('tool.call', async ($, e, next) => {

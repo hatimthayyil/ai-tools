@@ -21,6 +21,8 @@ Given a word, `ai memory index` lists keywords: the words found in the same note
 
 `ai rule` keeps a rule book that you and your agents share. Each rule is about an act, such as committing. It holds how binding it is (its hukm: wajib, mandub, mubah, makruh or haram) and what it says, and it may hold a condition (shart), something that stops it (mani') and the reason (hikma). The book is `~/ai/rule/book.toml`, which you may also edit by hand. Every change that `ai rule` makes to it is committed, with what you edited there since the one before.
 
+In Claude Code, the plugin shows the agent the rules on the acts that a Bash command does, beside the command's result. It stops nothing. Only Bash commands are looked at.
+
 ### Threads
 
 A thread is a named, long-running conversation in a project, such as `main` or `review`. Sessions attach to it, and every message, reply and tool call is recorded. The thread's view shows the newest turns in full and the older ones as summaries you can open. `ai thread index` lists keywords as `ai memory index` does, for a word or a span of turns. `/fold` ends a full session with a handoff and goes on in a new one, which starts from the memory and the thread's view.

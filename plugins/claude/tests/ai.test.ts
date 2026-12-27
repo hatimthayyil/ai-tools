@@ -162,6 +162,12 @@ function engine(on: On, answer: (args: Call) => Answer) {
   const running: { fails: boolean; holds?: (args: Call) => Promise<void> | undefined } = { fails: false }
   /** Each run that told ai of a resumed session's start, kept out of `calls`, and what it answers: on no thread. */
   const resumed: { asked: Call[]; answer: Answer } = { asked: [], answer: said() }
+  /** Each run of `ai rule`, kept out of `calls`: what it was asked on its stdin, its limit, and what it answers: no rule. */
+  const ruled: { asked: unknown[]; limits: (number | undefined)[]; answer: Answer } = {
+    asked: [],
+    limits: [],
+    answer: said(),
+  }
   const spawns: Call[] = []
   const killed: Call[] = []
   /** `hangs`: each spawn runs until it is stopped. `holds`: each, once recorded, waits for it before it answers. */
@@ -174,6 +180,12 @@ function engine(on: On, answer: (args: Call) => Answer) {
   on('classic.Stop', async () => ({}))
   on('session.end', async (_$, e) => ({ sessionId: e.sessionId }))
   on('process.run', async (_$, e) => {
+    if (e.argv[1] === 'rule') {
+      ruled.asked.push(JSON.parse(e.init?.stdin ?? 'null'))
+      ruled.limits.push(e.init?.timeoutMs)
+      const [exitCode, stdout, stderr] = ruled.answer
+      return { value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     const argv: Call = e.init?.stdin === undefined ? e.argv : [...e.argv, JSON.parse(e.init.stdin) as Sent]
     if (sentOf(argv)?.source === 'resume') {
       resumed.asked.push(argv)
@@ -259,6 +271,7 @@ function engine(on: On, answer: (args: Call) => Answer) {
     limits,
     auto,
     resumed,
+    ruled,
     running,
     spawns,
     killed,
@@ -2254,4 +2267,70 @@ test('a pair guard that fails refuses', async ($, on) => {
   const failed = await modelSends($, 'repo.other').finally(() => Object.defineProperty(current, 'id', id))
   expect(failed).toEqual({ isDelivered: false, reason: 'ai: the pair guard failed, so it refuses.' })
   expect(sent).toEqual([])
+})
+
+const RULES = "The user's rule book (ai rule) has rules on what this call does: commit."
+/** What `ai rule hook claude` answers with `RULES` for the model. */
+const ruling = () => said({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: RULES } })
+
+/** The tool calls that go through, each answered with `answer`'s result. */
+function beneath(on: On, answer: () => { result: string } | { deny: string } = () => ({ result: 'ok' })) {
+  const passed: string[] = []
+  on('tool.call', async (_$, e) => {
+    passed.push(e.tool === 'Bash' ? e.command : e.tool)
+    return answer()
+  })
+  return passed
+}
+
+test('a Bash call is given the rules on it beside its result', async ($, on) => {
+  const world = engine(on, views)
+  const passed = beneath(on)
+  world.ruled.answer = ruling()
+  const ran = await $.tool.call({ tool: 'Bash', command: 'but commit' })
+  expect(ran.result).toBe('ok')
+  expect(ran.deny).toBeUndefined()
+  expect(ran.context).toEqual([RULES])
+  expect(world.ruled.asked).toEqual([
+    { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'but commit' } },
+  ])
+  expect(world.ruled.limits).toEqual([5_000])
+  expect(passed).toEqual(['but commit'])
+  expect(world.logs).toEqual([])
+})
+
+test('a call with no rules, a refused call and another tool are left as they are', async ($, on) => {
+  const world = engine(on, views)
+  let answer: { result: string } | { deny: string } = { result: 'ok' }
+  beneath(on, () => answer)
+  const ran = await $.tool.call({ tool: 'Bash', command: 'ls' })
+  expect(ran.result).toBe('ok')
+  expect(ran.context).toBeUndefined()
+  world.ruled.answer = ruling()
+  answer = { deny: 'no' }
+  expect(await $.tool.call({ tool: 'Bash', command: 'but commit' })).toEqual({ deny: 'no' })
+  expect(world.ruled.asked).toHaveLength(2)
+  answer = { result: 'ok' }
+  expect((await $.tool.call({ tool: 'Read', file_path: '/r/x' })).context).toBeUndefined()
+  expect(world.ruled.asked).toHaveLength(2)
+})
+
+test('a rule hook that fails is told once and stops nothing', async ($, on) => {
+  const world = engine(on, views)
+  beneath(on)
+  const twice = async () => {
+    for (const command of ['but commit', 'ls']) {
+      const ran = await $.tool.call({ tool: 'Bash', command })
+      expect(ran.result).toBe('ok')
+      expect(ran.context).toBeUndefined()
+    }
+  }
+  world.ruled.answer = [2, '', 'error: unrecognized subcommand']
+  await twice()
+  const older = 'ai rule hook failed: error: unrecognized subcommand'
+  expect(world.logs).toEqual([older])
+  const systemMessage = 'ai cannot show the rules on this call: ~/ai/rule/book.toml:3: A mistake.'
+  world.ruled.answer = said({ systemMessage })
+  await twice()
+  expect(world.logs).toEqual([older, systemMessage])
 })
