@@ -1,8 +1,8 @@
 // The machine: one thread and the sessions beside it, changed by one act at a
 // time.
 //
-// It has the acts New thread, Start, Open a segment, Add a turn, Add an item,
-// Fold and Land.
+// It has every act: New thread, Start, Open a segment, Add a turn, Add an item,
+// Fold, Land, Delete, Restore, Start a sidethread and Add a link.
 module machine {
   import turn.Id from "./turn"
   import turn.Item from "./turn"
@@ -13,10 +13,12 @@ module machine {
   import sessions_and_thread.SessionsAndThread from "./sessions_and_thread"
   import list.asSet from "./list"
   import thread_segments.openSegmentsOf from "./thread_segments"
+  import thread_segments.itemIdsOfThread from "./thread_segments"
   import thread_acts from "./thread_acts"
   import branch_acts from "./branch_acts"
   import segment_acts from "./segment_acts"
   import turn_acts from "./turn_acts"
+  import sidethread_acts from "./sidethread_acts"
 
   // The names that `step` gives to branches. A test may give others.
   const BRANCH_NAMES: Set[str]
@@ -140,7 +142,46 @@ module machine {
     nextId' = nextId,
   }
 
-  // Any one act but New thread, under any name, on any open segment.
+  action deleteBranch(name: str): bool = all {
+    branch_acts::canDeleteBranch(thread, name),
+    sessions' = sessions,
+    thread' = branch_acts::deleteBranch(thread, name),
+    nextId' = nextId,
+  }
+
+  action restoreBranch(oldName: str, newName: str): bool = all {
+    branch_acts::canRestoreBranch(thread, oldName, newName),
+    sessions' = sessions,
+    thread' = branch_acts::restoreBranch(thread, oldName, newName),
+    nextId' = nextId,
+  }
+
+  // Start a sidethread with a new session.
+  action startSidethread(senderId: Id): bool =
+    startSidethreadWith(senderId, nextSession)
+
+  // Start a sidethread with this session.
+  action startSidethreadWith(senderId: Id, session: Session): bool = {
+    val free = firstIdAfter(session)
+    all {
+      sidethread_acts::canStartSidethread(sessionsAndThread, senderId, session),
+      setSessionsAndThread(sidethread_acts::startSidethread(sessionsAndThread,
+        senderId, session, free, free + 1, free + 2, newItem(free + 3))),
+      nextId' = free + 4,
+    }
+  }
+
+  action addLink(sidethreadId: Id, insideId: Id, outsideId: Id): bool = all {
+    sidethread_acts::canAddLink(thread, sidethreadId, insideId, outsideId),
+    sessions' = sessions,
+    thread' =
+      sidethread_acts::addLink(thread, sidethreadId, insideId, outsideId),
+    nextId' = nextId,
+  }
+
+  // Any one act but New thread, on anything in the thread and the sessions that
+  // it may be about. The last two acts are tried with any item of the thread:
+  // their conditions refuse those that do not fit.
   action step: bool = {
     nondet name = BRANCH_NAMES.oneOf()
     // How many turns a session has that are in no segment.
@@ -165,6 +206,23 @@ module machine {
       { nondet open = openSegmentsOf(thread).oneOf() addItem(open.id) },
       foldBranch(name),
       landBranch(name),
+      deleteBranch(name),
+      { nondet oldName = BRANCH_NAMES.oneOf() restoreBranch(oldName, name) },
+      {
+        nondet senderId = itemIdsOfThread(thread).oneOf()
+        startSidethreadWith(senderId, newOne)
+      },
+      {
+        nondet senderId = itemIdsOfThread(thread).oneOf()
+        nondet taken = sessions.oneOf()
+        startSidethreadWith(senderId, { ...newOne, id: taken.id })
+      },
+      {
+        nondet sidethread = thread.sidethreads.oneOf()
+        nondet insideId = itemIdsOfThread(thread).oneOf()
+        nondet outsideId = itemIdsOfThread(thread).oneOf()
+        addLink(sidethread.id, insideId, outsideId)
+      },
     }
   }
 }
