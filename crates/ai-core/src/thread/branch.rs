@@ -1,6 +1,6 @@
-//! A branch: work in progress, with its stack and its base.
+//! A branch: work in progress, with its stack, its base and its view.
 
-use super::{Id, Segment, State};
+use super::{Id, LandedSegment, Segment, State, segments_of_trunk};
 
 /// An ordered list of segments.
 pub type Stack = Vec<Segment>;
@@ -14,6 +14,17 @@ pub struct Branch {
     pub id: Id,
     pub base: Base,
     pub stack: Stack,
+}
+
+/// Of a trunk and a branch with base n: the first n segments of the trunk, then the segments of the
+/// branch's stack.
+pub fn view<'a>(
+    trunk: &'a [LandedSegment],
+    branch: &'a Branch,
+) -> impl Iterator<Item = &'a Segment> {
+    segments_of_trunk(trunk)
+        .take(branch.base)
+        .chain(&branch.stack)
 }
 
 /// Whether a stack has an open segment. It has at most one: Open a segment sees to that.

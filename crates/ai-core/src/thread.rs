@@ -12,6 +12,7 @@
 
 mod branch;
 mod branch_acts;
+mod number;
 mod refused;
 mod segment;
 mod segment_acts;
@@ -24,7 +25,8 @@ mod turn_acts;
 use std::collections::BTreeMap;
 
 pub use self::{
-    branch::{Base, Branch, Stack},
+    branch::{Base, Branch, Stack, view},
+    number::{item_number, segment_number, turn_number},
     refused::Refused,
     segment::{Segment, State},
     trunk::{LandedSegment, Trunk, segments_of_trunk, tip},
