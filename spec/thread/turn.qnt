@@ -9,7 +9,7 @@
 // The comment on each concept opens with its definition. A type gives the parts
 // that the definition names. In this file and the others, a type may not
 // enforce the rest, such as that no two things have the same id. That is for
-// the invariants, which are not written yet.
+// the rules, in the files whose names end in `_rules`.
 module turn {
   // Id: A value given to a thing when it is made. The thing keeps it, and no
   // other thing is ever given the same value.

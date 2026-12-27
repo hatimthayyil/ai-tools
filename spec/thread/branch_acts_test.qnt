@@ -3,14 +3,10 @@
 // Ids are given in order, so each is known: the thread has 0, and a segment's
 // is one more than its session's.
 module branch_acts_test {
-  import turn.Id from "./turn"
   import segment.Ended from "./segment"
-  import segment.Segment from "./segment"
   import branch.Branch from "./branch"
+  import rule_helpers.idsInOrder from "./rule_helpers"
   import machine(BRANCH_NAMES = Set("a", "b")).* from "./machine"
-
-  pure def idsInOrder(segments: List[Segment]): List[Id] =
-    segments.foldl(List(), (ids, segment) => ids.append(segment.id))
 
   def branchNamed(name: str): Branch = thread.branches.get(name)
 
