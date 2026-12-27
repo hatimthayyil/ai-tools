@@ -2,6 +2,9 @@
 //
 // Each compares what they were before an act with what they are after it. What
 // every act keeps is kept for good.
+//
+// Those about deleted branches are in `deleted_change_rules.qnt`, and those
+// about sidethreads in `sidethread_change_rules.qnt`.
 module change_rules {
   import turn.Turn from "./turn"
   import turn.lastTurnOf from "./turn"
