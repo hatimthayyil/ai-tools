@@ -8,7 +8,10 @@ module machine_rules {
   import id_rules from "./id_rules"
   import turn_rules from "./turn_rules"
   import branch_rules from "./branch_rules"
+  import sidethread_rules from "./sidethread_rules"
   import change_rules from "./change_rules"
+  import deleted_change_rules from "./deleted_change_rules"
+  import sidethread_change_rules from "./sidethread_change_rules"
   import machine(BRANCH_NAMES = Set("a", "b")) as small from "./machine"
 
   // The sessions and the thread as they were before the last act, for the rules
@@ -73,6 +76,23 @@ module machine_rules {
   invariant aTrunkTurnHasOneNumber =
     branch_rules::aTrunkTurnHasOneNumber(now.thread)
 
+  // Deleted branches.
+  invariant aDeletedBranchIsInOnePlace =
+    branch_rules::aDeletedBranchIsInOnePlace(now.thread)
+  invariant aDeletedBranchHasNothingOpen =
+    branch_rules::aDeletedBranchHasNothingOpen(now.thread)
+
+  // Sidethreads and their links.
+  invariant aSidethreadIsOpen = sidethread_rules::aSidethreadIsOpen(now.thread)
+  invariant aSidethreadHasItsSessionToItself =
+    sidethread_rules::aSidethreadHasItsSessionToItself(now.sessions, now.thread)
+  invariant aSidethreadsFirstItemIsLinked =
+    sidethread_rules::aSidethreadsFirstItemIsLinked(now.thread)
+  invariant aLinkHasOneItemOutside =
+    sidethread_rules::aLinkHasOneItemOutside(now.thread)
+  invariant noTwoLinksHaveTheSameIds =
+    sidethread_rules::noTwoLinksHaveTheSameIds(now.thread)
+
   // Change, from before the last act to now.
   invariant noIdIsLost = before.forall(old =>
     change_rules::noIdIsLost(old, now))
@@ -106,4 +126,27 @@ module machine_rules {
     change_rules::aTrunkTurnKeepsItsNumber(old.thread, now.thread))
   invariant aViewKeepsItsNumbersWhileTheBaseStays = before.forall(old =>
     change_rules::aViewKeepsItsNumbersWhileTheBaseStays(old.thread, now.thread))
+
+  // Change of the deleted branches.
+  invariant deletedBranchesStayAsTheyAre = before.forall(old =>
+    deleted_change_rules::deletedBranchesStayAsTheyAre(old.thread, now.thread))
+  invariant aBranchIsDeletedAsItIs = before.forall(old =>
+    deleted_change_rules::aBranchIsDeletedAsItIs(old.thread, now.thread))
+  invariant aBranchIsRestoredAsItWas = before.forall(old =>
+    deleted_change_rules::aBranchIsRestoredAsItWas(old.thread, now.thread))
+  invariant theLastDeletedOfItsNameIsRestored = before.forall(old =>
+    deleted_change_rules::theLastDeletedOfItsNameIsRestored(
+      old.thread, now.thread))
+
+  // Change of sidethreads and their links.
+  invariant aNewSidethreadHoldsOneItem = before.forall(old =>
+    sidethread_change_rules::aNewSidethreadHoldsOneItem(old.thread, now.thread))
+  invariant aNewSidethreadHasOneLinkToItsSender = before.forall(old =>
+    sidethread_change_rules::aNewSidethreadHasOneLinkToItsSender(
+      old.thread, now.thread))
+  invariant aSidethreadsLinksGrowAtTheEnd = before.forall(old =>
+    sidethread_change_rules::aSidethreadsLinksGrowAtTheEnd(
+      old.thread, now.thread))
+  invariant aSidethreadChangesAlone = before.forall(old =>
+    sidethread_change_rules::aSidethreadChangesAlone(old.thread, now.thread))
 }
