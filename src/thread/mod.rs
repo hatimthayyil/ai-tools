@@ -31,9 +31,9 @@ pub use record::{Agent, Binding, Head, Key, Line, LineKind, check_name, pair, pa
 pub use rollup::{Branch, Part, Rollup, Source};
 pub use source::{Version, restore};
 pub use store::{
-    ATTACHMENTS, Added, FORMAT, ITEMS, LINES, Mark, OLD_DIR, SESSIONS, SOURCES, SUBAGENT_ITEMS,
-    SUBAGENTS, Snapshot, Store, THREADS, Thread, ThreadInfo, everywhere, local, refuse_old,
-    split_address,
+    ATTACHMENTS, Added, FORMAT, ITEMS, LINES, Mark, OLD_DIR, Rows, SESSIONS, SOURCES,
+    SUBAGENT_ITEMS, SUBAGENTS, Snapshot, Store, THREADS, Thread, ThreadInfo, everywhere, local,
+    refuse_old, split_address,
 };
 pub use summarise::{
     Built, OnFail, Preview, PreviewLine, Rewrote, STREAK, build, plan, preview, rebuild, rewrite,

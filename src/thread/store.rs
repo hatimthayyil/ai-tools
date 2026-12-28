@@ -3,7 +3,8 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    fs, io,
+    fs,
+    io::{self, Read as _, Seek as _, SeekFrom},
     ops::Range,
     path::{Path, PathBuf},
     time::Instant,
@@ -942,6 +943,48 @@ fn items(thread: &str, what: &str, b: &[u8]) -> Result<Vec<Item>> {
         .collect())
 }
 
+/// The file of one item sequence, and where each row of it begins: for whoever reads an item by itself, once
+/// its snapshot is gone.
+#[derive(Debug, PartialEq)]
+pub struct Rows {
+    thread: String,
+    /// What the sequence is called in an error.
+    what: String,
+    path: PathBuf,
+    /// Where each row begins, and at the end where the last one ends.
+    starts: Vec<u64>,
+}
+
+impl Rows {
+    /// The rows of `b`, which was read from `path`.
+    fn new(thread: &str, what: &str, path: PathBuf, b: &[u8]) -> Rows {
+        let ends = memchr::memchr_iter(b'\n', b).map(|i| i as u64 + 1);
+        Rows {
+            thread: thread.into(),
+            what: what.into(),
+            path,
+            starts: std::iter::once(0).chain(ends).collect(),
+        }
+    }
+
+    /// Item `seq` as the file has it now: whose it is, and what it says. Rows are only added, but a restore
+    /// can put another file in the place of this one, so the caller sees by the id whether it is the item it
+    /// was.
+    pub fn read(&self, seq: u64) -> Result<(SourceId, Kind)> {
+        let what = format!("{} {seq}", self.what);
+        let start = |seq: u64| self.starts.get(seq as usize).copied();
+        let Some((start, end)) = start(seq).zip(start(seq + 1)) else {
+            bail!("No {what}.");
+        };
+        let mut line = vec![0; (end - start) as usize];
+        let mut file = fs::File::open(&self.path).at(&self.path)?;
+        file.seek(SeekFrom::Start(start)).at(&self.path)?;
+        file.read_exact(&mut line).at(&self.path)?;
+        let row: Row = jsonl::decode(&line).map_err(|e| unreadable(&self.thread, &what, e))?;
+        Ok((row.head.source(), row.kind))
+    }
+}
+
 impl Snapshot {
     /// The state this snapshot reads.
     pub fn mark(&self) -> Mark {
@@ -974,6 +1017,11 @@ impl Snapshot {
     /// The items of the main tree, in order: position is sequence number.
     pub fn items(&self) -> Result<Vec<Item>> {
         items(&self.name, "item", &self.items)
+    }
+
+    /// Where each item of the main tree is in its file.
+    pub fn rows(&self) -> Rows {
+        Rows::new(&self.name, "item", self.dir.join(ITEMS), &self.items)
     }
 
     /// Whether each item of the main tree opens a turn, from its kind tag alone.
@@ -1153,8 +1201,16 @@ impl Snapshot {
 
     /// A subagent's items, in order; its roots follow its [`Agent::call`].
     pub fn agent_items(&self, harness: &str, agent: &str) -> Result<Vec<Item>> {
-        let b = jsonl::read(&self.agent_path(harness, agent)?)?;
-        items(&self.name, &format!("agent {agent} item"), &b)
+        Ok(self.agent_items_and_rows(harness, agent)?.0)
+    }
+
+    /// The same, and where each of them is in its file.
+    pub fn agent_items_and_rows(&self, harness: &str, agent: &str) -> Result<(Vec<Item>, Rows)> {
+        let path = self.agent_path(harness, agent)?;
+        let b = jsonl::read(&path)?;
+        let what = format!("agent {agent} item");
+        let items = items(&self.name, &what, &b)?;
+        Ok((items, Rows::new(&self.name, &what, path, &b)))
     }
 
     pub fn line(&self, key: Key) -> Result<Option<Line>> {

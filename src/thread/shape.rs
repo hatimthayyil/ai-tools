@@ -21,6 +21,7 @@ mod tests;
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    sync::Arc,
 };
 
 use ai_core::thread::{self as core, Id, Refused, State};
@@ -39,7 +40,7 @@ pub use self::{
 use crate::thread::{
     model::{Item, Kind, Marker, SourceId},
     render::{Cut, item_text},
-    store::Snapshot,
+    store::{Rows, Snapshot},
 };
 
 /// The one branch: the store tells of no other.
@@ -78,11 +79,19 @@ pub struct Shape {
     pub tasks: HashMap<Id, String>,
     /// Each item of the thread as the store has it. The model has its words alone, and this its kind and
     /// its time too.
-    pub items: HashMap<Id, Item>,
+    pub items: HashMap<Id, StoredItem>,
     /// How many items the store has: those of the thread, and those that the misfits leave out.
     pub stored: usize,
     pub misfits: Vec<Misfit>,
     pub seen: Seen,
+}
+
+/// An item, and where the store has it: `rows` is its file, and `seq` its number there.
+#[derive(Debug, PartialEq)]
+pub struct StoredItem {
+    pub item: Item,
+    pub rows: Arc<Rows>,
+    pub seq: u64,
 }
 
 /// An act that was refused.
@@ -213,8 +222,12 @@ pub fn shape(snap: &Snapshot, project: &str, name: &str, words: Words) -> Result
         mut shape, held, ..
     } = making;
     find_spots(&mut shape.misfits, &streams, &held);
-    let said = streams.into_iter().flat_map(|stream| stream.said);
-    let items = said.map(|said| (item_id(&said.item.id), said.item));
+    let items = streams.into_iter().flat_map(|Stream { said, rows, .. }| {
+        said.into_iter().map(move |Said { seq, item, .. }| {
+            let rows = rows.clone();
+            (item_id(&item.id), StoredItem { item, rows, seq })
+        })
+    });
     shape.items = items.filter(|(id, _)| held.contains(id)).collect();
     Ok(shape)
 }
@@ -562,7 +575,7 @@ fn turn_id(stream: &Stream, first: usize) -> Id {
 }
 
 /// The id of an item. As in the store, its harness and entry tell it, in whichever session it was read.
-fn item_id(SourceId { harness, entry, .. }: &SourceId) -> Id {
+pub fn item_id(SourceId { harness, entry, .. }: &SourceId) -> Id {
     id("item", &[harness, entry])
 }
 

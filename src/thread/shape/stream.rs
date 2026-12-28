@@ -1,6 +1,9 @@
 //! What each session and each subagent said, in the order in which it was said.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use ai_core::thread::Id;
 use anyhow::Result;
@@ -10,7 +13,7 @@ use super::{Act, Misfit, Why, Words, calls, id, item_id};
 use crate::thread::{
     model::{Item, Kind, SourceId},
     record::State,
-    store::{ATTACHMENTS, ITEMS, SUBAGENT_ITEMS, SUBAGENTS, Snapshot},
+    store::{ATTACHMENTS, ITEMS, Rows, SUBAGENT_ITEMS, SUBAGENTS, Snapshot},
 };
 
 /// The files and folders of a thread's own that [`read`] reads. Whoever holds what was read tells by them
@@ -25,6 +28,8 @@ pub struct Stream {
     pub of: Of,
     /// In the order in which they were said ([`arrange`]), each after the one that it follows.
     pub said: Vec<Said>,
+    /// The file that holds them, in which each has its `seq`. Those of all sessions are in one.
+    pub rows: Arc<Rows>,
     /// The items that lead to the last one, each following the one before it.
     pub path: Vec<usize>,
     /// The other items, but for those that were said once the session was closed.
@@ -78,12 +83,19 @@ pub struct Beside {
 }
 
 impl Stream {
-    fn new(harness: String, name: String, of: Of, items: Vec<(u64, Item)>) -> Stream {
+    fn new(
+        harness: String,
+        name: String,
+        of: Of,
+        items: Vec<(u64, Item)>,
+        rows: Arc<Rows>,
+    ) -> Stream {
         Stream {
             harness,
             name,
             of,
             said: arrange(items),
+            rows,
             path: Vec::new(),
             beside: Vec::new(),
             closed: usize::MAX,
@@ -300,10 +312,11 @@ pub fn read(snap: &Snapshot, words: Words) -> Result<Stored> {
     }
     let mut streams: Vec<Stream> = Vec::new();
     let mut calls: HashMap<Id, At> = HashMap::new();
+    let rows = Arc::new(snap.rows());
     for (harness, name) in names {
         let items = of_session.remove(&(harness.clone(), name.clone()));
         let items = items.unwrap_or_default();
-        let Some(stream) = taken.stream(harness, name, Of::Session, items) else {
+        let Some(stream) = taken.stream(harness, name, Of::Session, items, rows.clone()) else {
             continue;
         };
         let at = |i| At {
@@ -322,7 +335,8 @@ pub fn read(snap: &Snapshot, words: Words) -> Result<Stored> {
     };
     let mut silent = attached.len() - attached.keys().filter(has_spoken).count();
     for agent in snap.agents()? {
-        let items = keep(snap.agent_items(&agent.harness, &agent.agent)?);
+        let (items, rows) = snap.agent_items_and_rows(&agent.harness, &agent.agent)?;
+        let items = keep(items);
         silent += usize::from(items.is_empty());
         let of = Of::Subagent {
             kind: agent.agent_type,
@@ -331,7 +345,7 @@ pub fn read(snap: &Snapshot, words: Words) -> Result<Stored> {
             depth: 1,
         };
         let items = (0..).zip(items).collect();
-        streams.extend(taken.stream(agent.harness, agent.agent, of, items));
+        streams.extend(taken.stream(agent.harness, agent.agent, of, items, Arc::new(rows)));
     }
     let Taken {
         mut misfits, items, ..
@@ -364,6 +378,7 @@ impl Taken {
         name: String,
         of: Of,
         mut items: Vec<(u64, Item)>,
+        rows: Arc<Rows>,
     ) -> Option<Stream> {
         self.items += items.len();
         let mut again = Vec::new();
@@ -374,7 +389,7 @@ impl Taken {
             }
             is_new
         });
-        let stream = Stream::new(harness, name, of, items);
+        let stream = Stream::new(harness, name, of, items, rows);
         self.misfits
             .extend(again.into_iter().map(|(item, entry)| Misfit {
                 act: Act::AddItem,
