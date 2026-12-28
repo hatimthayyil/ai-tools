@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+take a rule out of the book.
+
+Usage: ai rule remove <NAME>
+
+Arguments:
+  <NAME>  the rule's name
+
+Options:
+  -h, --help  Print help

@@ -71,6 +71,8 @@ enum Command {
     Memory(ai_tools::memory::Cli),
     #[command(about = "A global knowledge store for AI agents.")]
     Notes(ai_tools::notes::Cli),
+    #[command(about = "The rule book that you and your agents keep.")]
+    Rule(ai_tools::rule::Cli),
     #[command(about = "Named threads that span harness sessions, kept in this project.")]
     Thread(ai_tools::thread::Cli),
     #[command(about = "Continue a thread's newest session, else start one: ai thread resume.")]
@@ -96,7 +98,7 @@ enum Command {
     Init(ai_tools::init::Cli),
     #[command(
         about = "Commit what waits to be committed to ~/ai, after any commit under way.",
-        after_help = "Claude Code's hooks and memory writes commit in the background: each asks for a commit, and a committer of its own makes it. When one fails, every ai thread command tells why until a commit succeeds; once the cause is fixed, the next event commits what waits, or this does now."
+        after_help = "Claude Code's hooks, memory writes and changes to the rule book commit in the background: each asks for a commit, and a committer of its own makes it. When one fails, every ai thread command tells why until a commit succeeds; once the cause is fixed, the next event commits what waits, or this does now."
     )]
     Commit(ai_tools::thread::Commit),
     #[command(
@@ -144,6 +146,7 @@ fn main() -> ExitCode {
         Some(command) if !cli.notices => match command {
             Command::Memory(cli) => cli.exec(),
             Command::Notes(cli) => cli.exec(),
+            Command::Rule(cli) => cli.exec(),
             Command::Thread(cli) => cli.exec(),
             Command::Resume(cli) => cli.exec(),
             Command::View(cli) => cli.exec(),

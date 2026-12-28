@@ -17,6 +17,12 @@ Threads run in Claude Code for now. A Codex or Pi session can be attached to a t
 
 Given a word, `ai memory index` lists keywords: the words found in the same notes more often than chance would have it. Given a span, such as `2048+128` for the 128 notes from note 2048 on, it lists the words distinctive of those notes. For a word that no note has, it suggests words that are spelled much like it or contain it. `-m` sets how many it lists. Unlike `grep`, it counts whole words, ignores case, and joins the forms of a word, such as `license` and `licensed`.
 
+### Rules
+
+`ai rule` keeps a rule book that you and your agents share. Each rule is about an act, such as committing. It holds how binding it is (its hukm: wajib, mandub, mubah, makruh or haram) and what it says, and it may hold a condition (shart), something that stops it (mani') and the reason (hikma). The book is `~/ai/rule/book.toml`, which you may also edit by hand. Every change that `ai rule` makes to it is committed, with what you edited there since the one before.
+
+In Claude Code, the plugin shows the agent the rules on the acts that a Bash command does, beside the command's result. It stops nothing. Only Bash commands are looked at.
+
 ### Threads
 
 A thread is a named, long-running conversation in a project, such as `main` or `review`. Sessions attach to it, and every message, reply and tool call is recorded. The thread's view shows the newest turns in full and the older ones as summaries you can open. `ai thread index` lists keywords as `ai memory index` does, for a word or a span of turns. `/fold` ends a full session with a handoff and goes on in a new one, which starts from the memory and the thread's view.
@@ -130,6 +136,13 @@ ai memory view                 # print the memory as one view
 ai memory zoom <id>            # open a line of the view
 ai memory grep <pattern>       # search every note, newest first
 ai memory index <word|id>      # list the words found with a word, or distinctive of a span of notes
+
+# Rules
+ai rule view                   # print the rules by act, with each act's patterns
+ai rule add <name>             # enter a rule: --act, --hukm and --says, with --shart, --mani and --hikma if it has them
+ai rule change <name>          # change the fields you give of a rule
+ai rule remove <name>          # take a rule out of the book
+ai rule act <act> <pattern>    # set the patterns that identify an act in a Bash command, or --none
 
 # Threads
 ai thread new <name>           # create an empty thread

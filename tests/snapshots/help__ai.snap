@@ -9,6 +9,7 @@ Usage: ai [OPTIONS] [COMMAND]
 Commands:
   memory       Permanent memory for AI agents.
   notes        A global knowledge store for AI agents.
+  rule         The rule book that you and your agents keep.
   thread       Named threads that span harness sessions, kept in this project.
   resume       Continue a thread's newest session, else start one: ai thread resume.
   view         Your whole memory, the project's threads, then a thread's view: one read to wake on.

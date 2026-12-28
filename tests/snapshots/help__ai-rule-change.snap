@@ -1,0 +1,20 @@
+---
+source: tests/help.rs
+expression: help
+---
+change the fields you give of a rule.
+
+Usage: ai rule change <--act <ACT>|--hukm <HUKM>|--says <SAYS>|--shart <SHART>|--mani <MANI>|--hikma <HIKMA>> <NAME>
+
+Arguments:
+  <NAME>  the rule's name
+
+Options:
+      --act <ACT>      what the agent is about to do
+      --hukm <HUKM>    how binding the rule is [possible values: wajib, mandub, mubah, makruh,
+                       haram]
+      --says <SAYS>    the rule in plain words
+      --shart <SHART>  a condition that must hold; "" for none
+      --mani <MANI>    something that stops the rule; "" for none
+      --hikma <HIKMA>  the reason; "" for none
+  -h, --help           Print help

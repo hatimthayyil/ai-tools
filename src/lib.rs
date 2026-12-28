@@ -17,6 +17,7 @@ pub mod progress;
 pub mod project;
 pub mod prompt;
 pub mod repo;
+pub mod rule;
 pub mod settings;
 pub mod settings_file;
 pub mod store;
