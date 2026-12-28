@@ -6,12 +6,14 @@ module list {
     longer.slice(0, shorter.length()) == shorter,
   }
 
+  // The last thing in a list. There must be one.
+  pure def lastOf(things: List[a]): a = things[things.length() - 1]
+
+  // The list without the last thing in it. There must be one.
+  pure def withoutLast(things: List[a]): List[a] =
+    things.slice(0, things.length() - 1)
+
   // The things in a list, without their order.
   pure def asSet(things: List[a]): Set[a] =
     things.indices().map(i => things[i])
-
-  // The things in a list, in their order, without the one at this position.
-  pure def withoutPosition(things: List[a], position: int): List[a] =
-    things.slice(0, position)
-      .concat(things.slice(position + 1, things.length()))
 }
