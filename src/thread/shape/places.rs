@@ -7,7 +7,7 @@ use ai_core::thread::{Id, Segment, item_number, segments_of_trunk, turn_number, 
 use super::Shape;
 
 /// What holds an item, and numbers its turn. A branch and a sidethread are told by their ids.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Holder {
     Trunk,
     Branch(Id),
@@ -23,6 +23,23 @@ pub struct Place {
     pub before: usize,
     pub turn: usize,
     pub item: usize,
+}
+
+impl Place {
+    /// The place of an item that comes after this one, at the end of its segment. One that `opens` a turn is
+    /// its first.
+    pub fn next(self, opens: bool) -> Place {
+        let (turn, item) = match opens {
+            true => (self.turn + 1, 0),
+            false => (self.turn, self.item + 1),
+        };
+        Place {
+            before: self.before + 1,
+            turn,
+            item,
+            ..self
+        }
+    }
 }
 
 impl Shape {

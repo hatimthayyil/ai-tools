@@ -6,6 +6,7 @@
 //! script has the keys too, and without it every link still leads to a page. [`kept`] reads the threads and
 //! holds them between requests.
 
+mod files;
 mod kept;
 mod page;
 #[cfg(test)]
@@ -178,8 +179,8 @@ async fn of_call(
         let Some(id) = id else { return Ok(None) };
         let found = kept.call(&of, id)?;
         anyhow::Ok(found.map(|(read, call)| match is_inside {
-            true => page::inside(&read, id, &call, is_whole),
-            false => page::call(&read, id, &call, is_whole),
+            true => page::inside(&read.get(), id, &call, is_whole),
+            false => page::call(&read.get(), id, &call, is_whole),
         }))
     });
     match (made.await, id.filter(|_| is_inside)) {
@@ -207,7 +208,7 @@ async fn answer(
     // Not on the server's own thread, since this can wait a second for the reading.
     let made = spawn_blocking(move || {
         let read = kept.read(&id)?;
-        anyhow::Ok(read.and_then(|read| draw(&read)))
+        anyhow::Ok(read.and_then(|read| draw(&read.get())))
     });
     told(&thread, made.await)
 }

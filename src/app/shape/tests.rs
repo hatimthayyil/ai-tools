@@ -306,7 +306,7 @@ fn a_thread_that_cannot_be_read_takes_no_place_of_one_that_can() {
     let first = read("main").unwrap().unwrap();
     drop((read("two").unwrap(), read("three").unwrap()));
     assert!(read("broken").is_err());
-    assert!(Arc::ptr_eq(&first, &read("main").unwrap().unwrap()));
+    assert!(Arc::ptr_eq(&first.0, &read("main").unwrap().unwrap().0));
 }
 
 #[test]

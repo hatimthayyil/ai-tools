@@ -423,3 +423,167 @@ fn a_session_attached_after_a_report_has_its_link() {
     );
     assert_eq!(shape.misfits, []);
 }
+
+/// A thread that is held while its files grow, and the length that each of them had.
+struct Held {
+    shape: Shape,
+    growth: Growth,
+    lengths: Vec<(std::path::PathBuf, u64)>,
+}
+
+impl Stored {
+    fn lengths(&self) -> Vec<(std::path::PathBuf, u64)> {
+        let dir = self.store.existing("t").unwrap().dir().to_owned();
+        let agents = fs::read_dir(dir.join("subagents/claude"));
+        let agents = agents.into_iter().flatten().map(|e| e.unwrap().path());
+        let files = [dir.join(ITEMS)].into_iter().chain(agents);
+        let length = |path: &std::path::PathBuf| fs::metadata(path).unwrap().len();
+        files.map(|path| (path.clone(), length(&path))).collect()
+    }
+
+    fn hold(&self) -> Held {
+        let snap = self.store.existing("t").unwrap().snapshot().unwrap();
+        let (shape, growth) = growing(&snap, "p", "t").unwrap();
+        Held {
+            shape,
+            growth,
+            lengths: self.lengths(),
+        }
+    }
+
+    /// Brings `held` on to what is stored now, by a new reading if it has to be. Returns whether what was new
+    /// was enough. Either way it is what a new reading makes.
+    fn bring_on(&self, held: &mut Held) -> bool {
+        let lengths = self.lengths();
+        let longer = lengths.iter().filter(|file| !held.lengths.contains(file));
+        let longer: Vec<_> = longer.map(|(path, _)| path.clone()).collect();
+        let new = held.growth.take_in(&mut held.shape, &longer).unwrap();
+        let mut anew = self.hold();
+        let Some(new) = new else {
+            *held = anew;
+            return false;
+        };
+        // An item that was added says nothing of its parent, and is in a run of rows of its own.
+        let mut items = std::mem::take(&mut held.shape.items);
+        items.extend(new.items.into_iter().map(|new| (new.id, new.item)));
+        let of_new_reading = std::mem::take(&mut anew.shape.items);
+        assert_eq!(items.len(), of_new_reading.len());
+        for (id, StoredItem { item, rows, seq }) in &items {
+            let other = &of_new_reading[id];
+            assert_eq!(
+                (&item.kind, item.ts, *seq),
+                (&other.item.kind, other.item.ts, other.seq)
+            );
+            assert_eq!(rows.read(*seq).unwrap(), other.rows.read(*seq).unwrap());
+        }
+        assert_eq!(held.shape, anew.shape);
+        held.shape.items = items;
+        held.lengths = lengths;
+        true
+    }
+}
+
+#[test]
+fn what_is_added_at_the_ends_is_taken_in_as_a_new_reading_has_it() {
+    let stored = Stored::new();
+    let mut agent = vec![brief("ub", "", LATE), call("b1", "ub", LATE, "inner")];
+    let mut session = vec![
+        entry("u1", "", LATE, "one"),
+        call("k1", "u1", LATE, "call"),
+        output("uo", "k1", LATE, "call", "x"),
+    ];
+    stored.agent("x", "call", &agent);
+    stored.attach("s1", &session);
+    let mut held = stored.hold();
+    let mut goes_on = |agents: Vec<Value>, items: Vec<Value>| {
+        agent.extend(agents);
+        session.extend(items);
+        stored.agent("x", "call", &agent);
+        stored.sync("s1", &session);
+        stored.bring_on(&mut held)
+    };
+
+    assert!(goes_on(vec![], vec![]), "nothing is new");
+    assert!(goes_on(
+        vec![output("uo2", "b1", LATE, "inner", "y")],
+        vec![
+            entry("a1", "uo", LATE, "two"),
+            entry("u2", "a1", LATE, "three")
+        ],
+    ));
+    let found = report("ur", "u2", LATER, "Look", "found");
+    assert!(goes_on(
+        vec![entry("b2", "uo2", LATE, "found")],
+        vec![found]
+    ));
+    // It names an agent, and nothing tells which item of it.
+    assert!(goes_on(
+        vec![],
+        vec![report("ur2", "ur", EARLY, "fork", "else")]
+    ));
+    assert!(
+        !goes_on(vec![entry("b3", "b2", EARLY, "else")], vec![]),
+        "it was said before a report that is there"
+    );
+    assert!(goes_on(vec![entry("u4", "b3", LAST, "more")], vec![]));
+    assert!(
+        !goes_on(vec![], vec![entry("u5", "u2", LAST, "instead")]),
+        "a rewind"
+    );
+    assert!(goes_on(vec![], vec![entry("a5", "u5", LAST, "four")]));
+
+    let mut second = vec![entry("u6", "", "2999-01-04T00:00:00Z", "five")];
+    stored.attach("s2", &second);
+    assert!(!stored.bring_on(&mut held), "a new session");
+    second.push(entry("a6", "u6", "2999-01-05T00:00:00Z", "six"));
+    stored.sync("s2", &second);
+    assert!(stored.bring_on(&mut held));
+    // The older session goes on beside it, and is left out.
+    for (id, parent, is_taken_in) in [("a7", "a5", false), ("a8", "a7", true)] {
+        session.push(entry(id, parent, "2999-01-06T00:00:00Z", "beside"));
+        stored.sync("s1", &session);
+        assert_eq!(stored.bring_on(&mut held), is_taken_in);
+    }
+    let left_out: Vec<_> = held
+        .shape
+        .misfits
+        .iter()
+        .map(|m| (m.why, m.left_out.len()))
+        .collect();
+    assert!(left_out.contains(&(Why::Closed, 2)), "{left_out:?}");
+}
+
+/// They are linked in the order in which they came, whichever file has them.
+#[test]
+fn reports_that_come_to_two_places_at_once_are_linked_as_a_new_reading_does() {
+    let stored = Stored::new();
+    let mut agent = vec![brief("ub", "", LATE)];
+    let mut session = vec![
+        entry("u1", "", LATE, "one"),
+        call("k1", "u1", LATE, "first"),
+        call("k2", "k1", LATE, "second"),
+    ];
+    stored.agent("x", "first", &agent);
+    let other = [brief("uc", "", LATE), entry("c1", "uc", LATE, "blue")];
+    stored.agent("y", "second", &other);
+    stored.attach("s1", &session);
+    let mut held = stored.hold();
+    let mut goes_on = |to_agent: Value, to_session: Value| {
+        agent.push(to_agent);
+        session.push(to_session);
+        stored.agent("x", "first", &agent);
+        stored.sync("s1", &session);
+        stored.bring_on(&mut held)
+    };
+
+    let blue = |id, parent, at| report(id, parent, at, "Look", "blue");
+    assert!(goes_on(blue("ux", "ub", LAST), blue("us", "k2", LATER)));
+    let last = "2999-01-04T00:00:00Z";
+    assert!(
+        !goes_on(blue("ux2", "ux", last), blue("us2", "us", LATER)),
+        "it came before one that is linked"
+    );
+    let links = &held.shape.thread.sidethreads[1].links;
+    let reports: Vec<Id> = links[1..].iter().map(|&(_, report)| report).collect();
+    assert_eq!(reports, ["us", "us2", "ux", "ux2"].map(stored_id));
+}

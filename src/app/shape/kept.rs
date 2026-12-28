@@ -1,35 +1,36 @@
-//! The threads that were read, held so that the next page of one does not read it again.
+//! The threads that were read, held so that the next page of one does not read it again. One that has grown is
+//! brought on by what is new in its files, where that is enough ([`Growth`]), and else read anew.
 //!
 //! `ai app` is left running, so this takes care of its memory. A thread is held without the words of its tool
 //! calls and their outputs, which are most of it: a page that shows them reads them from the store, by where
-//! they are in its files. The old copy of one that has changed
-//! goes before the new one is made. And all reading is on one thread of its own: glibc keeps memory for each
-//! thread that asks for it, so readings on many would take that many times as much.
+//! they are in its files. The old copy of one that is read anew goes before the new one is made. And all
+//! reading is on one thread of its own: glibc keeps memory for each thread that asks for it, so readings on
+//! many would take that many times as much.
 
 use std::{
     collections::HashMap,
-    fs, io, mem,
+    mem,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, mpsc},
     thread,
-    time::SystemTime,
 };
 
-use ai_core::thread::{Id, Segment, view};
+use ai_core::thread::{self as core, Id, Segment, view};
 use anyhow::{Context, Result, anyhow, bail};
 use app_core::ThreadId;
 use jiff::Timestamp;
 use serde_json::Value;
 
+use super::files::Files;
 use crate::{
-    file::{AtPath, pretty},
+    file::pretty,
     harness::Harness,
     project::{PROJECTS, read_id},
     settings_file::Homes,
     thread::{
         Kind, Rows, Store, THREADS, check_name,
-        shape::{FILES, Holder, Place, Shape, Spot, StoredItem, Words, item_id, shape},
+        shape::{Growth, Holder, NewItem, Place, Shape, Spot, StoredItem, growing, item_id},
     },
 };
 
@@ -49,6 +50,21 @@ pub struct Read {
     /// The misfits that stand before and after each item, by their numbers in the shape's list.
     pub before: HashMap<Id, Vec<usize>>,
     pub after: HashMap<Id, Vec<usize>>,
+    /// The tool calls that have no output yet, by where they are and what the harness calls them.
+    waiting: Waiting,
+    growth: Growth,
+}
+
+type Waiting = HashMap<(Holder, String), Id>;
+
+/// A thread that is held. It stays as it is while a page is drawn from it, and can have grown by the next.
+#[derive(Clone)]
+pub struct Shared(pub Arc<RwLock<Read>>);
+
+impl Shared {
+    pub fn get(&self) -> RwLockReadGuard<'_, Read> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// What a page shows of an item.
@@ -126,52 +142,58 @@ impl From<StoredItem> for Shown {
     }
 }
 
-/// The files that a thread is read from: their lengths, and when they last changed.
-type Files = Vec<(PathBuf, u64, SystemTime)>;
+/// A thread that is held, and the files that it was read from, as they were.
+struct Known {
+    thread: ThreadId,
+    files: Files,
+    read: Shared,
+}
 
 /// The threads that are held. The one that was asked for last is the last.
 #[derive(Default)]
-struct Held(Mutex<Vec<(Files, Arc<Read>)>>);
+struct Held(Mutex<Vec<Known>>);
 
 impl Held {
-    fn threads(&self) -> MutexGuard<'_, Vec<(Files, Arc<Read>)>> {
+    fn threads(&self) -> MutexGuard<'_, Vec<Known>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `thread`, if it was read from `files` as they are.
-    fn get(&self, thread: &ThreadId, files: &Files) -> Option<Arc<Read>> {
+    fn get(&self, thread: &ThreadId, files: &Files) -> Option<Shared> {
         let mut threads = self.threads();
-        let is_it = |(of, read): &(Files, Arc<Read>)| read.thread == *thread && of == files;
+        let is_it = |known: &Known| known.thread == *thread && known.files == *files;
         let at = threads.iter().position(is_it)?;
-        let held = threads.remove(at);
-        let read = held.1.clone();
-        threads.push(held);
+        let known = threads.remove(at);
+        let read = known.read.clone();
+        threads.push(known);
         Some(read)
     }
 
     /// `thread` as it was read last, though it may have changed since.
-    fn last(&self, thread: &ThreadId) -> Option<Arc<Read>> {
+    fn last(&self, thread: &ThreadId) -> Option<Shared> {
         let threads = self.threads();
-        let is_it = |(_, read): &&(Files, Arc<Read>)| read.thread == *thread;
-        threads.iter().find(is_it).map(|(_, read)| read.clone())
+        let known = threads.iter().find(|known| known.thread == *thread);
+        known.map(|known| known.read.clone())
     }
 
     /// Lets go of `thread` as it was.
-    fn let_go(&self, thread: &ThreadId) {
-        self.threads().retain(|(_, read)| read.thread != *thread);
+    fn take(&self, thread: &ThreadId) -> Option<Known> {
+        let mut threads = self.threads();
+        let at = threads.iter().position(|known| known.thread == *thread)?;
+        Some(threads.remove(at))
     }
 
     /// Holds a thread that was read, and lets go of those for which there is no more room.
-    fn hold(&self, files: Files, read: Arc<Read>) {
+    fn hold(&self, known: Known) {
         let mut threads = self.threads();
-        threads.push((files, read));
+        threads.push(known);
         let too_many = threads.len().saturating_sub(HELD);
         threads.drain(..too_many);
     }
 }
 
 /// A thread to read, and where the answer goes.
-type Ask = (ThreadId, PathBuf, mpsc::Sender<Result<Arc<Read>>>);
+type Ask = (ThreadId, PathBuf, mpsc::Sender<Result<Shared>>);
 
 pub struct Kept {
     homes: Homes,
@@ -188,9 +210,14 @@ impl Kept {
         thread::spawn(move || {
             for (thread, dir, answer) in asked {
                 // After a panic there is no answer, and whoever waits for it is told so.
+                let brought = catch_unwind(AssertUnwindSafe(|| bring_on(&own, &thread, &dir)));
+                if let Ok(Ok(Some(read))) = brought {
+                    // The page may be gone by now.
+                    let _ = answer.send(Ok(read));
+                    continue;
+                }
                 let read = catch_unwind(AssertUnwindSafe(|| read(&of, &own, &thread, &dir)));
                 if let Ok(read) = read {
-                    // The page may be gone by now.
                     let _ = answer.send(read);
                 }
                 give_back();
@@ -202,9 +229,11 @@ impl Kept {
     /// The call `id` of `thread`, or the one whose output that is, and the thread. The words of an item never
     /// change. So the thread as it was read last will do if it has both, and one that grows is not read anew for
     /// each call that is opened. An output that it lacks can have come since. None if there is no such call.
-    pub fn call(&self, thread: &ThreadId, id: Id) -> Result<Option<(Arc<Read>, Call)>> {
-        if let Some(read) = self.held.last(thread)
-            && let Ok(Some(call)) = read.call(id)
+    pub fn call(&self, thread: &ThreadId, id: Id) -> Result<Option<(Shared, Call)>> {
+        let last = self.held.last(thread);
+        let call = last.as_ref().map(|read| read.get().call(id));
+        if let Some(read) = last
+            && let Some(Ok(Some(call))) = call
             && call.call.is_some()
             && call.output.is_some()
         {
@@ -213,25 +242,29 @@ impl Kept {
         let Some(read) = self.read(thread)? else {
             return Ok(None);
         };
-        let call = read.call(id)?;
+        let call = read.get().call(id)?;
         Ok(call.map(|call| (read, call)))
     }
 
-    /// `thread`, read anew if its files have changed since. None if there is no such thread.
-    pub fn read(&self, thread: &ThreadId) -> Result<Option<Arc<Read>>> {
+    /// The folder of `thread` in the store. None if there is no such thread.
+    pub fn dir(&self, thread: &ThreadId) -> Option<PathBuf> {
         let ThreadId { project, name } = thread;
         // These come from an address, and are to lead nowhere else.
         let mut parts = Path::new(project).components();
         let is_folder = matches!((parts.next(), parts.next()), (Some(Component::Normal(only)), None) if only == project.as_str());
         if !is_folder || check_name(name).is_err() {
-            return Ok(None);
+            return None;
         }
         let root = self.homes.repo.join(PROJECTS).join(project);
-        let dir = root.join(THREADS).join(name);
-        if !dir.is_dir() {
+        Some(root.join(THREADS).join(name)).filter(|dir| dir.is_dir())
+    }
+
+    /// `thread`, brought on or read anew if its files have changed since. None if there is no such thread.
+    pub fn read(&self, thread: &ThreadId) -> Result<Option<Shared>> {
+        let Some(dir) = self.dir(thread) else {
             return Ok(None);
-        }
-        if let Some(read) = self.held.get(thread, &files(&dir)?) {
+        };
+        if let Some(read) = self.held.get(thread, &Files::of(&dir)?) {
             return Ok(Some(read));
         }
         let (answer, answered) = mpsc::channel();
@@ -244,16 +277,49 @@ impl Kept {
     }
 }
 
-/// Reads `thread`, whose folder is `dir`, unless it was read while this waited its turn.
-fn read(homes: &Homes, held: &Held, thread: &ThreadId, dir: &Path) -> Result<Arc<Read>> {
+/// `thread`, whose folder is `dir`, if it was read or brought on while this waited its turn, or if what its
+/// files have at their ends is all that is new. Else it is held no more, and is to be read.
+fn bring_on(held: &Held, thread: &ThreadId, dir: &Path) -> Result<Option<Shared>> {
     // Before the reading, so that what changes during it is seen the next time.
-    let files = files(dir)?;
+    let files = Files::of(dir)?;
     if let Some(read) = held.get(thread, &files) {
-        return Ok(read);
+        return Ok(Some(read));
     }
-    held.let_go(thread);
-    let read = Arc::new(Read::new(homes, thread)?);
-    held.hold(files, read.clone());
+    let Some(Known {
+        files: before,
+        read,
+        ..
+    }) = held.take(thread)
+    else {
+        return Ok(None);
+    };
+    let Some(longer) = before.longer_in(&files) else {
+        return Ok(None);
+    };
+    let is_whole = {
+        let mut read = read.0.write().unwrap_or_else(PoisonError::into_inner);
+        read.take_in(&longer)?
+    };
+    if !is_whole {
+        return Ok(None);
+    }
+    held.hold(Known {
+        thread: thread.clone(),
+        files,
+        read: read.clone(),
+    });
+    Ok(Some(read))
+}
+
+/// Reads `thread`, whose folder is `dir`.
+fn read(homes: &Homes, held: &Held, thread: &ThreadId, dir: &Path) -> Result<Shared> {
+    let files = Files::of(dir)?;
+    let read = Shared(Arc::new(RwLock::new(Read::new(homes, thread)?)));
+    held.hold(Known {
+        thread: thread.clone(),
+        files,
+        read: read.clone(),
+    });
     Ok(read)
 }
 
@@ -265,26 +331,6 @@ fn give_back() {
     unsafe {
         libc::malloc_trim(0);
     }
-}
-
-/// The files of the thread in `dir` that its shape is made from.
-fn files(dir: &Path) -> Result<Files> {
-    let mut files = Files::new();
-    let mut todo: Vec<PathBuf> = FILES.iter().map(|name| dir.join(name)).collect();
-    while let Some(path) = todo.pop() {
-        match fs::metadata(&path) {
-            Ok(about) if about.is_dir() => {
-                for entry in fs::read_dir(&path).at(&path)? {
-                    todo.push(entry.at(&path)?.path());
-                }
-            }
-            Ok(about) => files.push((path.clone(), about.len(), about.modified().at(&path)?)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).at(&path)?,
-        }
-    }
-    files.sort();
-    Ok(files)
 }
 
 impl Read {
@@ -323,70 +369,124 @@ impl Read {
         })?;
         let store = Store::in_folder(homes, root, id.clone(), &homes.repo)?;
         let snapshot = store.existing(&thread.name)?.snapshot()?;
-        let shape = shape(&snapshot, &id, &thread.name, Words::WithoutTools)?;
-        Ok(Read::of(thread.clone(), at, shape))
+        let (shape, growth) = growing(&snapshot, &id, &thread.name)?;
+        Ok(Read::of(thread.clone(), at, shape, growth))
     }
 
-    fn of(thread: ThreadId, at: Timestamp, mut shape: Shape) -> Read {
-        let pairs = pairs(&shape);
+    fn of(thread: ThreadId, at: Timestamp, mut shape: Shape, growth: Growth) -> Read {
+        let (pairs, waiting) = pairs(&shape);
         let items = mem::take(&mut shape.items).into_iter();
-        let mut items: HashMap<Id, Shown> = items.map(|(id, item)| (id, item.into())).collect();
-        for (one, other) in pairs {
-            for (id, of) in [(one, other), (other, one)] {
-                if let Some(Shown {
-                    says: Says::Call { output: pair, .. } | Says::Output { call: pair, .. },
-                    ..
-                }) = items.get_mut(&id)
-                {
-                    *pair = Some(of);
-                }
-            }
-        }
-        let_go_of_words(&mut shape);
-        let places = shape.places();
-        let mut links: HashMap<Id, Vec<Link>> = HashMap::new();
-        for sidethread in &shape.thread.sidethreads {
-            for &(one, other) in &sidethread.links {
-                for (id, other) in [(one, other), (other, one)] {
-                    let place = places.get(&other).map(|place| place.holder);
-                    let leads_in = place == Some(Holder::Sidethread(sidethread.id));
-                    links.entry(id).or_default().push(Link { other, leads_in });
-                }
-            }
-        }
-        let (mut before, mut after) = (HashMap::new(), HashMap::new());
-        for (n, misfit) in shape.misfits.iter().enumerate() {
-            let (side, id) = match misfit.spot {
-                Some(Spot::Before(id)) => (&mut before, id),
-                Some(Spot::After(id)) => (&mut after, id),
-                None => continue,
-            };
-            side.entry(id).or_insert_with(Vec::new).push(n);
-        }
-        Read {
+        let mut read = Read {
+            places: shape.places(),
             thread,
             at,
-            items,
-            places,
-            links,
-            before,
-            after,
+            items: items.map(|(id, item)| (id, item.into())).collect(),
+            links: HashMap::new(),
+            before: HashMap::new(),
+            after: HashMap::new(),
+            waiting,
+            growth,
             shape,
+        };
+        for (call, output) in pairs {
+            read.pair(call, output);
+        }
+        let sidethreads = read.shape.thread.sidethreads.iter();
+        let links: Vec<(Id, core::Link)> = sidethreads
+            .flat_map(|s| s.links.iter().map(|&link| (s.id, link)))
+            .collect();
+        for (sidethread, link) in links {
+            read.link(sidethread, link);
+        }
+        read.mark(0);
+        read
+    }
+
+    /// Takes in what the files at `longer` have at their ends. False if the thread is to be read anew.
+    fn take_in(&mut self, longer: &[PathBuf]) -> Result<bool> {
+        let misfits = self.shape.misfits.len();
+        let Some(new) = self.growth.take_in(&mut self.shape, longer)? else {
+            return Ok(false);
+        };
+        self.at = Timestamp::now();
+        for NewItem { id, item, after } in new.items {
+            let Some(place) = self.places.get(&after) else {
+                return Ok(false);
+            };
+            let place = place.next(item.item.kind.opens());
+            self.places.insert(id, place);
+            let call = match &item.item.kind {
+                Kind::ToolCall { id: name, .. } => {
+                    self.waiting.insert((place.holder, name.clone()), id);
+                    None
+                }
+                Kind::ToolResult { id: name, .. } => {
+                    self.waiting.remove(&(place.holder, name.clone()))
+                }
+                _ => None,
+            };
+            self.items.insert(id, item.into());
+            if let Some(call) = call {
+                self.pair(call, id);
+            }
+        }
+        for (sidethread, link) in new.links {
+            self.link(sidethread, link);
+        }
+        self.mark(misfits);
+        Ok(true)
+    }
+
+    /// Tells a call and its output of each other.
+    fn pair(&mut self, call: Id, output: Id) {
+        for (id, of) in [(call, output), (output, call)] {
+            if let Some(Shown {
+                says: Says::Call { output: pair, .. } | Says::Output { call: pair, .. },
+                ..
+            }) = self.items.get_mut(&id)
+            {
+                *pair = Some(of);
+            }
+        }
+    }
+
+    /// Tells the two items of a link of `sidethread` of each other.
+    fn link(&mut self, sidethread: Id, (one, other): core::Link) {
+        for (id, other) in [(one, other), (other, one)] {
+            let place = self.places.get(&other).map(|place| place.holder);
+            let leads_in = place == Some(Holder::Sidethread(sidethread));
+            let links = self.links.entry(id).or_default();
+            links.push(Link { other, leads_in });
+        }
+    }
+
+    /// Finds the items beside the misfits from number `from` on.
+    fn mark(&mut self, from: usize) {
+        for (n, misfit) in self.shape.misfits.iter().enumerate().skip(from) {
+            let (side, id) = match misfit.spot {
+                Some(Spot::Before(id)) => (&mut self.before, id),
+                Some(Spot::After(id)) => (&mut self.after, id),
+                None => continue,
+            };
+            side.entry(id).or_default().push(n);
         }
     }
 }
 
-/// Each tool call of a thread and its output, by the name that the harness gives them both. A session can
-/// have the output of a call that the one before it on the branch made.
-fn pairs(shape: &Shape) -> Vec<(Id, Id)> {
+/// Each tool call of a thread and its output, by the name that the harness gives them both, and the calls that
+/// have none. A session can have the output of a call that the one before it on the branch made.
+fn pairs(shape: &Shape) -> (Vec<(Id, Id)>, Waiting) {
     let thread = &shape.thread;
     let sidethreads = thread.sidethreads.iter();
-    let sidethreads = sidethreads.map(|s| vec![&s.segment]);
+    let sidethreads = sidethreads.map(|s| (Holder::Sidethread(s.id), vec![&s.segment]));
     let deleted = thread.deleted_branches.iter().map(|(_, branch)| branch);
     let branches = thread.branches.values().chain(deleted);
-    let branches = branches.map(|branch| view(&thread.trunk, branch).collect());
-    let mut pairs = Vec::new();
-    for segments in branches.chain(sidethreads) {
+    let branches = branches.map(|branch| {
+        let view = view(&thread.trunk, branch).collect();
+        (Holder::Branch(branch.id), view)
+    });
+    let (mut pairs, mut waiting) = (Vec::new(), HashMap::new());
+    for (holder, segments) in branches.chain(sidethreads) {
         let segments: Vec<&Segment> = segments;
         let mut calls: HashMap<&str, Id> = HashMap::new();
         let turns = segments.iter().flat_map(|segment| &segment.turns);
@@ -402,22 +502,8 @@ fn pairs(shape: &Shape) -> Vec<(Id, Id)> {
                 _ => {}
             }
         }
+        let calls = calls.into_iter();
+        waiting.extend(calls.map(|(name, id)| ((holder, name.to_owned()), id)));
     }
-    pairs
-}
-
-/// Empties the contents of a thread's items.
-fn let_go_of_words(shape: &mut Shape) {
-    let thread = &mut shape.thread;
-    let trunk = thread.trunk.iter_mut().map(|landed| &mut landed.segment);
-    let deleted = thread.deleted_branches.iter_mut().map(|(_, b)| b);
-    let branches = thread.branches.values_mut().chain(deleted);
-    let stacks = branches.flat_map(|branch| &mut branch.stack);
-    let sidethreads = thread.sidethreads.iter_mut().map(|s| &mut s.segment);
-    let segments: Vec<&mut Segment> = trunk.chain(stacks).chain(sidethreads).collect();
-    for turn in segments.into_iter().flat_map(|segment| &mut segment.turns) {
-        for item in &mut turn.items {
-            item.content = String::new();
-        }
-    }
+    (pairs, waiting)
 }

@@ -1,10 +1,16 @@
 //! What the store does not record of subagents, found in what was said: the call that started one, and the
 //! item of one that a report repeats.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
-use super::stream::{At, Of, Stream};
+use ai_core::thread::Id;
+use jiff::Timestamp;
 use serde_json::Value;
+
+use super::{
+    id, item_id,
+    stream::{At, Of, Stream},
+};
 
 use crate::{
     harness::Harness,
@@ -73,46 +79,91 @@ fn plain(words: &str) -> String {
     words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// What the subagents said, to tell whose report a message is.
-pub struct Reports<'s> {
-    streams: &'s [Stream],
-    /// What a report can say that it is from: the description of a subagent, or its type.
-    from: HashSet<&'s str>,
+/// The subagent that an item names as the one that its call started, if it is an output that names one.
+pub fn names_started(item: &Item) -> Option<&str> {
+    match &item.kind {
+        Kind::ToolResult { output, .. } => started(output),
+        _ => None,
+    }
+}
+
+/// What the subagents said, to tell whose report a message is. Of the words it keeps the sums alone, as it is
+/// kept with a thread for the reports that come later.
+pub struct Reports {
+    /// Each stream that is a subagent.
+    subagents: Vec<Option<Sender>>,
     /// The items of each subagent, by its stream.
-    said: BTreeMap<usize, Vec<At>>,
+    said: BTreeMap<usize, Vec<Sent>>,
     /// The items that say some words.
-    words: HashMap<String, Vec<At>>,
-    /// Those of them that hand a report back, each with its words.
-    hand_backs: Vec<(At, String)>,
+    words: HashMap<Id, Vec<Sent>>,
+    /// Those of them that hand a report back, each with the length of its words and their sum.
+    hand_backs: Vec<(Sent, usize, Id)>,
+}
+
+/// What a report can say that it is from.
+struct Sender {
+    kind: String,
+    description: String,
+    sidethread: Id,
+}
+
+/// An item of a subagent.
+#[derive(Clone, Copy)]
+pub struct Sent {
+    pub stream: usize,
+    pub id: Id,
+    ts: Timestamp,
 }
 
 /// A message is a report, and nothing tells whose.
 pub struct Unclear;
 
-impl<'s> Reports<'s> {
-    pub fn new(streams: &'s [Stream]) -> Reports<'s> {
+fn sum(words: &str) -> Id {
+    id("words", &[words])
+}
+
+impl Reports {
+    pub fn new(streams: &[Stream]) -> Reports {
+        let sender = |stream: &Stream| match &stream.of {
+            Of::Session => None,
+            Of::Subagent {
+                kind, description, ..
+            } => Some(Sender {
+                kind: kind.clone(),
+                description: description.clone(),
+                sidethread: stream.sidethread_id(),
+            }),
+        };
         Reports {
-            streams,
-            from: streams.iter().flat_map(names).collect(),
+            subagents: streams.iter().map(sender).collect(),
             said: BTreeMap::new(),
             words: HashMap::new(),
             hand_backs: Vec::new(),
         }
     }
 
-    /// The item at `at` was said, and may be a report's sender.
-    pub fn said(&mut self, at: At) {
-        let stream = &self.streams[at.stream];
-        if matches!(stream.of, Of::Session) {
+    /// The sidethread that a stream is, if it is a subagent.
+    pub fn sidethread(&self, stream: usize) -> Option<Id> {
+        Some(self.subagents[stream].as_ref()?.sidethread)
+    }
+
+    /// `item` was said in `stream`, and may be a report's sender.
+    pub fn said(&mut self, stream: usize, item: &Item) {
+        if self.subagents[stream].is_none() {
             return;
         }
-        self.said.entry(at.stream).or_default().push(at);
-        let words = match &stream.said[at.i].item.kind {
+        let sent = Sent {
+            stream,
+            id: item_id(&item.id),
+            ts: item.ts,
+        };
+        self.said.entry(stream).or_default().push(sent);
+        let words = match &item.kind {
             Kind::Text(text) => plain(text),
             Kind::ToolCall { name, input, .. } if name == HAND_BACK => {
                 let words = plain(input["message"].as_str().unwrap_or_default());
                 if !words.is_empty() {
-                    self.hand_backs.push((at, words.clone()));
+                    self.hand_backs.push((sent, words.len(), sum(&words)));
                 }
                 words
             }
@@ -120,19 +171,18 @@ impl<'s> Reports<'s> {
         };
         // One that says nothing would be taken for the sender of any report without words.
         if !words.is_empty() {
-            self.words.entry(words).or_default().push(at);
+            self.words.entry(sum(&words)).or_default().push(sent);
         }
     }
 
-    /// The item that sent the report at `at`. None for a message that is not a subagent's. It is, of the
-    /// items that were said before the report, the first that is found:
+    /// The item that sent `report`, which is in `stream`. None for a message that is not a subagent's. It
+    /// is, of the items that were said before the report, the first that is found:
     ///
     /// - the last one that says the same words, if one sidethread alone says them;
     /// - the last one of the sidethread that the report names by its description, if it is the only one;
     /// - the last one that hands back the words that the report ends with, after any others of the harness, if
     ///   it is of one sidethread alone, and of the description or type that the report names.
-    pub fn sender(&self, at: At) -> Result<Option<At>, Unclear> {
-        let report = &self.streams[at.stream].said[at.i].item;
+    pub fn sender(&self, stream: usize, report: &Item) -> Result<Option<Sent>, Unclear> {
         let Kind::Work { from, text } = &report.kind else {
             return Ok(None);
         };
@@ -140,51 +190,41 @@ impl<'s> Reports<'s> {
             Ok(harness) => plain(&harness.adapter().open(text).body),
             Err(_) => plain(text),
         };
-        let can_send = |sender: &At| {
-            let ts = self.streams[sender.stream].said[sender.i].item.ts;
-            sender.stream != at.stream && ts <= report.ts
-        };
-        let same = self.words.get(&words).into_iter().flatten().copied();
-        if let Some(sender) = only(same.filter(can_send)) {
-            return Ok(Some(sender));
+        let can_send = |sent: &Sent| sent.stream != stream && sent.ts <= report.ts;
+        let same = self.words.get(&sum(&words)).into_iter().flatten().copied();
+        if let Some(sent) = only(same.filter(can_send)) {
+            return Ok(Some(sent));
         }
+        let sender = |stream: usize| self.subagents[stream].as_ref();
         let described = self.said.iter().filter(|(stream, _)| {
-            matches!(&self.streams[**stream].of, Of::Subagent { description, .. } if description == from)
+            sender(**stream).is_some_and(|sender| sender.description == *from)
         });
         let described = described.flat_map(|(_, said)| said).copied();
-        if let Some(sender) = only(described.filter(can_send)) {
-            return Ok(Some(sender));
+        if let Some(sent) = only(described.filter(can_send)) {
+            return Ok(Some(sent));
         }
-        let ending = self.hand_backs.iter().filter(|(sender, handed)| {
-            let mut names = names(&self.streams[sender.stream]);
-            let before = words.strip_suffix(handed.as_str());
-            let is_end = before.is_some_and(|before| before.is_empty() || before.ends_with(' '));
-            names.any(|name| name == from) && is_end
+        let is_named = |sender: &Sender| sender.description == *from || sender.kind == *from;
+        let ending = self.hand_backs.iter().filter(|(sent, length, handed)| {
+            let end = words.len().checked_sub(*length);
+            let parts = end.and_then(|end| words.split_at_checked(end));
+            sender(sent.stream).is_some_and(is_named)
+                && parts.is_some_and(|(before, end)| {
+                    (before.is_empty() || before.ends_with(' ')) && sum(end) == *handed
+                })
         });
-        let ending = ending.map(|&(sender, _)| sender);
+        let ending = ending.map(|&(sent, ..)| sent);
         match only(ending.filter(can_send)) {
-            Some(sender) => Ok(Some(sender)),
-            None if self.from.contains(from.as_str()) => Err(Unclear),
+            Some(sent) => Ok(Some(sent)),
+            None if self.subagents.iter().flatten().any(is_named) => Err(Unclear),
             None => Ok(None),
         }
     }
 }
 
-/// What a report calls a subagent by. A session has no such name.
-fn names(stream: &Stream) -> impl Iterator<Item = &str> {
-    let names = match &stream.of {
-        Of::Session => None,
-        Of::Subagent {
-            kind, description, ..
-        } => Some([kind.as_str(), description.as_str()]),
-    };
-    names.into_iter().flatten()
-}
-
 /// The last of some items, if all are of one stream.
-fn only(items: impl Iterator<Item = At>) -> Option<At> {
-    let items: Vec<At> = items.collect();
+fn only(items: impl Iterator<Item = Sent>) -> Option<Sent> {
+    let items: Vec<Sent> = items.collect();
     let last = items.last().copied()?;
-    let is_one = items.iter().all(|at| at.stream == last.stream);
+    let is_one = items.iter().all(|sent| sent.stream == last.stream);
     is_one.then_some(last)
 }

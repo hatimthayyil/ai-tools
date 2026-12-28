@@ -38,6 +38,9 @@ pub struct Stream {
     closed: usize,
     /// The turn that a session opens its segment with: where its first item is on the path.
     opening: usize,
+    /// Whether it said something once the thread had it. One that did not comes in with its last item, and
+    /// later with another.
+    pub has_entered: bool,
 }
 
 pub enum Of {
@@ -71,6 +74,16 @@ pub struct Said {
     clock: Timestamp,
 }
 
+/// When an item was said, in the order of the thread: what [`in_order`] sorts by, but for the item's place in its
+/// stream.
+pub type Moment = (Timestamp, bool, Timestamp, usize, usize);
+
+/// The moment of an item that stream `stream` said, by its `at` and its `clock`.
+pub fn moment(at: Timestamp, clock: Timestamp, depth: usize, stream: usize) -> Moment {
+    // A session comes in whole before the subagents that its items started.
+    (at, depth > 0, clock, depth, stream)
+}
+
 /// Items that no path to the last one goes through.
 #[derive(Debug, PartialEq)]
 pub struct Beside {
@@ -83,6 +96,19 @@ pub struct Beside {
 }
 
 impl Stream {
+    /// How many subagents stand between its items and the session, itself included.
+    pub fn depth(&self) -> usize {
+        match self.of {
+            Of::Session => 0,
+            Of::Subagent { depth, .. } => depth,
+        }
+    }
+
+    /// The `at` and the `clock` of item `i`.
+    pub fn times(&self, i: usize) -> (Timestamp, Timestamp) {
+        (self.said[i].at, self.said[i].clock)
+    }
+
     fn new(
         harness: String,
         name: String,
@@ -100,6 +126,7 @@ impl Stream {
             beside: Vec::new(),
             closed: usize::MAX,
             opening: 0,
+            has_entered: true,
         }
     }
 
@@ -161,6 +188,7 @@ impl Stream {
         self.settle(first, first);
         let Some(attached) = attached else { return 0 };
         let new = self.said.iter().position(|said| said.at >= attached);
+        self.has_entered = new.is_some();
         let new = new.unwrap_or(self.said.len() - 1);
         let at = self.said[new].at.max(attached);
         for said in &mut self.said[..=new] {
@@ -287,12 +315,14 @@ pub struct Stored {
     pub items: usize,
     /// How many sessions and subagents it knows, and has no item of.
     pub silent: usize,
+    /// Every item that it has.
+    pub ids: HashSet<Id>,
 }
 
 /// Reads every stream of a thread. Of an item that is there twice, the first is kept.
 pub fn read(snap: &Snapshot, words: Words) -> Result<Stored> {
     let keep = |mut items: Vec<Item>| {
-        if words == Words::WithoutTools {
+        if words == Words::InItems {
             items.iter_mut().for_each(calls::let_go);
         }
         items
@@ -348,7 +378,9 @@ pub fn read(snap: &Snapshot, words: Words) -> Result<Stored> {
         streams.extend(taken.stream(agent.harness, agent.agent, of, items, Arc::new(rows)));
     }
     let Taken {
-        mut misfits, items, ..
+        mut misfits,
+        items,
+        seen: ids,
     } = taken;
     calls::find_callers(&mut streams);
     misfits.extend(take_copies(&mut streams));
@@ -359,6 +391,7 @@ pub fn read(snap: &Snapshot, words: Words) -> Result<Stored> {
         misfits,
         items,
         silent,
+        ids,
     })
 }
 
@@ -505,10 +538,7 @@ fn place_subagents(streams: &mut [Stream], placed: usize) {
             let (at, clock, above) = match *caller {
                 Some(At { stream, .. }) if !is_placed[stream] => return true,
                 Some(At { stream, i }) => {
-                    let above = match streams[stream].of {
-                        Of::Session => 0,
-                        Of::Subagent { depth, .. } => depth,
-                    };
+                    let above = streams[stream].depth();
                     let call = &streams[stream].said[i];
                     (call.at, call.clock, above)
                 }
@@ -543,17 +573,14 @@ fn place_subagents(streams: &mut [Stream], placed: usize) {
 pub fn in_order(streams: &[Stream]) -> Vec<(usize, usize)> {
     let mut order = Vec::new();
     for (s, stream) in streams.iter().enumerate() {
-        let depth = match stream.of {
-            Of::Session => 0,
-            Of::Subagent { caller: None, .. } => continue,
-            Of::Subagent { depth, .. } => depth,
-        };
+        if matches!(stream.of, Of::Subagent { caller: None, .. }) {
+            continue;
+        }
         for i in stream.taken_from(0) {
-            let said = &stream.said[i];
-            // A session comes in whole before the subagents that its items started.
-            order.push((said.at, depth > 0, said.clock, depth, s, i));
+            let (at, clock) = stream.times(i);
+            order.push((moment(at, clock, stream.depth(), s), i));
         }
     }
     order.sort_unstable();
-    order.into_iter().map(|(.., s, i)| (s, i)).collect()
+    order.into_iter().map(|((.., s), i)| (s, i)).collect()
 }
