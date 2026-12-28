@@ -22,7 +22,7 @@ use app_core::ThreadId;
 use jiff::Timestamp;
 use serde_json::Value;
 
-use super::files::Files;
+use super::{files::Files, watch::Watched};
 use crate::{
     file::pretty,
     harness::Harness,
@@ -34,8 +34,13 @@ use crate::{
     },
 };
 
-/// How many threads are held.
+/// How many threads are held, so that the pages that are opened next find them.
 const HELD: usize = 3;
+
+/// How many are held while pages follow them: with one that is let go, each of its changes would be a reading of
+/// the whole. A browser has six connections to a server, and each page that follows takes one; the seventh is
+/// for one that is opened. The largest thread takes about 55 MB, so that seven like it take about 400.
+const FOLLOWED: usize = 7;
 
 /// A thread that was read.
 pub struct Read {
@@ -111,6 +116,8 @@ pub struct Link {
     pub other: Id,
     /// Whether it leads into the sidethread whose link it is.
     pub leads_in: bool,
+    /// The number of that sidethread. An item can be linked in several, and has their links in their order.
+    sidethread: usize,
 }
 
 /// A tool call and its output, with their words. One of the two can be missing.
@@ -149,13 +156,16 @@ struct Known {
     read: Shared,
 }
 
-/// The threads that are held. The one that was asked for last is the last.
-#[derive(Default)]
-struct Held(Mutex<Vec<Known>>);
+/// The threads that are held.
+struct Held {
+    /// The one that was asked for last is the last.
+    threads: Mutex<Vec<Known>>,
+    watched: Arc<Watched>,
+}
 
 impl Held {
     fn threads(&self) -> MutexGuard<'_, Vec<Known>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.threads.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `thread`, if it was read from `files` as they are.
@@ -187,8 +197,23 @@ impl Held {
     fn hold(&self, known: Known) {
         let mut threads = self.threads();
         threads.push(known);
-        let too_many = threads.len().saturating_sub(HELD);
-        threads.drain(..too_many);
+        self.make_room(&mut threads);
+    }
+
+    /// Lets go of the oldest threads for which there is no room. The last one is about to be shown, and stays.
+    fn make_room(&self, threads: &mut Vec<Known>) {
+        for (is_followed, most) in [(false, HELD), (true, FOLLOWED)] {
+            let mut too_many = threads.len().saturating_sub(most);
+            let mut later = threads.len();
+            threads.retain(|known| {
+                later -= 1;
+                let is_let_go = too_many > 0
+                    && later > 0
+                    && self.watched.is_followed(&known.thread) == is_followed;
+                too_many -= usize::from(is_let_go);
+                !is_let_go
+            });
+        }
     }
 }
 
@@ -203,8 +228,11 @@ pub struct Kept {
 
 impl Kept {
     /// Starts the thread that reads, which ends when this is dropped.
-    pub fn new(homes: Homes) -> Kept {
-        let held = Arc::new(Held::default());
+    pub fn new(homes: Homes, watched: Arc<Watched>) -> Kept {
+        let held = Arc::new(Held {
+            threads: Mutex::default(),
+            watched,
+        });
         let (asks, asked) = mpsc::channel::<Ask>();
         let (own, of) = (held.clone(), homes.clone());
         thread::spawn(move || {
@@ -244,6 +272,19 @@ impl Kept {
         };
         let call = read.get().call(id)?;
         Ok(call.map(|call| (read, call)))
+    }
+
+    /// Lets go of what was held because a page followed it, once none does.
+    pub fn make_room(&self) {
+        let (before, after) = {
+            let mut threads = self.held.threads();
+            let before = threads.len();
+            self.held.make_room(&mut threads);
+            (before, threads.len())
+        };
+        if after < before {
+            give_back();
+        }
     }
 
     /// The folder of `thread` in the store. None if there is no such thread.
@@ -392,8 +433,9 @@ impl Read {
             read.pair(call, output);
         }
         let sidethreads = read.shape.thread.sidethreads.iter();
-        let links: Vec<(Id, core::Link)> = sidethreads
-            .flat_map(|s| s.links.iter().map(|&link| (s.id, link)))
+        let links: Vec<(usize, core::Link)> = (0..)
+            .zip(sidethreads)
+            .flat_map(|(n, s)| s.links.iter().map(move |&link| (n, link)))
             .collect();
         for (sidethread, link) in links {
             read.link(sidethread, link);
@@ -431,7 +473,10 @@ impl Read {
             }
         }
         for (sidethread, link) in new.links {
-            self.link(sidethread, link);
+            let mut sidethreads = self.shape.thread.sidethreads.iter();
+            if let Some(sidethread) = sidethreads.position(|s| s.id == sidethread) {
+                self.link(sidethread, link);
+            }
         }
         self.mark(misfits);
         Ok(true)
@@ -450,13 +495,20 @@ impl Read {
         }
     }
 
-    /// Tells the two items of a link of `sidethread` of each other.
-    fn link(&mut self, sidethread: Id, (one, other): core::Link) {
+    /// Tells the two items of a link of each other. It is the last one yet of the sidethread with this number.
+    fn link(&mut self, sidethread: usize, (one, other): core::Link) {
+        let own = self.shape.thread.sidethreads[sidethread].id;
         for (id, other) in [(one, other), (other, one)] {
             let place = self.places.get(&other).map(|place| place.holder);
-            let leads_in = place == Some(Holder::Sidethread(sidethread));
+            let leads_in = place == Some(Holder::Sidethread(own));
             let links = self.links.entry(id).or_default();
-            links.push(Link { other, leads_in });
+            let before = links.partition_point(|link| link.sidethread <= sidethread);
+            let link = Link {
+                other,
+                leads_in,
+                sidethread,
+            };
+            links.insert(before, link);
         }
     }
 

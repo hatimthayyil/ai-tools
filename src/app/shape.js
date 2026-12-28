@@ -1,24 +1,28 @@
 // The script of the pages of a thread's shape. The server draws each page whole. This moves the selection by the
-// keys, opens the tool calls, and goes back from a sidethread to where the reader came from.
+// keys, opens the tool calls, goes back from a sidethread to where the reader came from, and keeps the reader's
+// place while the page follows its thread.
 //
 // What is selected is in the address of the page, so that the page opens there again. Datastar puts what a call
-// says on the page. As in page.js, none of its attributes that hold code is used.
+// says on the page, and what is new in the thread. As in page.js, none of its attributes that hold code is used.
 import { actions } from '/datastar.js'
 
 const feed = document.querySelector('.feed')
+const errorOf = (what, why) => Object.assign(new Error(what), why)
 
 // ----- The selection -----
 
 // What can be selected: every item, those of a run of tool calls each by itself. `starts` are those under a bar.
-const units = []
-const starts = new Set()
+let units
+let starts
 const UNIT = '.block:not(.tools), .use'
-for (const element of feed.querySelectorAll(`.turn, ${UNIT}`)) {
-  if (element.matches('.turn')) continue
-  const above = element.matches('.use:first-child') ? element.parentElement : element
-  if (above.previousElementSibling?.matches('.turn')) starts.add(element)
-  units.push(element)
+const list = () => {
+  units = [...feed.querySelectorAll(UNIT)]
+  starts = new Set(units.filter((unit) => {
+    const above = unit.matches('.use:first-child') ? unit.parentElement : unit
+    return above.previousElementSibling?.matches('.turn')
+  }))
 }
+list()
 
 let selected
 const spanOf = (element) => {
@@ -26,10 +30,9 @@ const spanOf = (element) => {
   return [top, bottom]
 }
 // The feed's box, less the bar that stays at its top.
-const bar = feed.querySelector('.turn')?.offsetHeight ?? 0
 const screen = () => {
   const [top, bottom] = spanOf(feed)
-  return [top + bar, bottom]
+  return [top + (feed.querySelector('.turn')?.offsetHeight ?? 0), bottom]
 }
 const isInSight = (unit) => {
   const [[top, bottom], [start, end]] = [spanOf(unit), screen()]
@@ -48,12 +51,15 @@ const keepAddress = () => {
   const id = selected?.id
   if (id && location.hash !== `#${id}`) history.replaceState(null, '', `#${id}`)
 }
+const mark = () => {
+  selected?.classList.add('selected')
+  selected?.setAttribute('aria-current', 'true')
+}
 const select = (unit) => {
   selected?.classList.remove('selected')
   selected?.removeAttribute('aria-current')
   selected = unit
-  selected.classList.add('selected')
-  selected.setAttribute('aria-current', 'true')
+  mark()
   clearTimeout(keeping)
   keeping = setTimeout(keepAddress, 300)
 }
@@ -94,13 +100,40 @@ const turnPage = (rel, end) => {
   location.assign(to)
 }
 
+// ----- The reader's place -----
+
+// It is taken before Datastar changes the page, and put back after: the units in sight, and where each was.
+let place
+// Whether the stream has changed the page since its last drawing was whole.
+let isChanged = false
+const isAtEnd = () => feed.scrollHeight - feed.clientHeight - feed.scrollTop < 40
+const takePlace = () => {
+  place ??= {
+    isAtEnd: isAtEnd(),
+    units: units.filter(isInSight).map((unit) => ({ unit, top: spanOf(unit)[0] })),
+  }
+}
+// A reader who was at the end is there again if the page `goesOn`: if what changed it is the thread.
+const putBack = (goesOn) => {
+  const kept = place?.units.find(({ unit }) => unit.isConnected)
+  if (goesOn && place?.isAtEnd) feed.scrollTop = feed.scrollHeight
+  else if (kept) feed.scrollTop += spanOf(kept.unit)[0] - kept.top
+  place = null
+}
+// Datastar listens on the document, so the window hears of a change before Datastar makes it.
+addEventListener('datastar-fetch', ({ detail: { type, el } }) => {
+  if (type !== 'datastar-patch-elements') return
+  takePlace()
+  isChanged ||= el === document.body
+}, true)
+
 // ----- Tool calls -----
 
 const NO_ANSWER = 'No answer from the server. If ai app was started anew, open the address it printed.'
 
 // What each item asked for last. An earlier question is broken off, and its end says nothing.
 const asked = new WeakMap()
-const ask = async (unit, url) => {
+const ask = async (unit, url, goesOn = false) => {
   const question = {}
   asked.set(unit, question)
   const inside = unit.querySelector('.inside')
@@ -108,7 +141,7 @@ const ask = async (unit, url) => {
   const about = {
     el: unit,
     cleanups: new Map(),
-    error: (what, why) => Object.assign(new Error(what), why),
+    error: errorOf,
   }
   const before = inside.innerHTML
   // An answer that Datastar does not take comes as no error, so what counts is whether the page changed.
@@ -116,11 +149,14 @@ const ask = async (unit, url) => {
   if (asked.get(unit) !== question) return
   const now = unit.querySelector('.inside')
   now.removeAttribute('aria-busy')
+  // When the line is drawn again, this stays.
+  now.setAttribute('data-ignore-morph', '')
   // It can have been closed while it waited.
   now.hidden = lineOf(unit).ariaExpanded !== 'true'
+  putBack(goesOn)
   if (now.innerHTML !== before) {
     // The output can have come since the page was made.
-    if (!now.querySelector(':scope > .waits, :scope > .error')) unit.querySelector('.places .waits')?.remove()
+    if (!now.querySelector(WAITS + ', :scope > .error')) unit.querySelector('.places .waits')?.remove()
     return
   }
   const error = document.createElement('p')
@@ -129,6 +165,7 @@ const ask = async (unit, url) => {
   error.textContent = NO_ANSWER
   now.prepend(error)
 }
+const WAITS = ':scope > .waits'
 const lineOf = (unit) => unit.querySelector('.ask')
 const setOpen = (unit, isOpen) => {
   const line = lineOf(unit)
@@ -152,9 +189,84 @@ const showRest = (unit) => {
   const rest = unit.querySelector('.rest')
   if (rest) ask(unit, rest.href)
 }
-for (const line of feed.querySelectorAll('.ask')) {
-  line.role = 'button'
-  line.ariaExpanded = String(Boolean(line.closest('.use').querySelector('.inside').childElementCount))
+// Makes a button of each line that was drawn, and lets an open call have the output that has come.
+const dress = () => {
+  for (const line of feed.querySelectorAll('.ask:not([role])')) {
+    const unit = line.closest('.use')
+    const inside = unit.querySelector('.inside')
+    line.role = 'button'
+    line.ariaExpanded = String(!inside.hidden && (inside.childElementCount > 0 || inside.ariaBusy === 'true'))
+    if (!inside.querySelector(WAITS) || unit.querySelector('.places .waits')) continue
+    if (inside.hidden) inside.replaceChildren()
+    else ask(unit, line.href, true)
+  }
+}
+dress()
+
+// ----- Following the thread -----
+
+const lost = document.getElementById('lost')
+const below = document.getElementById('below')
+// How many have come since the reader was at the end.
+let unseen = 0
+const nextPart = () => feed.querySelector('a[rel="next"]')?.href
+let next = nextPart()
+
+// A drawing is some changes to the page and then a signal, which ends it.
+const drawn = () => {
+  lost.hidden = true
+  if (!isChanged) return
+  isChanged = false
+  // The answer of a call can have used up the place in the meantime.
+  takePlace()
+  const [before, wasAtEnd, hadNext] = [new Set(units), place.isAtEnd, next]
+  next = nextPart()
+  list()
+  dress()
+  if (selected && !selected.isConnected) {
+    const again = document.getElementById(selected.id)
+    selected = again?.matches(UNIT) ? again : null
+  }
+  mark()
+  putBack(true)
+  if (wasAtEnd) return
+  unseen += units.filter((unit) => !before.has(unit)).length
+  below.textContent = unseen ? `${unseen} new below` : 'More below'
+  if (unseen || next !== hadNext) below.hidden = isAtEnd()
+}
+feed.addEventListener('scroll', () => {
+  if (!isAtEnd()) return
+  unseen = 0
+  below.hidden = true
+}, { passive: true })
+below.addEventListener('click', () => {
+  goTo(units.at(-1))
+  feed.scrollTop = feed.scrollHeight
+})
+document.addEventListener('datastar-fetch', ({ detail: { type, el } }) => {
+  if (el !== document.body) return
+  if (type === 'retrying') lost.hidden = false
+  if (type === 'datastar-patch-signals') drawn()
+})
+
+// The page says what it has each time it asks: Datastar closes the stream while the page is hidden, and asks
+// for another when it is shown or the connection was lost.
+const marks = () => [...document.querySelectorAll('[data-mark]')].map(({ dataset }) => dataset.mark).join(' ')
+const goOn = () => {
+  if (document.hidden) return
+  document.removeEventListener('visibilitychange', goOn)
+  actions.get({ el: document.body, cleanups: new Map(), error: errorOf }, location.pathname, {
+    payload: { toJSON: () => ({ marks: marks() }) },
+    retry: 'always',
+    retryMaxCount: Infinity,
+    retryMaxWait: 5000,
+  })
+}
+// One that is opened in the background waits until it is shown. The page of a call has no marks, and is not
+// followed.
+if (marks()) {
+  document.addEventListener('visibilitychange', goOn)
+  goOn()
 }
 
 // ----- What the reader does -----

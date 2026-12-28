@@ -301,8 +301,9 @@
     }
   }
 
-  /* Over the page, whatever is on it. */
-  #lost {
+  /* Over the page, whatever is on it: why it does not go on. */
+  #lost,
+  .told {
     background: var(--surface);
     border: 1px solid var(--bad);
     border-radius: var(--radius);
@@ -343,6 +344,24 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* What came while the reader was further up. */
+  .below {
+    border-color: var(--accent);
+    color: var(--accent);
+    font-size: 0.875rem;
+    inline-size: fit-content;
+    inset-block-end: 1rem;
+    inset-inline: 0;
+    margin-inline: auto;
+    padding: 0.15rem 0.7rem;
+    position: fixed;
+    z-index: 2;
+
+    &[hidden] {
+      display: none;
+    }
+  }
+
   /* The number of an item, at the far end of its block's first line. */
   .place {
     color: var(--quiet);
@@ -366,6 +385,11 @@
 
   .by-keys .feed:focus-visible {
     outline: none;
+  }
+
+  /* The script keeps the reader's place when the page grows, so the browser does not. */
+  .by-keys .feed {
+    overflow-anchor: none;
   }
 
   .by-keys .selected {

@@ -1,13 +1,15 @@
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, time::Duration};
 
 use axum::{
     Router,
-    body::Body,
+    body::{Body, BodyDataStream},
     http::{Request, request::Builder},
 };
 use regex::Regex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::{runtime::Runtime, time::timeout};
+use tokio_stream::StreamExt;
 use tower::ServiceExt;
 
 use super::*;
@@ -23,6 +25,7 @@ use crate::{
 struct Pages {
     checkout: PathBuf,
     store: thread::Store,
+    server: Arc<Server>,
     router: Router,
     _dir: TempDir,
 }
@@ -39,10 +42,12 @@ impl Pages {
             thread: "main".into(),
         };
         create.apply(&store).unwrap();
+        let server = Arc::new(Server::new(homes));
         Pages {
             checkout,
             store,
-            router: routes(homes),
+            router: served(server.clone()),
+            server,
             _dir: dir,
         }
     }
@@ -102,6 +107,60 @@ impl Pages {
             "{url}: {body}"
         );
         body
+    }
+}
+
+/// The marks in some HTML.
+fn marks(html: &str) -> Vec<String> {
+    let mark = Regex::new("data-mark=\"([0-9a-f]+-[0-9a-f]+)\"").unwrap();
+    mark.captures_iter(html).map(|c| c[1].to_owned()).collect()
+}
+
+/// An open page: the marks that it has, and its stream.
+struct Open {
+    marks: Vec<String>,
+    stream: BodyDataStream,
+}
+
+impl Open {
+    async fn new(pages: &Pages, url: &str, page: &str) -> Open {
+        let marks = marks(page);
+        let has = json!({"marks": marks.join(" ")}).to_string();
+        let url = format!("{url}?datastar={}", encoded(&has));
+        let request = Request::get(url).header("Datastar-Request", "true");
+        let request = request.body(Body::empty()).unwrap();
+        let answer = pages.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        Open {
+            marks,
+            stream: answer.into_body().into_data_stream(),
+        }
+    }
+
+    /// Waits for the next drawing and does to the marks what it does to the page. Returns what was sent.
+    async fn drawn(&mut self) -> String {
+        let mut sent = String::new();
+        while !sent.contains("datastar-patch-signals") {
+            let next = timeout(Duration::from_secs(20), self.stream.next()).await;
+            sent += str::from_utf8(&next.expect("a drawing").unwrap().unwrap()).unwrap();
+        }
+        for event in sent.split("\n\n") {
+            let of_event = marks(event);
+            let is = |mode: &str| event.contains(&format!("\ndata: mode {mode}"));
+            if is("remove") {
+                self.marks.retain(|mark| !of_event.contains(mark));
+            } else if is("append") || is("before") {
+                let end = self.marks.len() - 1;
+                self.marks.splice(end..end, of_event);
+            } else {
+                for mark in of_event {
+                    let part = |mark: &str| mark.split_once('-').unwrap().0.to_owned();
+                    let old = self.marks.iter_mut().find(|old| part(old) == part(&mark));
+                    *old.expect("a part that the page has") = mark;
+                }
+            }
+        }
+        sent
     }
 }
 
@@ -284,29 +343,49 @@ fn what_stands_in_the_place_of_a_call_is_not_taken_for_it() {
     assert!(answer.contains("no longer has this call"), "{answer}");
 }
 
-/// Its place in the memory is for one that can be shown.
+/// Its place in the memory is for one that can be shown, and first for one that a page follows.
 #[test]
-fn a_thread_that_cannot_be_read_takes_no_place_of_one_that_can() {
+fn a_thread_that_is_followed_or_cannot_be_read_leaves_others_their_place() {
     let pages = Pages::new();
-    for name in ["two", "three", "broken"] {
+    for name in ["two", "three", "four", "five", "broken"] {
         let create = Create {
             thread: name.into(),
         };
         create.apply(&pages.store).unwrap();
     }
     let homes = Homes::at(&pages.checkout.with_file_name("home"));
-    let kept = Kept::new(homes);
-    let read = |name: &str| {
-        let project = "kiln".into();
-        let name = name.into();
-        kept.read(&ThreadId { project, name })
+    let watched = Arc::<Watched>::default();
+    let kept = Kept::new(homes, watched.clone());
+    let id = |name: &str| ThreadId {
+        project: "kiln".into(),
+        name: name.into(),
     };
+    let read = |name: &str| kept.read(&id(name));
     let broken = pages.store.dir().join("threads/broken/items.jsonl");
     fs::write(broken, "{}\n").unwrap();
     let first = read("main").unwrap().unwrap();
     drop((read("two").unwrap(), read("three").unwrap()));
     assert!(read("broken").is_err());
-    assert!(Arc::ptr_eq(&first.0, &read("main").unwrap().unwrap().0));
+    let is_held = |name: &str, was: &kept::Shared| {
+        let now = read(name).unwrap().unwrap();
+        Arc::ptr_eq(&was.0, &now.0)
+    };
+    assert!(is_held("main", &first));
+
+    let runtime = Runtime::new().unwrap();
+    let _inside = runtime.enter();
+    let five = ["main", "two", "three", "four", "five"];
+    let follow = |name| watched.watch(&id(name), kept.dir(&id(name)).unwrap());
+    let pages = five.map(follow);
+    let threads = five.map(|name| read(name).unwrap().unwrap());
+    assert!(
+        five.iter()
+            .zip(&threads)
+            .all(|(name, was)| is_held(name, was))
+    );
+    drop(pages);
+    kept.make_room();
+    assert!(!is_held("main", &threads[0]) && is_held("five", &threads[4]));
 }
 
 #[test]
@@ -333,4 +412,66 @@ fn what_was_left_out_is_marked_at_its_place_once_it_is_stored() {
     assert!(at("1 item left out here") < at("instead"), "{after}");
     let list = pages.open(&links(&pages.open(BRANCH), "Each of them")[0]);
     pages.open(&links(&list, "Its place")[0]);
+}
+
+#[test]
+fn an_open_page_becomes_what_a_new_one_is_by_what_is_new_alone() {
+    let pages = Pages::new();
+    let url = format!("{BRANCH}/0/1");
+    let mut lines = vec![
+        line("u1", "", "user", json!("one")),
+        line(
+            "k1",
+            "u1",
+            "assistant",
+            tool_use("a", json!({"command": "ls"})),
+        ),
+    ];
+    pages.attach(&lines);
+    let page = pages.open(&url);
+    let runtime = Runtime::new().unwrap();
+    let mut open = runtime.block_on(Open::new(&pages, &url, &page));
+    let first = runtime.block_on(open.drawn());
+    assert_eq!(marks(&first), [""; 0], "it has all there is: {first}");
+
+    // The output, another call beside the first, and a turn.
+    lines.push(line("o1", "k1", "user", tool_result("a", "files")));
+    lines.push(line(
+        "k2",
+        "o1",
+        "assistant",
+        tool_use("b", json!({"command": "<b>"})),
+    ));
+    lines.push(line("u2", "k2", "user", json!("<script>two</script>")));
+    // It follows the first message, as what is said after a rewind.
+    let rewound = line("u3", "u1", "user", json!("three"));
+    for (more, news, old) in [
+        (None, vec!["b0.0.2", "&lt;b&gt;", "b0.1.0"], "id=\"b0.0.0\""),
+        (
+            Some(rewound),
+            vec!["three", "left out here"],
+            "id=\"b0.0.0\"",
+        ),
+    ] {
+        lines.extend(more);
+        pages.grow(&lines);
+        let page = pages.open(&url);
+        let mut sent = String::new();
+        // The files can have been looked at between two of the writes.
+        while open.marks != marks(&page) {
+            sent += &runtime.block_on(open.drawn());
+        }
+        assert!(news.iter().all(|new| sent.contains(new)), "{sent}");
+        assert!(!sent.contains(old) && !sent.contains("<script>"), "{sent}");
+    }
+
+    assert_eq!(pages.server.watched.count(), 1);
+    drop(open);
+    let ends = async {
+        while pages.server.watched.count() > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let ended = runtime.block_on(async { timeout(Duration::from_secs(20), ends).await });
+    ended.expect("no page is open, so no file is looked at");
 }
