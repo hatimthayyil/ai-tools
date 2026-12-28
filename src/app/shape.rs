@@ -1,15 +1,19 @@
 //! Threads as the model in `ai-core` has them, for reading: a branch with its view, each segment of it,
 //! each sidethread, and what of the stored thread did not fit.
 //!
-//! These pages stand outside the core, `app-core`: each is drawn whole for its address, and has no stream. What
-//! a tool call was given and put out is a page of its own, which the script `shape.js` puts under the call. The
-//! script has the keys too, and without it every link still leads to a page. [`kept`] reads the threads and
-//! holds them between requests.
+//! These pages stand outside the core, `app-core`: each is drawn whole for its address. While it is open it
+//! follows its thread by a stream at the same address ([`follow`]). What a tool call was given and put out is a
+//! page of its own, which the script `shape.js` puts under the call. The script has the keys too, and without
+//! it every link still leads to a page. [`kept`] reads the threads and holds them between requests.
 
+mod drawing;
+mod files;
+mod follow;
 mod kept;
 mod page;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 use std::sync::Arc;
 
@@ -17,15 +21,21 @@ use ai_core::thread::Id;
 use app_core::ThreadId;
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::{FromRequest, Path, Request, State},
     http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
     response::{Html, IntoResponse, Response},
     routing::get,
 };
+use datastar::axum::ReadSignals;
 use percent_encoding::utf8_percent_encode;
+use serde::Deserialize;
 use tokio::task::{JoinError, spawn_blocking};
 
-use self::kept::{Kept, Read};
+use self::{
+    follow::{Draw, follow},
+    kept::Kept,
+    watch::Watched,
+};
 use super::address::ENCODED;
 use crate::{error, settings_file::Homes, thread::shape::MAIN};
 
@@ -82,6 +92,10 @@ fn encoded(s: &str) -> String {
 
 /// The routes of these pages.
 pub fn routes<S>(homes: Homes) -> Router<S> {
+    served(Arc::new(Server::new(homes)))
+}
+
+fn served<S>(server: Arc<Server>) -> Router<S> {
     let under = format!("{SHAPES}{{project}}/{{thread}}");
     Router::new()
         .route(&format!("{under}/branch/{{branch}}"), get(of_branch))
@@ -100,36 +114,56 @@ pub fn routes<S>(homes: Homes) -> Router<S> {
         .route(&format!("{under}/misfits/{{part}}"), get(of_misfits))
         .route(&format!("{under}/call/{{id}}/{{how}}"), get(of_call))
         .route("/shape.js", get(script))
-        .with_state(Arc::new(Kept::new(homes)))
+        .with_state(server)
 }
 
-type Store = State<Arc<Kept>>;
+/// What the routes share.
+struct Server {
+    kept: Kept,
+    watched: Arc<Watched>,
+}
+
+impl Server {
+    fn new(homes: Homes) -> Server {
+        let watched = Arc::<Watched>::default();
+        Server {
+            kept: Kept::new(homes, watched.clone()),
+            watched,
+        }
+    }
+}
+
+type Shared = State<Arc<Server>>;
 
 // The numbers come as they stand in the address: one that cannot be read leads to nothing, as one does that is
 // too high.
 
 async fn of_branch(
-    kept: Store,
+    server: Shared,
     Path((project, name, branch)): Path<(String, String, String)>,
+    request: Request,
 ) -> Response {
-    answer(kept, project, name, move |read| page::branch(read, &branch)).await
+    let draw = move |read: &_| page::branch(read, &branch);
+    answer(server, project, name, request, draw).await
 }
 
 async fn of_segment(
-    kept: Store,
+    server: Shared,
     Path((project, name, branch, segment, part)): Path<(String, String, String, String, String)>,
+    request: Request,
 ) -> Response {
-    answer(kept, project, name, move |read| {
+    answer(server, project, name, request, move |read: &_| {
         page::segment(read, &branch, segment.parse().ok()?, part.parse().ok()?)
     })
     .await
 }
 
 async fn of_sidethread(
-    kept: Store,
+    server: Shared,
     Path((project, name, id, part)): Path<(String, String, String, String)>,
+    request: Request,
 ) -> Response {
-    answer(kept, project, name, move |read| {
+    answer(server, project, name, request, move |read: &_| {
         let id = u64::from_str_radix(&id, 16).ok()?;
         page::sidethread(read, Id(id), part.parse().ok()?)
     })
@@ -137,20 +171,22 @@ async fn of_sidethread(
 }
 
 async fn of_sidethreads(
-    kept: Store,
+    server: Shared,
     Path((project, name, part)): Path<(String, String, String)>,
+    request: Request,
 ) -> Response {
-    answer(kept, project, name, move |read| {
+    answer(server, project, name, request, move |read: &_| {
         page::sidethreads(read, part.parse().ok()?)
     })
     .await
 }
 
 async fn of_misfits(
-    kept: Store,
+    server: Shared,
     Path((project, name, part)): Path<(String, String, String)>,
+    request: Request,
 ) -> Response {
-    answer(kept, project, name, move |read| {
+    answer(server, project, name, request, move |read: &_| {
         page::misfits(read, part.parse().ok()?)
     })
     .await
@@ -164,7 +200,7 @@ async fn script() -> impl IntoResponse {
 /// A tool call. Datastar is answered with what stands under the call's line, also when that is an error: it
 /// puts no other answer on the page.
 async fn of_call(
-    State(kept): Store,
+    State(server): Shared,
     headers: HeaderMap,
     Path((project, name, call, how)): Path<(String, String, String, String)>,
 ) -> Response {
@@ -173,13 +209,13 @@ async fn of_call(
     let id = u64::from_str_radix(&call, 16).ok().map(Id);
     let is_whole = how == WHOLE;
     let id = id.filter(|_| is_whole || how == START);
-    let is_inside = headers.contains_key("datastar-request");
+    let is_inside = headers.contains_key(BY_SCRIPT);
     let made = spawn_blocking(move || {
         let Some(id) = id else { return Ok(None) };
-        let found = kept.call(&of, id)?;
+        let found = server.kept.call(&of, id)?;
         anyhow::Ok(found.map(|(read, call)| match is_inside {
-            true => page::inside(&read, id, &call, is_whole),
-            false => page::call(&read, id, &call, is_whole),
+            true => page::inside(&read.get(), id, &call, is_whole),
+            false => page::call(&read.get(), id, &call, is_whole),
         }))
     });
     match (made.await, id.filter(|_| is_inside)) {
@@ -195,19 +231,39 @@ async fn of_call(
     }
 }
 
-/// The page that `draw` makes of a thread; it makes none of what the thread does not have.
+/// The header by which Datastar's requests are told.
+const BY_SCRIPT: &str = "datastar-request";
+
+/// What a page has when it asks for its stream.
+#[derive(Deserialize)]
+struct Has {
+    marks: String,
+}
+
+/// The page that `draw` makes of a thread; it makes none of what the thread does not have. The script of an open
+/// page is answered with the stream that brings it on.
 async fn answer(
-    State(kept): Store,
+    State(server): Shared,
     project: String,
     name: String,
-    draw: impl FnOnce(&Read) -> Option<maud::Html> + Send + 'static,
+    request: Request,
+    draw: impl Draw,
 ) -> Response {
     let thread = ThreadId { project, name };
+    if request.headers().contains_key(BY_SCRIPT) {
+        let has = ReadSignals::<Has>::from_request(request, &()).await;
+        return match has.map(|ReadSignals(has)| has.marks.parse()) {
+            Ok(Ok(has)) => follow(server, thread, has, draw),
+            Ok(Err(())) => (StatusCode::BAD_REQUEST, "These are no marks.\n").into_response(),
+            Err(refusal) => refusal,
+        };
+    }
     let id = thread.clone();
     // Not on the server's own thread, since this can wait a second for the reading.
     let made = spawn_blocking(move || {
-        let read = kept.read(&id)?;
-        anyhow::Ok(read.and_then(|read| draw(&read)))
+        let read = server.kept.read(&id)?;
+        let page = read.and_then(|read| draw(&read.get()));
+        anyhow::Ok(page.map(|page| page::whole(&page)))
     });
     told(&thread, made.await)
 }

@@ -905,31 +905,33 @@ pub(super) fn unknown(what: &str, kind: &str) -> anyhow::Error {
     )
 }
 
-/// The records of one item sequence, checked: positions are sequence numbers, parents earlier.
+/// The records of one item sequence from the one numbered `first` on, checked: positions are sequence
+/// numbers, parents earlier.
 fn decode_seq<T: serde::de::DeserializeOwned>(
     thread: &str,
     what: &str,
+    first: u64,
     b: &[u8],
     head: impl Fn(&T) -> &Head,
 ) -> Result<Vec<T>> {
-    jsonl::lines(b)
-        .enumerate()
+    (first..)
+        .zip(jsonl::lines(b))
         .map(|(i, l)| {
             let r: T =
                 jsonl::decode(l).map_err(|e| unreadable(thread, &format!("{what} {i}"), e))?;
-            check_head(thread, what, i as u64, head(&r))?;
+            check_head(thread, what, i, head(&r))?;
             Ok(r)
         })
         .collect()
 }
 
 fn heads(thread: &str, what: &str, b: &[u8]) -> Result<Vec<Head>> {
-    decode_seq(thread, what, b, |h| h)
+    decode_seq(thread, what, 0, b, |h| h)
 }
 
 /// Items from the rows of one sequence: each parent's source id from its row.
 fn items(thread: &str, what: &str, b: &[u8]) -> Result<Vec<Item>> {
-    let rows: Vec<Row> = decode_seq(thread, what, b, |r: &Row| &r.head)?;
+    let rows: Vec<Row> = decode_seq(thread, what, 0, b, |r: &Row| &r.head)?;
     let ids: Vec<SourceId> = rows.iter().map(|r| r.head.source()).collect();
     Ok(rows
         .into_iter()
@@ -943,28 +945,86 @@ fn items(thread: &str, what: &str, b: &[u8]) -> Result<Vec<Item>> {
         .collect())
 }
 
-/// The file of one item sequence, and where each row of it begins: for whoever reads an item by itself, once
-/// its snapshot is gone.
+/// The file of one item sequence, and where each row of a run of it begins: for whoever reads an item by
+/// itself, or those that were added, once its snapshot is gone.
 #[derive(Debug, PartialEq)]
 pub struct Rows {
     thread: String,
     /// What the sequence is called in an error.
     what: String,
     path: PathBuf,
+    /// The number of the run's first row.
+    first: u64,
     /// Where each row begins, and at the end where the last one ends.
     starts: Vec<u64>,
 }
 
+/// An item that was added to a sequence.
+pub struct Later {
+    pub seq: u64,
+    /// The number of the item that it follows. The item itself has no parent here.
+    pub parent: Option<u64>,
+    pub item: Item,
+}
+
 impl Rows {
-    /// The rows of `b`, which was read from `path`.
+    /// The rows of `b`, all that was read from `path`.
     fn new(thread: &str, what: &str, path: PathBuf, b: &[u8]) -> Rows {
-        let ends = memchr::memchr_iter(b'\n', b).map(|i| i as u64 + 1);
-        Rows {
+        let none = Rows {
             thread: thread.into(),
             what: what.into(),
             path,
-            starts: std::iter::once(0).chain(ends).collect(),
+            first: 0,
+            starts: vec![0],
+        };
+        none.next(b)
+    }
+
+    /// The rows of `b`, which the file has after these.
+    fn next(&self, b: &[u8]) -> Rows {
+        let start = self.end();
+        let ends = memchr::memchr_iter(b'\n', b).map(|i| start + i as u64 + 1);
+        Rows {
+            thread: self.thread.clone(),
+            what: self.what.clone(),
+            path: self.path.clone(),
+            first: self.first + self.starts.len() as u64 - 1,
+            starts: std::iter::once(start).chain(ends).collect(),
         }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Where the last of these rows ends in the file.
+    fn end(&self) -> u64 {
+        self.starts.last().copied().unwrap_or_default()
+    }
+
+    /// The items that the file has after these, and where each of them is. The rest of the file is not read,
+    /// so the caller sees to it that it is still the file that these are from.
+    pub fn later(&self) -> Result<(Vec<Later>, Rows)> {
+        let mut file = fs::File::open(&self.path).at(&self.path)?;
+        file.seek(SeekFrom::Start(self.end())).at(&self.path)?;
+        let mut b = Vec::new();
+        file.read_to_end(&mut b).at(&self.path)?;
+        b.truncate(jsonl::complete(&b));
+        let next = self.next(&b);
+        let rows: Vec<Row> =
+            decode_seq(&self.thread, &self.what, next.first, &b, |r: &Row| &r.head)?;
+        let items = rows.into_iter().map(|r| Later {
+            seq: r.head.seq,
+            parent: r.head.parent,
+            item: Item {
+                id: r.head.source(),
+                parent: None,
+                ts: r.head.ts,
+                kind: r.kind,
+                ends_turn: r.ends_turn,
+            },
+        });
+        Ok((items.collect(), next))
     }
 
     /// Item `seq` as the file has it now: whose it is, and what it says. Rows are only added, but a restore
@@ -972,8 +1032,9 @@ impl Rows {
     /// was.
     pub fn read(&self, seq: u64) -> Result<(SourceId, Kind)> {
         let what = format!("{} {seq}", self.what);
-        let start = |seq: u64| self.starts.get(seq as usize).copied();
-        let Some((start, end)) = start(seq).zip(start(seq + 1)) else {
+        let start = |i: u64| self.starts.get(i as usize).copied();
+        let place = seq.checked_sub(self.first);
+        let Some((start, end)) = place.and_then(|i| start(i).zip(start(i + 1))) else {
             bail!("No {what}.");
         };
         let mut line = vec![0; (end - start) as usize];

@@ -10,8 +10,11 @@
 //! An act that is refused is a [`Misfit`]: what it was to add is left out, and the reading goes on.
 //! Some of an act's conditions are about the harness's session, which `ai-core` does not see and leaves
 //! to its caller. Those are asked here, and [`Why`] says which they are.
+//!
+//! A thread that is read once and then grows can be brought on by what is new alone: see [`Growth`].
 
 mod calls;
+mod growth;
 mod places;
 mod print;
 mod stream;
@@ -29,10 +32,11 @@ use anyhow::Result;
 use ring::digest::{Context, SHA256};
 
 use self::{
-    calls::Reports,
+    calls::{Reports, Sent},
     stream::{At, Of, Said, Stored, Stream},
 };
 pub use self::{
+    growth::{Growth, NewItem},
     places::{Holder, Place},
     print::ranges,
     stream::FILES,
@@ -168,17 +172,28 @@ pub struct Seen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Words {
     All,
-    /// Without most of what the tool calls and their outputs say, which is most of a thread.
-    WithoutTools,
+    /// Those in [`Shape::items`] alone, and there without most of what the tool calls and their outputs say,
+    /// which is most of a thread.
+    InItems,
 }
 
 /// Reads the thread that `snap` holds. `project` and `name` say which it is.
 pub fn shape(snap: &Snapshot, project: &str, name: &str, words: Words) -> Result<Shape> {
+    Ok(read(snap, project, name, words)?.0)
+}
+
+/// The same, for a thread that is held while it grows: by the [`Growth`] what comes later is taken in.
+pub fn growing(snap: &Snapshot, project: &str, name: &str) -> Result<(Shape, Growth)> {
+    read(snap, project, name, Words::InItems)
+}
+
+fn read(snap: &Snapshot, project: &str, name: &str, words: Words) -> Result<(Shape, Growth)> {
     let Stored {
         streams,
         misfits,
         items,
         silent,
+        ids,
     } = stream::read(snap, words)?;
     let mut making = Making {
         shape: Shape {
@@ -194,8 +209,9 @@ pub fn shape(snap: &Snapshot, project: &str, name: &str, words: Words) -> Result
             },
         },
         streams: &streams,
+        words,
         segments: vec![None; streams.len()],
-        given_up: vec![false; streams.len()],
+        rest: vec![None; streams.len()],
         held: HashSet::new(),
         last: None,
         reports: Reports::new(&streams),
@@ -219,8 +235,17 @@ pub fn shape(snap: &Snapshot, project: &str, name: &str, words: Words) -> Result
     }
     making.link_reports();
     let Making {
-        mut shape, held, ..
+        mut shape,
+        held,
+        segments,
+        rest,
+        reports,
+        reported,
+        ..
     } = making;
+    let last = growth::Last::of(&streams, &reported);
+    let ends = growth::ends(&streams, &segments, &rest);
+    let growth = Growth::new(snap, &streams, ends, ids, reports, last);
     find_spots(&mut shape.misfits, &streams, &held);
     let items = streams.into_iter().flat_map(|Stream { said, rows, .. }| {
         said.into_iter().map(move |Said { seq, item, .. }| {
@@ -229,7 +254,7 @@ pub fn shape(snap: &Snapshot, project: &str, name: &str, words: Words) -> Result
         })
     });
     shape.items = items.filter(|(id, _)| held.contains(id)).collect();
-    Ok(shape)
+    Ok((shape, growth))
 }
 
 /// Finds where what each misfit leaves out would have been: after the last item before it that the same
@@ -261,15 +286,16 @@ fn find_spots(misfits: &mut [Misfit], streams: &[Stream], held: &HashSet<Id>) {
 struct Making<'s> {
     shape: Shape,
     streams: &'s [Stream],
+    words: Words,
     /// The segment of each stream, once it has one.
     segments: Vec<Option<Id>>,
-    /// Whether the rest of each stream is left out.
-    given_up: Vec<bool>,
+    /// The misfit that leaves out the rest of each stream, by its number in the shape's list.
+    rest: Vec<Option<usize>>,
     /// The items that are in the thread.
     held: HashSet<Id>,
     /// The session that opened the last segment.
     last: Option<usize>,
-    reports: Reports<'s>,
+    reports: Reports,
     /// The messages of agents, any of which may be a report.
     reported: Vec<At>,
 }
@@ -277,7 +303,7 @@ struct Making<'s> {
 impl Making<'_> {
     /// Takes in item `i` of stream `s`, which was said now.
     fn say(&mut self, s: usize, i: usize) {
-        if self.given_up[s] {
+        if self.rest[s].is_some() {
             return;
         }
         let stream = &self.streams[s];
@@ -311,10 +337,10 @@ impl Making<'_> {
             self.shape.thread.open_segment(
                 MAIN,
                 stream.id(),
-                turns(stream, &before),
+                self.turns(stream, &before),
                 segment,
                 turn_id(stream, opening),
-                item(stream, opening),
+                self.item(stream, opening),
             )
         });
         if let Err(Refused) = opened {
@@ -353,13 +379,14 @@ impl Making<'_> {
         let stream = &self.streams[s];
         let sender = item_id(&self.streams[caller.stream].said[caller.i].item.id);
         let segment = id("segment", &stream.key(i));
+        let first = self.item(stream, i);
         let started = self.shape.thread.start_sidethread(
             sender,
             stream.id(),
             stream.sidethread_id(),
             segment,
             turn_id(stream, i),
-            item(stream, i),
+            first,
         );
         if let Err(Refused) = started {
             let why = match self.held.contains(&sender) {
@@ -389,10 +416,11 @@ impl Making<'_> {
     /// A turn, or an item of the last one, in the stream's segment.
     fn add(&mut self, s: usize, i: usize, segment: Id) {
         let stream = &self.streams[s];
+        let item = self.item(stream, i);
         let thread = &mut self.shape.thread;
         let added = match stream.said[i].item.kind.opens() {
-            true => thread.add_turn(segment, turn_id(stream, i), item(stream, i)),
-            false => thread.add_item(segment, item(stream, i)),
+            true => thread.add_turn(segment, turn_id(stream, i), item),
+            false => thread.add_item(segment, item),
         };
         match added {
             Ok(()) => self.hold(s, i),
@@ -430,7 +458,7 @@ impl Making<'_> {
         let is_compaction = matches!(of.kind, Kind::Marker(Marker::Compaction));
         self.shape.seen.compactions += usize::from(is_compaction);
         let at = At { stream: s, i };
-        self.reports.said(at);
+        self.reports.said(s, of);
         match of.kind {
             Kind::Work { .. } => self.reported.push(at),
             _ => self.shape.seen.unlinked += usize::from(self.is_later_turn(at)),
@@ -451,35 +479,48 @@ impl Making<'_> {
         for (s, stream) in self.streams.iter().enumerate() {
             if self.segments[s].is_none() {
                 let path = stream.path.iter();
-                path.for_each(|&i| self.reports.said(At { stream: s, i }));
+                path.for_each(|&i| self.reports.said(s, &stream.said[i].item));
             }
         }
-        for at in std::mem::take(&mut self.reported) {
-            let At { stream: s, i } = at;
-            match self.reports.sender(at) {
-                Ok(Some(sender)) => {
-                    let sidethread = &self.streams[sender.stream];
-                    let sent = item_id(&sidethread.said[sender.i].item.id);
-                    let linked = self.shape.thread.add_link(
-                        sidethread.sidethread_id(),
-                        sent,
-                        item_id(&self.streams[s].said[i].item.id),
-                    );
-                    if let Err(Refused) = linked {
-                        let why = match self.held.contains(&sent) {
-                            true => Why::Unforeseen,
-                            false => Why::ReporterLeftOut,
-                        };
-                        self.refuse(Act::AddLink, why, s, i, []);
-                    }
+        for &at in &self.reported {
+            let said = &self.streams[at.stream].said[at.i];
+            let report = Report {
+                stream: at.stream,
+                of: self.streams[at.stream].name(),
+                seq: said.seq,
+                item: &said.item,
+                is_later_turn: self.is_later_turn(at),
+            };
+            let is_held = |sent: Sent| self.segments[sent.stream].is_some();
+            link_report(&mut self.shape, &self.reports, &report, is_held);
+        }
+    }
+
+    /// The turns that items `at` of a stream make.
+    fn turns(&self, stream: &Stream, at: &[usize]) -> Vec<core::Turn> {
+        let mut turns: Vec<core::Turn> = Vec::new();
+        for &i in at {
+            match turns.last_mut() {
+                Some(turn) if !stream.said[i].item.kind.opens() => {
+                    turn.items.push(self.item(stream, i));
                 }
-                Ok(None) => {
-                    let is_session = matches!(self.streams[s].of, Of::Session);
-                    self.shape.seen.from_elsewhere += usize::from(is_session);
-                    self.shape.seen.unlinked += usize::from(self.is_later_turn(at));
-                }
-                Err(calls::Unclear) => self.refuse(Act::AddLink, Why::NoReporter, s, i, []),
+                _ => turns.push(core::Turn {
+                    id: turn_id(stream, i),
+                    items: vec![self.item(stream, i)],
+                }),
             }
+        }
+        turns
+    }
+
+    fn item(&self, stream: &Stream, i: usize) -> core::Item {
+        let item = &stream.said[i].item;
+        core::Item {
+            id: item_id(&item.id),
+            content: match self.words {
+                Words::All => item_text(item, Cut::WHOLE),
+                Words::InItems => String::new(),
+            },
         }
     }
 
@@ -505,9 +546,59 @@ impl Making<'_> {
         i: usize,
         items: impl IntoIterator<Item = usize>,
     ) {
-        self.given_up[s] = true;
+        self.rest[s] = Some(self.shape.misfits.len());
         self.refuse(act, why, s, i, items);
     }
+}
+
+/// A message of an agent that is in the thread, and may be a report.
+struct Report<'i> {
+    stream: usize,
+    /// The session or subagent that has it, as a person is told of it.
+    of: String,
+    seq: u64,
+    item: &'i Item,
+    /// Whether it opens a turn in a sidethread, after its first.
+    is_later_turn: bool,
+}
+
+/// Links a report to the item that sent it, if there is one. `is_held` says whether an item of a subagent is in
+/// the thread. Returns the link, and the sidethread that has it.
+fn link_report(
+    shape: &mut Shape,
+    reports: &Reports,
+    report: &Report,
+    is_held: impl Fn(Sent) -> bool,
+) -> Option<(Id, core::Link)> {
+    let own = item_id(&report.item.id);
+    let why = match reports.sender(report.stream, report.item) {
+        Ok(Some(sent)) => {
+            // It is of a subagent, as every sender is.
+            let sidethread = reports.sidethread(sent.stream)?;
+            match shape.thread.add_link(sidethread, sent.id, own) {
+                Ok(()) => return Some((sidethread, (sent.id, own))),
+                Err(Refused) if is_held(sent) => Why::Unforeseen,
+                Err(Refused) => Why::ReporterLeftOut,
+            }
+        }
+        Ok(None) => {
+            let is_session = reports.sidethread(report.stream).is_none();
+            shape.seen.from_elsewhere += usize::from(is_session);
+            shape.seen.unlinked += usize::from(report.is_later_turn);
+            return None;
+        }
+        Err(calls::Unclear) => Why::NoReporter,
+    };
+    shape.misfits.push(Misfit {
+        act: Act::AddLink,
+        why,
+        of: report.of.clone(),
+        item: report.seq,
+        entry: report.item.id.entry.clone(),
+        left_out: Vec::new(),
+        spot: Some(Spot::After(own)),
+    });
+    None
 }
 
 impl Misfit {
@@ -545,32 +636,12 @@ fn adding(stream: &Stream, i: usize) -> Act {
     }
 }
 
-/// The turns that items `at` of a stream make.
-fn turns(stream: &Stream, at: &[usize]) -> Vec<core::Turn> {
-    let mut turns: Vec<core::Turn> = Vec::new();
-    for &i in at {
-        match turns.last_mut() {
-            Some(turn) if !stream.said[i].item.kind.opens() => turn.items.push(item(stream, i)),
-            _ => turns.push(core::Turn {
-                id: turn_id(stream, i),
-                items: vec![item(stream, i)],
-            }),
-        }
-    }
-    turns
-}
-
-fn item(stream: &Stream, i: usize) -> core::Item {
-    let item = &stream.said[i].item;
-    core::Item {
-        id: item_id(&item.id),
-        content: item_text(item, Cut::WHOLE),
-    }
-}
-
 /// The id of a turn, from its first item.
 fn turn_id(stream: &Stream, first: usize) -> Id {
-    let SourceId { harness, entry, .. } = &stream.said[first].item.id;
+    turn_of(&stream.said[first].item.id)
+}
+
+fn turn_of(SourceId { harness, entry, .. }: &SourceId) -> Id {
     id("turn", &[harness, entry])
 }
 
