@@ -32,6 +32,7 @@ use crate::{
     },
     index::{self, Asked, Index, Names, Note, Turns, pieces, told},
     page,
+    pid::Process,
     progress::{About, Mode, Past, Progress},
     project::Project,
     prompt, repo,
@@ -334,6 +335,13 @@ pub struct Resume {
     restore: bool,
     #[arg(long, help = "start a new session instead of continuing the newest")]
     new: bool,
+    #[arg(
+        long,
+        hide = true,
+        conflicts_with_all = ["new", "restore"],
+        help = "continue the newest session or none: never start a new one, and refuse when ai cannot tell whether that session runs"
+    )]
+    continue_only: bool,
     #[arg(last = true, help = "arguments for the harness, after --")]
     args: Vec<String>,
 }
@@ -367,10 +375,30 @@ impl Resume {
             when: When::Now,
         };
         committing(homes, cwd, commit, || {
-            let (restore, new) = (self.restore, self.new);
-            resume(homes, cwd, &name, self.harness, &self.args, restore, new)
+            let how = match (self.restore, self.new, self.continue_only) {
+                (true, _, _) => How::Restored,
+                (_, true, _) => How::New,
+                (_, _, true) => How::ContinueOnly,
+                _ => How::Newest,
+            };
+            resume(homes, cwd, &name, self.harness, &self.args, how)
         })
     }
+}
+
+/// Which session [`resume`] runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    /// The newest, and a new one when there is none to continue.
+    Newest,
+    /// As `Newest`, its damaged files first put back from the backup: `--restore`.
+    Restored,
+    /// A new one: `--new`.
+    New,
+    /// The newest and no other, and only when its harness tells that it does not run:
+    /// `--continue-only`, for a program that runs `ai` with nobody there to read a warning. The
+    /// session is held by the process then ([`Store::hold`]).
+    ContinueOnly,
 }
 
 /// `ai commit`.
@@ -1659,15 +1687,17 @@ fn launch(
 /// The thread's newest session, resumed attached in the directory it ran in, with the thread's
 /// instructions; one that ran outside this project, as a thread moved from another does,
 /// resumes where a new one would start ([`worktree`]), which Claude Code finds it from by its
-/// id. A new one when the thread has none, when `new` asks for one, or when `harness` names
+/// id. A new one when the thread has none, when [`How::New`] asks for one, or when `harness` names
 /// another harness than the newest session's, which it says: an older session of `harness` is
-/// not continued, as it lacks every turn since. A session that runs on this machine is refused
-/// before anything is restored or attached, naming it and the folder its transcript records,
-/// and saying `--new` starts another; one whose harness fails to tell whether it runs is
-/// resumed, saying so. A session that can't be resumed is refused, saying why and what can be
-/// done: with `restore`, its files that no longer hold what the thread read are first put back
-/// from the backup. Either way the session is named by the thread's address, in a harness whose
-/// sessions ai names.
+/// not continued, as it lacks every turn since. A session that runs on this machine, by its
+/// harness's list or as one that `ai app` holds ([`Store::hold`]), is refused before anything is
+/// restored or attached, naming it and the folder its transcript records, or the process, and
+/// saying `--new` starts another; one whose harness fails to tell whether it runs is resumed,
+/// saying so. With [`How::ContinueOnly`] that one is refused too, and so is a thread
+/// that would get a new session. A session that can't be resumed is refused, saying why and what
+/// can be done: with [`How::Restored`], its files that no longer hold what the thread read are
+/// first put back from the backup. Either way the session is named by the thread's address, in a
+/// harness whose sessions ai names.
 ///
 /// The harness is `harness`, else the newest session's, else, for a thread with none,
 /// [`Table::first_harness`]'s; with none of them it is refused, naming `ai init`. A newest
@@ -1688,9 +1718,9 @@ fn resume(
     name: &str,
     harness: Option<Harness>,
     args: &[String],
-    restore: bool,
-    new: bool,
+    how: How,
 ) -> Result<ExitCode> {
+    let new = how == How::New;
     let store = Store::open_in(homes, cwd)?;
     let t = store.existing(name)?;
     let is_file = |b: &Binding| b.transcript.as_deref().is_some_and(Path::is_file);
@@ -1765,6 +1795,9 @@ fn resume(
     };
     let b = match (continued, &newest) {
         (Some(b), _) => b,
+        _ if how == How::ContinueOnly => bail!(
+            "Thread {name} has no {h} session to continue. Start one: ai thread resume {name}"
+        ),
         (None, Some(b)) if !new => {
             let notice = format!(
                 "Thread {name}'s newest session is a {} one; starting a new {h} session from the \
@@ -1775,8 +1808,22 @@ fn resume(
         }
         _ => return launch(homes, cwd, h, launcher, name, args, None),
     };
-    // Refused before anything is restored or attached: a second process on one session. A
-    // harness that cannot tell lets it go on, as it did before ai asked.
+    // Refused before anything is restored or attached: a second process on one session. One that
+    // is to hold the session does so from here on, with the id that the harness then has.
+    let holder = match how {
+        How::ContinueOnly => store.hold(&b.harness, &b.session, Process::this()?)?,
+        _ => store.holder(&b.harness, &b.session)?,
+    };
+    if let Some(holder) = holder {
+        eprintln!(
+            "Cannot resume {name}: session {} {} is open in ai app, by process {}. Go on there, or \
+             end it, then try again.",
+            b.harness, b.session, holder.id
+        );
+        eprintln!("Start a new session instead: ai thread resume {name} --new");
+        return Ok(ExitCode::FAILURE);
+    }
+    // A harness that cannot tell lets it go on, as it did before ai asked.
     match running_in(&store, name, &[(b.harness.clone(), b.session.clone())]) {
         Ok(live) => {
             if let Some((_, live)) = live.first() {
@@ -1794,6 +1841,7 @@ fn resume(
                 return Ok(ExitCode::FAILURE);
             }
         }
+        Err(e) if how == How::ContinueOnly => return Err(e),
         Err(e) => eprintln!("{} Resuming session {} anyway.", error::line(&e), b.session),
     }
     let title = title(&store, h, name)?;
@@ -1804,7 +1852,7 @@ fn resume(
         .filter(|v| v.harness == b.harness && v.session == b.session)
         .collect();
     let damaged = source::damaged(&mine, &host)?;
-    if restore && !damaged.is_empty() {
+    if how == How::Restored && !damaged.is_empty() {
         let restored = source::restore(store.homes(), &host, &damaged)?;
         for p in &restored.passed {
             eprintln!("{p}");
@@ -1821,7 +1869,7 @@ fn resume(
             plural(restored.files as u64, "file"),
             b.session
         );
-        return resume(homes, cwd, name, harness, args, false, false);
+        return resume(homes, cwd, name, harness, args, How::Newest);
     }
     let why = match (damaged.first(), &b.transcript) {
         (Some(v), _) => {

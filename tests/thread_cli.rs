@@ -3904,6 +3904,36 @@ fn resume_refuses_while_the_newest_session_runs_and_new_starts_another() {
     assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
 }
 
+/// As a program runs it, with nobody there to read a warning.
+#[test]
+fn resume_continue_only_starts_no_new_session_and_none_that_may_run() {
+    let s = Sandbox::new();
+    ok(
+        s.ai(&["new", "dev"]),
+        "Created thread dev. Start it: ai thread resume dev\n",
+    );
+    let argv = s.root.join("out/argv");
+    fails(
+        s.ai(&["resume", "dev", "--continue-only"]),
+        "Thread dev has no claude session to continue. Start one: ai thread resume dev\n",
+    );
+    assert!(!argv.exists(), "no new session");
+
+    s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
+    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
+    fs::write(s.root.join("out/agents.fail"), "").unwrap();
+    fails(
+        s.ai(&["resume", "dev", "--continue-only"]),
+        "Cannot tell whether thread dev's sessions are running: claude agents --json failed: \
+         boom.\n",
+    );
+    assert!(!argv.exists(), "it may run");
+
+    fs::remove_file(s.root.join("out/agents.fail")).unwrap();
+    ok(s.ai(&["resume", "dev", "--continue-only"]), "");
+    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
+}
+
 #[test]
 fn a_session_synced_with_a_transcript_path_that_names_no_file_still_resumes() {
     let s = Sandbox::new();
