@@ -1,379 +1,542 @@
 // Runs of the machine for the tests of `crates/ai-core` to repeat in Rust.
 //
 // Each act is the machine's own. After each one the run takes a look: a step
-// that changes nothing and says what the thread is then. The Rust does the
-// acts, and is compared at each look.
+// that changes nothing and says what is there then, and which acts are
+// possible. The Rust does the acts, and is compared at each look.
 module machine_replay {
   import turn.Id from "./turn"
-  import turn.Item from "./turn"
   import turn.Turn from "./turn"
-  import turn.withItem from "./turn"
+  import session.Harness from "./session"
   import session.Session from "./session"
-  import segment.Segment from "./segment"
+  import branch.Name from "./branch"
   import branch.view from "./branch"
   import thread.Thread from "./thread"
-  import number.itemNumber from "./number"
-  import number.segmentNumber from "./number"
-  import number.turnNumber from "./number"
-  import number.turnsOf from "./number"
+  import number.ownTurnsOf from "./number"
+  import number.turnsOnTrunk from "./number"
+  import address.Address from "./address"
+  import address.addressInSidethread from "./address"
+  import address.addressOfBranch from "./address"
+  import address.addressOfItem from "./address"
+  import address.addressOfSidethread from "./address"
+  import address.addressOnBranch from "./address"
+  import address.addressOnTrunk from "./address"
   import list.asSet from "./list"
-  import list.withoutPosition from "./list"
-  import thread_segments.itemIdsOfSegment from "./thread_segments"
-  import thread_segments.itemIdsOfThread from "./thread_segments"
-  import thread_segments.openSegmentsOf from "./thread_segments"
-  import sessions_and_thread.sessionById from "./sessions_and_thread"
+  import rule_helpers.idsInOrder from "./rule_helpers"
+  import rule_helpers.idsOf from "./rule_helpers"
+  import thread_segments.branchesOf from "./thread_segments"
+  import harness_acts from "./harness_acts"
   import branch_acts from "./branch_acts"
   import segment_acts from "./segment_acts"
-  import turn_acts from "./turn_acts"
   import sidethread_acts from "./sidethread_acts"
-  import machine(BRANCH_NAMES = Set("a", "b")).* from "./machine"
+  // The two sizes are for the machine's own `step`, which is not used here.
+  import machine(MOST_BRANCHES = 0, MOST_SESSIONS = 0).* from "./machine"
 
-  // The number of each turn among some.
-  type TurnNumbers = Id -> int
-
-  // The view of a branch, and the number in it of each segment, turn and item.
-  type Seen = {
-    view: List[Segment],
-    segmentNumbers: Id -> int,
-    turnNumbers: TurnNumbers,
-    itemNumbers: Id -> int,
+  // What each act can be given so that its condition holds. Start has no
+  // condition.
+  //
+  // An act that is given one thing is asked about with every id given so far,
+  // whatever has it, and with the next one, which nothing has. An act that is
+  // given several is asked about with the ids of such things, in the thread or
+  // not, and with the next one.
+  type Possible = {
+    beginSession: Set[(Harness, str)],
+    beginTurn: Set[Id],
+    addItem: Set[Id],
+    endTurn: Set[Id],
+    renameBranch: Set[Id],
+    // The branch, and the session.
+    openSegment: Set[(Id, Id)],
+    sync: Set[Id],
+    foldBranch: Set[Id],
+    landBranch: Set[Id],
+    deleteBranch: Set[Id],
+    restoreBranch: Set[Id],
+    // The session, and the sender.
+    startSidethread: Set[(Id, Id)],
+    // The sidethread, the item inside and the item outside.
+    addLink: Set[(Id, Id, Id)],
   }
 
-  // A session given to Open a segment, with these turns, and what the condition
-  // says of it on each branch.
-  type AskedToOpen = { session: Id, turns: List[Turn], holds: str -> bool }
-
-  // What each act's condition says: of each name a branch can have, and of each
-  // id given so far, whether or not a segment or an item has it.
-  //
-  // Three acts are asked about less. Open a segment: the sessions that are
-  // there, and a new one. Start a sidethread: each sender, and one of those
-  // sessions. Add a link, in this order: the sidethreads and an id that none
-  // has, each item inside, and one item outside.
-  //
-  // Both acts that take a session also ask about its harness and its name, and
-  // Start a sidethread whether it has turns. The Rust is not given these, so
-  // here they are as they should be: a harness and a name of its own, and for a
-  // sidethread no turns.
-  type Conditions = {
-    startBranch: str -> bool,
-    openSegment: Set[AskedToOpen],
-    foldBranch: str -> bool,
-    landBranch: str -> bool,
-    deleteBranch: str -> bool,
-    restoreBranch: (str, str) -> bool,
-    addTurn: Id -> bool,
-    addItem: Id -> bool,
-    startSidethread: (Id, Id) -> bool,
-    addLink: (Id, Id, Id) -> bool,
-  }
-
-  // An act with all that it is given, or a look. Of a session, Open a segment
-  // gives the id and all its turns. New thread also gives the name of the
-  // sequence that it begins, for the message when the Rust fails in it.
+  // An act with what it is given, or a look. The ids that an act gives to new
+  // things are not told: they are the next ones, in the order that the machine
+  // says. New thread has the name of the sequence that it begins, for the
+  // message when the Rust fails in it.
   type Action =
-    | NewThread({ id: Id, sequence: str })
-    | StartBranch({ name: str, id: Id })
-    | OpenSegment({ name: str, session: Id, turns: List[Turn], segment: Id,
-        turn: Id, first: Item })
-    | AddTurn({ segment: Id, turn: Id, first: Item })
-    | AddItem({ segment: Id, added: Item })
-    | FoldBranch({ name: str })
-    | LandBranch({ name: str })
-    | DeleteBranch({ name: str })
-    | RestoreBranch({ had: str, name: str })
-    | StartSidethread({ sender: Id, session: Id, sidethread: Id, segment: Id,
-        turn: Id, first: Item })
+    | NewThread({ sequence: str })
+    | BeginSession({ harness: Harness, key: str })
+    | BeginTurn({ session: Id })
+    | AddItem({ session: Id })
+    | EndTurn({ session: Id })
+    | StartBranch({ name: Name })
+    | RenameBranch({ branch: Id, name: Name })
+    | OpenSegment({ branch: Id, session: Id })
+    | Sync({ segment: Id })
+    | FoldBranch({ branch: Id })
+    | LandBranch({ branch: Id })
+    | DeleteBranch({ branch: Id })
+    | RestoreBranch({ branch: Id })
+    | StartSidethread({ session: Id, sender: Id })
     | AddLink({ sidethread: Id, inside: Id, outside: Id })
-    | Look({ thread: Thread, seen: str -> Seen,
-        sidethreads: Id -> TurnNumbers, conditions: Conditions })
+    // Free is the next id, which nothing has yet. The view of each branch and
+    // deleted branch is told by the ids of its
+    // segments. The addresses are those of the branches, deleted or not, of the
+    // sidethreads, and of all their turns and items, each with the id of its
+    // thing. What has landed has two.
+    | Look({ sessions: Set[Session], thread: Thread, free: Id,
+        views: Id -> List[Id], addresses: Set[(Id, Address)],
+        possible: Possible })
 
   // Quint Connect reads each step from this variable.
   var lastAction: Action
 
-  // The acts. The machine picks the ids, and each act here says which.
-
-  action makesThread(sequence: str): bool = all {
-    init,
-    lastAction' = NewThread({ id: 0, sequence: sequence }),
-  }
-
-  action starts(name: str): bool = all {
-    startBranch(name),
-    lastAction' = StartBranch({ name: name, id: nextId }),
-  }
-
-  action opens(name: str, session: Session): bool = {
-    val free = firstIdAfter(session)
-    all {
-      openSegmentWith(name, session),
-      lastAction' = OpenSegment({ name: name, session: session.id,
-        turns: session.turns, segment: free, turn: free + 1,
-        first: newItem(free + 2) }),
-    }
-  }
-
-  action addsTurn(segmentId: Id): bool = all {
-    addTurn(segmentId),
-    lastAction' = AddTurn({ segment: segmentId, turn: nextId,
-      first: newItem(nextId + 1) }),
-  }
-
-  action addsItem(segmentId: Id): bool = all {
-    addItem(segmentId),
-    lastAction' = AddItem({ segment: segmentId, added: newItem(nextId) }),
-  }
-
-  action folds(name: str): bool = all {
-    foldBranch(name),
-    lastAction' = FoldBranch({ name: name }),
-  }
-
-  action lands(name: str): bool = all {
-    landBranch(name),
-    lastAction' = LandBranch({ name: name }),
-  }
-
-  action deletes(name: str): bool = all {
-    deleteBranch(name),
-    lastAction' = DeleteBranch({ name: name }),
-  }
-
-  action restores(oldName: str, newName: str): bool = all {
-    restoreBranch(oldName, newName),
-    lastAction' = RestoreBranch({ had: oldName, name: newName }),
-  }
-
-  action startsSidethread(senderId: Id, session: Session): bool = {
-    val free = firstIdAfter(session)
-    all {
-      startSidethreadWith(senderId, session),
-      lastAction' = StartSidethread({ sender: senderId, session: session.id,
-        sidethread: free, segment: free + 1, turn: free + 2,
-        first: newItem(free + 3) }),
-    }
-  }
-
-  action addsLink(sidethreadId: Id, insideId: Id, outsideId: Id): bool = all {
-    addLink(sidethreadId, insideId, outsideId),
-    lastAction' = AddLink({ sidethread: sidethreadId, inside: insideId,
-      outside: outsideId }),
+  action acts(act: Action): bool = all {
+    match act {
+      | NewThread(_) => init
+      | BeginSession(its) => beginSession(its.harness, its.key)
+      | BeginTurn(its) => beginTurn(its.session)
+      | AddItem(its) => addItem(its.session)
+      | EndTurn(its) => endTurn(its.session)
+      | StartBranch(its) => startBranch(its.name)
+      | RenameBranch(its) => renameBranch(its.branch, its.name)
+      | OpenSegment(its) => openSegment(its.branch, its.session)
+      | Sync(its) => sync(its.segment)
+      | FoldBranch(its) => foldBranch(its.branch)
+      | LandBranch(its) => landBranch(its.branch)
+      | DeleteBranch(its) => deleteBranch(its.branch)
+      | RestoreBranch(its) => restoreBranch(its.branch)
+      | StartSidethread(its) => startSidethread(its.session, its.sender)
+      | AddLink(its) => addLink(its.sidethread, its.inside, its.outside)
+      | Look(_) => all {
+          sessions' = sessions,
+          thread' = thread,
+          nextId' = nextId,
+        }
+    },
+    lastAction' = act,
   }
 
   // The look.
 
-  pure def itemNumbersOf(turns: List[Turn]): Id -> int =
-    asSet(turns).map(turn => asSet(turn.items).map(given =>
-      (given.id, itemNumber(turn, given.id)))).flatten().setToMap()
+  val ids: Set[Id] = 0.to(nextId)
 
-  pure def turnNumbersIn(segments: List[Segment]): TurnNumbers =
-    asSet(turnsOf(segments)).map(turn => turn.id)
-      .mapBy(id => turnNumber(segments, id))
+  // The ids of the branches, deleted or not, of the sessions, of the
+  // sidethreads and of the items. With each is the next id, which nothing has.
+  val askedBranches: Set[Id] = branchIds.union(Set(nextId))
+  val askedSessions: Set[Id] = idsOf(sessions).union(Set(nextId))
+  val askedSidethreads: Set[Id] = idsOf(thread.sidethreads).union(Set(nextId))
+  val askedItems: Set[Id] = saidIds.union(Set(nextId))
 
-  pure def seenIn(segments: List[Segment]): Seen = {
-    view: segments,
-    segmentNumbers: asSet(segments).map(segment => segment.id)
-      .mapBy(id => segmentNumber(segments, id)),
-    turnNumbers: turnNumbersIn(segments),
-    itemNumbers: itemNumbersOf(turnsOf(segments)),
+  val possible: Possible = {
+    beginSession: tuples(HARNESSES, KEYS).filter(((harness, key)) =>
+      harness_acts::canBeginSession(sessions, harness, key)),
+    beginTurn: ids.filter(id => harness_acts::canBeginTurn(sessions, id)),
+    addItem: ids.filter(id => harness_acts::canAddItem(sessions, id)),
+    endTurn: ids.filter(id => harness_acts::canEndTurn(sessions, id)),
+    renameBranch: ids.filter(id => branch_acts::canRenameBranch(thread, id)),
+    openSegment: tuples(askedBranches, askedSessions)
+      .filter(((branchId, sessionId)) =>
+        segment_acts::canOpenSegment(sessions, thread, branchId, sessionId)),
+    sync: ids.filter(id => segment_acts::canSync(thread, id)),
+    foldBranch: ids.filter(id =>
+      branch_acts::canFoldBranch(sessions, thread, id)),
+    landBranch: ids.filter(id =>
+      branch_acts::canLandBranch(sessions, thread, id)),
+    deleteBranch: ids.filter(id =>
+      branch_acts::canDeleteBranch(sessions, thread, id)),
+    restoreBranch: ids.filter(id =>
+      branch_acts::canRestoreBranch(thread, id)),
+    startSidethread: tuples(askedSessions, askedItems)
+      .filter(((sessionId, senderId)) =>
+        sidethread_acts::canStartSidethread(sessions, thread, sessionId,
+          senderId)),
+    addLink: tuples(askedSidethreads, askedItems, askedItems)
+      .filter(((sidethreadId, insideId, outsideId)) =>
+        sidethread_acts::canAddLink(thread, sidethreadId, insideId,
+          outsideId)),
   }
 
-  val ids: Set[Id] = 0.to(nextId - 1)
+  // The addresses of some turns and of their items, with the ids.
+  pure def addressesOf(turns: List[Turn],
+      addressOfTurn: Id => Address): Set[(Id, Address)] =
+    asSet(turns).map(turn => {
+      pure val address = addressOfTurn(turn.id)
+      asSet(turn.items)
+        .map(held => (held.id, addressOfItem(address, turn, held.id)))
+        .union(Set((turn.id, address)))
+    }).flatten()
 
-  val sidethreadIds: Set[Id] =
-    thread.sidethreads.map(sidethread => sidethread.id)
-
-  // The sessions that are there, and a new one, which has a name that none has.
-  val sessionsAndANewOne: Set[Session] =
-    sessions.union(Set(newSession("claude", "new", 0)))
-
-  // The same, and each one that is there twice more: with an item added to its
-  // last turn, and without that turn. Neither goes on from the known session.
-  val sessionsToOpenWith: Set[Session] = Set(
-    sessionsAndANewOne,
-    sessions.map(session =>
-      { ...session, turns: session.turns.withItem(newItem(nextId)) }),
-    sessions.map(session =>
-      { ...session,
-        turns: session.turns.withoutPosition(session.turns.length() - 1) }),
+  val addresses: Set[(Id, Address)] = Set(
+    addressesOf(turnsOnTrunk(thread.trunk), id =>
+      addressOnTrunk(thread.trunk, id)),
+    branchesOf(thread).map(branch => (branch.id, addressOfBranch(branch))),
+    branchesOf(thread).map(branch =>
+      addressesOf(ownTurnsOf(thread.trunk, branch), id =>
+        addressOnBranch(thread.trunk, branch, id))).flatten(),
+    thread.sidethreads.map(sidethread =>
+      (sidethread.id, addressOfSidethread(sidethread))),
+    thread.sidethreads.map(sidethread =>
+      addressesOf(sidethread.segment.turns, id =>
+        addressInSidethread(sidethread, id))).flatten(),
   ).flatten()
 
-  def conditionsWith(session: Session, outsideId: Id): Conditions = {
-    startBranch: BRANCH_NAMES.mapBy(name =>
-      branch_acts::canStartBranch(thread, name)),
-    openSegment: sessionsToOpenWith.map(given => {
-      session: given.id,
-      turns: given.turns,
-      holds: BRANCH_NAMES.mapBy(name =>
-        segment_acts::canOpenSegment(sessionsAndThread, name, given)),
-    }),
-    foldBranch: BRANCH_NAMES.mapBy(name =>
-      branch_acts::canFoldBranch(thread, name)),
-    landBranch: BRANCH_NAMES.mapBy(name =>
-      branch_acts::canLandBranch(thread, name)),
-    deleteBranch: BRANCH_NAMES.mapBy(name =>
-      branch_acts::canDeleteBranch(thread, name)),
-    restoreBranch: tuples(BRANCH_NAMES, BRANCH_NAMES).mapBy(((had, name)) =>
-      branch_acts::canRestoreBranch(thread, had, name)),
-    addTurn: ids.mapBy(id => turn_acts::canAddTurn(thread, id)),
-    addItem: ids.mapBy(id => turn_acts::canAddItem(thread, id)),
-    startSidethread: tuples(ids, Set({ ...session, turns: List() }))
-      .map(((senderId, given)) => ((senderId, given.id),
-        sidethread_acts::canStartSidethread(sessionsAndThread, senderId,
-          given)))
-      .setToMap(),
-    addLink: tuples(sidethreadIds.union(Set(nextId)), ids, Set(outsideId))
-      .mapBy(((sidethread, inside, outside)) =>
-        sidethread_acts::canAddLink(thread, sidethread, inside, outside)),
-  }
+  action looks: bool = acts(Look({
+    sessions: sessions,
+    thread: thread,
+    free: nextId,
+    views: branchesOf(thread).map(branch =>
+      (branch.id, idsInOrder(view(thread.trunk, branch)))).setToMap(),
+    addresses: addresses,
+    possible: possible,
+  }))
 
-  // To ask about every two items would take too long. Each look picks one item
-  // for the one outside, and asks about it with each item inside. It is an item
-  // of the thread, or one that is nowhere. In the same way each look picks one
-  // session, and asks about it with each sender.
-  action looks: bool = {
-    nondet session = sessionsAndANewOne.oneOf()
-    nondet outsideId = itemIdsOfThread(thread).union(Set(nextId)).oneOf()
-    all {
-      sessions' = sessions,
-      thread' = thread,
-      nextId' = nextId,
-      lastAction' = Look({
-        thread: thread,
-        seen: thread.branches.keys().mapBy(name =>
-          seenIn(view(thread.trunk, thread.branches.get(name)))),
-        sidethreads: thread.sidethreads.map(sidethread =>
-          (sidethread.id, turnNumbersIn(List(sidethread.segment)))).setToMap(),
-        conditions: conditionsWith(session, outsideId),
-      }),
-    }
-  }
+  // Known sequences: the ones that a random run seldom comes to, and acts that
+  // change nothing. At each look every other act is asked about too, so a
+  // sequence stands for more than its name says. Most follow a path of the test
+  // files, or several, one after the other.
+  //
+  // Ids are given in order, so each is known. The ones that an act gives are
+  // beside it.
 
-  // The sequence of `aFoldChangesTheNumbersTest` in `number_test.qnt`. Then
-  // branch a lands too, after branch b. Random runs seldom land two branches.
-  run aFoldChangesTheNumbersTest =
-    makesThread("aFoldChangesTheNumbersTest").then(looks)
-      .then(starts("a")).then(looks)
-      .then(starts("b")).then(looks)
-      .then(opens("a", nextSession)).then(looks)
-      .then(addsTurn(4)).then(looks)
-      .then(addsItem(4)).then(looks)
-      .then(opens("b", nextSession)).then(looks)
-      .then(folds("b")).then(looks)
-      .then(lands("b")).then(looks)
-      .then(folds("a")).then(looks)
-      .then(lands("a")).then(looks)
+  run begins(sequence: str): bool =
+    acts(NewThread({ sequence: sequence })).then(looks)
 
-  // The sequence of `aBranchIsRestoredAsItWasTest` in `branch_acts_test.qnt`. A
-  // branch that is behind the tip is deleted, and restored. Random runs do that
-  // seldom.
-  run aBranchIsRestoredAsItWasTest =
-    makesThread("aBranchIsRestoredAsItWasTest").then(looks)
-      .then(starts("a")).then(looks)
-      .then(starts("b")).then(looks)
-      .then(opens("b", nextSession)).then(looks)
-      .then(opens("a", nextSession)).then(looks)
-      .then(folds("a")).then(looks)
-      .then(lands("a")).then(looks)
-      .then(deletes("b")).then(looks)
-      .then(restores("b", "b")).then(looks)
+  // An act, and a look at what it did.
+  run does(act: Action): bool = acts(act).then(looks)
 
-  // The oldest of three deleted branches is restored, and the other two keep
-  // their order. Random runs do that seldom too.
-  run theOtherDeletedBranchesKeepTheirOrderTest =
-    makesThread("theOtherDeletedBranchesKeepTheirOrderTest").then(looks)
-      .then(starts("a")).then(looks)
-      .then(deletes("a")).then(looks)
-      .then(starts("b")).then(looks)
-      .then(deletes("b")).then(looks)
-      .then(starts("b")).then(looks)
-      .then(deletes("b")).then(looks)
-      .then(restores("a", "a")).then(looks)
+  // Sessions one and two, and branches b0 and b1. The next id is 5.
+  pure val one = 1
+  pure val two = 2
+  pure val b0 = 3
+  pure val b1 = 4
 
-  // The sequence of `aSessionComesInWholeTest` in `segment_acts_test.qnt`. A
-  // session comes in with two turns from before, and goes on after a fold.
-  run aSessionComesInWholeTest =
-    makesThread("aSessionComesInWholeTest").then(looks)
-      .then(starts("a")).then(looks)
-      .then(opens("a", newSession("claude", "one", 2))).then(looks)
-      .then(folds("a")).then(looks)
-      .then(opens("a", sessions.sessionById(2))).then(looks)
+  run twoOnTwoBranches(sequence: str): bool =
+    begins(sequence)
+      .then(does(BeginSession({ harness: "claude", key: "one" })))
+      .then(does(BeginSession({ harness: "claude", key: "two" })))
+      .then(does(StartBranch({ name: "first" })))
+      .then(does(StartBranch({ name: "second" })))
 
-  // The sequence of `waitingTurnsComeInAfterARestoreTest` in the same file. A
-  // session goes on with two turns that waited while its branch was deleted.
-  run waitingTurnsComeInAfterARestoreTest =
-    makesThread("waitingTurnsComeInAfterARestoreTest").then(looks)
-      .then(starts("a")).then(looks)
-      .then(opens("a", nextSession)).then(looks)
-      .then(deletes("a")).then(looks)
-      .then(restores("a", "a")).then(looks)
-      .then(opens("a", sessions.sessionById(2).withWaitingTurns(2)))
-      .then(looks)
+  // Session one folds, and goes on twice. A session of another harness comes
+  // next, folds and goes on. The branch lands, is deleted and restored, and
+  // takes session two.
+  run aSessionLandsInSeveralSegmentsTest =
+    twoOnTwoBranches("aSessionLandsInSeveralSegmentsTest")
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 5
+      .then(does(BeginTurn({ session: one }))) // 6, 7
+      .then(does(Sync({ segment: 5 })))
+      .then(does(EndTurn({ session: one })))
+      .then(does(Sync({ segment: 5 })))
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(BeginTurn({ session: one }))) // 8, 9
+      .then(does(EndTurn({ session: one })))
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 10
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(BeginTurn({ session: one }))) // 11, 12
+      .then(does(EndTurn({ session: one })))
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 13
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(BeginSession({ harness: "codex", key: "one" }))) // 14
+      .then(does(BeginTurn({ session: 14 }))) // 15, 16
+      .then(does(EndTurn({ session: 14 })))
+      .then(does(OpenSegment({ branch: b0, session: 14 }))) // 17
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(BeginTurn({ session: 14 }))) // 18, 19
+      .then(does(EndTurn({ session: 14 })))
+      .then(does(OpenSegment({ branch: b0, session: 14 }))) // 20
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(LandBranch({ branch: b0 })))
+      .then(does(DeleteBranch({ branch: b0 })))
+      .then(does(RestoreBranch({ branch: b0 })))
+      .then(does(BeginTurn({ session: two }))) // 21, 22
+      .then(does(OpenSegment({ branch: b0, session: two }))) // 23
 
-  // The places where `refusal_test.qnt` refuses session 3 a segment, one after
-  // another: after the fold on branch b, after the newer session on both, and
-  // after the land on both. The looks ask about it.
-  run aSessionStaysInOnePlaceTest =
-    makesThread("aSessionStaysInOnePlaceTest").then(looks)
-      .then(starts("a")).then(looks)
-      .then(starts("b")).then(looks)
-      .then(opens("a", nextSession)).then(looks)
-      .then(folds("a")).then(looks)
-      .then(opens("a", nextSession)).then(looks)
-      .then(folds("a")).then(looks)
-      .then(lands("a")).then(looks)
+  // Session one has said five turns, the last one open, when a branch takes it.
+  // One act copies them all.
+  run aSessionOpensWithFiveTurnsTest =
+    twoOnTwoBranches("aSessionOpensWithFiveTurnsTest")
+      .then(does(BeginTurn({ session: one }))) // 5, 6
+      .then(does(EndTurn({ session: one })))
+      .then(does(BeginTurn({ session: one }))) // 7, 8
+      .then(does(EndTurn({ session: one })))
+      .then(does(BeginTurn({ session: one }))) // 9, 10
+      .then(does(EndTurn({ session: one })))
+      .then(does(BeginTurn({ session: one }))) // 11, 12
+      .then(does(EndTurn({ session: one })))
+      .then(does(BeginTurn({ session: one }))) // 13, 14
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 15
 
-  // The sequence of `anItemOnTheTrunkIsLinkedTest` in
-  // `sidethread_acts_test.qnt`. Random runs do that seldom.
-  run anItemOnTheTrunkIsLinkedTest =
-    makesThread("anItemOnTheTrunkIsLinkedTest").then(looks)
-      .then(starts("a")).then(looks)
-      .then(opens("a", nextSession)).then(looks)
-      .then(startsSidethread(5, nextSession)).then(looks)
-      .then(folds("a")).then(looks)
-      .then(lands("a")).then(looks)
-      .then(addsItem(8)).then(looks)
-      .then(addsLink(7, 11, 5)).then(looks)
+  // The older session says turn 9 while the newer one is silent. Turn 9 stays
+  // in no segment, and the branch lands.
+  run aNewerSessionTakesTheBranchTest =
+    twoOnTwoBranches("aNewerSessionTakesTheBranchTest")
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 5
+      .then(does(BeginTurn({ session: one }))) // 6, 7
+      .then(does(EndTurn({ session: one })))
+      .then(does(Sync({ segment: 5 })))
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(OpenSegment({ branch: b0, session: two }))) // 8
+      .then(does(BeginTurn({ session: one }))) // 9, 10
+      .then(does(EndTurn({ session: one })))
+      .then(does(BeginTurn({ session: two }))) // 11, 12
+      .then(does(EndTurn({ session: two })))
+      .then(does(Sync({ segment: 8 })))
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(LandBranch({ branch: b0 })))
 
-  // Any sequence of the acts. A look is a step too, so 20 acts are 40 steps.
-  // A session, new or not, comes with no turns that are in no segment, or with
-  // two.
-  action anyAct: bool = {
-    nondet name = BRANCH_NAMES.oneOf()
-    nondet turnCount = Set(0, 2).oneOf()
-    nondet harness = HARNESSES.oneOf()
-    nondet sessionName = asSet(SESSION_NAMES).oneOf()
-    any {
-      starts(name),
-      opens(name, newSession(harness, sessionName, turnCount)),
-      {
-        nondet session = sessions.oneOf()
-        opens(name, session.withWaitingTurns(turnCount))
-      },
-      { nondet open = openSegmentsOf(thread).oneOf() addsTurn(open.id) },
-      { nondet open = openSegmentsOf(thread).oneOf() addsItem(open.id) },
-      folds(name),
-      lands(name),
-      deletes(name),
-      { nondet oldName = BRANCH_NAMES.oneOf() restores(oldName, name) },
-      {
-        nondet open = openSegmentsOf(thread).oneOf()
-        nondet senderId = itemIdsOfSegment(open).oneOf()
-        startsSidethread(senderId, newSession(harness, sessionName, 0))
-      },
-      {
-        nondet sidethread = thread.sidethreads.oneOf()
-        nondet insideId = itemIdsOfSegment(sidethread.segment).oneOf()
-        nondet outsideId = itemIdsOfThread(thread).oneOf()
-        addsLink(sidethread.id, insideId, outsideId)
-      },
-    }
-  }
+  // The newer session is folded away silent, and the older goes on. Then the
+  // newer one speaks, and is a subagent's.
+  run aSilentNewerSessionIsFoldedAwayTest =
+    twoOnTwoBranches("aSilentNewerSessionIsFoldedAwayTest")
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 5
+      .then(does(BeginTurn({ session: one }))) // 6, 7
+      .then(does(EndTurn({ session: one })))
+      .then(does(Sync({ segment: 5 })))
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(OpenSegment({ branch: b0, session: two }))) // 8
+      .then(does(BeginTurn({ session: one }))) // 9, 10
+      .then(does(EndTurn({ session: one })))
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 11
+      .then(does(BeginTurn({ session: two }))) // 12, 13
+      .then(does(StartSidethread({ session: two, sender: 10 }))) // 14, 15
 
-  action anyRun: bool = makesThread("a random sequence")
+  // The delete waits for the end of turn 6 and for a sync. Turns 9 and 11 are
+  // said while the branch is deleted, and come in after the restore.
+  run aBranchIsDeletedInTheMiddleOfATurnTest =
+    twoOnTwoBranches("aBranchIsDeletedInTheMiddleOfATurnTest")
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 5
+      .then(does(BeginTurn({ session: one }))) // 6, 7
+      .then(does(Sync({ segment: 5 })))
+      .then(does(AddItem({ session: one }))) // 8
+      .then(does(EndTurn({ session: one })))
+      .then(does(Sync({ segment: 5 })))
+      .then(does(DeleteBranch({ branch: b0 })))
+      .then(does(BeginTurn({ session: one }))) // 9, 10
+      .then(does(EndTurn({ session: one })))
+      .then(does(BeginTurn({ session: one }))) // 11, 12
+      .then(does(RestoreBranch({ branch: b0 })))
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 13
+
+  // A fold and a land of an empty stack, a sync with nothing to take in, a
+  // rename to the same name, and folds with nothing open: one that takes away a
+  // segment that stayed empty, and one with turn 9 outside.
+  run anActMayChangeNothingTest =
+    twoOnTwoBranches("anActMayChangeNothingTest")
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(LandBranch({ branch: b0 })))
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 5
+      .then(does(Sync({ segment: 5 })))
+      .then(does(BeginTurn({ session: one }))) // 6, 7
+      .then(does(Sync({ segment: 5 })))
+      .then(does(Sync({ segment: 5 })))
+      .then(does(RenameBranch({ branch: b0, name: "first" })))
+      .then(does(EndTurn({ session: one })))
+      .then(does(Sync({ segment: 5 })))
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 8
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(BeginTurn({ session: one }))) // 9, 10
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(DeleteBranch({ branch: b0 })))
+      .then(does(RestoreBranch({ branch: b0 })))
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 11
+
+  // Branch b1 is behind the tip when it is renamed, and when one sync takes in
+  // two turns, the second one open. It folds, and lands after branch b0. Both
+  // land again. The turns keep their numbers, and get new ones on the trunk.
+  // Branch b1 is deleted and restored behind the tip, and a third branch starts
+  // from it.
+  run twoBranchesLandInTurnTest =
+    twoOnTwoBranches("twoBranchesLandInTurnTest")
+      .then(does(BeginTurn({ session: one }))) // 5, 6
+      .then(does(EndTurn({ session: one })))
+      .then(does(BeginTurn({ session: two }))) // 7, 8
+      .then(does(EndTurn({ session: two })))
+      .then(does(OpenSegment({ branch: b1, session: one }))) // 9
+      .then(does(OpenSegment({ branch: b0, session: two }))) // 10
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(LandBranch({ branch: b0 })))
+      .then(does(RenameBranch({ branch: b1, name: "behind" })))
+      .then(does(BeginTurn({ session: one }))) // 11, 12
+      .then(does(AddItem({ session: one }))) // 13
+      .then(does(EndTurn({ session: one })))
+      .then(does(BeginTurn({ session: one }))) // 14, 15
+      .then(does(AddItem({ session: one }))) // 16
+      .then(does(Sync({ segment: 9 })))
+      .then(does(EndTurn({ session: one })))
+      .then(does(Sync({ segment: 9 })))
+      .then(does(FoldBranch({ branch: b1 })))
+      .then(does(LandBranch({ branch: b1 })))
+      .then(does(BeginSession({ harness: "codex", key: "one" }))) // 17
+      .then(does(BeginTurn({ session: 17 }))) // 18, 19
+      .then(does(EndTurn({ session: 17 })))
+      .then(does(OpenSegment({ branch: b1, session: 17 }))) // 20
+      .then(does(FoldBranch({ branch: b1 })))
+      .then(does(LandBranch({ branch: b1 })))
+      .then(does(BeginSession({ harness: "codex", key: "two" }))) // 21
+      .then(does(BeginTurn({ session: 21 }))) // 22, 23
+      .then(does(EndTurn({ session: 21 })))
+      .then(does(OpenSegment({ branch: b0, session: 21 }))) // 24
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(LandBranch({ branch: b0 })))
+      .then(does(DeleteBranch({ branch: b1 })))
+      .then(does(RestoreBranch({ branch: b1 })))
+      .then(does(StartBranch({ name: "third" }))) // 25
+
+  // Of three deleted branches the one in the middle is restored, beside one
+  // that has its name. Then the first of three is restored. A new branch is
+  // counted after all of them.
+  run deletedBranchesKeepTheirOrderTest =
+    begins("deletedBranchesKeepTheirOrderTest")
+      .then(does(StartBranch({ name: "first" }))) // 1
+      .then(does(StartBranch({ name: "second" }))) // 2
+      .then(does(StartBranch({ name: "" }))) // 3
+      .then(does(StartBranch({ name: "last" }))) // 4
+      .then(does(DeleteBranch({ branch: 3 })))
+      .then(does(DeleteBranch({ branch: 1 })))
+      .then(does(DeleteBranch({ branch: 2 })))
+      .then(does(RenameBranch({ branch: 4, name: "first" })))
+      .then(does(RestoreBranch({ branch: 1 })))
+      .then(does(RenameBranch({ branch: 1, name: "" })))
+      .then(does(DeleteBranch({ branch: 4 })))
+      .then(does(RestoreBranch({ branch: 3 })))
+      .then(does(StartBranch({ name: "first" }))) // 5
+
+  // Session two is a subagent's, sent by item 7. Its report, item 12, is linked
+  // to item 14, which came after the fold. It sent a subagent of another
+  // harness itself. Item 9 is linked to item 14 again when that is on the
+  // trunk. Then session two says turn 21.
+  run aSubagentWorksWhileItsSendersBranchFoldsTest =
+    twoOnTwoBranches("aSubagentWorksWhileItsSendersBranchFoldsTest")
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 5
+      .then(does(BeginTurn({ session: one }))) // 6, 7
+      .then(does(BeginTurn({ session: two }))) // 8, 9
+      .then(does(EndTurn({ session: one })))
+      .then(does(Sync({ segment: 5 })))
+      .then(does(StartSidethread({ session: two, sender: 7 }))) // 10, 11
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(AddItem({ session: two }))) // 12
+      .then(does(EndTurn({ session: two })))
+      .then(does(Sync({ segment: 11 })))
+      .then(does(BeginTurn({ session: one }))) // 13, 14
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 15
+      .then(does(AddLink({ sidethread: 10, inside: 12, outside: 14 })))
+      .then(does(BeginSession({ harness: "codex", key: "one" }))) // 16
+      .then(does(BeginTurn({ session: 16 }))) // 17, 18
+      .then(does(StartSidethread({ session: 16, sender: 9 }))) // 19, 20
+      .then(does(AddLink({ sidethread: 19, inside: 18, outside: 12 })))
+      .then(does(EndTurn({ session: one })))
+      .then(does(Sync({ segment: 15 })))
+      .then(does(FoldBranch({ branch: b0 })))
+      .then(does(LandBranch({ branch: b0 })))
+      .then(does(AddLink({ sidethread: 10, inside: 9, outside: 14 })))
+      .then(does(BeginTurn({ session: two }))) // 21, 22
+      .then(does(Sync({ segment: 11 })))
+
+  // The thread learns of the subagent when its sender's branch is deleted, and
+  // items in that branch are linked.
+  run aSidethreadStartsFromADeletedBranchTest =
+    twoOnTwoBranches("aSidethreadStartsFromADeletedBranchTest")
+      .then(does(OpenSegment({ branch: b0, session: one }))) // 5
+      .then(does(BeginTurn({ session: one }))) // 6, 7
+      .then(does(AddItem({ session: one }))) // 8
+      .then(does(BeginTurn({ session: two }))) // 9, 10
+      .then(does(AddItem({ session: two }))) // 11
+      .then(does(EndTurn({ session: one })))
+      .then(does(Sync({ segment: 5 })))
+      .then(does(DeleteBranch({ branch: b0 })))
+      .then(does(StartSidethread({ session: two, sender: 7 }))) // 12, 13
+      .then(does(AddLink({ sidethread: 12, inside: 10, outside: 8 })))
+
+  // Any sequence of the acts. A look is a step too, so 50 acts are 100 steps.
+
+  action anyRun: bool = acts(NewThread({ sequence: "a random sequence" }))
 
   action anyStep: bool = match lastAction {
-    | Look(_) => anyAct
+    | Look(look) => anyAct(look.possible)
     | _ => looks
+  }
+
+  // Any one act that is possible. The acts are in the groups of the machine's
+  // `step`, but the last two groups share one place, and a fold, a land and a
+  // sync that would change nothing are passed over. So more of the runs come to
+  // a land.
+  action anyAct(can: Possible): bool = any {
+    harnessActs(can),
+    copyActs(can),
+    settleActs(can),
+    any { branchActs(can), sidethreadActs(can) },
+  }
+
+  action harnessActs(can: Possible): bool = any {
+    all {
+      sessions.size() < 3,
+      {
+        nondet its = can.beginSession.oneOf()
+        acts(BeginSession({ harness: its._1, key: its._2 }))
+      },
+    },
+    { nondet id = can.beginTurn.oneOf() acts(BeginTurn({ session: id })) },
+    { nondet id = can.addItem.oneOf() acts(AddItem({ session: id })) },
+    { nondet id = can.endTurn.oneOf() acts(EndTurn({ session: id })) },
+  }
+
+  action copyActs(can: Possible): bool = any {
+    {
+      nondet its = can.openSegment.oneOf()
+      acts(OpenSegment({ branch: its._1, session: its._2 }))
+    },
+    {
+      nondet id = can.sync
+        .filter(id => segment_acts::sync(sessions, thread, id) != thread)
+        .oneOf()
+      acts(Sync({ segment: id }))
+    },
+  }
+
+  action settleActs(can: Possible): bool = any {
+    {
+      nondet id = can.foldBranch
+        .filter(id => branch_acts::foldBranch(thread, id) != thread)
+        .oneOf()
+      acts(FoldBranch({ branch: id }))
+    },
+    {
+      nondet id = can.landBranch
+        .filter(id => branch_acts::landBranch(thread, id) != thread)
+        .oneOf()
+      acts(LandBranch({ branch: id }))
+    },
+  }
+
+  action branchActs(can: Possible): bool = any {
+    all {
+      branchesOf(thread).size() < 2,
+      { nondet name = NAMES.oneOf() acts(StartBranch({ name: name })) },
+    },
+    {
+      nondet id = can.renameBranch.oneOf()
+      nondet name = NAMES.oneOf()
+      acts(RenameBranch({ branch: id, name: name }))
+    },
+    {
+      nondet id = can.deleteBranch.oneOf()
+      acts(DeleteBranch({ branch: id }))
+    },
+    {
+      nondet id = can.restoreBranch.oneOf()
+      acts(RestoreBranch({ branch: id }))
+    },
+  }
+
+  action sidethreadActs(can: Possible): bool = any {
+    {
+      nondet its = can.startSidethread.oneOf()
+      acts(StartSidethread({ session: its._1, sender: its._2 }))
+    },
+    {
+      nondet its = can.addLink.oneOf()
+      acts(AddLink({ sidethread: its._1, inside: its._2, outside: its._3 }))
+    },
   }
 }
