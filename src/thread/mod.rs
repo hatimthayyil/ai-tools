@@ -4,6 +4,7 @@
 mod backup;
 mod cli;
 pub mod complete;
+mod holder;
 pub mod id;
 pub mod model;
 pub mod record;

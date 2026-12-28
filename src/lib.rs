@@ -1,6 +1,7 @@
 pub mod app;
 pub mod backup;
 pub mod command;
+pub mod converse;
 pub mod error;
 pub mod file;
 pub mod git;
@@ -13,6 +14,7 @@ pub mod log;
 pub mod memory;
 pub mod notes;
 pub mod page;
+pub mod pid;
 pub mod progress;
 pub mod project;
 pub mod prompt;

@@ -635,7 +635,7 @@ fn unescape(s: &str) -> String {
 }
 
 /// The text of a string or of content blocks; an image is `[image]`.
-fn text(content: &Value) -> String {
+pub(super) fn text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(blocks) => blocks
