@@ -3,50 +3,81 @@
 //! The Rust of `spec/thread/`. Each file but `refused.rs` has the name of the specification's file
 //! that it follows, and each type and act has its definition from there.
 //!
-//! An act is a method that changes the [`Thread`]. Its condition is the method `can_…` beside it.
-//! An act whose condition does not hold is [`Refused`] and changes nothing. The caller gives the
-//! ids.
+//! There are two steps. The harness writes: its acts are methods that change the [`Sessions`]. The
+//! thread copies: its acts are methods that change the [`Thread`], and are given the sessions to
+//! read. So no act changes both.
 //!
-//! The sessions stay with the harness, so they are not here. A type may not enforce all of its
-//! definition: that no two things have the same id is up to the caller.
+//! An act's condition is the method `can_…` beside it. An act whose condition does not hold is
+//! [`Refused`]: it changes nothing and says why. An act also refuses an id that is taken; its
+//! condition is not given the id.
+//!
+//! The caller gives the ids, and sees to it that no two things have the same one. It reads the
+//! sessions from the harness's files, and must read a turn the same way each time. It gives an act
+//! each session as it is now: Land and Open a segment can shut out what a session has said since it
+//! was read, and there is no error.
 
+mod address;
 mod branch;
 mod branch_acts;
+mod copy;
+mod harness_acts;
 mod number;
 mod refused;
 mod segment;
 mod segment_acts;
+mod session;
 mod sidethread;
 mod sidethread_acts;
 mod thread_acts;
 mod thread_segments;
 mod trunk;
 mod turn;
-mod turn_acts;
 
 use std::collections::BTreeMap;
 
 pub use self::{
-    branch::{Base, Branch, Stack, view},
-    number::{item_number, segment_number, turn_number},
+    address::{
+        Address, ItemAddress, NotAnAddress, Place, Run, TurnAddress, address_in_sidethread,
+        address_of_branch, address_of_item, address_of_sidethread, address_on_branch,
+        address_on_trunk,
+    },
+    branch::{Base, Branch, Name, Stack, view},
+    number::{
+        number_in_sidethread, number_in_turn, number_on_branch, number_on_trunk, own_turns_of,
+        turns_on_trunk,
+    },
     refused::Refused,
-    segment::{Segment, State},
+    segment::{Segment, turns_of},
+    session::{Harness, Session, Sessions},
     sidethread::{Link, Sidethread},
     trunk::{LandedSegment, Trunk, segments_of_trunk, tip},
-    turn::{Id, Item, Turn},
+    turn::{Id, Item, State, Turn},
 };
 
-/// An id, a trunk, a set of branches, an ordered list of deleted branches, and a set of
-/// sidethreads. Each of its branches has its own name. Each deleted branch has the name it had.
+/// An id, a trunk, a set of branches, an ordered list of deleted branches, and a set of sidethreads.
+/// No two of its branches and deleted branches have the same count. No two of its sidethreads have
+/// the same count. The segments of a thread are those of its trunk, of the stacks of its branches
+/// and deleted branches, and of its sidethreads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thread {
     pub id: Id,
     pub trunk: Trunk,
-    /// By name, so that no two have the same one.
-    pub branches: BTreeMap<String, Branch>,
-    /// Each with the name it had, in the order in which they were deleted. Two of them may have had
-    /// the same name.
-    pub deleted_branches: Vec<(String, Branch)>,
-    /// A set: their order has no meaning. `==` does compare it.
-    pub sidethreads: Vec<Sidethread>,
+    /// By id.
+    pub branches: BTreeMap<Id, Branch>,
+    /// In the order in which they were deleted.
+    pub deleted_branches: Vec<Branch>,
+    /// By id.
+    pub sidethreads: BTreeMap<Id, Sidethread>,
+}
+
+impl Thread {
+    /// The branch with this id. A deleted branch is not one of the thread's branches.
+    fn branch(&self, id: Id) -> Result<&Branch, Refused> {
+        self.branches.get(&id).ok_or(Refused::NoBranch(id))
+    }
+
+    /// The same, to be changed.
+    fn branch_mut(&mut self, id: Id) -> Result<&mut Branch, Refused> {
+        self.branches.get_mut(&id).ok_or(Refused::NoBranch(id))
+    }
 }
