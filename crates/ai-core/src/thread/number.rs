@@ -1,31 +1,48 @@
-//! The numbers that people and the assistant read and type, as in `12.3`: turn 12, item 3.
+//! The numbers of turns and items, which never change.
 //!
-//! Number: Counted from 0. Of a segment in a trunk or in a view: its position among the segments
-//! there. Of a turn in a trunk, in a view or in a sidethread: its position among the turns there,
-//! taken in order. Of an item: its position in its turn.
+//! Number: Counted from 0. Of a turn on a trunk: its position among the trunk's turns. Of a turn of
+//! a branch: its position among the branch's own turns, which are those of the trunk's segments with
+//! the branch's id, then those of its stack, taken in order. Of a turn of a sidethread: its position
+//! in the sidethread's segment. Of an item: its position in its turn.
 //!
-//! What is not there has no number.
+//! What is not there has no number. The addresses in `address.rs` are made of these numbers.
 
-use super::{Id, Segment, Turn};
+use super::{Branch, Id, LandedSegment, Sidethread, Turn, segment::turns_of, segments_of_trunk};
 
-/// The number of the segment with this id, among the segments of a trunk or of a view.
-pub fn segment_number<'a>(
-    segments: impl IntoIterator<Item = &'a Segment>,
-    id: Id,
-) -> Option<usize> {
-    segments.into_iter().position(|segment| segment.id == id)
+/// The turns on a trunk, in their order.
+pub fn turns_on_trunk(trunk: &[LandedSegment]) -> impl Iterator<Item = &Turn> {
+    turns_of(segments_of_trunk(trunk))
 }
 
-/// The number of the turn with this id, among the turns of a trunk, of a view, or of a sidethread's
-/// one segment.
-pub fn turn_number<'a>(segments: impl IntoIterator<Item = &'a Segment>, id: Id) -> Option<usize> {
-    segments
-        .into_iter()
-        .flat_map(|segment| &segment.turns)
-        .position(|turn| turn.id == id)
+/// A branch's own turns, in their order: the ones it has landed, then the ones of its stack.
+pub fn own_turns_of<'a>(
+    trunk: &'a [LandedSegment],
+    branch: &'a Branch,
+) -> impl Iterator<Item = &'a Turn> {
+    let landed = trunk
+        .iter()
+        .filter(|landed| landed.branch_id == branch.id)
+        .map(|landed| &landed.segment);
+    turns_of(landed.chain(&branch.stack))
+}
+
+/// The number of the turn with this id, on a trunk.
+pub fn number_on_trunk(trunk: &[LandedSegment], turn_id: Id) -> Option<usize> {
+    turns_on_trunk(trunk).position(|turn| turn.id == turn_id)
+}
+
+/// The number of the turn with this id, on its branch.
+pub fn number_on_branch(trunk: &[LandedSegment], branch: &Branch, turn_id: Id) -> Option<usize> {
+    own_turns_of(trunk, branch).position(|turn| turn.id == turn_id)
+}
+
+/// The number of the turn with this id, in its sidethread.
+pub fn number_in_sidethread(sidethread: &Sidethread, turn_id: Id) -> Option<usize> {
+    let mut turns = sidethread.segment.turns.iter();
+    turns.position(|turn| turn.id == turn_id)
 }
 
 /// The number of the item with this id, in its turn.
-pub fn item_number(turn: &Turn, id: Id) -> Option<usize> {
-    turn.items.iter().position(|item| item.id == id)
+pub fn number_in_turn(turn: &Turn, item_id: Id) -> Option<usize> {
+    turn.items.iter().position(|item| item.id == item_id)
 }
