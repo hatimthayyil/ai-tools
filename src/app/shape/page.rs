@@ -1,31 +1,62 @@
 //! The pages of a thread's shape, as HTML. maud escapes every value put into it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use ai_core::thread::{self as core, Id, Segment, Sidethread, State, turn_number, view};
+use ai_core::thread::{self as core, Id, Segment, Sidethread, State, view};
 use app_core::ThreadId;
-use jiff::Timestamp;
 use maud::{DOCTYPE, Html, html};
+use serde_json::Value;
 
-use super::kept::Read;
+use super::kept::{Call, Link, Read, Says};
 use crate::{
     app::{
         address, markdown,
         page::{self, full, time},
         said,
     },
+    error,
     harness::Framed,
     text::plural,
     thread::{
         Kind,
         render::marker,
-        shape::{Holder, MAIN, Misfit, Place, Why, number, ranges},
+        shape::{Holder, MAIN, Misfit, Place, Why, ranges},
     },
 };
 
 /// The most items a page draws, and the most misfits that one lists. More are in further parts, each with
 /// an address of its own.
 const PART: usize = 250;
+
+/// The most of a text of a tool call that is shown at once: so many lines, and no more than so many letters. A
+/// call shows no more fields than a text has lines. The rest is a click away.
+const LINES: usize = 40;
+const LETTERS: usize = 4000;
+
+/// The most letters of a text that stands on the line of its name.
+const SHORT: usize = 80;
+
+/// The most letters of what a call was asked on the line that stands for it. The page cuts it where its
+/// width ends.
+const ASKED: usize = 200;
+
+/// Where the most telling part of what a tool was given is, for the tools of all harnesses: the first of these
+/// that it has. One that has none is told by the first text in it.
+const TELLING: [&str; 13] = [
+    "command",
+    "cmd",
+    "file_path",
+    "pattern",
+    "query",
+    "url",
+    "description",
+    "subject",
+    "summary",
+    "skill",
+    "message",
+    "path",
+    "prompt",
+];
 
 /// A branch: the segments of its view, each a link to a page of its own.
 pub fn branch(read: &Read, name: &str) -> Option<Html> {
@@ -34,16 +65,17 @@ pub fn branch(read: &Read, name: &str) -> Option<Html> {
     let branch = thread.branches.get(name)?;
     let view: Vec<&Segment> = view(&thread.trunk, branch).collect();
     let (trunk, stack) = view.split_at(view.len() - branch.stack.len());
+    let holder = Holder::Branch(branch.id);
     let row = |n: usize, segment: &Segment| {
         html! {
             article.block {
-                a href=(super::segment(&read.thread, name, n, 1)) { "Segment " (n) }
-                " " (about(read, &view, segment))
+                a.enter href=(super::segment(&read.thread, name, n, 1)) { "Segment " (n) }
+                " " (about(read, segment))
             }
         }
     };
     let head = html! {
-        p { "Branch " b dir="auto" { (name) } }
+        p { "Branch " b { (shape.holder(holder)) } " " span dir="auto" { (name) } }
         p.quiet { "Read at " (time(&read.at, full(&read.at))) ", in UTC" }
     };
     let body = html! {
@@ -55,7 +87,7 @@ pub fn branch(read: &Read, name: &str) -> Option<Html> {
         article.block {
             p.quiet { "Each is reached from the items that it is linked with too." }
             @if !thread.sidethreads.is_empty() {
-                p { a href=(super::sidethreads(&read.thread, 1)) { "All sidethreads" } }
+                p { a.enter href=(super::sidethreads(&read.thread, 1)) { "All sidethreads" } }
             }
         }
         h2.turn { span { "What of the thread did not fit" } }
@@ -64,7 +96,7 @@ pub fn branch(read: &Read, name: &str) -> Option<Html> {
                 p.quiet { "Nothing" }
             } @else {
                 ul { @for (why, all) in &by_kind(read) { li { (total(read, *why, all)) } } }
-                p { a href=(super::misfits(&read.thread, 1)) { "Each of them" } }
+                p { a.enter href=(super::misfits(&read.thread, 1)) { "Each of them" } }
             }
         }
     };
@@ -77,44 +109,71 @@ pub fn segment(read: &Read, name: &str, n: usize, part: usize) -> Option<Html> {
     let thread = &read.shape.thread;
     let branch = thread.branches.get(name)?;
     let segments: Vec<&Segment> = view(&thread.trunk, branch).collect();
-    let shown = Shown {
-        read,
-        holder: Holder::Branch(branch.id),
-        segment: segments.get(n)?,
-        segments: &segments,
-    };
+    let segment = segments.get(n)?;
+    let mut shown = Shown::new(read, Holder::Branch(branch.id));
     let to = |n: usize| super::segment(&read.thread, name, n, 1);
     let head = html! {
-        p { a href=(super::branch(&read.thread, name)) { "Branch " span dir="auto" { (name) } } }
+        p {
+            a.up href=(super::branch(&read.thread, name)) {
+                "Branch " (read.shape.holder(shown.holder)) " " span dir="auto" { (name) }
+            }
+        }
         p {
             @if let Some(before) = n.checked_sub(1) { a href=(to(before)) { "Segment " (before) } " " }
             b { "Segment " (n) }
             @if n + 1 < segments.len() { " " a href=(to(n + 1)) { "Segment " (n + 1) } }
         }
-        p.quiet { (about(read, &segments, shown.segment)) }
+        p.quiet { (about(read, segment)) }
     };
-    let body = shown.part(part, |part| super::segment(&read.thread, name, n, part))?;
+    // What comes before the first part is the last part of the segment before.
+    let beside = |n: usize, part: usize| {
+        let url = super::segment(&read.thread, name, n, part);
+        (format!("Segment {n}"), url)
+    };
+    let before = n
+        .checked_sub(1)
+        .map(|n| beside(n, count(size(segments[n]))));
+    let ways = Ways {
+        to: &|part| super::segment(&read.thread, name, n, part),
+        before,
+        after: (n + 1 < segments.len()).then(|| beside(n + 1, 1)),
+    };
+    let body = shown.part(segment, part, ways)?;
     let title = format!("branch {name}, segment {n}");
     Some(whole(&read.thread, &title, &head, &body))
+}
+
+/// What a link to the page of the one branch says.
+fn the_branch(read: &Read) -> Html {
+    let branch = read.shape.thread.branches.get(MAIN);
+    let holder = branch.map(|branch| Holder::Branch(branch.id));
+    html! { "Branch " @if let Some(holder) = holder { (read.shape.holder(holder)) " " } (MAIN) }
 }
 
 /// A part of a sidethread, and each place where it is linked.
 pub fn sidethread(read: &Read, id: Id, part: usize) -> Option<Html> {
     let shape = &read.shape;
     let Sidethread { segment, links, .. } = shape.thread.sidethreads.iter().find(|s| s.id == id)?;
-    let shown = Shown {
-        read,
-        holder: Holder::Sidethread(id),
-        segment,
-        segments: &[segment],
-    };
+    let mut shown = Shown::new(read, Holder::Sidethread(id));
     let task = task(read, segment);
+    // Up from here is the item that started it.
+    let from = links.first().and_then(|&(one, other)| {
+        let mut ends = [one, other].into_iter();
+        let place =
+            ends.find_map(|id| read.places.get(&id).filter(|p| p.holder != shown.holder))?;
+        Some((
+            shape.address(place),
+            url(read, place, &shape.address(place))?,
+        ))
+    });
     let head = html! {
-        p { a href=(super::of(&read.thread)) { "Branch " (MAIN) } }
-        p { "Sidethread: " b dir="auto" { (task) } }
-        p.quiet { (about(read, &[segment], segment)) }
+        p { a href=(super::of(&read.thread)) { (the_branch(read)) } }
+        p { "Sidethread " b { (shape.holder(shown.holder)) } " " b dir="auto" { (task) } }
+        @if let Some((address, url)) = from { p { a.up href=(url) { "Back to " (address) } } }
+        p.quiet { (about(read, segment)) }
     };
-    let feed = shown.part(part, |part| super::sidethread(&read.thread, id, part))?;
+    let to = |part| super::sidethread(&read.thread, id, part);
+    let feed = shown.part(segment, part, Ways::to(&to))?;
     let body = html! {
         h2.turn { span { "Links: " (links.len()) } }
         article.block { (shown.links(links)) }
@@ -132,28 +191,25 @@ pub fn sidethread(read: &Read, id: Id, part: usize) -> Option<Html> {
 pub fn sidethreads(read: &Read, part: usize) -> Option<Html> {
     let all = &read.shape.thread.sidethreads;
     let to = |part| super::sidethreads(&read.thread, part);
-    let (from, more) = parts(part, all.len(), "sidethread", to)?;
+    let (from, more) = parts(part, all.len(), "sidethread", Ways::to(&to))?;
     let head = html! {
-        p { a href=(super::of(&read.thread)) { "Branch " (MAIN) } }
+        p { a.up href=(super::of(&read.thread)) { (the_branch(read)) } }
         p { "Sidethreads" }
     };
     let body = html! {
         (more)
         h2.turn { span { "Sidethreads: " (all.len()) } }
         @for Sidethread { id, segment, links } in all.iter().skip(from).take(PART) {
-            @let shown = Shown {
-                read,
-                holder: Holder::Sidethread(*id),
-                segment,
-                segments: &[segment],
-            };
+            @let shown = Shown::new(read, Holder::Sidethread(*id));
             article.block {
-                a href=(super::sidethread(&read.thread, *id, 1)) dir="auto" { (task(read, segment)) }
-                " " span.quiet { (about(read, &[segment], segment)) }
+                a.enter.in href=(super::sidethread(&read.thread, *id, 1)) {
+                    (read.shape.holder(shown.holder)) " " span dir="auto" { (task(read, segment)) }
+                }
+                " " span.quiet { (about(read, segment)) }
                 (shown.links(links))
             }
         }
-        (more)
+        div #end { (more) }
     };
     Some(whole(&read.thread, "sidethreads", &head, &body))
 }
@@ -166,10 +222,10 @@ pub fn misfits(read: &Read, part: usize) -> Option<Html> {
         .flat_map(|(why, of)| of.iter().map(|&n| (*why, n)));
     let rows: Vec<(Why, usize)> = rows.collect();
     let to = |part| super::misfits(&read.thread, part);
-    let (from, more) = parts(part, rows.len(), "misfit", to)?;
+    let (from, more) = parts(part, rows.len(), "misfit", Ways::to(&to))?;
     let head = html! {
         p { "What of the thread did not fit" }
-        p { a href=(super::of(&read.thread)) { "Branch " (MAIN) } }
+        p { a.up href=(super::of(&read.thread)) { (the_branch(read)) } }
     };
     let shown = &rows[from..rows.len().min(from + PART)];
     let body = html! {
@@ -184,7 +240,7 @@ pub fn misfits(read: &Read, part: usize) -> Option<Html> {
                 ul.links { @for &(_, n) in of { li { (misfit(read, n)) } } }
             }
         }
-        (more)
+        div #end { (more) }
     };
     Some(whole(&read.thread, "what did not fit", &head, &body))
 }
@@ -235,77 +291,127 @@ fn mark(misfit: &Misfit) -> String {
     format!("m{}", misfit.id().0)
 }
 
-/// A segment on a page of its own.
+/// What draws the items of a thread, for a page about one branch or sidethread, `holder`.
 struct Shown<'r> {
     read: &'r Read,
     holder: Holder,
-    segment: &'r Segment,
-    /// All that its turns are numbered among.
-    segments: &'r [&'r Segment],
+    /// The items on the page.
+    here: HashSet<Id>,
+}
+
+/// The turns of a page, as far as they are drawn.
+#[derive(Default)]
+struct Feed {
+    /// Each turn: its address, its bar and its blocks.
+    turns: Vec<(String, Html, Vec<Html>)>,
+    /// The lines of the tool calls since the last other block.
+    calls: Vec<Html>,
+}
+
+impl Feed {
+    fn turn(&mut self, address: String, bar: Html) {
+        self.end_calls();
+        self.turns.push((address, bar, Vec::new()));
+    }
+
+    fn block(&mut self, block: Html) {
+        self.end_calls();
+        if let Some((.., blocks)) = self.turns.last_mut() {
+            blocks.push(block);
+        }
+    }
+
+    /// Calls that stand next to each other are in one block.
+    fn end_calls(&mut self) {
+        let calls = std::mem::take(&mut self.calls);
+        if !calls.is_empty() {
+            self.block(html! { article.block.tools { @for call in &calls { (call) } } });
+        }
+    }
+
+    fn html(mut self) -> Html {
+        self.end_calls();
+        html! {
+            @for (address, bar, blocks) in &self.turns {
+                section id=(address) { (bar) @for block in blocks { (block) } }
+            }
+        }
+    }
 }
 
 impl<'r> Shown<'r> {
-    /// The bars, blocks and marks of a part, between the links to its neighbours. None if there is no such
-    /// part. `to` gives the address of one.
-    fn part(&self, part: usize, to: impl Fn(usize) -> String) -> Option<Html> {
-        let first = self.segment.turns.first()?;
-        let first = turn_number(self.segments.iter().copied(), first.id)?;
-        let turns = (first..).zip(&self.segment.turns);
-        let items = turns.flat_map(|(t, turn)| (0..).zip(&turn.items).map(move |i| (t, turn, i)));
-        let (from, more) = parts(part, size(self.segment), "item", to)?;
-        let mut feed: Vec<Html> = Vec::new();
-        let mut run = Run::default();
-        for (t, turn, (i, item)) in items.skip(from).take(PART) {
-            if i == 0 || feed.is_empty() {
-                run.end(self, &mut feed);
-                feed.push(self.bar(t, turn, i > 0));
-            }
-            self.marks(&self.read.before, item.id, &mut run, &mut feed);
-            let at = number(t, i);
-            let kind = self.read.items.get(&item.id).map(|of| &of.kind);
-            match kind {
-                Some(Kind::ToolCall { .. }) => run.add(at, item.id, true),
-                Some(Kind::ToolResult { .. }) => run.add(at, item.id, false),
-                _ => {
-                    run.end(self, &mut feed);
-                    feed.push(self.block(at, item));
-                }
-            }
-            self.marks(&self.read.after, item.id, &mut run, &mut feed);
+    fn new(read: &'r Read, holder: Holder) -> Shown<'r> {
+        Shown {
+            read,
+            holder,
+            here: HashSet::new(),
         }
-        run.end(self, &mut feed);
-        Some(html! { (more) @for piece in &feed { (piece) } (more) })
     }
 
-    fn bar(&self, number: usize, turn: &core::Turn, is_continued: bool) -> Html {
-        let first = turn.items.first().map(|item| item.id);
-        let at = first.and_then(|id| self.time(id));
+    /// The turns and marks of a part of `segment`, between the links to its neighbours. None if there is no
+    /// such part.
+    fn part(&mut self, segment: &Segment, part: usize, ways: Ways) -> Option<Html> {
+        let (from, more) = parts(part, size(segment), "item", ways)?;
+        let turns = segment.turns.iter();
+        let items = turns.flat_map(|turn| (0..).zip(&turn.items).map(move |i| (turn, i)));
+        let items: Vec<(&core::Turn, (usize, &core::Item))> = items.skip(from).take(PART).collect();
+        self.here = items.iter().map(|(_, (_, item))| item.id).collect();
+        let mut feed = Feed::default();
+        for (turn, (i, item)) in items {
+            if i == 0 || feed.turns.is_empty() {
+                let address = turn_address(self.read, turn);
+                let bar = self.bar(&address, turn, i > 0);
+                feed.turn(address, bar);
+            }
+            self.marks(&self.read.before, item.id, &mut feed);
+            match self.read.items.get(&item.id).map(|of| &of.says) {
+                // It is on the line of its call.
+                Some(Says::Output {
+                    call: Some(call), ..
+                }) if self.here.contains(call) => {}
+                Some(Says::Call { .. } | Says::Output { .. }) => {
+                    feed.calls
+                        .push(self.call(item.id, &under_line(item.id, &html! {})));
+                }
+                Some(Says::Words(_)) | None => feed.block(self.block(item.id)),
+            }
+            self.marks(&self.read.after, item.id, &mut feed);
+        }
+        Some(html! { (more) (feed.html()) div #end { (more) } })
+    }
+
+    fn bar(&self, address: &str, turn: &core::Turn, is_continued: bool) -> Html {
+        let first = turn.items.first();
+        let at = first.and_then(|item| Some(self.read.items.get(&item.id)?.at));
         html! {
             h2.turn {
-                span { "Turn " (number) @if is_continued { ", continued" } }
+                span {
+                    "Turn " a.here href={ "#" (address) } { (address) }
+                    @if is_continued { ", continued" }
+                }
                 @if let Some(at) = &at { " " (time(at, full(at))) }
             }
         }
     }
 
-    fn time(&self, item: Id) -> Option<Timestamp> {
-        self.read.items.get(&item).map(|item| item.at)
-    }
-
     /// An item that is a block by itself.
-    fn block(&self, at: String, item: &core::Item) -> Html {
-        let stored = self.read.items.get(&item.id);
-        let (class, says) = match stored.map(|of| (&of.kind, of.harness)) {
+    fn block(&self, id: Id) -> Html {
+        let stored = self.read.items.get(&id);
+        let (class, says) = match stored.map(|of| (&of.says, of.harness)) {
             // The user does not speak to a subagent; what reads as his words there is what it was given.
-            Some((Kind::User(t), _)) if matches!(self.holder, Holder::Sidethread(_)) => (
-                "agent",
-                said::message(&html! { "Task" }, None, &markdown::html(t)),
-            ),
-            Some((Kind::User(t), _)) => (
+            Some((Says::Words(Kind::User(t)), _))
+                if matches!(self.holder, Holder::Sidethread(_)) =>
+            {
+                (
+                    "agent",
+                    said::message(&html! { "Task" }, None, &markdown::html(t)),
+                )
+            }
+            Some((Says::Words(Kind::User(t)), _)) => (
                 "user",
                 said::message(&html! { "You" }, None, &markdown::typed(t)),
             ),
-            Some((Kind::Work { from, text }, harness)) => {
+            Some((Says::Words(Kind::Work { from, text }), harness)) => {
                 let framed = harness.map_or_else(|| Framed::bare(text), |h| h.adapter().open(text));
                 let who = html! { "Agent: " span dir="auto" { (from) } };
                 let text = markdown::html(&framed.body);
@@ -314,66 +420,108 @@ impl<'r> Shown<'r> {
                     said::message(&who, framed.notice.as_deref(), &text),
                 )
             }
-            Some((Kind::Text(t), _)) => (
+            Some((Says::Words(Kind::Text(t)), _)) => (
                 "assistant",
                 said::message(&html! { "Assistant" }, None, &markdown::html(t)),
             ),
-            Some((Kind::Marker(m), _)) => ("marker", html! { p { (marker(m)) (said::reason(m)) } }),
-            Some((Kind::ToolCall { .. } | Kind::ToolResult { .. }, _)) | None => (
+            Some((Says::Words(Kind::Marker(m)), _)) => {
+                ("marker", html! { p { (marker(m)) (said::reason(m)) } })
+            }
+            Some(_) | None => (
                 "marker",
                 html! { p.error { "The reader did not say what kind of item this is." } },
             ),
         };
-        self.article(class, &[(at, item.id)], &says)
-    }
-
-    /// A block of one item or more, with their numbers, and the way to what each is linked with. The first
-    /// number is the block's id.
-    fn article<'i>(&self, class: &str, items: &'i [(String, Id)], says: &Html) -> Html {
-        let (Some((id, _)), Some((last, _))) = (items.first(), items.last()) else {
-            return html! {};
-        };
-        let numbers = match items.len() {
-            1 => id.clone(),
-            _ => format!("{id} to {last}"),
-        };
-        let linked = |(at, id): &'i (String, Id)| Some((at, self.read.links.get(id)?));
-        let linked: Vec<(&String, &Vec<Id>)> = items.iter().filter_map(linked).collect();
+        let address = self.address(id);
         html! {
-            article.block.(class) id=(id) {
-                a.place href={ "#" (id) } { (numbers) }
+            article.block.(class) id=(address) {
+                a.place href={ "#" (address) } { (address) }
                 (says)
-                @if !linked.is_empty() {
-                    ul.links {
-                        @for (at, others) in linked {
-                            li id=[(at != id).then_some(at)] {
-                                @if items.len() > 1 { (at) ": " }
-                                @for (n, &other) in others.iter().enumerate() {
-                                    @if n > 0 { ", " }
-                                    (self.link(other))
-                                }
-                            }
-                        }
-                    }
-                }
+                (self.linked(&[id]))
             }
         }
     }
 
-    /// The way to an item that one here is linked with.
-    fn link(&self, other: Id) -> Html {
+    /// The line of a tool call and its output, or of an output whose call is not on the page. It leads to
+    /// what the two say, and `inside` is what of that is shown already.
+    fn call(&self, id: Id, inside: &Html) -> Html {
+        let (call, output) = match self.read.items.get(&id).map(|item| &item.says) {
+            Some(Says::Call { output, .. }) => (Some(id), *output),
+            Some(Says::Output { call, .. }) => (*call, Some(id)),
+            _ => (None, None),
+        };
+        let says = |id: Option<Id>| self.read.items.get(&id?).map(|item| &item.says);
+        let asked = match (call, says(call)) {
+            (Some(call), Some(Says::Call { row, .. })) => Some(row.read(call)),
+            _ => None,
+        };
+        let is_error = matches!(says(output), Some(Says::Output { is_error: true, .. }));
+        let address = self.address(id);
+        let own: Vec<Id> = [call, output].into_iter().flatten().collect();
+        html! {
+            div.use id=(address) {
+                a.ask href=(super::call(&self.read.thread, id, false)) {
+                    @if call != Some(id) { "Output of " }
+                    @match asked {
+                        Some(Ok(Kind::ToolCall { name, input, .. })) => {
+                            b dir="auto" { (name) } " " code dir="ltr" { (told(&input)) }
+                        }
+                        Some(Ok(_)) => span.error { "The store has no tool call here." },
+                        Some(Err(e)) => span.error dir="auto" { (error::line(&e)) },
+                        None => "a call that is not in the thread",
+                    }
+                }
+                span.places {
+                    @if is_error { span.error { "failed" } } @else if output.is_none() { span.quiet.waits { "no output" } }
+                    @for &part in &own { " " (self.place(part, id)) }
+                }
+                (inside)
+                (self.linked(&own))
+            }
+        }
+    }
+
+    /// The address of `id`, one of the two items on the line of `line`. On this page the one that is not the
+    /// line's own is found by it here.
+    fn place(&self, id: Id, line: Id) -> Html {
+        let address = self.address(id);
+        let place = self.read.places.get(&id);
+        let is_here = self.here.contains(&id);
+        let own = format!("#{address}");
+        let url = match is_here {
+            true => Some(own),
+            false => place.and_then(|place| url(self.read, place, &address)),
+        };
+        html! {
+            a.place id=[(is_here && id != line).then_some(&address)] href=[url] { (address) }
+        }
+    }
+
+    /// The ways to what some items are linked with.
+    fn linked(&self, items: &[Id]) -> Html {
+        let links = items.iter().filter_map(|id| self.read.links.get(id));
+        let links: Vec<&Link> = links.flatten().collect();
+        html! {
+            @if !links.is_empty() {
+                ul.links { @for link in links { li { (self.link(link)) } } }
+            }
+        }
+    }
+
+    fn link(&self, link: &Link) -> Html {
+        let place = self.read.places.get(&link.other);
         let sidethreads = &self.read.shape.thread.sidethreads;
-        let place = self.read.places.get(&other);
         let sidethread = place.and_then(|place| match place.holder {
-            Holder::Sidethread(id) => sidethreads.iter().find(|s| s.id == id),
+            Holder::Sidethread(id) if link.leads_in => sidethreads.iter().find(|s| s.id == id),
             _ => None,
         });
-        html! {
-            @match sidethread {
-                Some(s) => { "Sidethread " b dir="auto" { (task(self.read, &s.segment)) } ", " },
-                None => "Linked with ",
+        match sidethread {
+            Some(s) => {
+                let says =
+                    html! { "Sidethread " b dir="auto" { (task(self.read, &s.segment)) } " " };
+                self.way(link.other, "enter in", &says)
             }
-            (self.address(other))
+            None => html! { "Linked with " (self.way(link.other, "enter", &html! {})) },
         }
     }
 
@@ -387,34 +535,38 @@ impl<'r> Shown<'r> {
             ul.links {
                 @for &(one, other) in links {
                     @let (own, other) = if is_own(&one) { (one, other) } else { (other, one) };
-                    li { (self.address(own)) " with " (self.address(other)) }
+                    li {
+                        (self.way(own, "", &html! {})) " with " (self.way(other, "enter", &html! {}))
+                    }
                 }
             }
         }
     }
 
-    /// The address of an item, which leads to it.
-    fn address(&self, item: Id) -> Html {
-        let Some(place) = self.read.places.get(&item) else {
-            return html! { "?" };
-        };
-        let address = self.read.shape.address(place, self.holder);
+    /// The way to an item: `says`, and its address.
+    fn way(&self, item: Id, class: &str, says: &Html) -> Html {
+        let address = self.address(item);
+        let place = self.read.places.get(&item);
         html! {
-            @match url(self.read, place, &number(place.turn, place.item)) {
-                Some(url) => a href=(url) { (address) },
-                None => (address),
+            @match place.and_then(|place| url(self.read, place, &address)) {
+                Some(url) => a.(class) href=(url) { (says) (address) },
+                None => { (says) (address) },
             }
         }
     }
 
+    fn address(&self, item: Id) -> String {
+        let place = self.read.places.get(&item);
+        place.map_or("?".into(), |place| self.read.shape.address(place))
+    }
+
     /// Marks the misfits that `at` has for `item`.
-    fn marks(&self, at: &HashMap<Id, Vec<usize>>, item: Id, run: &mut Run, feed: &mut Vec<Html>) {
+    fn marks(&self, at: &HashMap<Id, Vec<usize>>, item: Id, feed: &mut Feed) {
         for &n in at.get(&item).into_iter().flatten() {
-            run.end(self, feed);
             let misfit = &self.read.shape.misfits[n];
             let Misfit { why, left_out, .. } = misfit;
             let (name, says, _) = why.says();
-            feed.push(html! {
+            feed.block(html! {
                 article.block.marker id=(mark(misfit)) {
                     p {
                         @if left_out.is_empty() { "Did not fit" }
@@ -427,48 +579,178 @@ impl<'r> Shown<'r> {
     }
 }
 
-/// The tool calls and outputs since the last other block.
-#[derive(Default)]
-struct Run {
-    items: Vec<(String, Id)>,
-    calls: u64,
+/// The address of a turn, by where its first item is.
+fn turn_address(read: &Read, turn: &core::Turn) -> String {
+    let first = turn.items.first();
+    let place = first.and_then(|item| read.places.get(&item.id));
+    place.map_or("?".into(), |place| {
+        read.shape.turn(place.holder, place.turn)
+    })
 }
 
-impl Run {
-    fn add(&mut self, at: String, item: Id, is_call: bool) {
-        self.items.push((at, item));
-        self.calls += u64::from(is_call);
+/// What a tool was given, on one line: its most telling part, or all of it if there is no text in it.
+fn told(input: &Value) -> String {
+    let telling = input.as_object().and_then(|fields| {
+        let known = TELLING.iter().find_map(|&name| fields.get(name));
+        known.or_else(|| fields.values().find(|value| value.is_string()))
+    });
+    let text = match telling.unwrap_or(input) {
+        Value::Null => String::new(),
+        Value::Object(fields) if fields.is_empty() => String::new(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let text = text.trim();
+    let line = text.lines().next().unwrap_or_default();
+    let end = line
+        .char_indices()
+        .nth(ASKED)
+        .map_or(line.len(), |(i, _)| i);
+    match end < text.len() {
+        true => format!("{} …", &line[..end]),
+        false => line.to_owned(),
     }
+}
 
-    /// Puts them into `feed` as one block, as the page of a thread has them.
-    fn end(&mut self, shown: &Shown, feed: &mut Vec<Html>) {
-        let Run { items, calls } = std::mem::take(self);
-        if !items.is_empty() {
-            let says = match calls {
-                0 => html! { p { "Tool output" } },
-                calls => html! { p { (plural(calls, "tool call")) } },
-            };
-            feed.push(shown.article("tools", &items, &says));
+/// The page of a tool call, for a browser without the script, or for a tab of its own.
+pub fn call(read: &Read, id: Id, call: &Call, is_whole: bool) -> Html {
+    let place = read.places.get(&id);
+    let shown = Shown::new(read, place.map_or(Holder::Trunk, |place| place.holder));
+    let address = shown.address(id);
+    let head = html! {
+        p { "Tool call " b { (address) } }
+        @if let Some(url) = place.and_then(|place| url(read, place, &address)) {
+            p { a.up href=(url) { "Back to " (address) } }
+        }
+    };
+    let body = html! {
+        article.block.tools { (shown.call(id, &inside(read, id, call, is_whole))) }
+    };
+    whole(&read.thread, &format!("call {address}"), &head, &body)
+}
+
+/// What a tool call was given and what came of it, for under its line.
+pub fn inside(read: &Read, id: Id, Call { call, output }: &Call, is_whole: bool) -> Html {
+    let all = super::call(&read.thread, id, true);
+    let rest = (!is_whole).then_some(&*all);
+    let part = |name: &str, value: &Value| match value {
+        Value::String(text) => words(name, text, false, rest),
+        other => words(name, &format!("{other:#}"), false, rest),
+    };
+    under_line(
+        id,
+        &html! {
+            @match call {
+                Some((_, Value::Object(fields))) => {
+                    @let most = if is_whole { fields.len() } else { LINES };
+                    @for (name, value) in fields.iter().take(most) { (part(name, value)) }
+                    @if fields.len() > most {
+                        p { a.button.rest href=(all) { "Show all " (plural(fields.len() as u64, "field")) } }
+                    }
+                    @if fields.is_empty() { p.quiet { "It was given nothing." } }
+                }
+                Some((_, Value::Null)) => p.quiet { "It was given nothing." },
+                Some((_, input)) => (part("Input", input)),
+                None => p.quiet { "The call is not in the thread." },
+            }
+            @match output {
+                Some((text, is_error)) => (words(if *is_error { "Error" } else { "Output" }, text, *is_error, rest)),
+                None => p.quiet.waits { "The store has no output of it." },
+            }
+        },
+    )
+}
+
+/// The same for a call that could not be read.
+pub fn not_inside(id: Id, error: &str) -> Html {
+    under_line(
+        id,
+        &html! { p.error role="alert" dir="auto" { "It could not be read: " (error) } },
+    )
+}
+
+/// The element under the line of a call. The script puts it in the place of the one with its id.
+fn under_line(Id(id): Id, says: &Html) -> Html {
+    html! { div.inside id=(format!("in-{id:016x}")) { (says) } }
+}
+
+/// A text of a tool call under its name, letter by letter. If it is long and there is a link to the `rest`, it
+/// is its first part.
+fn words(name: &str, text: &str, is_error: bool, rest: Option<&str>) -> Html {
+    let name = html! { span.name.error[is_error] dir="auto" { (name) } };
+    let by_lines = text.match_indices('\n').nth(LINES - 1);
+    let by_lines = by_lines.map_or(text.len(), |(i, _)| i);
+    let by_letters = text.char_indices().nth(LETTERS);
+    let by_letters = by_letters.map_or(text.len(), |(i, _)| i);
+    let end = by_lines.min(by_letters);
+    let rest = rest.filter(|_| end < text.trim_end().len());
+    html! {
+        @if text.trim().is_empty() {
+            p.words { (name) ", empty" }
+        } @else if !text.trim_end().contains('\n') && text.chars().count() <= SHORT {
+            p.words { (name) " " code dir="ltr" { (text) } }
+        } @else {
+            div.words {
+                p { (name) }
+                pre dir="ltr" { code { @if rest.is_some() { (text[..end]) } @else { (text) } } }
+                @if let Some(rest) = rest {
+                    a.button.rest href=(rest) {
+                        "Show all "
+                        @if by_lines <= by_letters { (plural(text.lines().count() as u64, "line")) }
+                        @else { (plural(text.chars().count() as u64, "letter")) }
+                    }
+                }
+            }
         }
     }
 }
 
+/// The ways out of a part: to another part, and from the first and the last to what is beside the whole, each
+/// with its name.
+struct Ways<'w> {
+    to: &'w dyn Fn(usize) -> String,
+    before: Option<(String, String)>,
+    after: Option<(String, String)>,
+}
+
+impl<'w> Ways<'w> {
+    fn to(to: &'w dyn Fn(usize) -> String) -> Ways<'w> {
+        Ways {
+            to,
+            before: None,
+            after: None,
+        }
+    }
+}
+
+/// How many parts `all` things are in.
+fn count(all: usize) -> usize {
+    all.div_ceil(PART).max(1)
+}
+
 /// Where a part of `all` things begins, and the links from it to the others. None if there is no such part.
-fn parts(
-    part: usize,
-    all: usize,
-    what: &str,
-    to: impl Fn(usize) -> String,
-) -> Option<(usize, Html)> {
-    let count = all.div_ceil(PART).max(1);
+fn parts(part: usize, all: usize, what: &str, ways: Ways) -> Option<(usize, Html)> {
+    let count = count(all);
     let from = part.checked_sub(1).filter(|_| part <= count)? * PART;
+    let to = ways.to;
     let link = |part: usize, words: &str| html! { a href=(to(part)) { (words) } };
+    let before = match part {
+        1 => ways.before,
+        _ => Some(("Earlier".into(), to(part - 1))),
+    };
+    let after = match part == count {
+        true => ways.after,
+        false => Some(("Later".into(), to(part + 1))),
+    };
     let more = html! {
-        @if count > 1 {
+        @if count > 1 || before.is_some() || after.is_some() {
             p.more {
-                @if part > 1 { (link(1, "First")) " " (link(part - 1, "Earlier")) " " }
+                @if part > 2 { (link(1, "First")) " " }
+                // One reads on from its end.
+                @if let Some((words, url)) = &before { a.button rel="prev" href={ (url) "#end" } { (words) } " " }
                 "Part " (part) " of " (count) ", of " (plural(all as u64, what))
-                @if part < count { " " (link(part + 1, "Later")) " " (link(count, "Last")) }
+                @if let Some((words, url)) = &after { " " a.button rel="next" href=(url) { (words) } }
+                @if part + 1 < count { " " (link(count, "Last")) }
             }
         }
     };
@@ -476,9 +758,9 @@ fn parts(
 }
 
 /// A segment's state, session, turns, and when it began.
-fn about(read: &Read, all: &[&Segment], segment: &Segment) -> Html {
-    let number = |turn: Option<&core::Turn>| turn_number(all.iter().copied(), turn?.id);
-    let ends = number(segment.turns.first()).zip(number(segment.turns.last()));
+fn about(read: &Read, segment: &Segment) -> Html {
+    let address = |turn: Option<&core::Turn>| Some(turn_address(read, turn?));
+    let ends = address(segment.turns.first()).zip(address(segment.turns.last()));
     let first = segment.turns.first().and_then(|turn| turn.items.first());
     let began = first.and_then(|item| read.items.get(&item.id));
     html! {
@@ -540,6 +822,47 @@ pub fn failed(thread: &ThreadId, error: &str) -> Html {
     whole(thread, "not read", &html! {}, &body)
 }
 
+/// The keys that `shape.js` knows. The browser opens and closes the list.
+fn keys() -> Html {
+    let rows = [
+        (
+            "j k",
+            "Next and previous item. In a long one, down and up a screen first",
+        ),
+        ("n p", "Next and previous turn"),
+        (
+            "N P",
+            "Next and previous part, and from the last one the next segment",
+        ),
+        ("Home End", "First and last item of this page"),
+        (
+            "Enter",
+            "Go to what the item is linked with, such as a sidethread. Else open it, or close it",
+        ),
+        (
+            "-",
+            "Open or close it: a tool call, or what the harness wrote around a message",
+        ),
+        ("+", "Show all of the long texts of an open call"),
+        (
+            "Escape",
+            "Back from a sidethread to where you came from; else up",
+        ),
+        ("?", "This list"),
+    ];
+    html! {
+        div.keys #keys popover {
+            h2 { "Keys" }
+            dl {
+                @for (keys, does) in rows {
+                    dt { @for key in keys.split(' ') { kbd { (key) } " " } }
+                    dd { (does) }
+                }
+            }
+        }
+    }
+}
+
 /// A page about `thread`. `head` stands beside the thread's name.
 fn whole(thread: &ThreadId, title: &str, head: &Html, body: &Html) -> Html {
     html! {
@@ -550,6 +873,7 @@ fn whole(thread: &ThreadId, title: &str, head: &Html, body: &Html) -> Html {
                 meta name="viewport" content="width=device-width";
                 title { (thread.name) ", " (title) " · " (thread.project) }
                 link rel="stylesheet" href="/style.css";
+                script type="module" src="/shape.js" {}
             }
             body.app.alone {
                 main {
@@ -559,9 +883,11 @@ fn whole(thread: &ThreadId, title: &str, head: &Html, body: &Html) -> Html {
                             a href=(address::of(thread)) dir="auto" { (thread.name) }
                         }
                         (head)
+                        button type="button" popovertarget="keys" { "Keys" }
                     }
                     div.feed tabindex="0" role="region" aria-label="The thread" { (body) }
                 }
+                (keys())
             }
         }
     }

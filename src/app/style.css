@@ -357,9 +357,176 @@
     overflow-wrap: anywhere;
   }
 
-  :target {
+  /* Where the address leads. With the script it is what is selected. */
+  .app:not(.by-keys) :target:not(section, #end),
+  .app:not(.by-keys) section:target > .turn {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
+  }
+
+  .by-keys .feed:focus-visible {
+    outline: none;
+  }
+
+  .by-keys .selected {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .feed > section + section {
+    margin-block-start: 1rem;
+  }
+
+  .turn .here {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .more .button {
+    font-size: 0.875rem;
+    margin-inline: 0.5rem;
+    padding: 0.1rem 0.6rem;
+  }
+
+  /* A tool call is one line, and what the tool was asked is cut where that ends. What the call says is
+     under it once it is open. */
+  .use {
+    display: grid;
+    gap: 0 0.75rem;
+    grid-template-columns: minmax(0, 1fr) auto;
+    margin-inline: calc(-1 * var(--pad));
+    padding: 0.15rem var(--pad);
+    scroll-margin-block-start: 1.9rem;
+
+    > .inside,
+    > .links {
+      grid-column: 1 / -1;
+      min-inline-size: 0;
+    }
+
+    .place {
+      float: none;
+      margin-inline-start: 0.35rem;
+    }
+  }
+
+  .ask {
+    color: inherit;
+    overflow: hidden;
+    text-decoration: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &:hover {
+      color: var(--text);
+    }
+
+    &::before {
+      background: currentColor;
+      block-size: 0.6rem;
+      clip-path: polygon(20% 0, 85% 50%, 20% 100%);
+      content: "";
+      display: inline-block;
+      inline-size: 0.6rem;
+      margin-inline-end: 0.35rem;
+    }
+
+    &[aria-expanded="true"] {
+      &::before {
+        rotate: 90deg;
+      }
+
+      /* It is whole under the line. */
+      code {
+        display: none;
+      }
+    }
+
+    code {
+      background: none;
+    }
+  }
+
+  .inside {
+    color: var(--text);
+
+    > * {
+      margin-block: 0.3rem 0.5rem;
+    }
+
+    .name {
+      color: var(--quiet);
+      font-weight: 600;
+
+      &.error {
+        color: var(--bad);
+      }
+    }
+
+    pre {
+      overflow-wrap: anywhere;
+      padding: 0.35rem 0.5rem;
+      white-space: pre-wrap;
+
+      code {
+        background: none;
+        font-size: 1em;
+        padding: 0;
+      }
+    }
+
+    .rest {
+      font-size: 0.875rem;
+      margin-block-start: 0.3rem;
+      padding: 0.1rem 0.6rem;
+    }
+  }
+
+  .alone .head {
+    padding-inline-end: 5rem;
+    position: relative;
+
+    > [popovertarget="keys"] {
+      font-size: 0.875rem;
+      inset-block-start: 0.6rem;
+      inset-inline-end: 1rem;
+      padding: 0.1rem 0.6rem;
+      position: absolute;
+    }
+  }
+
+  .keys {
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    border-radius: var(--radius);
+    color: inherit;
+    inset: auto;
+    inset-block-start: 3rem;
+    inset-inline-end: 1rem;
+    max-inline-size: min(32rem, 100% - 2rem);
+    padding: 0.8rem 1rem;
+
+    h2 {
+      font-size: 1rem;
+      margin-block-end: 0.4rem;
+    }
+
+    dl {
+      display: grid;
+      gap: 0.3rem 1rem;
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    dt {
+      white-space: nowrap;
+    }
+
+    kbd {
+      background: var(--code);
+      border-radius: 3px;
+      font: 0.84em/1.4 var(--code-font);
+      padding-inline: 0.35em;
+    }
   }
 
   .turn {
