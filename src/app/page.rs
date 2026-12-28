@@ -161,6 +161,7 @@ fn heading(view: &View) -> Html {
             button.toggle popovertarget="sidebar" { "Threads" }
             @if let Some(id) = open {
                 h1 { span.quiet dir="auto" { (id.project) } " " span dir="auto" { (id.name) } }
+                a href=(super::shape::of(id)) { "Trunk and branches" }
             } @else {
                 h1 { "Threads" }
             }
