@@ -61,6 +61,9 @@ pub struct Said {
     follows: Option<usize>,
     /// When the thread could first have it. It never goes back within a stream.
     at: Timestamp,
+    /// When it was said, by the clock of its harness, but not before the one that it follows. It tells apart
+    /// those that the thread had at once.
+    clock: Timestamp,
 }
 
 /// Items that no path to the last one goes through.
@@ -130,19 +133,20 @@ impl Stream {
         all.filter(move |&other| other >= i)
     }
 
-    /// Lets no item come before `start`, nor before one that it stands after.
-    fn settle(&mut self, start: Timestamp) {
-        let mut at = start;
+    /// Lets no item come before the `at` and the `clock` given, nor before one that it stands after.
+    fn settle(&mut self, mut at: Timestamp, mut clock: Timestamp) {
         for said in &mut self.said {
             at = at.max(said.item.ts);
-            said.at = at;
+            clock = clock.max(said.item.ts);
+            (said.at, said.clock) = (at, clock);
         }
     }
 
     /// The first item of a session that was said once the thread had the session, or the last if none was.
     /// Those before it come in with it.
     fn enter(&mut self, attached: Option<Timestamp>) -> usize {
-        self.settle(self.said[0].item.ts);
+        let first = self.said[0].item.ts;
+        self.settle(first, first);
         let Some(attached) = attached else { return 0 };
         let new = self.said.iter().position(|said| said.at >= attached);
         let new = new.unwrap_or(self.said.len() - 1);
@@ -215,6 +219,7 @@ fn arrange(items: Vec<(u64, Item)>) -> Vec<Said> {
         Some(Said {
             seq,
             at: item.ts,
+            clock: item.ts,
             item,
             follows: follows[i].and_then(|before| place[before]),
         })
@@ -482,21 +487,25 @@ fn place_subagents(streams: &mut [Stream], placed: usize) {
             let Of::Subagent { caller, .. } = &streams[s].of else {
                 return false;
             };
-            let (start, above) = match *caller {
+            let (at, clock, above) = match *caller {
                 Some(At { stream, .. }) if !is_placed[stream] => return true,
                 Some(At { stream, i }) => {
                     let above = match streams[stream].of {
                         Of::Session => 0,
                         Of::Subagent { depth, .. } => depth,
                     };
-                    (streams[stream].said[i].at, above)
+                    let call = &streams[stream].said[i];
+                    (call.at, call.clock, above)
                 }
-                None => (streams[s].said[0].item.ts, 0),
+                None => {
+                    let first = streams[s].said[0].item.ts;
+                    (first, first, 0)
+                }
             };
             if let Of::Subagent { depth, .. } = &mut streams[s].of {
                 *depth = above + 1;
             }
-            streams[s].settle(start);
+            streams[s].settle(at, clock);
             streams[s].follow(usize::MAX);
             is_placed[s] = true;
             false
@@ -526,7 +535,8 @@ pub fn in_order(streams: &[Stream]) -> Vec<(usize, usize)> {
         };
         for i in stream.taken_from(0) {
             let said = &stream.said[i];
-            order.push((said.at, depth, s, i));
+            // A session comes in whole before the subagents that its items started.
+            order.push((said.at, depth > 0, said.clock, depth, s, i));
         }
     }
     order.sort_unstable();
