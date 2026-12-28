@@ -1,164 +1,290 @@
-// The machine at a small size, and what a run of it should reach.
+// The machine at a small size, and the cases that a run of it should reach: how
+// the harness and the thread can stand to each other, and where things can be.
+//
+// The cases that show only in what one act does are in `machine_changes.qnt`,
+// and so is each act by itself.
 module machine_small {
   import turn.Id from "./turn"
-  import turn.lastTurnOf from "./turn"
+  import turn.Open from "./turn"
+  import turn.hasOpenTurn from "./turn"
   import session.Session from "./session"
-  import segment.Ended from "./segment"
+  import session.sessionById from "./session"
+  import harness_acts.isInATurn from "./harness_acts"
   import segment.Segment from "./segment"
   import trunk.segmentsOfTrunk from "./trunk"
   import trunk.tip from "./trunk"
   import branch.Branch from "./branch"
-  import branch.Stack from "./branch"
+  import branch.hasOpenSegment from "./branch"
   import branch.view from "./branch"
   import sidethread.Link from "./sidethread"
   import sidethread.Sidethread from "./sidethread"
-  import number.turnsOf from "./number"
+  import number.numberOnBranch from "./number"
+  import number.numberOnTrunk from "./number"
+  import number.ownTurnsOf from "./number"
+  import number.turnsOnTrunk from "./number"
   import list.asSet from "./list"
+  import list.lastOf from "./list"
+  import thread_segments.asSyncWouldMakeIt from "./thread_segments"
+  import thread_segments.isAllIn from "./thread_segments"
+  import thread_segments.isNamedIn from "./thread_segments"
   import thread_segments.itemIdsOfSegment from "./thread_segments"
   import thread_segments.segmentsOf from "./thread_segments"
-  import machine(BRANCH_NAMES = Set("a", "b")) as small from "./machine"
+  import machine(MOST_BRANCHES = 2, MOST_SESSIONS = 3) as small
+    from "./machine"
+
+  // What was there earlier in the run. It is no part of the model: the machine
+  // does not know of it, and no act reads it.
 
   // Every branch that was among the deleted ones before the last act or
-  // earlier, as it was there. It is no part of the model: the machine does not
-  // know of it. It is here because a restored branch does not look restored.
+  // earlier, as it was there. A restored branch does not look restored.
   var everDeleted: Set[Branch]
 
-  // Every session whose last turn was in a deleted branch before the last act
-  // or earlier, as it was then. It is no part of the model either. It is here
-  // because a branch does not say when it was deleted.
-  var everLastInDeleted: Set[Session]
+  // Every session that a segment with no turns named, before the last act or
+  // earlier.
+  var everSilent: Set[Id]
+
+  // Those of them that no segment named afterwards: they were folded away.
+  var everFoldedAway: Set[Id]
+
+  val thread = small::thread
+  val sessions = small::sessions
+  val segments: Set[Segment] = asSet(segmentsOf(thread))
 
   action init: bool = all {
     small::init,
     everDeleted' = Set(),
-    everLastInDeleted' = Set(),
+    everSilent' = Set(),
+    everFoldedAway' = Set(),
   }
 
   action step: bool = all {
-    everDeleted' = everDeleted.union(
-      asSet(small::thread.deletedBranches).map(named => named._2)),
-    everLastInDeleted' = everLastInDeleted.union(
-      small::sessions.filter(session =>
-        asSet(small::thread.deletedBranches).exists(((_, branch)) =>
-          asSet(turnsOf(branch.stack)).contains(lastTurnOf(session.turns))))),
+    everDeleted' = everDeleted.union(asSet(thread.deletedBranches)),
+    everSilent' = everSilent.union(
+      segments.filter(segment => segment.turns.length() == 0)
+        .map(segment => segment.sessionId)),
+    everFoldedAway' = everFoldedAway.union(
+      everSilent.filter(id => not(id.isNamedIn(thread)))),
     small::step,
   }
 
-  // What the observations look through.
-  val thread = small::thread
-  val sessions = small::sessions
-  val names = thread.branches.keys()
-  def stackNamed(name: str): Stack = thread.branches.get(name).stack
+  def session(id: Id): Session = sessions.sessionById(id)
 
-  // Whether the branch of this name was deleted before, and so restored.
-  def wasRestored(name: str): bool =
-    everDeleted.exists(branch => branch.id == thread.branches.get(name).id)
+  // The session of the last segment of a branch's stack.
+  def lastSessionOf(branch: Branch): Session =
+    session(lastOf(branch.stack).sessionId)
 
-  // One for each act but New thread, which every run begins with. Each is a
-  // state that only its act can lead to.
-  observation aBranchHasStarted = names.size() > 0
-  observation aSegmentHasOpened = sessions.size() > 0
-  // Open a segment adds a turn to a session too, but not to a segment that is
-  // there. The turns that waited to come in have lower ids than the segment,
-  // and do not count.
-  observation aTurnWasAdded = asSet(segmentsOf(thread)).exists(segment =>
-    segment.turns.select(turn => turn.id > segment.id).length() > 1)
-  observation anItemWasAdded = sessions.exists(s =>
-    s.turns.select(turn => turn.items.length() > 1).length() > 0)
-  // Delete ends a segment too, so a restored branch does not count here.
-  observation anOpenSegmentWasFolded = names.exists(name => and {
-    stackNamed(name).select(segment => segment.state == Ended).length() > 0,
-    not(wasRestored(name)),
+  // The open segments of the stacks.
+  val openOnStacks: Set[Segment] =
+    thread.branches.filter(branch => hasOpenSegment(branch.stack))
+      .map(branch => lastOf(branch.stack))
+
+  // Before a session speaks.
+
+  observation aSessionIsAttachedAndSilent = openOnStacks.exists(open =>
+    session(open.sessionId).turns.length() == 0)
+
+  // It said something later, when no segment had it.
+  observation aSessionFoldedAwayHasSpoken = everFoldedAway.exists(id =>
+    not(id.isNamedIn(thread)) and session(id).turns.length() > 0)
+
+  observation aSessionFoldedAwayIsASubagents = everFoldedAway.exists(id =>
+    thread.sidethreads.exists(sidethread =>
+      sidethread.segment.sessionId == id))
+
+  observation aSessionFoldedAwayHasComeBack = everFoldedAway.exists(id =>
+    segments.exists(segment =>
+      segment.sessionId == id and segment.turns.length() > 0))
+
+  // While a fold waits.
+
+  // The turn has ended, and the thread has not seen it yet.
+  observation aFoldWaitsForASync = openOnStacks.exists(open => and {
+    open != open.asSyncWouldMakeIt(sessions, thread),
+    not(isInATurn(session(open.sessionId))),
   })
-  observation aSegmentHasLanded = tip(thread.trunk) > 0
-  observation aBranchWasDeleted = thread.deletedBranches.length() > 0
-  observation aBranchWasRestored = names.exists(name => wasRestored(name))
-  observation aSidethreadHasStarted = thread.sidethreads.size() > 0
-  observation aLinkWasAdded = thread.sidethreads.exists(sidethread =>
-    sidethread.links.length() > 1)
+
+  // The thread has seen all, and the turn is open.
+  observation aFoldWaitsForATurnsEnd = openOnStacks.exists(open => and {
+    open == open.asSyncWouldMakeIt(sessions, thread),
+    hasOpenTurn(open.turns),
+  })
+
+  observation aCopyIsBehindBySeveralItems = openOnStacks.exists(open =>
+    asSet(open.turns).exists(copy =>
+      asSet(session(open.sessionId).turns).exists(turn => and {
+        turn.id == copy.id,
+        turn.items.length() >= copy.items.length() + 2,
+      })))
+
+  // After a fold.
+
+  // The last session of a stack has said something more. Until it opens again,
+  // the branch cannot land, and no newer session is let in.
+  observation aFoldedSessionHasATurnOutside = thread.branches.exists(branch =>
+    and {
+      branch.stack.length() > 0,
+      not(hasOpenSegment(branch.stack)),
+      not(lastSessionOf(branch).isAllIn(thread)),
+    })
+
+  // Whether this branch was deleted before, and so restored.
+  def wasRestored(branch: Branch): bool =
+    everDeleted.exists(old => old.id == branch.id)
+
+  observation aSessionWentOnAfterAFold = thread.branches.exists(branch => and {
+    not(wasRestored(branch)),
+    branch.stack.indices().exists(i => and {
+      i > 0,
+      branch.stack[i].turns.length() > 0,
+      branch.stack[i].sessionId == branch.stack[i - 1].sessionId,
+    }),
+  })
+
+  observation aStackHasThreeSegments = thread.branches.exists(branch =>
+    branch.stack.length() > 2)
+
+  // The session went on after a fold or a restore, and then its branch landed.
+  observation aSessionLandedInSeveralSegments =
+    thread.trunk.indices().exists(i => i > 0 and
+      thread.trunk[i].segment.sessionId
+        == thread.trunk[i - 1].segment.sessionId)
+
+  // When a newer session is on the branch.
+
+  // The newer one has spoken, so a fold does not take it away.
+  observation aSessionOfAnotherHarnessCameNext =
+    thread.branches.exists(branch => branch.stack.indices().exists(i => and {
+      i > 0,
+      branch.stack[i].turns.length() > 0,
+      session(branch.stack[i].sessionId).harness
+        != session(branch.stack[i - 1].sessionId).harness,
+    }))
+
+  // Whether two segments that follow each other in a stack are of two sessions,
+  // of which the older has a turn outside the thread, and the newer one's
+  // segment holds turns, or none.
+  def theOlderHasATurnOutside(branch: Branch, theNewerSpoke: bool): bool =
+    branch.stack.indices().exists(i => and {
+      i > 0,
+      branch.stack[i].sessionId != branch.stack[i - 1].sessionId,
+      (branch.stack[i].turns.length() > 0) == theNewerSpoke,
+      not(session(branch.stack[i - 1].sessionId).isAllIn(thread)),
+    })
+
+  observation theOlderSpeaksWhileTheNewerIsSilent =
+    thread.branches.exists(branch => theOlderHasATurnOutside(branch, false))
+
+  // What the older one said after the newer was let in is in no segment.
+  observation theOlderSpokeAndTheNewerTookTheBranch =
+    thread.branches.exists(branch => theOlderHasATurnOutside(branch, true))
+
+  observation aLandedSessionHasSpokenAgain =
+    asSet(segmentsOfTrunk(thread.trunk)).exists(landed =>
+      not(session(landed.sessionId).isAllIn(thread)))
+
+  // While a branch is deleted, and after it is restored.
+
+  observation aSessionSpeaksWhileItsBranchIsDeleted =
+    asSet(thread.deletedBranches).exists(branch =>
+      branch.stack.length() > 0 and not(lastSessionOf(branch).isAllIn(thread)))
+
+  observation aSessionWentOnAfterARestore = everDeleted.exists(old =>
+    thread.branches.exists(branch => and {
+      branch.id == old.id,
+      old.stack.length() > 0,
+      branch.stack.length() > old.stack.length(),
+      branch.stack[old.stack.length()].sessionId == lastOf(old.stack).sessionId,
+      branch.stack[old.stack.length()].turns.length() > 0,
+    }))
+
+  // A branch had segments when it was deleted, and has none now that it is
+  // restored. Only Land takes a segment with turns off a stack.
+  observation aRestoredBranchHasLanded = everDeleted.exists(old =>
+    old.stack.length() > 0 and thread.branches.exists(branch =>
+      branch.id == old.id and branch.stack.length() == 0))
+
+  observation twoBranchesHaveOneName = thread.branches.exists(branch =>
+    asSet(thread.deletedBranches).union(thread.branches).exists(other =>
+      other.id != branch.id and other.name == branch.name))
+
+  // On the trunk.
 
   // A branch's base is behind the tip. Landing sets a branch's own base to the
   // tip, so it is another branch that has landed.
-  observation anotherBranchHasLanded = names.exists(name =>
-    thread.branches.get(name).base < tip(thread.trunk))
+  observation anotherBranchHasLanded = thread.branches.exists(branch =>
+    branch.base < tip(thread.trunk))
 
-  // Two branches have landed segments.
   observation theTrunkHasSegmentsOfTwoBranches =
     asSet(thread.trunk).map(landed => landed.branchId).size() > 1
 
-  // The first turns of the segments that begin with an older turn than
-  // themselves. Such a turn waited: its session had it, and no segment did.
-  val turnsThatWaited = asSet(segmentsOf(thread))
-    .filter(segment => segment.turns[0].id < segment.id)
-    .map(segment => segment.turns[0])
-  val firstTurnsOfSessions = sessions.map(session => session.turns[0])
-
-  // A session had turns before it came into the thread.
-  observation aSessionCameWithTurns =
-    turnsThatWaited.intersect(firstTurnsOfSessions) != Set()
-
-  // A session had turns that waited when it went on.
-  observation aSessionWentOnWithTurnsThatWaited =
-    turnsThatWaited.exclude(firstTurnsOfSessions) != Set()
+  observation aLandedTurnHasTwoNumbers = thread.branches.exists(branch =>
+    asSet(ownTurnsOf(thread.trunk, branch)).exists(turn => and {
+      asSet(turnsOnTrunk(thread.trunk)).contains(turn),
+      numberOnTrunk(thread.trunk, turn.id)
+        != numberOnBranch(thread.trunk, branch, turn.id),
+    }))
 
   // In a branch's view, a segment that another branch landed comes before an
   // older one of the branch's own. The older one has the smaller id. Had the
   // branch landed the newer one itself, the older would have landed with it.
-  observation aNewerLandedSegmentComesFirst = names.exists(name => {
-    val branch = thread.branches.get(name)
-    val seen = view(thread.trunk, branch)
-    seen.indices().exists(i => seen.indices().exists(j =>
-      i < branch.base and branch.base <= j and seen[i].id > seen[j].id))
-  })
+  observation aNewerLandedSegmentComesFirst =
+    thread.branches.exists(branch => {
+      val seen = view(thread.trunk, branch)
+      seen.indices().exists(i => seen.indices().exists(j =>
+        i < branch.base and branch.base <= j and seen[i].id > seen[j].id))
+    })
 
-  // A branch had segments when it was deleted, and has none now that it is
-  // restored. Only Land takes segments off a stack.
-  observation aRestoredBranchHasLanded = everDeleted.exists(old =>
-    old.stack != List() and names.exists(name =>
-      thread.branches.get(name).id == old.id and stackNamed(name) == List()))
-
-  // There are more segments than sessions, so some session has two.
-  observation aSessionHasTwoSegments =
-    segmentsOf(thread).length() > sessions.size()
-
-  // The ids of the sessions that the segments of a stack name.
-  pure def sessionIdsIn(stack: Stack): Set[Id] =
-    asSet(stack).map(segment => segment.sessionId)
-
-  // A stack has two segments of one session. Its branch was never deleted, so
-  // the session went on after a fold.
-  observation aSessionWentOnAfterAFold = names.exists(name => and {
-    stackNamed(name).length() > sessionIdsIn(stackNamed(name)).size(),
-    not(wasRestored(name)),
-  })
-
-  // A session's last turn was in a deleted branch. It has more turns now. Only
-  // on that branch can it go on, so the branch was restored.
-  observation aSessionWentOnAfterARestore = everLastInDeleted.exists(old =>
-    sessions.exists(session => session.id == old.id
-      and session.turns.length() > old.turns.length()))
+  // Of sidethreads.
 
   // The id in a sidethread's link of the item that is not in the sidethread.
   pure def outsideIdOf(sidethread: Sidethread, link: Link): Id =
     if (itemIdsOfSegment(sidethread.segment).contains(link._1)) link._2
     else link._1
 
-  // The first link of a sidethread is the one it started with, to its sender.
+  // The segment that has the item a sidethread was sent from. The first link of
+  // a sidethread is the one it started with, to its sender.
+  def senderSegmentOf(sidethread: Sidethread): Segment = {
+    val senderId = outsideIdOf(sidethread, sidethread.links[0])
+    segments.filter(segment => itemIdsOfSegment(segment).contains(senderId))
+      .getOnlyElement()
+  }
+
   observation aSidethreadWasSentFromAnother =
     thread.sidethreads.exists(sent => thread.sidethreads.exists(other =>
-      itemIdsOfSegment(other.segment)
-        .contains(outsideIdOf(sent, sent.links[0]))))
+      senderSegmentOf(sent) == other.segment))
+
+  observation aSubagentIsOfAnotherHarness =
+    thread.sidethreads.exists(sidethread =>
+      session(sidethread.segment.sessionId).harness
+        != session(senderSegmentOf(sidethread).sessionId).harness)
+
+  observation aSubagentIsWorkingAfterItsSenderFolded =
+    thread.sidethreads.exists(sidethread => and {
+      senderSegmentOf(sidethread).state != Open,
+      isInATurn(session(sidethread.segment.sessionId)),
+    })
+
+  // A sidethread has a second link, to an item of its sender's session that
+  // came into the thread after the sender's segment had ended: a report.
+  observation aReportWasLinkedAfterTheFold =
+    thread.sidethreads.exists(sidethread =>
+      sidethread.links.indices().exists(i => i > 0 and {
+        val sender = senderSegmentOf(sidethread)
+        segments.exists(segment => and {
+          segment.id > sender.id,
+          segment.sessionId == sender.sessionId,
+          itemIdsOfSegment(segment)
+            .contains(outsideIdOf(sidethread, sidethread.links[i])),
+        })
+      }))
 
   // Whether some link has its outside item in one of these segments.
-  def aLinkReaches(segments: List[Segment]): bool =
+  def aLinkReaches(some: List[Segment]): bool =
     thread.sidethreads.exists(sidethread =>
-      asSet(sidethread.links).exists(link => asSet(segments).exists(segment =>
+      asSet(sidethread.links).exists(link => asSet(some).exists(segment =>
         itemIdsOfSegment(segment).contains(outsideIdOf(sidethread, link)))))
 
-  // The item may have been there when the link was made, or have come there
-  // since. A test in `sidethread_acts_test.qnt` follows one that lands.
   observation aLinkReachesTheTrunk = aLinkReaches(segmentsOfTrunk(thread.trunk))
   observation aLinkReachesADeletedBranch =
-    asSet(thread.deletedBranches)
-      .exists(((_, branch)) => aLinkReaches(branch.stack))
+    asSet(thread.deletedBranches).exists(branch => aLinkReaches(branch.stack))
 }
