@@ -3,7 +3,7 @@
 
 use std::{iter::Peekable, mem, str::Chars};
 
-use crate::rule::logic::{ToolCall, WordList};
+use ai_core::rule::{ToolCall, WordList};
 
 /// The words that may stand before a command's own first word.
 const OPENERS: [&str; 10] = [

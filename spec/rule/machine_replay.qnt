@@ -1,4 +1,4 @@
-// Runs of the machine for the test in `src/rule/replay.rs` to repeat in Rust.
+// Runs of the machine for the tests of `crates/ai-core` to repeat in Rust.
 //
 // Each operation is the machine's own. After each one the run takes a look: a
 // step that changes nothing and says what the machine is then. The Rust does

@@ -6,6 +6,9 @@ use std::{
     process::ExitCode,
 };
 
+use ai_core::rule::{
+    Hukm, Refusal, Rule, RuleBook, add_rule, change_rule, remove_rule, rules_on, set_patterns,
+};
 use anyhow::{Error, Result, anyhow, bail};
 use clap::{
     Args, Parser, Subcommand,
@@ -16,10 +19,6 @@ use crate::{
     rule::{
         book::{Book, BookFile, HUKMS, hukm_name, hukm_named},
         hook,
-        logic::{
-            Hukm, Refusal, Rule, RuleBook, add_rule, change_rule, remove_rule, rules_on,
-            set_patterns,
-        },
     },
     settings_file::Homes,
     text::{flat, word},
