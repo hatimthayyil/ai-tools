@@ -432,7 +432,7 @@ fn a_name_in_an_address_leads_out_of_no_folder() {
     let cookie = server.cookie();
     for names in [
         "%2E%2E%2Fprojects%2Fkiln/main",
-        "../projects/kiln/main",
+        "%2E%2E%2Fprojects%2F.%2Fkiln/main",
         "kiln%2F./main",
         ".%2Fkiln/main",
         "kiln/%2E%2E%2Fthreads%2Fmain",

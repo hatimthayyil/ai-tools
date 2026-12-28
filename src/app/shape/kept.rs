@@ -103,11 +103,16 @@ impl Held {
         Some(read)
     }
 
-    /// Lets go of `thread` as it was, and of the threads for which there is no room beside another.
-    fn make_room(&self, thread: &ThreadId) {
+    /// Lets go of `thread` as it was.
+    fn let_go(&self, thread: &ThreadId) {
+        self.threads().retain(|(_, read)| read.thread != *thread);
+    }
+
+    /// Holds a thread that was read, and lets go of those for which there is no more room.
+    fn hold(&self, files: Files, read: Arc<Read>) {
         let mut threads = self.threads();
-        threads.retain(|(_, read)| read.thread != *thread);
-        let too_many = (threads.len() + 1).saturating_sub(HELD);
+        threads.push((files, read));
+        let too_many = threads.len().saturating_sub(HELD);
         threads.drain(..too_many);
     }
 }
@@ -175,9 +180,9 @@ fn read(homes: &Homes, held: &Held, thread: &ThreadId, dir: &Path) -> Result<Arc
     if let Some(read) = held.get(thread, &files) {
         return Ok(read);
     }
-    held.make_room(thread);
+    held.let_go(thread);
     let read = Arc::new(Read::new(homes, thread)?);
-    held.threads().push((files, read.clone()));
+    held.hold(files, read.clone());
     Ok(read)
 }
 

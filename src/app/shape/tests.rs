@@ -153,6 +153,31 @@ fn the_parts_of_a_long_segment_hold_each_item_once() {
     assert_eq!(held, all);
 }
 
+/// Its place in the memory is for one that can be shown.
+#[test]
+fn a_thread_that_cannot_be_read_takes_no_place_of_one_that_can() {
+    let pages = Pages::new();
+    for name in ["two", "three", "broken"] {
+        let create = Create {
+            thread: name.into(),
+        };
+        create.apply(&pages.store).unwrap();
+    }
+    let homes = Homes::at(&pages.checkout.with_file_name("home"));
+    let kept = Kept::new(homes);
+    let read = |name: &str| {
+        let project = "kiln".into();
+        let name = name.into();
+        kept.read(&ThreadId { project, name })
+    };
+    let broken = pages.store.dir().join("threads/broken/items.jsonl");
+    fs::write(broken, "{}\n").unwrap();
+    let first = read("main").unwrap().unwrap();
+    drop((read("two").unwrap(), read("three").unwrap()));
+    assert!(read("broken").is_err());
+    assert!(Arc::ptr_eq(&first, &read("main").unwrap().unwrap()));
+}
+
 #[test]
 fn what_was_left_out_is_marked_at_its_place_once_it_is_stored() {
     let pages = Pages::new();
