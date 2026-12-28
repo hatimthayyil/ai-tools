@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use ai_core::rule::{Hukm, Pattern, Rule, RuleBook, WordList, is_valid};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use toml::Spanned;
@@ -20,7 +21,6 @@ use crate::{
     error::{self, Located},
     file::{self, AtPath, pretty},
     repo,
-    rule::logic::{Hukm, Pattern, Rule, RuleBook, WordList, is_valid},
     settings_file::Homes,
     tell::tell,
 };

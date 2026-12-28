@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 
+use ai_core::rule::{Answer, Kind, acts_of, answer_to};
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,7 +18,6 @@ use crate::{
     error,
     rule::{
         book::{BookFile, hukm_name},
-        logic::{Answer, Kind, acts_of, answer_to},
         matcher::matched,
     },
     settings_file::Homes,
@@ -111,8 +111,10 @@ fn text(acts: &BTreeSet<String>, answer: &Answer) -> String {
 mod tests {
     use std::path::Path;
 
+    use ai_core::rule::ToolCall;
+
     use super::*;
-    use crate::rule::{book::parse, logic::ToolCall};
+    use crate::rule::book::parse;
 
     #[test]
     fn the_text_names_the_acts_and_each_rule() {
