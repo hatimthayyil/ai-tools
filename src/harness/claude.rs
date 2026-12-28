@@ -1,10 +1,12 @@
 //! Claude Code: the variables it sets in the sessions it runs, its configuration folder, where
 //! in it it keeps a session's transcript and how to read one ([`read`]), the sessions it runs
-//! on this machine, the names it keeps, and how it starts and resumes a session.
+//! on this machine, the names it keeps, how it starts and resumes a session, and how ai converses
+//! with one ([`wire`]).
 
 mod frame;
 mod hook;
 mod read;
+mod wire;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,7 +24,7 @@ use crate::{
     command,
     harness::{
         Adapter, Env, Framed, Launch, Launcher, Naming, Onward, Start, Started, hook::Hook,
-        last_model,
+        last_model, wire::Wire,
     },
     thread::model::{Item, Transcript},
 };
@@ -151,6 +153,11 @@ impl Adapter for Claude {
 
     fn launcher(&self) -> Option<&dyn Launcher> {
         Some(self)
+    }
+
+    /// Print mode with streams both ways, [`wire`].
+    fn wire(&self) -> Option<Box<dyn Wire>> {
+        Some(Box::new(wire::Stream::default()))
     }
 
     /// The ai plugin's hooks, [`hook`].

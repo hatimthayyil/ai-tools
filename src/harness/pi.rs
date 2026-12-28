@@ -14,7 +14,7 @@ use std::{
 use anyhow::Result;
 
 use crate::{
-    harness::{Adapter, Env, Framed, Launcher, Naming, Onward, hook::Hook, last_model},
+    harness::{Adapter, Env, Framed, Launcher, Naming, Onward, hook::Hook, last_model, wire::Wire},
     thread::model::{Item, Transcript},
 };
 
@@ -139,6 +139,11 @@ impl Adapter for Pi {
 
     /// None: ai knows no way to start or resume a Pi session yet.
     fn launcher(&self) -> Option<&dyn Launcher> {
+        None
+    }
+
+    /// None: ai does not converse with a Pi session yet.
+    fn wire(&self) -> Option<Box<dyn Wire>> {
         None
     }
 
