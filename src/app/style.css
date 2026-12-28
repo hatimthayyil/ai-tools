@@ -338,6 +338,30 @@
     text-align: center;
   }
 
+  /* A page of a thread's shape has no sidebar. */
+  .app.alone {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The number of an item, at the far end of its block's first line. */
+  .place {
+    color: var(--quiet);
+    float: inline-end;
+    font-size: 0.875rem;
+    margin-inline-start: 0.75rem;
+    text-decoration: none;
+  }
+
+  .links {
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
+  }
+
+  :target {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
   .turn {
     align-items: baseline;
     background: var(--bar);

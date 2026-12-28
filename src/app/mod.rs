@@ -6,6 +6,7 @@
 //!
 //! What a page shows is decided by the core, the crate `app-core`. Each page has a tab here with a core
 //! of its own, in [`tab`], and Datastar puts on the page what the tab's stream sends.
+//! The pages of a thread's shape, in [`shape`], are the exception: they have no core and no tab.
 
 mod address;
 mod blocks;
@@ -15,6 +16,8 @@ mod markdown;
 mod page;
 #[cfg(test)]
 mod replay;
+mod said;
+mod shape;
 mod tab;
 
 use std::{
@@ -125,6 +128,7 @@ fn router(tabs: Arc<Tabs>, guard: Guard) -> Router {
         )
         .route("/events", get(tab::stream).post(tab::event))
         .route("/leave", post(tab::leave))
+        .merge(shape::routes(tabs.homes().clone()))
         .route("/style.css", file("text/css", include_str!("style.css")))
         .route("/page.js", file("text/javascript", include_str!("page.js")))
         .route(
