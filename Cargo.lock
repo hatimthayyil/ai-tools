@@ -30,6 +30,7 @@ dependencies = [
 name = "ai-tools"
 version = "0.21.1"
 dependencies = [
+ "ai-core",
  "anstream",
  "anstyle",
  "anyhow",

@@ -1055,7 +1055,7 @@ impl Snapshot {
     }
 
     /// The changes of the attachments of sessions to this thread, in order.
-    fn events(&self) -> Result<Vec<Event>> {
+    pub(super) fn events(&self) -> Result<Vec<Event>> {
         events(&self.name, &self.events)
     }
 

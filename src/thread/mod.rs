@@ -10,6 +10,7 @@ pub mod record;
 pub mod render;
 mod reply;
 pub mod rollup;
+pub mod shape;
 pub mod source;
 mod store;
 mod summarise;
