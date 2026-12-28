@@ -1,100 +1,171 @@
-//! Repeats runs of `spec/thread/machine_replay.qnt` on the Rust thread. At each look, which is
-//! after every act, it compares:
+//! Repeats runs of `spec/thread/machine_replay.qnt` in Rust: the harness's acts on the sessions,
+//! and the thread's acts on the thread. At each look, which is after every act, it compares:
 //!
-//! - the whole thread;
-//! - the view of each branch, and the number in it of each segment, turn and item;
-//! - the number of each turn in a sidethread;
-//! - each act's condition, on the names and ids that the look asks about. It also tries the act, on
-//!   a copy. An act whose condition does not hold must be refused and change nothing.
+//! - all the sessions and the whole thread;
+//! - the view of each branch;
+//! - the addresses of all branches, sidethreads, turns and items, which are made of their numbers;
+//! - which acts are possible, of every act with every id. It also tries each, on a copy. An act that
+//!   is not possible must be refused and change nothing.
 //!
 //! A run that fails prints a seed. `QUINT_SEED=<seed>` in the environment has it again, and
 //! `QUINT_VERBOSE=1` prints each step.
 //!
 //! Needs `quint` on the PATH.
 
-mod conditions;
+mod possible;
 mod spec;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use ai_core::thread::{Id, Segment, Thread, item_number, segment_number, turn_number, view};
+use ai_core::thread::{
+    Address, Branch, Id, Item, Session, Sessions, Thread, Turn, TurnAddress, address_in_sidethread,
+    address_of_branch, address_of_item, address_of_sidethread, address_on_branch, address_on_trunk,
+    own_turns_of, turns_on_trunk, view,
+};
 use anyhow::{Context, anyhow, ensure};
 use quint_connect::{Config, Driver, Result, Step, quint_run, quint_test, switch};
 
 struct Replay {
     /// The name of the sequence that is repeated.
     sequence: String,
+    /// The id for the next thing that is made, as the last look told it.
+    next_id: u64,
+    both: SessionsAndThread,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SessionsAndThread {
+    sessions: Sessions,
     thread: Thread,
 }
 
 impl Replay {
-    fn new(sequence: String, id: u64) -> Self {
+    fn new(sequence: String) -> Self {
         Self {
             sequence,
-            thread: Thread::new(Id(id)),
+            next_id: 1,
+            both: SessionsAndThread {
+                sessions: Sessions::new(),
+                thread: Thread::new(Id(0)),
+            },
         }
     }
 
-    fn compare_thread(&self, spec: spec::Thread) -> Result {
-        let spec = Thread::from(spec);
+    fn compare_all(&self, sessions: Vec<spec::Session>, thread: spec::Thread) -> Result {
+        let mut spec_sessions: Vec<Session> = spec::all(sessions);
+        spec_sessions.sort_by_key(|session| session.id);
         ensure!(
-            self.thread == spec,
-            "the thread is {:#?}\nin Rust, and in the specification {spec:#?}",
-            self.thread
+            self.both.sessions.iter().eq(&spec_sessions),
+            "the sessions are {:#?}\nin Rust, and in the specification {spec_sessions:#?}",
+            self.both.sessions
+        );
+        let spec_thread = Thread::from(thread);
+        ensure!(
+            self.both.thread == spec_thread,
+            "the thread is {:#?}\nin Rust, and in the specification {spec_thread:#?}",
+            self.both.thread
         );
         Ok(())
     }
 
-    fn compare_seen(&self, name: &str, spec: spec::Seen) -> Result {
-        let branch = self.thread.branches.get(name).context("no such branch")?;
-        let seen = || view(&self.thread.trunk, branch);
+    fn branches(&self) -> impl Iterator<Item = &Branch> {
+        let thread = &self.both.thread;
+        thread.branches.values().chain(&thread.deleted_branches)
+    }
 
-        let spec_view: Vec<Segment> = spec.view.into_iter().map(Segment::from).collect();
+    fn compare_views(&self, spec: &BTreeMap<u64, Vec<u64>>) -> Result {
+        let seen = |branch| view(&self.both.thread.trunk, branch).map(|segment| segment.id.0);
+        let rust: BTreeMap<u64, Vec<u64>> = self
+            .branches()
+            .map(|branch| (branch.id.0, seen(branch).collect()))
+            .collect();
         ensure!(
-            seen().eq(&spec_view),
-            "the view is {:#?}\nin Rust, and in the specification {spec_view:#?}",
-            seen().collect::<Vec<_>>()
+            rust == *spec,
+            "the views are {rust:?} in Rust, and {spec:?} in the specification"
         );
-        for (id, number) in spec.segment_numbers {
-            compare_number("segment", id, segment_number(seen(), Id(id)), number)?;
+        Ok(())
+    }
+
+    /// Each address is compared as text, and must give itself back from it.
+    fn compare_addresses(&self, spec: &[(u64, spec::Address)]) -> Result {
+        let spec: BTreeSet<(u64, String)> =
+            spec.iter().map(|(id, its)| (*id, its.text())).collect();
+        let mut rust = BTreeSet::new();
+        for (id, address) in self.addresses()? {
+            let text = address.to_string();
+            ensure!(
+                text.parse() == Ok(address),
+                "{text} is the address {address:?}, and is read as {:?}",
+                text.parse::<Address>()
+            );
+            rust.insert((id.0, text));
         }
-        for (id, number) in spec.turn_numbers {
-            compare_number("turn", id, turn_number(seen(), Id(id)), number)?;
+        ensure!(
+            rust == spec,
+            "only in Rust are the addresses {:?}, and only in the specification {:?}",
+            rust.difference(&spec),
+            spec.difference(&rust)
+        );
+        Ok(())
+    }
+
+    fn addresses(&self) -> Result<Vec<(Id, Address)>> {
+        let thread = &self.both.thread;
+        let mut addresses = Vec::new();
+        for turn in turns_on_trunk(&thread.trunk) {
+            add_turn(
+                &mut addresses,
+                turn,
+                address_on_trunk(&thread.trunk, turn.id),
+            )?;
         }
-        for turn in seen().flat_map(|segment| &segment.turns) {
-            for item in &turn.items {
-                let number = spec.item_numbers[&item.id.0];
-                compare_number("item", item.id.0, item_number(turn, item.id), number)?;
+        for branch in self.branches() {
+            addresses.push((branch.id, address_of_branch(branch)));
+            for turn in own_turns_of(&thread.trunk, branch) {
+                let address = address_on_branch(&thread.trunk, branch, turn.id);
+                add_turn(&mut addresses, turn, address)?;
             }
         }
-        Ok(())
-    }
-
-    fn compare_sidethread_turn_numbers(&self, id: u64, spec: spec::TurnNumbers) -> Result {
-        let sidethread = self
-            .thread
-            .sidethreads
-            .iter()
-            .find(|sidethread| sidethread.id == Id(id))
-            .context("no such sidethread")?;
-        for (id, number) in spec {
-            let rust = turn_number([&sidethread.segment], Id(id));
-            compare_number("turn", id, rust, number)?;
+        for sidethread in thread.sidethreads.values() {
+            addresses.push((sidethread.id, address_of_sidethread(sidethread)));
+            for turn in &sidethread.segment.turns {
+                add_turn(
+                    &mut addresses,
+                    turn,
+                    address_in_sidethread(sidethread, turn.id),
+                )?;
+            }
         }
-        Ok(())
+        Ok(addresses)
     }
 }
 
-fn compare_number(what: &str, id: u64, rust: Option<usize>, spec: usize) -> Result {
-    ensure!(
-        rust == Some(spec),
-        "the number of {what} {id} is {rust:?} in Rust, and {spec} in the specification"
-    );
+/// Adds the address of a turn, and those of its items.
+fn add_turn(
+    addresses: &mut Vec<(Id, Address)>,
+    turn: &Turn,
+    address: Option<TurnAddress>,
+) -> Result {
+    let address = address.with_context(|| format!("turn {:?} has no address", turn.id))?;
+    addresses.push((turn.id, Address::Turn(address)));
+    for item in &turn.items {
+        let address = address_of_item(address, turn, item.id)
+            .with_context(|| format!("item {:?} has no address", item.id))?;
+        addresses.push((item.id, Address::Item(address)));
+    }
     Ok(())
 }
 
+/// An item as the specification's machine makes it.
+fn said(id: Id) -> Item {
+    Item {
+        id,
+        content: "said".to_owned(),
+    }
+}
+
 impl Driver for Replay {
-    /// The thread is compared in the step that looks, with what else is seen there.
+    /// All is compared in the step that looks.
     type State = ();
 
     fn config() -> Config {
@@ -113,72 +184,47 @@ impl Driver for Replay {
 
 impl Replay {
     fn repeat(&mut self, step: &Step) -> Result {
+        // The ids that an act gives, in the order that the specification's machine gives them.
+        let [new, new2] = [0, 1].map(|n| Id(self.next_id + n));
+        let SessionsAndThread { sessions, thread } = &mut self.both;
+
         switch!(step {
-            NewThread(id: u64, sequence: String) => *self = Replay::new(sequence, id),
-            StartBranch(name: String, id: u64) => self.thread.start_branch(&name, Id(id))?,
-            OpenSegment(
-                name: String,
-                session: u64,
-                turns: Vec<spec::Turn>,
-                segment: u64,
-                turn: u64,
-                first: spec::Item
-            ) => {
-                self.thread.open_segment(
-                    &name,
-                    Id(session),
-                    spec::all(turns),
-                    Id(segment),
-                    Id(turn),
-                    first.into(),
-                )?;
+            NewThread(sequence: String) => *self = Replay::new(sequence),
+            BeginSession(harness: String, key: String) => {
+                sessions.begin_session(new, &harness, &key)?;
             },
-            AddTurn(segment: u64, turn: u64, first: spec::Item) => {
-                self.thread.add_turn(Id(segment), Id(turn), first.into())?;
+            BeginTurn(session: u64) => sessions.begin_turn(Id(session), new, said(new2))?,
+            AddItem(session: u64) => sessions.add_item(Id(session), said(new))?,
+            EndTurn(session: u64) => sessions.end_turn(Id(session))?,
+            StartBranch(name: String) => thread.start_branch(new, name)?,
+            RenameBranch(branch: u64, name: String) => thread.rename_branch(Id(branch), name)?,
+            OpenSegment(branch: u64, session: u64) => {
+                thread.open_segment(sessions, Id(branch), Id(session), new)?;
             },
-            AddItem(segment: u64, added: spec::Item) => {
-                self.thread.add_item(Id(segment), added.into())?;
-            },
-            FoldBranch(name: String) => self.thread.fold_branch(&name)?,
-            LandBranch(name: String) => self.thread.land_branch(&name)?,
-            DeleteBranch(name: String) => self.thread.delete_branch(&name)?,
-            RestoreBranch(had: String, name: String) => self.thread.restore_branch(&had, &name)?,
-            StartSidethread(
-                sender: u64,
-                session: u64,
-                sidethread: u64,
-                segment: u64,
-                turn: u64,
-                first: spec::Item
-            ) => {
-                self.thread.start_sidethread(
-                    Id(sender),
-                    Id(session),
-                    Id(sidethread),
-                    Id(segment),
-                    Id(turn),
-                    first.into(),
-                )?;
+            Sync(segment: u64) => thread.sync(sessions, Id(segment))?,
+            FoldBranch(branch: u64) => thread.fold_branch(sessions, Id(branch))?,
+            LandBranch(branch: u64) => thread.land_branch(sessions, Id(branch))?,
+            DeleteBranch(branch: u64) => thread.delete_branch(sessions, Id(branch))?,
+            RestoreBranch(branch: u64) => thread.restore_branch(Id(branch))?,
+            StartSidethread(session: u64, sender: u64) => {
+                thread.start_sidethread(sessions, Id(session), Id(sender), new, new2)?;
             },
             AddLink(sidethread: u64, inside: u64, outside: u64) => {
-                self.thread.add_link(Id(sidethread), Id(inside), Id(outside))?;
+                thread.add_link(Id(sidethread), Id(inside), Id(outside))?;
             },
             Look(
+                sessions: Vec<spec::Session>,
                 thread: spec::Thread,
-                seen: BTreeMap<String, spec::Seen>,
-                sidethreads: BTreeMap<u64, spec::TurnNumbers>,
-                conditions: spec::Conditions
+                free: u64,
+                views: BTreeMap<u64, Vec<u64>>,
+                addresses: Vec<(u64, spec::Address)>,
+                possible: spec::Possible
             ) => {
-                self.compare_thread(thread)?;
-                for (name, seen) in seen {
-                    self.compare_seen(&name, seen)
-                        .with_context(|| format!("what branch {name} sees"))?;
-                }
-                for (id, numbers) in sidethreads {
-                    self.compare_sidethread_turn_numbers(id, numbers)
-                        .with_context(|| format!("sidethread {id}"))?;
-                }
-                self.compare_conditions(conditions)?;
+                self.next_id = free;
+                self.compare_all(sessions, thread)?;
+                self.compare_views(&views)?;
+                self.compare_addresses(&addresses)?;
+                self.compare_possible(&possible)?;
             },
         })
     }
@@ -191,17 +237,17 @@ impl Replay {
     max_samples = 1
 )]
 fn known_sequences() -> impl Driver {
-    Replay::new(String::new(), 0)
+    Replay::new(String::new())
 }
 
-/// Other runs each time, of 20 acts. A look is a step too, and the first is at the new thread.
+/// Other runs each time, of 50 acts. A look is a step too, and the first is at the new thread.
 #[quint_run(
     spec = "../../spec/thread/machine_replay.qnt",
     init = "anyRun",
     step = "anyStep",
     max_samples = 24,
-    max_steps = 41
+    max_steps = 101
 )]
 fn any_sequence_of_acts() -> impl Driver {
-    Replay::new(String::new(), 0)
+    Replay::new(String::new())
 }

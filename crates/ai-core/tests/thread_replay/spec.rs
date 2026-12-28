@@ -3,23 +3,16 @@
 //! passed over. The fields of an act or a look itself are not held to that: `switch!` passes over
 //! one that `main.rs` does not name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ai_core::thread::{self, Id};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Item {
+struct Item {
     id: u64,
     content: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Turn {
-    id: u64,
-    items: Vec<Item>,
 }
 
 #[derive(Deserialize)]
@@ -30,8 +23,25 @@ enum State {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Turn {
+    id: u64,
+    state: State,
+    items: Vec<Item>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Session {
+    id: u64,
+    harness: String,
+    key: String,
+    turns: Vec<Turn>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Segment {
+struct Segment {
     id: u64,
     session_id: u64,
     state: State,
@@ -49,6 +59,8 @@ struct LandedSegment {
 #[serde(deny_unknown_fields)]
 struct Branch {
     id: u64,
+    count: usize,
+    name: String,
     base: usize,
     stack: Vec<Segment>,
 }
@@ -57,6 +69,7 @@ struct Branch {
 #[serde(deny_unknown_fields)]
 struct Sidethread {
     id: u64,
+    count: usize,
     segment: Segment,
     links: Vec<(u64, u64)>,
 }
@@ -66,47 +79,54 @@ struct Sidethread {
 pub struct Thread {
     id: u64,
     trunk: Vec<LandedSegment>,
-    branches: BTreeMap<String, Branch>,
-    deleted_branches: Vec<(String, Branch)>,
+    branches: Vec<Branch>,
+    deleted_branches: Vec<Branch>,
     sidethreads: Vec<Sidethread>,
 }
 
-pub type TurnNumbers = BTreeMap<u64, usize>;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Seen {
-    pub view: Vec<Segment>,
-    pub segment_numbers: BTreeMap<u64, usize>,
-    pub turn_numbers: TurnNumbers,
-    pub item_numbers: BTreeMap<u64, usize>,
-}
-
+/// An address in its parts.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AskedToOpen {
-    pub session: u64,
-    pub turns: Vec<Turn>,
-    pub holds: BTreeMap<String, bool>,
+pub struct Address {
+    letter: String,
+    numbers: Vec<usize>,
 }
 
+impl Address {
+    /// The parts make one text: the letter, and the numbers with a dot between each two.
+    pub fn text(&self) -> String {
+        let numbers: Vec<String> = self.numbers.iter().map(usize::to_string).collect();
+        format!("{}{}", self.letter, numbers.join("."))
+    }
+}
+
+/// What each act can be given so that its condition holds.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Conditions {
-    pub start_branch: BTreeMap<String, bool>,
-    pub open_segment: Vec<AskedToOpen>,
-    pub fold_branch: BTreeMap<String, bool>,
-    pub land_branch: BTreeMap<String, bool>,
-    pub delete_branch: BTreeMap<String, bool>,
-    pub restore_branch: BTreeMap<(String, String), bool>,
-    pub add_turn: BTreeMap<u64, bool>,
-    pub add_item: BTreeMap<u64, bool>,
-    pub start_sidethread: BTreeMap<(u64, u64), bool>,
-    pub add_link: BTreeMap<(u64, u64, u64), bool>,
+pub struct Possible {
+    pub begin_session: BTreeSet<(String, String)>,
+    pub begin_turn: BTreeSet<u64>,
+    pub add_item: BTreeSet<u64>,
+    pub end_turn: BTreeSet<u64>,
+    pub rename_branch: BTreeSet<u64>,
+    pub open_segment: BTreeSet<(u64, u64)>,
+    pub sync: BTreeSet<u64>,
+    pub fold_branch: BTreeSet<u64>,
+    pub land_branch: BTreeSet<u64>,
+    pub delete_branch: BTreeSet<u64>,
+    pub restore_branch: BTreeSet<u64>,
+    pub start_sidethread: BTreeSet<(u64, u64)>,
+    pub add_link: BTreeSet<(u64, u64, u64)>,
 }
 
 pub fn all<T, U: From<T>>(things: Vec<T>) -> Vec<U> {
     things.into_iter().map(U::from).collect()
+}
+
+/// A set in the specification, and by id in Rust.
+fn by_id<T, U: From<T>>(things: Vec<T>, id_of: impl Fn(&U) -> Id) -> BTreeMap<Id, U> {
+    let things = things.into_iter().map(U::from);
+    things.map(|thing| (id_of(&thing), thing)).collect()
 }
 
 impl From<Item> for thread::Item {
@@ -118,12 +138,33 @@ impl From<Item> for thread::Item {
     }
 }
 
+impl From<State> for thread::State {
+    fn from(state: State) -> Self {
+        match state {
+            State::Open => Self::Open,
+            State::Ended => Self::Ended,
+        }
+    }
+}
+
 impl From<Turn> for thread::Turn {
     fn from(turn: Turn) -> Self {
         Self {
             id: Id(turn.id),
+            state: turn.state.into(),
             items: all(turn.items),
         }
+    }
+}
+
+impl From<Session> for thread::Session {
+    fn from(session: Session) -> Self {
+        Self::new(
+            Id(session.id),
+            session.harness,
+            session.key,
+            all(session.turns),
+        )
     }
 }
 
@@ -132,10 +173,7 @@ impl From<Segment> for thread::Segment {
         Self {
             id: Id(segment.id),
             session_id: Id(segment.session_id),
-            state: match segment.state {
-                State::Open => thread::State::Open,
-                State::Ended => thread::State::Ended,
-            },
+            state: segment.state.into(),
             turns: all(segment.turns),
         }
     }
@@ -154,6 +192,8 @@ impl From<Branch> for thread::Branch {
     fn from(branch: Branch) -> Self {
         Self {
             id: Id(branch.id),
+            count: branch.count,
+            name: branch.name,
             base: branch.base,
             stack: all(branch.stack),
         }
@@ -162,37 +202,24 @@ impl From<Branch> for thread::Branch {
 
 impl From<Sidethread> for thread::Sidethread {
     fn from(sidethread: Sidethread) -> Self {
+        let links = sidethread.links.into_iter();
         Self {
             id: Id(sidethread.id),
+            count: sidethread.count,
             segment: sidethread.segment.into(),
-            links: sidethread
-                .links
-                .into_iter()
-                .map(|(one, other)| (Id(one), Id(other)))
-                .collect(),
+            links: links.map(|(one, other)| (Id(one), Id(other))).collect(),
         }
     }
 }
 
 impl From<Thread> for thread::Thread {
-    /// The specification's sidethreads are a set. Here they are in the order of their ids, which is
-    /// the order in which a run starts them.
-    fn from(mut thread: Thread) -> Self {
-        thread.sidethreads.sort_by_key(|sidethread| sidethread.id);
+    fn from(thread: Thread) -> Self {
         Self {
             id: Id(thread.id),
             trunk: all(thread.trunk),
-            branches: thread
-                .branches
-                .into_iter()
-                .map(|(name, branch)| (name, branch.into()))
-                .collect(),
-            deleted_branches: thread
-                .deleted_branches
-                .into_iter()
-                .map(|(name, branch)| (name, branch.into()))
-                .collect(),
-            sidethreads: all(thread.sidethreads),
+            branches: by_id(thread.branches, |branch: &thread::Branch| branch.id),
+            deleted_branches: all(thread.deleted_branches),
+            sidethreads: by_id(thread.sidethreads, |its: &thread::Sidethread| its.id),
         }
     }
 }
