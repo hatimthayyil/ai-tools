@@ -1,90 +1,65 @@
 // The machine: one thread and the sessions beside it, changed by one act at a
 // time.
 //
-// It has every act: New thread, Start, Open a segment, Add a turn, Add an item,
-// Fold, Land, Delete, Restore, Start a sidethread and Add a link.
+// It has every act, in any order. The harness's: Begin a session, Begin a turn,
+// Add an item and End the turn. The thread's: New thread, Start, Rename, Open a
+// segment, Sync, Fold, Land, Delete, Restore, Start a sidethread and Add a
+// link.
 module machine {
   import turn.Id from "./turn"
   import turn.Item from "./turn"
+  import turn.State from "./turn"
   import turn.Turn from "./turn"
   import session.Harness from "./session"
   import session.Session from "./session"
+  import branch.Name from "./branch"
+  import branch.branchById from "./branch"
   import thread.Thread from "./thread"
   import sessions_and_thread.SessionsAndThread from "./sessions_and_thread"
   import list.asSet from "./list"
-  import thread_segments.openSegmentsOf from "./thread_segments"
-  import thread_segments.itemIdsOfThread from "./thread_segments"
+  import list.lastOf from "./list"
+  import thread_segments.branchesOf from "./thread_segments"
+  import thread_segments.segmentsOf from "./thread_segments"
+  import harness_acts from "./harness_acts"
   import thread_acts from "./thread_acts"
   import branch_acts from "./branch_acts"
   import segment_acts from "./segment_acts"
-  import turn_acts from "./turn_acts"
   import sidethread_acts from "./sidethread_acts"
+  import rule_helpers.idsOf from "./rule_helpers"
+  import rule_helpers.itemsOf from "./rule_helpers"
+  import rule_helpers.turnsOfSessions from "./rule_helpers"
 
-  // The names that `step` gives to branches. A test may give others.
-  const BRANCH_NAMES: Set[str]
+  // How many branches, and how many sessions, `step` makes at most. The acts
+  // have no such limit, and a test may make more.
+  const MOST_BRANCHES: int
+  const MOST_SESSIONS: int
 
-  // The harnesses, and the names that they give to sessions. Two harnesses may
-  // give the same name.
+  // The harnesses, and the keys that they give to sessions. Two harnesses may
+  // give the same key.
   pure val HARNESSES: Set[Harness] = Set("claude", "codex")
-  pure val SESSION_NAMES: List[str] =
-    List("one", "two", "three", "four", "five", "six", "seven", "eight")
+  pure val KEYS: Set[str] = Set("one", "two", "three")
+
+  // The names that `step` gives to branches. One of them is empty.
+  pure val NAMES: Set[Name] = Set("", "numbering")
 
   var sessions: Set[Session]
   var thread: Thread
   // The id for the next thing that is made. Each id is given once.
   var nextId: Id
 
-  // An item with this id. No act reads a content, so all have the same one.
-  pure def newItem(id: Id): Item = { id: id, content: "said" }
-
-  // A turn as it is made, with this id. Its one item has the id after it.
-  pure def newTurn(id: Id): Turn = { id: id, items: List(newItem(id + 1)) }
-
-  // This many turns, with the ids from this one on.
-  pure def newTurns(firstId: Id, count: int): List[Turn] =
-    range(0, count).foldl(List(), (turns, i) =>
-      turns.append(newTurn(firstId + 2 * i)))
-
-  // A session that the thread does not have yet, with this many turns. It has
-  // the next id, and its turns have the ids after that.
-  def newSession(harness: Harness, name: str, turnCount: int): Session = {
-    id: nextId,
-    harness: harness,
-    name: name,
-    turns: newTurns(nextId + 1, turnCount),
-  }
-
-  // A new session with no turns, and with the first name that no session has,
-  // for the paths of the tests.
-  val nextSession: Session = {
-    val taken = sessions.map(session => session.name)
-    newSession("claude",
-      SESSION_NAMES.select(name => not(taken.contains(name))).head(), 0)
-  }
-
-  // This session with this many turns more, which wait in the harness.
-  def withWaitingTurns(session: Session, turnCount: int): Session =
-    { ...session, turns: session.turns.concat(newTurns(nextId, turnCount)) }
-
-  // The first id that is free when this session comes in: after every id in the
-  // thread, and after the session's own and those of its turns and their items.
-  def firstIdAfter(session: Session): Id =
-    Set(
-      Set(session.id),
-      asSet(session.turns).map(turn => turn.id),
-      asSet(session.turns).map(turn => asSet(turn.items).map(held => held.id))
-        .flatten(),
-    ).flatten().fold(nextId, (free, id) => if (id >= free) id + 1 else free)
-
-  // The two variables as one value, which the acts on both take.
+  // The two variables that are the model, as one value.
   val sessionsAndThread: SessionsAndThread =
     { sessions: sessions, thread: thread }
 
-  // Sets the two variables to what an act on both gives.
-  action setSessionsAndThread(after: SessionsAndThread): bool = all {
-    sessions' = after.sessions,
-    thread' = after.thread,
-  }
+  // An item with this id. No act reads a content, so all have the same one.
+  pure def newItem(id: Id): Item = { id: id, content: "said" }
+
+  // A turn in this state, with this id and this many items. As `beginTurn` and
+  // `addItem` give the ids, when nothing else is made in between, those of the
+  // items come right after the turn's.
+  pure def turnOf(state: State, id: Id, itemCount: int): Turn =
+    { id: id, state: state, items: range(0, itemCount).foldl(List(),
+      (items, i) => items.append(newItem(id + 1 + i))) }
 
   // New thread, with no sessions yet.
   action init: bool = all {
@@ -93,82 +68,112 @@ module machine {
     nextId' = 1,
   }
 
-  action startBranch(name: str): bool = all {
-    branch_acts::canStartBranch(thread, name),
-    sessions' = sessions,
-    thread' = branch_acts::startBranch(thread, name, nextId),
+  // The harness's acts. The thread stays as it is.
+
+  // The session has the next id.
+  action beginSession(harness: Harness, key: str): bool = all {
+    harness_acts::canBeginSession(sessions, harness, key),
+    sessions' = harness_acts::beginSession(sessions, nextId, harness, key),
+    thread' = thread,
     nextId' = nextId + 1,
   }
 
-  // Open a segment with a new session.
-  action openSegment(name: str): bool = openSegmentWith(name, nextSession)
-
-  // Open a segment with this session, new or not.
-  action openSegmentWith(name: str, session: Session): bool = {
-    val free = firstIdAfter(session)
-    all {
-      segment_acts::canOpenSegment(sessionsAndThread, name, session),
-      setSessionsAndThread(segment_acts::openSegment(sessionsAndThread, name,
-        session, free, free + 1, newItem(free + 2))),
-      nextId' = free + 3,
-    }
-  }
-
-  action addTurn(segmentId: Id): bool = all {
-    turn_acts::canAddTurn(thread, segmentId),
-    setSessionsAndThread(turn_acts::addTurn(sessionsAndThread, segmentId,
-      nextId, newItem(nextId + 1))),
+  // The turn has the next id, and its item the one after it.
+  action beginTurn(sessionId: Id): bool = all {
+    harness_acts::canBeginTurn(sessions, sessionId),
+    sessions' = harness_acts::beginTurn(sessions, sessionId, nextId,
+      newItem(nextId + 1)),
+    thread' = thread,
     nextId' = nextId + 2,
   }
 
-  action addItem(segmentId: Id): bool = all {
-    turn_acts::canAddItem(thread, segmentId),
-    setSessionsAndThread(turn_acts::addItem(sessionsAndThread, segmentId,
-      newItem(nextId))),
+  // The item has the next id.
+  action addItem(sessionId: Id): bool = all {
+    harness_acts::canAddItem(sessions, sessionId),
+    sessions' =
+      harness_acts::addItem(sessions, sessionId, newItem(nextId)),
+    thread' = thread,
     nextId' = nextId + 1,
   }
 
-  action foldBranch(name: str): bool = all {
-    branch_acts::canFoldBranch(thread, name),
-    sessions' = sessions,
-    thread' = branch_acts::foldBranch(thread, name),
+  action endTurn(sessionId: Id): bool = all {
+    harness_acts::canEndTurn(sessions, sessionId),
+    sessions' = harness_acts::endTurn(sessions, sessionId),
+    thread' = thread,
     nextId' = nextId,
   }
 
-  action landBranch(name: str): bool = all {
-    branch_acts::canLandBranch(thread, name),
+  // The thread's acts. The sessions stay as they are.
+
+  // The branch has the next id.
+  action startBranch(name: Name): bool = all {
     sessions' = sessions,
-    thread' = branch_acts::landBranch(thread, name),
+    thread' = branch_acts::startBranch(thread, nextId, name),
+    nextId' = nextId + 1,
+  }
+
+  action renameBranch(branchId: Id, name: Name): bool = all {
+    branch_acts::canRenameBranch(thread, branchId),
+    sessions' = sessions,
+    thread' = branch_acts::renameBranch(thread, branchId, name),
     nextId' = nextId,
   }
 
-  action deleteBranch(name: str): bool = all {
-    branch_acts::canDeleteBranch(thread, name),
+  // The segment has the next id.
+  action openSegment(branchId: Id, sessionId: Id): bool = all {
+    segment_acts::canOpenSegment(sessions, thread, branchId, sessionId),
     sessions' = sessions,
-    thread' = branch_acts::deleteBranch(thread, name),
+    thread' = segment_acts::openSegment(sessions, thread, branchId, sessionId,
+      nextId),
+    nextId' = nextId + 1,
+  }
+
+  action sync(segmentId: Id): bool = all {
+    segment_acts::canSync(thread, segmentId),
+    sessions' = sessions,
+    thread' = segment_acts::sync(sessions, thread, segmentId),
     nextId' = nextId,
   }
 
-  action restoreBranch(oldName: str, newName: str): bool = all {
-    branch_acts::canRestoreBranch(thread, oldName, newName),
+  // Sync on the last segment of a branch's stack, for the paths of the tests.
+  action syncBranch(branchId: Id): bool =
+    sync(lastOf(branchById(thread.branches, branchId).stack).id)
+
+  action foldBranch(branchId: Id): bool = all {
+    branch_acts::canFoldBranch(sessions, thread, branchId),
     sessions' = sessions,
-    thread' = branch_acts::restoreBranch(thread, oldName, newName),
+    thread' = branch_acts::foldBranch(thread, branchId),
     nextId' = nextId,
   }
 
-  // Start a sidethread with a new session.
-  action startSidethread(senderId: Id): bool =
-    startSidethreadWith(senderId, nextSession)
+  action landBranch(branchId: Id): bool = all {
+    branch_acts::canLandBranch(sessions, thread, branchId),
+    sessions' = sessions,
+    thread' = branch_acts::landBranch(thread, branchId),
+    nextId' = nextId,
+  }
 
-  // Start a sidethread with this session.
-  action startSidethreadWith(senderId: Id, session: Session): bool = {
-    val free = firstIdAfter(session)
-    all {
-      sidethread_acts::canStartSidethread(sessionsAndThread, senderId, session),
-      setSessionsAndThread(sidethread_acts::startSidethread(sessionsAndThread,
-        senderId, session, free, free + 1, free + 2, newItem(free + 3))),
-      nextId' = free + 4,
-    }
+  action deleteBranch(branchId: Id): bool = all {
+    branch_acts::canDeleteBranch(sessions, thread, branchId),
+    sessions' = sessions,
+    thread' = branch_acts::deleteBranch(thread, branchId),
+    nextId' = nextId,
+  }
+
+  action restoreBranch(branchId: Id): bool = all {
+    branch_acts::canRestoreBranch(thread, branchId),
+    sessions' = sessions,
+    thread' = branch_acts::restoreBranch(thread, branchId),
+    nextId' = nextId,
+  }
+
+  // The sidethread has the next id, and its segment the one after it.
+  action startSidethread(sessionId: Id, senderId: Id): bool = all {
+    sidethread_acts::canStartSidethread(sessions, thread, sessionId, senderId),
+    sessions' = sessions,
+    thread' = sidethread_acts::startSidethread(sessions, thread, sessionId,
+      senderId, nextId, nextId + 1),
+    nextId' = nextId + 2,
   }
 
   action addLink(sidethreadId: Id, insideId: Id, outsideId: Id): bool = all {
@@ -179,50 +184,86 @@ module machine {
     nextId' = nextId,
   }
 
-  // Any one act but New thread, on anything in the thread and the sessions that
-  // it may be about. The last two acts are tried with any item of the thread:
-  // their conditions refuse those that do not fit.
-  action step: bool = {
-    nondet name = BRANCH_NAMES.oneOf()
-    // How many turns a session has that are in no segment.
-    nondet turnCount = Set(0, 2).oneOf()
-    // A new session. Its harness and name may be taken. It is offered with an
-    // id that is taken too.
-    nondet harness = HARNESSES.oneOf()
-    nondet sessionName = asSet(SESSION_NAMES).oneOf()
-    val newOne = newSession(harness, sessionName, turnCount)
-    any {
-      startBranch(name),
-      openSegmentWith(name, newOne),
+  // Any one act but New thread. The acts are in five groups, and each group is
+  // as likely as another. So the harness may write at any time, and the thread
+  // may copy at any time.
+  //
+  // An act on a branch is tried with deleted ones too, and Restore with ones
+  // that are not deleted. An act on a segment is tried with any of the
+  // thread's, and one on an item with any that was said, in the thread or not.
+  // The conditions refuse what does not fit.
+  action step: bool = any {
+    harnessStep,
+    copyStep,
+    settleStep,
+    branchStep,
+    sidethreadStep,
+  }
+
+  // The branches and deleted branches, by their ids.
+  val branchIds: Set[Id] = idsOf(branchesOf(thread))
+
+  // Any act of the harness, on any session. A key may be taken.
+  action harnessStep: bool = any {
+    all {
+      sessions.size() < MOST_SESSIONS,
       {
-        nondet session = sessions.oneOf()
-        openSegmentWith(name, session.withWaitingTurns(turnCount))
+        nondet harness = HARNESSES.oneOf()
+        nondet key = KEYS.oneOf()
+        beginSession(harness, key)
       },
-      {
-        nondet taken = sessions.oneOf()
-        openSegmentWith(name, { ...newOne, id: taken.id })
-      },
-      { nondet open = openSegmentsOf(thread).oneOf() addTurn(open.id) },
-      { nondet open = openSegmentsOf(thread).oneOf() addItem(open.id) },
-      foldBranch(name),
-      landBranch(name),
-      deleteBranch(name),
-      { nondet oldName = BRANCH_NAMES.oneOf() restoreBranch(oldName, name) },
-      {
-        nondet senderId = itemIdsOfThread(thread).oneOf()
-        startSidethreadWith(senderId, newOne)
-      },
-      {
-        nondet senderId = itemIdsOfThread(thread).oneOf()
-        nondet taken = sessions.oneOf()
-        startSidethreadWith(senderId, { ...newOne, id: taken.id })
-      },
-      {
-        nondet sidethread = thread.sidethreads.oneOf()
-        nondet insideId = itemIdsOfThread(thread).oneOf()
-        nondet outsideId = itemIdsOfThread(thread).oneOf()
-        addLink(sidethread.id, insideId, outsideId)
-      },
-    }
+    },
+    { nondet session = sessions.oneOf() beginTurn(session.id) },
+    { nondet session = sessions.oneOf() addItem(session.id) },
+    { nondet session = sessions.oneOf() endTurn(session.id) },
+  }
+
+  // Open a segment or Sync.
+  action copyStep: bool = any {
+    {
+      nondet branchId = branchIds.oneOf()
+      nondet session = sessions.oneOf()
+      openSegment(branchId, session.id)
+    },
+    { nondet segment = asSet(segmentsOf(thread)).oneOf() sync(segment.id) },
+  }
+
+  // Fold or Land.
+  action settleStep: bool = any {
+    { nondet branchId = branchIds.oneOf() foldBranch(branchId) },
+    { nondet branchId = branchIds.oneOf() landBranch(branchId) },
+  }
+
+  // Start, Rename, Delete or Restore.
+  action branchStep: bool = any {
+    all {
+      branchIds.size() < MOST_BRANCHES,
+      { nondet name = NAMES.oneOf() startBranch(name) },
+    },
+    {
+      nondet branchId = branchIds.oneOf()
+      nondet name = NAMES.oneOf()
+      renameBranch(branchId, name)
+    },
+    { nondet branchId = branchIds.oneOf() deleteBranch(branchId) },
+    { nondet branchId = branchIds.oneOf() restoreBranch(branchId) },
+  }
+
+  // The items of all sessions, by their ids.
+  val saidIds: Set[Id] = idsOf(asSet(itemsOf(turnsOfSessions(sessions))))
+
+  // Start a sidethread or Add a link.
+  action sidethreadStep: bool = any {
+    {
+      nondet session = sessions.oneOf()
+      nondet senderId = saidIds.oneOf()
+      startSidethread(session.id, senderId)
+    },
+    {
+      nondet sidethread = thread.sidethreads.oneOf()
+      nondet insideId = saidIds.oneOf()
+      nondet outsideId = saidIds.oneOf()
+      addLink(sidethread.id, insideId, outsideId)
+    },
   }
 }
