@@ -9,7 +9,7 @@ module thread_acts {
   pure def newThread(id: Id): Thread = {
     id: id,
     trunk: List(),
-    branches: Map(),
+    branches: Set(),
     deletedBranches: List(),
     sidethreads: Set(),
   }
