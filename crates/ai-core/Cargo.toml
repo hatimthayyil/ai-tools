@@ -1,0 +1,12 @@
+[package]
+name = "ai-core"
+version = "0.0.0"
+edition = "2024"
+description = "The logic of `ai` that a specification in spec/ describes"
+license = "Apache-2.0"
+publish = false
+
+[dev-dependencies]
+anyhow = "1.0.104"
+quint-connect = "0.1.2"
+serde = { version = "1.0.229", features = ["derive"] }

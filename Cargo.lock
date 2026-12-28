@@ -18,6 +18,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-core"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "quint-connect",
+ "serde",
+]
+
+[[package]]
 name = "ai-tools"
 version = "0.21.1"
 dependencies = [
