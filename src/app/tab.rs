@@ -124,6 +124,10 @@ impl Tabs {
         }
     }
 
+    pub fn homes(&self) -> &Homes {
+        &self.homes
+    }
+
     fn state(&self) -> MutexGuard<'_, Inner> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

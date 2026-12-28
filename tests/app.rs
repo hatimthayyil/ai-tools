@@ -31,10 +31,18 @@ const ARABIC: &str = "مشروع";
 const PATHS: &[&str] = &[
     "/",
     "/threads/kiln/main",
+    "/shape/kiln/main/branch/main",
+    "/shape/kiln/main/branch/main/0/1",
+    "/shape/kiln/main/sidethreads/1",
+    "/shape/kiln/main/misfits/1",
     "/style.css",
     "/page.js",
     "/datastar.js",
 ];
+
+/// Where the server has nothing to answer with. The second is of a route of its own, that of a sidethread,
+/// which no thread here has.
+const NOTHING: &[&str] = &["/nothing", "/shape/kiln/main/sidethread/0/1"];
 
 /// A user's home with projects in it, each with a checkout beside the home. Its threads are read
 /// from the transcripts of `tests/fixtures/claude`.
@@ -355,7 +363,10 @@ fn a_start_and_its_answers_leave_every_file_as_it_was() {
         assert_eq!(server.get(path, &[&cookie]).status, 200);
         server.get(path, &[]).is_refused(path);
     }
-    assert_eq!(server.get("/nothing", &[&cookie]).status, 404);
+    for path in NOTHING {
+        assert_eq!(server.get(path, &[&cookie]).status, 404);
+        server.get(path, &[]).is_refused(path);
+    }
     let mut stream = server.stream("", "/threads/kiln/main", 0);
     stream.until("README.md");
     drop(server);
@@ -390,7 +401,7 @@ fn every_answer_has_the_headers_that_keep_it_to_its_own_page() {
     let cookie = server.cookie();
     let enter = format!("/enter/{}", server.secret);
     let mut answers: Vec<Answer> = PATHS.iter().map(|p| server.get(p, &[&cookie])).collect();
-    answers.push(server.get("/nothing", &[&cookie]));
+    answers.extend(NOTHING.iter().map(|p| server.get(p, &[&cookie])));
     answers.push(server.get(&enter, &[]));
     answers.push(server.get("/", &[]));
     answers.push(server.get("/", &["Origin: null"]));
@@ -410,6 +421,26 @@ fn every_answer_has_the_headers_that_keep_it_to_its_own_page() {
         }
         let cors = |(n, _): &&(String, String)| n.starts_with("access-control-");
         assert_eq!(a.headers.iter().find(cors), None);
+    }
+}
+
+/// All but the last would lead to the thread `main` of `kiln` if they were put into a path as they are.
+#[test]
+fn a_name_in_an_address_leads_out_of_no_folder() {
+    let s = Sandbox::full();
+    let server = Server::start(&s);
+    let cookie = server.cookie();
+    for names in [
+        "%2E%2E%2Fprojects%2Fkiln/main",
+        "../projects/kiln/main",
+        "kiln%2F./main",
+        ".%2Fkiln/main",
+        "kiln/%2E%2E%2Fthreads%2Fmain",
+        "kiln/.%2Fmain",
+        "%2E%2E/main",
+    ] {
+        let path = format!("/shape/{names}/branch/main");
+        assert_eq!(server.get(&path, &[&cookie]).status, 404, "{path}");
     }
 }
 

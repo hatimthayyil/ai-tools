@@ -134,7 +134,7 @@ pub fn main(view: &View, html: impl FnMut(&app_core::BlockView) -> Option<Html>)
     }
 }
 
-fn failed(what: &str, error: &str, again: &str) -> Html {
+pub fn failed(what: &str, error: &str, again: &str) -> Html {
     html! {
         div.notice.failed role="alert" {
             h2 { (what) }
@@ -161,6 +161,7 @@ fn heading(view: &View) -> Html {
             button.toggle popovertarget="sidebar" { "Threads" }
             @if let Some(id) = open {
                 h1 { span.quiet dir="auto" { (id.project) } " " span dir="auto" { (id.name) } }
+                a href=(super::shape::of(id)) { "Trunk and branches" }
             } @else {
                 h1 { "Threads" }
             }
@@ -221,19 +222,8 @@ fn class(kind: app_core::Kind) -> &'static str {
 /// A block's own HTML, which depends on nothing but the block.
 pub fn block(text: &Text) -> Html {
     let said = |who: Html, notice: Option<&str>, text: Html| {
-        html! {
-            div.by {
-                p.who { (who) }
-                @if let Some(n) = notice {
-                    // Datastar leaves it open when it merges the page.
-                    details.harness data-preserve-attr="open" {
-                        summary { "From the harness" }
-                        p dir="auto" { (n) }
-                    }
-                }
-            }
-            div.text { (text) }
-        }
+        // The pages of a thread's shape draw a message by it too.
+        super::said::message(&who, notice, &text)
     };
     match text {
         Text::User(t) => said(html! { "You" }, None, markdown::typed(t)),
@@ -247,22 +237,19 @@ pub fn block(text: &Text) -> Html {
         Text::Tools { calls } => html! { p { (plural(*calls as u64, "tool call")) } },
         Text::Marker(m) => html! {
             p {
-                (marker(m))
-                @if let crate::thread::Marker::Failed(e) = m && !e.trim().is_empty() {
-                    ": " span dir="auto" { (e) }
-                }
+                (marker(m)) (super::said::reason(m))
             }
         },
     }
 }
 
 /// `at`, in `words`.
-fn time(at: &Timestamp, words: String) -> Html {
+pub fn time(at: &Timestamp, words: String) -> Html {
     html! { time datetime=(at) { (words) } }
 }
 
 /// The minute of `at`, in UTC.
-fn full(at: &Timestamp) -> String {
+pub fn full(at: &Timestamp) -> String {
     at.strftime("%-d %b %Y, %H:%M").to_string()
 }
 
