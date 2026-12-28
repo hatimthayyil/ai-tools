@@ -33,7 +33,7 @@ use self::{
     stream::{At, Of, Said, Stored, Stream},
 };
 pub use self::{
-    places::{Holder, Place, number},
+    places::{Holder, Place},
     print::ranges,
     stream::FILES,
 };

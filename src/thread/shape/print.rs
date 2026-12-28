@@ -22,7 +22,7 @@ impl fmt::Display for Shape {
         )?;
         writeln!(f, "Trunk: {}", count(thread.trunk.len(), "segment"))?;
         let trunk: Vec<&Segment> = segments_of_trunk(&thread.trunk).collect();
-        self.segments(f, &trunk, &trunk)?;
+        self.segments(f, Holder::Trunk, &trunk, &trunk)?;
         writeln!(f, "\nBranches: {}", thread.branches.len())?;
         for (name, branch) in &thread.branches {
             self.branch(f, name, branch)?;
@@ -44,15 +44,18 @@ impl Shape {
     fn branch(&self, f: &mut fmt::Formatter<'_>, name: &str, branch: &Branch) -> fmt::Result {
         let base = branch.base;
         let stack = count(branch.stack.len(), "segment");
-        writeln!(f, "  {name}: base {base}, a stack of {stack}")?;
+        let holder = Holder::Branch(branch.id);
+        let address = self.holder(holder);
+        writeln!(f, "  {address}  {name}: base {base}, a stack of {stack}")?;
         let view: Vec<&Segment> = view(&self.thread.trunk, branch).collect();
-        self.segments(f, &view, &branch.stack.iter().collect::<Vec<_>>())
+        self.segments(f, holder, &view, &branch.stack.iter().collect::<Vec<_>>())
     }
 
     /// Some of the segments of a trunk or a view, by their numbers in all of it.
     fn segments(
         &self,
         f: &mut fmt::Formatter<'_>,
+        holder: Holder,
         all: &[&Segment],
         some: &[&Segment],
     ) -> fmt::Result {
@@ -60,7 +63,7 @@ impl Shape {
             let number = segment_number(all.iter().copied(), segment.id);
             let number = number.map_or("?".into(), |n| n.to_string());
             let session = self.name(segment.session_id);
-            let turns = turns(all, segment);
+            let turns = self.turns(holder, all, segment);
             writeln!(f, "    segment {number:>2}  {session}  {turns}")?;
         }
         Ok(())
@@ -75,19 +78,41 @@ impl Shape {
         let segment = &sidethread.segment;
         let session = segment.session_id;
         let own = self.name(session);
-        let turns = turns(&[segment], segment);
+        let holder = Holder::Sidethread(sidethread.id);
+        let address = self.holder(holder);
+        let turns = self.turns(holder, &[segment], segment);
         let task = self.tasks.get(&session).map_or("", String::as_str);
-        writeln!(f, "  {own}  {turns}  {task}")?;
-        let within = Holder::Sidethread(sidethread.id);
+        writeln!(f, "  {address}  {own}  {turns}  {task}")?;
         let place = |id| {
             let place = places.get(&id);
-            place.map_or("?".into(), |place| self.address(place, within))
+            place.map_or("?".into(), |place| self.address(place))
         };
         let links = sidethread.links.iter();
         let links: Vec<String> = links
             .map(|&(one, other)| format!("{} with {}", place(one), place(other)))
             .collect();
         writeln!(f, "    links: {}", links.join(", "))
+    }
+
+    /// The state of a segment, how much it holds, and its turns' addresses. `all` are the segments among which
+    /// `holder` numbers them.
+    fn turns(&self, holder: Holder, all: &[&Segment], segment: &Segment) -> String {
+        let address = |turn: Option<&ai_core::thread::Turn>| {
+            let number = turn_number(all.iter().copied(), turn?.id)?;
+            Some(self.turn(holder, number))
+        };
+        let items: usize = segment.turns.iter().map(|turn| turn.items.len()).sum();
+        let state = match segment.state {
+            State::Open => "open",
+            State::Ended => "ended",
+        };
+        let ends = address(segment.turns.first()).zip(address(segment.turns.last()));
+        let turns = match ends {
+            Some((first, last)) if first == last => format!("turn {first}"),
+            Some((first, last)) => format!("turns {first} to {last}"),
+            None => "no turns".into(),
+        };
+        format!("{state}  {turns}, {}", count(items, "item"))
     }
 
     fn seen(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -240,24 +265,6 @@ impl Why {
             Why::Unforeseen => ("unforeseen", "This reader does not know why.", MODEL),
         }
     }
-}
-
-/// The state of a segment, how much it holds, and its turns' numbers among those of `all`.
-fn turns(all: &[&Segment], segment: &Segment) -> String {
-    let number = |turn: Option<&ai_core::thread::Turn>| {
-        turn.and_then(|turn| turn_number(all.iter().copied(), turn.id))
-    };
-    let items: usize = segment.turns.iter().map(|turn| turn.items.len()).sum();
-    let state = match segment.state {
-        State::Open => "open",
-        State::Ended => "ended",
-    };
-    let turns = match (number(segment.turns.first()), number(segment.turns.last())) {
-        (Some(first), Some(last)) if first == last => format!("turn {first}"),
-        (Some(first), Some(last)) => format!("turns {first} to {last}"),
-        _ => "no turns".into(),
-    };
-    format!("{state}  {turns}, {}", count(items, "item"))
 }
 
 fn totals(misfits: &[&Misfit]) -> String {
