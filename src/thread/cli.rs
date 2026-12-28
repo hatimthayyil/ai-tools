@@ -45,6 +45,7 @@ use crate::{
         id::Id,
         record::{Binding, Key, pair, paired},
         rollup::Rollup,
+        shape::{Words, shape},
         source::{self, Version},
         store::{Snapshot, Store, Thread, ThreadInfo, split_address},
         summarise::{Built, OnFail, build, plan, preview, rebuild, rewrite, summarise},
@@ -264,6 +265,16 @@ enum Command {
             help = "print JSON that also says whether a session of the other side runs"
         )]
         running: bool,
+        #[command(flatten)]
+        session: Session,
+    },
+    #[command(
+        hide = true,
+        about = "plumbing: print a thread as ai-core's model has it, and what of it does not fit the model."
+    )]
+    Shape {
+        #[arg(help = THREAD_HELP, add = ArgValueCandidates::new(complete::threads))]
+        thread: Option<String>,
         #[command(flatten)]
         session: Session,
     },
@@ -688,6 +699,7 @@ impl Cli {
             }
             Command::List { .. }
             | Command::View { .. }
+            | Command::Shape { .. }
             | Command::Zoom { .. }
             | Command::Grep { .. }
             | Command::Index { .. }
@@ -761,6 +773,7 @@ impl Command {
             Command::Hook { harness } => hook(homes, cwd, out, harness, &mut io::stdin().lock()),
             Command::Reply(r) => reply(&Ok(homes.clone()), cwd, out, &r.refs, r.session),
             Command::SessionName { name } => session_name(homes, cwd, out, &name),
+            Command::Shape { thread, session } => shape_cmd(homes, cwd, out, thread, session),
             Command::PairName {
                 name,
                 running,
@@ -2575,6 +2588,20 @@ fn view(
     };
     let command = format!("ai thread view {}", t.name());
     page::print_entries(out, &page::cache()?, &command, &entries, terminal)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The picked thread as the model has it, and what of it does not fit.
+fn shape_cmd(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    name: Option<String>,
+    s: Session,
+) -> Result<ExitCode> {
+    let (store, t, _) = pick(homes, cwd, name, s.current()?, "ai thread shape <name>")?;
+    let shape = shape(&t.snapshot()?, store.id(), t.name(), Words::All)?;
+    write!(out, "Thread {}\n\n{shape}", t.name())?;
     Ok(ExitCode::SUCCESS)
 }
 
