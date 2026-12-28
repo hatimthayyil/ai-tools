@@ -1,6 +1,7 @@
 pub mod app;
 pub mod backup;
 pub mod command;
+pub mod converse;
 pub mod error;
 pub mod file;
 pub mod git;

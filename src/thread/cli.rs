@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::{self, ExitCode},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anstream::{AutoStream, ColorChoice};
@@ -23,7 +23,9 @@ use jiff::Timestamp;
 use regex::RegexBuilder;
 
 use crate::{
-    backup, error,
+    backup,
+    converse::{IDLE, TURN, guard},
+    error,
     file::{self, AtPath},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
     harness::{
@@ -241,6 +243,20 @@ enum Command {
     Hook {
         #[arg(help = "the harness whose hook runs it", add = ArgValueCandidates::new(complete::harnesses))]
         harness: Harness,
+    },
+    #[command(
+        hide = true,
+        about = "plumbing: end a harness's process that ai app converses with, some time after stdin has closed, which is when ai app is gone."
+    )]
+    Guard {
+        #[arg(help = "the process's id")]
+        id: u32,
+        #[arg(help = "its start, in the kernel's ticks")]
+        started: u64,
+        #[arg(help = "how many milliseconds it may go on")]
+        turn: u64,
+        #[arg(help = "how many more until it is killed")]
+        stay: u64,
     },
     #[command(
         hide = true,
@@ -706,6 +722,7 @@ impl Cli {
             | Command::Backup
             | Command::Move { .. }
             | Command::Hook { .. }
+            | Command::Guard { .. }
             | Command::Reply(_) => {
                 return command.dispatch(homes, cwd, out, terminal);
             }
@@ -783,6 +800,16 @@ impl Command {
             Command::Backup => super::backup::check(homes, out, &mut io::stderr()),
             Command::Sync { session } => sync(homes, cwd, out, session),
             Command::Hook { harness } => hook(homes, cwd, out, harness, &mut io::stdin().lock()),
+            Command::Guard {
+                id,
+                started,
+                turn,
+                stay,
+            } => {
+                let [turn, stay] = [turn, stay].map(Duration::from_millis);
+                guard(Process { id, started }, turn, stay, &mut io::stdin().lock());
+                Ok(ExitCode::SUCCESS)
+            }
             Command::Reply(r) => reply(&Ok(homes.clone()), cwd, out, &r.refs, r.session),
             Command::SessionName { name } => session_name(homes, cwd, out, &name),
             Command::Shape { thread, session } => shape_cmd(homes, cwd, out, thread, session),
@@ -1816,11 +1843,16 @@ fn resume(
     };
     if let Some(holder) = holder {
         eprintln!(
-            "Cannot resume {name}: session {} {} is open in ai app, by process {}. Go on there, or \
-             end it, then try again.",
-            b.harness, b.session, holder.id
+            "Cannot resume {name}: ai app has session {} {} open, through process {id}. That ends by \
+             itself once the session has been idle for {} minutes, or within about {} minutes after \
+             ai app was stopped. To end it now: kill {id}",
+            b.harness,
+            b.session,
+            IDLE.as_secs() / 60,
+            TURN.as_secs() / 60,
+            id = holder.id
         );
-        eprintln!("Start a new session instead: ai thread resume {name} --new");
+        eprintln!("Or start a new session beside it: ai thread resume {name} --new");
         return Ok(ExitCode::FAILURE);
     }
     // A harness that cannot tell lets it go on, as it did before ai asked.
