@@ -145,6 +145,29 @@ const LATE: &str = "2999-01-01T00:00:00Z";
 const LATER: &str = "2999-01-02T00:00:00Z";
 const LAST: &str = "2999-01-03T00:00:00Z";
 
+/// The thread gets both at once, and their names are in the other order.
+#[test]
+fn sidethreads_are_in_the_order_in_which_they_were_started() {
+    let stored = Stored::new();
+    let at = |minute: u32| format!("2026-01-01T00:0{minute}:00Z");
+    stored.agent("z", "one", &[brief("u8", "", &at(2))]);
+    stored.agent("a", "two", &[brief("u9", "", &at(4))]);
+    stored.attach(
+        "s1",
+        &[
+            entry("u1", "", &at(0), "go"),
+            call("k1", "u1", &at(1), "one"),
+            call("k2", "k1", &at(3), "two"),
+        ],
+    );
+    let shape = stored.shape();
+    let sidethreads = shape.thread.sidethreads.iter();
+    let names: Vec<&str> = sidethreads
+        .map(|s| shape.name(s.segment.session_id))
+        .collect();
+    assert_eq!(names, ["claude z", "claude a"], "{shape}");
+}
+
 #[test]
 fn a_session_is_a_segment_with_its_turns() {
     let stored = Stored::new();

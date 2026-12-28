@@ -1,6 +1,9 @@
 //! What each session and each subagent said, in the order in which it was said.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use ai_core::thread::Id;
 use anyhow::Result;
@@ -10,7 +13,7 @@ use super::{Act, Misfit, Why, Words, calls, id, item_id};
 use crate::thread::{
     model::{Item, Kind, SourceId},
     record::State,
-    store::{ATTACHMENTS, ITEMS, SUBAGENT_ITEMS, SUBAGENTS, Snapshot},
+    store::{ATTACHMENTS, ITEMS, Rows, SUBAGENT_ITEMS, SUBAGENTS, Snapshot},
 };
 
 /// The files and folders of a thread's own that [`read`] reads. Whoever holds what was read tells by them
@@ -25,6 +28,8 @@ pub struct Stream {
     pub of: Of,
     /// In the order in which they were said ([`arrange`]), each after the one that it follows.
     pub said: Vec<Said>,
+    /// The file that holds them, in which each has its `seq`. Those of all sessions are in one.
+    pub rows: Arc<Rows>,
     /// The items that lead to the last one, each following the one before it.
     pub path: Vec<usize>,
     /// The other items, but for those that were said once the session was closed.
@@ -61,6 +66,9 @@ pub struct Said {
     follows: Option<usize>,
     /// When the thread could first have it. It never goes back within a stream.
     at: Timestamp,
+    /// When it was said, by the clock of its harness, but not before the one that it follows. It tells apart
+    /// those that the thread had at once.
+    clock: Timestamp,
 }
 
 /// Items that no path to the last one goes through.
@@ -75,12 +83,19 @@ pub struct Beside {
 }
 
 impl Stream {
-    fn new(harness: String, name: String, of: Of, items: Vec<(u64, Item)>) -> Stream {
+    fn new(
+        harness: String,
+        name: String,
+        of: Of,
+        items: Vec<(u64, Item)>,
+        rows: Arc<Rows>,
+    ) -> Stream {
         Stream {
             harness,
             name,
             of,
             said: arrange(items),
+            rows,
             path: Vec::new(),
             beside: Vec::new(),
             closed: usize::MAX,
@@ -130,19 +145,20 @@ impl Stream {
         all.filter(move |&other| other >= i)
     }
 
-    /// Lets no item come before `start`, nor before one that it stands after.
-    fn settle(&mut self, start: Timestamp) {
-        let mut at = start;
+    /// Lets no item come before the `at` and the `clock` given, nor before one that it stands after.
+    fn settle(&mut self, mut at: Timestamp, mut clock: Timestamp) {
         for said in &mut self.said {
             at = at.max(said.item.ts);
-            said.at = at;
+            clock = clock.max(said.item.ts);
+            (said.at, said.clock) = (at, clock);
         }
     }
 
     /// The first item of a session that was said once the thread had the session, or the last if none was.
     /// Those before it come in with it.
     fn enter(&mut self, attached: Option<Timestamp>) -> usize {
-        self.settle(self.said[0].item.ts);
+        let first = self.said[0].item.ts;
+        self.settle(first, first);
         let Some(attached) = attached else { return 0 };
         let new = self.said.iter().position(|said| said.at >= attached);
         let new = new.unwrap_or(self.said.len() - 1);
@@ -215,6 +231,7 @@ fn arrange(items: Vec<(u64, Item)>) -> Vec<Said> {
         Some(Said {
             seq,
             at: item.ts,
+            clock: item.ts,
             item,
             follows: follows[i].and_then(|before| place[before]),
         })
@@ -295,10 +312,11 @@ pub fn read(snap: &Snapshot, words: Words) -> Result<Stored> {
     }
     let mut streams: Vec<Stream> = Vec::new();
     let mut calls: HashMap<Id, At> = HashMap::new();
+    let rows = Arc::new(snap.rows());
     for (harness, name) in names {
         let items = of_session.remove(&(harness.clone(), name.clone()));
         let items = items.unwrap_or_default();
-        let Some(stream) = taken.stream(harness, name, Of::Session, items) else {
+        let Some(stream) = taken.stream(harness, name, Of::Session, items, rows.clone()) else {
             continue;
         };
         let at = |i| At {
@@ -317,7 +335,8 @@ pub fn read(snap: &Snapshot, words: Words) -> Result<Stored> {
     };
     let mut silent = attached.len() - attached.keys().filter(has_spoken).count();
     for agent in snap.agents()? {
-        let items = keep(snap.agent_items(&agent.harness, &agent.agent)?);
+        let (items, rows) = snap.agent_items_and_rows(&agent.harness, &agent.agent)?;
+        let items = keep(items);
         silent += usize::from(items.is_empty());
         let of = Of::Subagent {
             kind: agent.agent_type,
@@ -326,7 +345,7 @@ pub fn read(snap: &Snapshot, words: Words) -> Result<Stored> {
             depth: 1,
         };
         let items = (0..).zip(items).collect();
-        streams.extend(taken.stream(agent.harness, agent.agent, of, items));
+        streams.extend(taken.stream(agent.harness, agent.agent, of, items, Arc::new(rows)));
     }
     let Taken {
         mut misfits, items, ..
@@ -359,6 +378,7 @@ impl Taken {
         name: String,
         of: Of,
         mut items: Vec<(u64, Item)>,
+        rows: Arc<Rows>,
     ) -> Option<Stream> {
         self.items += items.len();
         let mut again = Vec::new();
@@ -369,7 +389,7 @@ impl Taken {
             }
             is_new
         });
-        let stream = Stream::new(harness, name, of, items);
+        let stream = Stream::new(harness, name, of, items, rows);
         self.misfits
             .extend(again.into_iter().map(|(item, entry)| Misfit {
                 act: Act::AddItem,
@@ -482,21 +502,25 @@ fn place_subagents(streams: &mut [Stream], placed: usize) {
             let Of::Subagent { caller, .. } = &streams[s].of else {
                 return false;
             };
-            let (start, above) = match *caller {
+            let (at, clock, above) = match *caller {
                 Some(At { stream, .. }) if !is_placed[stream] => return true,
                 Some(At { stream, i }) => {
                     let above = match streams[stream].of {
                         Of::Session => 0,
                         Of::Subagent { depth, .. } => depth,
                     };
-                    (streams[stream].said[i].at, above)
+                    let call = &streams[stream].said[i];
+                    (call.at, call.clock, above)
                 }
-                None => (streams[s].said[0].item.ts, 0),
+                None => {
+                    let first = streams[s].said[0].item.ts;
+                    (first, first, 0)
+                }
             };
             if let Of::Subagent { depth, .. } = &mut streams[s].of {
                 *depth = above + 1;
             }
-            streams[s].settle(start);
+            streams[s].settle(at, clock);
             streams[s].follow(usize::MAX);
             is_placed[s] = true;
             false
@@ -526,7 +550,8 @@ pub fn in_order(streams: &[Stream]) -> Vec<(usize, usize)> {
         };
         for i in stream.taken_from(0) {
             let said = &stream.said[i];
-            order.push((said.at, depth, s, i));
+            // A session comes in whole before the subagents that its items started.
+            order.push((said.at, depth > 0, said.clock, depth, s, i));
         }
     }
     order.sort_unstable();

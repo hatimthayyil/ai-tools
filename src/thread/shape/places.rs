@@ -25,42 +25,39 @@ pub struct Place {
     pub item: usize,
 }
 
-/// The number of an item, from its turn's and its own. Every number of an item that a person reads is made
-/// here; [`Shape::address`] adds the name of what holds it.
-pub fn number(turn: usize, item: usize) -> String {
-    format!("{turn}.{item}")
-}
-
 impl Shape {
     /// What the harness calls a session.
     pub fn name(&self, session: Id) -> &str {
         self.names.get(&session).map_or("?", String::as_str)
     }
 
-    pub fn holder(&self, holder: Holder) -> &str {
-        let thread = &self.thread;
-        let name = match holder {
-            Holder::Trunk => Some("trunk"),
-            Holder::Branch(id) => {
-                let deleted = thread.deleted_branches.iter().map(|(name, b)| (name, b));
-                let mut all = thread.branches.iter().chain(deleted);
-                all.find(|(_, b)| b.id == id).map(|(name, _)| name.as_str())
-            }
+    // Every address that a person reads is made by these three, as the table of concepts has it: `b0.12.3`.
+
+    /// The address of a branch or a sidethread: a letter and its count. What is on the trunk has numbers alone,
+    /// so the trunk has none.
+    pub fn holder(&self, holder: Holder) -> String {
+        match holder {
+            Holder::Trunk => String::new(),
+            // A reading starts the one branch.
+            Holder::Branch(_) => "b0".into(),
+            // The reading starts them in the order in which they were started, so its place is its count.
             Holder::Sidethread(id) => {
-                let sidethread = thread.sidethreads.iter().find(|s| s.id == id);
-                sidethread.map(|s| self.name(s.segment.session_id))
+                let count = self.thread.sidethreads.iter().position(|s| s.id == id);
+                count.map_or("s?".into(), |count| format!("s{count}"))
             }
-        };
-        name.unwrap_or("?")
+        }
     }
 
-    /// The address of the item at `place`, for someone who reads what `within` holds.
-    pub fn address(&self, place: &Place, within: Holder) -> String {
-        let number = number(place.turn, place.item);
-        match place.holder == within {
-            true => number,
-            false => format!("{} {number}", self.holder(place.holder)),
+    pub fn turn(&self, holder: Holder, turn: usize) -> String {
+        match self.holder(holder) {
+            of if of.is_empty() => turn.to_string(),
+            of => format!("{of}.{turn}"),
         }
+    }
+
+    /// The address of the item at `place`.
+    pub fn address(&self, place: &Place) -> String {
+        format!("{}.{}", self.turn(place.holder, place.turn), place.item)
     }
 
     /// Where each item is, as the model numbers it.

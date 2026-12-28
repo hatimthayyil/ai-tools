@@ -35,14 +35,19 @@ const PATHS: &[&str] = &[
     "/shape/kiln/main/branch/main/0/1",
     "/shape/kiln/main/sidethreads/1",
     "/shape/kiln/main/misfits/1",
+    "/shape.js",
     "/style.css",
     "/page.js",
     "/datastar.js",
 ];
 
-/// Where the server has nothing to answer with. The second is of a route of its own, that of a sidethread,
-/// which no thread here has.
-const NOTHING: &[&str] = &["/nothing", "/shape/kiln/main/sidethread/0/1"];
+/// Where the server has nothing to answer with. The last two are of routes of their own, for a sidethread and a
+/// tool call that no thread here has.
+const NOTHING: &[&str] = &[
+    "/nothing",
+    "/shape/kiln/main/sidethread/0/1",
+    "/shape/kiln/main/call/0/start",
+];
 
 /// A user's home with projects in it, each with a checkout beside the home. Its threads are read
 /// from the transcripts of `tests/fixtures/claude`.
@@ -432,7 +437,7 @@ fn a_name_in_an_address_leads_out_of_no_folder() {
     let cookie = server.cookie();
     for names in [
         "%2E%2E%2Fprojects%2Fkiln/main",
-        "../projects/kiln/main",
+        "%2E%2E%2Fprojects%2F.%2Fkiln/main",
         "kiln%2F./main",
         ".%2Fkiln/main",
         "kiln/%2E%2E%2Fthreads%2Fmain",
