@@ -1,6 +1,4 @@
 {
-  description = "ai: memory, threads and transcript backup for AI coding agents";
-
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     crane.url = "github:ipetkov/crane";
