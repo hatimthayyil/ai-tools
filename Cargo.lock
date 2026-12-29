@@ -84,6 +84,7 @@ dependencies = [
  "rusqlite",
  "rustix",
  "schematic",
+ "semver",
  "serde",
  "serde_json",
  "subtle",

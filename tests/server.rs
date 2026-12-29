@@ -7,7 +7,7 @@ use std::{
     os::{
         fd::AsRawFd,
         unix::{
-            fs::PermissionsExt,
+            fs::{PermissionsExt, symlink},
             net::{UnixListener, UnixStream},
             process::CommandExt,
         },
@@ -23,6 +23,9 @@ use ai_tools::{server::client_of, settings_file::Homes};
 use tempfile::TempDir;
 
 mod common;
+
+/// How long a test waits for a server.
+const LIMIT: Duration = Duration::from_secs(30);
 
 /// `ai server run` for the home of a test, killed with it.
 struct Server(Child);
@@ -187,49 +190,62 @@ fn a_server_answers_on_the_socket_passed_to_it() {
     UnixStream::connect(socket(tmp.path())).unwrap();
 }
 
-#[test]
-fn a_command_stops_an_older_server_and_says_what_to_run_without_a_service() {
-    let tmp = TempDir::new().unwrap();
-    let mut server = Server::start(tmp.path());
-    let homes = Homes::at(&tmp.path().join("home"));
-    let Err(e) = client_of(&homes, "999.0.0", None, &mut Vec::new()) else {
-        panic!("it took an older server");
-    };
-    assert!(e.to_string().contains("`ai server run` starts one"), "{e}");
-    assert!(server.0.wait().unwrap().success());
-}
-
-/// systemd is played by a script. What the units themselves do is not seen here.
-#[test]
-fn a_command_replaces_an_older_server_by_the_service_that_it_installs() {
-    let tmp = TempDir::new().unwrap();
-    let home = tmp.path().join("home");
-    let homes = Homes::at(&home);
-    let systemctl = tmp.path().join("systemctl");
+/// The service of the home in `root`, whose systemd is played by a script. It says that the service runs
+/// the process `runs` and starts `program`. What the units themselves do is not seen by it.
+fn service(root: &Path, runs: u32, program: &Path) -> Service {
+    let home = root.join("home");
+    let systemctl = root.join("systemctl");
     let units = home.join(".config/systemd/user");
     fs::write(
         &systemctl,
         format!(
             r#"#!/bin/sh
 export HOME='{home}' AI_HOME='{home}'
-case "$2 $3" in
-"show --property=UnitPath") echo '/elsewhere {units}' ;;
-"show --property=LoadState") test -e '{units}/{SOCKET}' && echo loaded || echo not-found ;;
-"start {SOCKET}")
-    rm '{socket}'
+case "$2 $3 $4" in
+"show --property=UnitPath --value") echo '/elsewhere {units}' ;;
+"show-environment  ") echo 'HOME={home}' ;;
+"show --property LoadState") test -e '{units}/{SOCKET}' && echo loaded || echo not-found ;;
+"show --property ActiveState") echo inactive ;;
+"show --property MainPID") echo {runs} ;;
+"show --property ExecStart") echo '{{ path={program} ; argv[]={program} server run ; }}' ;;
+"start {SOCKET} {SERVICE}")
+    rm -f '{socket}'
     '{ai}' server run >/dev/null 2>&1 &
     while ! test -S '{socket}'; do sleep 0.01; done ;;
 esac
 "#,
             home = home.display(),
             units = units.display(),
-            socket = socket(tmp.path()).display(),
+            socket = socket(root).display(),
+            program = program.display(),
             ai = env!("CARGO_BIN_EXE_ai"),
         ),
     )
     .unwrap();
     fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
-    let service = Service::new(&systemctl, &home.join(".config"));
+    Service::new(&systemctl, &home, &home.join(".config"))
+}
+
+/// The `ai` under test as one of `version`, with the folder `bin` of `root` as its `PATH`.
+fn program(root: &Path, version: &str) -> ai_tools::server::Program {
+    ai_tools::server::Program {
+        version: version.to_owned(),
+        path: env!("CARGO_BIN_EXE_ai").into(),
+        search_path: root.join("bin").into(),
+    }
+}
+
+#[test]
+fn a_command_replaces_an_older_server_and_installs_the_service_until_it_is_uninstalled() {
+    let tmp = TempDir::new().unwrap();
+    let homes = Homes::at(&tmp.path().join("home"));
+    let version = env!("CARGO_PKG_VERSION");
+    let this = program(tmp.path(), version);
+    let installed = tmp.path().join("bin/ai");
+    fs::create_dir(tmp.path().join("bin")).unwrap();
+    symlink(&this.path, &installed).unwrap();
+    // The older server runs in this process.
+    let service = service(tmp.path(), std::process::id(), &this.path);
 
     let machine = homes.machine.clone();
     let older = thread::spawn(move || ai_server::server::run(&machine, "0.0.1", || Ok(())));
@@ -238,16 +254,21 @@ esac
     });
 
     let mut notice = Vec::new();
-    let version = env!("CARGO_PKG_VERSION");
-    let client = client_of(&homes, version, Some(&service), &mut notice).unwrap();
+    let client = client_of(&homes, &this, Some(&service), LIMIT, &mut notice).unwrap();
     older.join().unwrap().unwrap();
-    let status = client.status().unwrap();
+    let status = client.status(LIMIT).unwrap();
     assert_eq!(status.version, version);
     let notice = String::from_utf8(notice).unwrap();
     assert_eq!(notice.lines().count(), 2, "{notice}");
-    assert!(units.join(SERVICE).exists());
+    let unit = fs::read_to_string(service.units().join(SERVICE)).unwrap();
+    let start = format!("ExecStart=\"{}\" server run\n", installed.display());
+    assert!(unit.contains(&start), "{unit}");
 
-    client.stop(status.process_id).unwrap();
-    assert!(service.uninstall().unwrap());
-    assert!(!units.join(SERVICE).exists() && !units.join(SOCKET).exists());
+    client.stop(status.process_id, LIMIT).unwrap();
+    assert!(ai_tools::server::uninstall(&homes, &service).unwrap());
+    assert!(!service.units().join(SERVICE).exists() && !service.units().join(SOCKET).exists());
+    let Err(e) = client_of(&homes, &this, Some(&service), LIMIT, &mut Vec::new()) else {
+        panic!("it installed the service again");
+    };
+    assert!(e.to_string().contains("`ai server install`"), "{e}");
 }

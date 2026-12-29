@@ -50,6 +50,7 @@ ring = "0.17.14"
 rusqlite = { version = "0.41.1", default-features = false, features = ["backup", "bundled"] }
 rustix = { version = "1.1.5", features = ["fs"] }
 schematic = { version = "~0.21.3", default-features = false, features = ["config", "toml"] }
+semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 # quint-connect, a dev-dependency, turns `raw_value` on for test builds. Asking for it here too
 # keeps `cargo build` after a test build from compiling serde_json and all above it a second time.

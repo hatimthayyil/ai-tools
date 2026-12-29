@@ -2,6 +2,7 @@
 //! `ai-server` holds the server itself.
 
 mod cli;
+mod client;
 
 use std::{
     env,
@@ -18,7 +19,10 @@ use ai_server::{
 };
 use anyhow::{Context, Result, anyhow, bail};
 
-pub use self::cli::Cli;
+pub use self::{
+    cli::Cli,
+    client::{client, client_of},
+};
 use crate::{
     file::{self, AtPath, pretty},
     pid::Process,
