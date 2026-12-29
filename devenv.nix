@@ -28,6 +28,9 @@ in
     pkgs.cargo-machete
     pkgs.git-cliff
     pkgs.restic
+    pkgs.mermaid-cli
+    (pkgs.callPackage ./nix/plantuml.nix { })
+    (pkgs.callPackage ./nix/likec4.nix { })
   ];
 
   # The compiler cache.
@@ -49,6 +52,11 @@ in
       cargo crap --lcov "$out/lcov.info" --exclude 'ai/**' --format markdown --output "$out/crap.md"
       cargo crap --lcov "$out/lcov.info" --exclude 'ai/**' "$@"
     '';
+  };
+
+  scripts.architecture = {
+    description = "Opens the model of the system, spec/architecture, in the browser";
+    exec = ''exec likec4 start "$DEVENV_ROOT/spec/architecture" "$@"'';
   };
 
   # https://devenv.sh/integrations/treefmt/
