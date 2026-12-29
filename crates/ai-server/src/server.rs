@@ -65,6 +65,7 @@ async fn serve(
     tokio::select! {
         ended = &mut serving => return ended.context("The server failed"),
         () = signals.next() => {}
+        () = shared.stop.notified() => {}
     }
     // Only what others are told depends on it, not the stop.
     if let Err(e) = lock::note_stopping(data_folder) {
