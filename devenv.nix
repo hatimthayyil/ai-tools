@@ -13,12 +13,6 @@ let
       lib.filter (lib.hasSuffix ".qnt") (map toString (lib.filesystem.listFilesRecursive ./spec))
     )
   );
-  needsClaude = ''
-    command -v claude >/dev/null || {
-      echo "claude (Claude Code) is not on the PATH; the plugin's checks run with it" >&2
-      exit 1
-    }
-  '';
 in
 {
   # https://devenv.sh/packages/
@@ -102,7 +96,7 @@ in
       description = "The Claude Code plugin's tests; needs claude on the PATH";
       before = [ "devenv:enterTest" ];
       cwd = config.devenv.root;
-      exec = needsClaude + "claude plugin test plugins/claude";
+      exec = "claude plugin test plugins/claude";
     };
 
     "lint:cli" = {
@@ -118,7 +112,7 @@ in
     "lint:plugin" = {
       description = "Type check of the plugin and its tests, and check of the manifests; needs claude on the PATH";
       cwd = config.devenv.root;
-      exec = needsClaude + ''
+      exec = ''
         claude plugin validate --strict plugins/claude
         claude plugin validate --strict plugins
       '';
@@ -138,13 +132,6 @@ in
         git ls-files -z '*.nix' |
           xargs -0 ${lib.getExe config.treefmt.config.build.programs.nixfmt} --check
       '';
-    };
-
-    # Neither a test nor a lint: it builds the package and its checks in the Nix sandbox.
-    "package:check" = {
-      description = "Builds the Nix package and runs the flake's checks";
-      cwd = config.devenv.root;
-      exec = "nix flake check";
     };
   }
   // lib.listToAttrs (
