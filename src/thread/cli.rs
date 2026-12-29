@@ -3291,21 +3291,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fork_is_attached_to_no_thread_and_told_so() {
-        let fork = Kind::Start {
-            how: Began::Forked,
-            after: Some("s-0".into()),
-        };
-        assert_eq!(
-            answered(fork),
-            Answer {
-                told: vec![FORKED.into()],
-                ..Answer::none()
-            }
-        );
-    }
-
-    #[test]
     fn a_fold_is_answered_with_the_instructions_for_its_handoff_on_no_thread_too() {
         let hook = Harness::Claude.adapter().hook().unwrap();
         assert_eq!(

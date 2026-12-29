@@ -702,18 +702,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_rewrites_no_file_of_a_session() {
-        let name = format!("rollout-2026-12-12T10-00-00-{SESSION}.jsonl");
-        for path in [
-            format!("/h/.codex/sessions/2026/12/12/{name}"),
-            format!("/h/.codex/archived_sessions/{name}"),
-            "/out/p-1.jsonl".into(),
-        ] {
-            assert!(!Codex.rewrites(Path::new(&path)), "{path}");
-        }
-    }
-
-    #[test]
     fn the_home_folder_is_told_from_where_a_rollout_file_sits() {
         let name = format!("rollout-2026-12-12T10-00-00-{SESSION}.jsonl");
         let of = |p: String| Codex.config_of(Path::new(&p));

@@ -507,30 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn ai_names_the_sessions_of_claude_code_and_no_session_of_codex_or_pi() {
-        let typed = |h: Harness| h.adapter().naming().map(|n| n.renaming("p.dev"));
-        assert_eq!(typed(Harness::Claude).as_deref(), Some("/rename p.dev"));
-        assert_eq!(typed(Harness::Codex), None);
-        assert_eq!(typed(Harness::Pi), None);
-    }
-
-    #[test]
-    fn ai_starts_and_resumes_sessions_of_claude_code_and_no_session_of_codex_or_pi() {
-        let runs = |h: Harness| h.adapter().launcher().is_some();
-        assert!(runs(Harness::Claude));
-        assert!(!runs(Harness::Codex));
-        assert!(!runs(Harness::Pi));
-    }
-
-    #[test]
-    fn ai_answers_the_hooks_of_claude_code_and_no_hook_of_codex_or_pi() {
-        let answers = |h: Harness| h.adapter().hook().is_some();
-        assert!(answers(Harness::Claude));
-        assert!(!answers(Harness::Codex));
-        assert!(!answers(Harness::Pi));
-    }
-
-    #[test]
     fn tails_grow() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");

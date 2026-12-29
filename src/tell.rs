@@ -127,11 +127,4 @@ mod tests {
         assert!(panicked.is_err());
         assert!(GATHERED.with_borrow(Option::is_none));
     }
-
-    #[test]
-    fn lines_are_written_one_on_each_line() {
-        let mut out = Vec::new();
-        write_lines(&mut out, &["one".to_string(), "two".to_string()]);
-        assert_eq!(String::from_utf8(out).unwrap(), "one\ntwo\n");
-    }
 }

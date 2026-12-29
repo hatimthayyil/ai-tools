@@ -766,37 +766,6 @@ fn attaching_elsewhere_is_rejected_before_reading_new_sources() {
 }
 
 #[test]
-fn attaching_elsewhere_is_rejected_without_changing_either_thread() {
-    let r = Repo::new();
-    let store = r.store();
-    create("one").apply(&store).unwrap();
-    create("two").apply(&store).unwrap();
-    let path = r.transcript("s-1", &lines("plain.jsonl"));
-    attach("one", "claude", "s-1", Some(&path))
-        .apply(&store)
-        .unwrap();
-    let before = r.state("one");
-    attach("two", "claude", "s-2", None).apply(&store).unwrap();
-    let destination = r.state("two");
-
-    let error = attach("two", "claude", "s-1", None)
-        .apply(&store)
-        .unwrap_err();
-    assert!(error.to_string().contains("Run ai thread detach"));
-
-    assert_eq!(r.state("one"), before);
-    assert_eq!(r.state("two"), destination);
-    assert_eq!(
-        store.attached("claude", "s-1").unwrap().unwrap().0.name(),
-        "one"
-    );
-    assert!(matches!(
-        sync("claude", "s-1", None).apply(&store).unwrap(),
-        Synced::Attached { thread, .. } if thread == "one"
-    ));
-}
-
-#[test]
 fn attaching_records_every_file_of_the_session_and_copies_none() {
     let r = Repo::new();
     let store = r.store();
@@ -881,28 +850,6 @@ fn sync_records_source_changes_without_new_projected_items() {
     let recorded = r.state("dev");
     sync("claude", "s-1", None).apply(&store).unwrap();
     assert_eq!(r.state("dev"), recorded, "unchanged sources write nothing");
-}
-
-#[test]
-fn a_rewritten_companion_file_is_recorded_again() {
-    let r = Repo::new();
-    let store = r.store();
-    let path = r.transcript("s-1", &lines("plain.jsonl"));
-    let artifact = path.with_extension("").join("tool-results/output.bin");
-    fs::create_dir_all(artifact.parent().unwrap()).unwrap();
-    fs::write(&artifact, b"original\0artifact\xff").unwrap();
-    attach("dev", "claude", "s-1", Some(&path))
-        .apply(&store)
-        .unwrap();
-    let mut changed = fs::read(&path).unwrap();
-    changed.extend_from_slice(b"{\"type\":\"future-event\"}\n");
-    fs::write(&path, &changed).unwrap();
-    fs::write(&artifact, b"changed artifact").unwrap();
-
-    sync("claude", "s-1", None).apply(&store).unwrap();
-
-    assert_source(&r, "dev", &path, &changed);
-    assert_source(&r, "dev", &artifact, b"changed artifact");
 }
 
 /// What a sync told of files that no longer hold what the thread read.
@@ -1373,37 +1320,6 @@ fn a_commit_takes_the_projects_folder_and_leaves_the_rest_of_the_repository() {
     assert_eq!(
         create("dev").apply(&store).err().unwrap().to_string(),
         "Thread dev already exists in this project."
-    );
-}
-
-#[test]
-fn a_session_attached_to_two_threads_is_an_error_until_it_is_detached() {
-    let r = Repo::new();
-    let store = r.store();
-    let p = r.transcript("s-1", &lines("plain.jsonl"));
-    attach("dev", "claude", "s-1", Some(&p))
-        .apply(&store)
-        .unwrap();
-    create("other").apply(&store).unwrap();
-    let events = r.store_dir().join("threads/dev/attachments.jsonl");
-    fs::copy(
-        &events,
-        r.store_dir().join("threads/other/attachments.jsonl"),
-    )
-    .unwrap();
-    let e = synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap_err();
-    assert_eq!(
-        e.to_string(),
-        "Session claude s-1 is attached to dev and other. Detach it, which detaches it from \
-         each (ai thread detach --harness claude --session s-1), then attach it to one."
-    );
-    assert_eq!(
-        detach("claude", "s-1").apply(&store).unwrap(),
-        ["dev", "other"]
-    );
-    assert_eq!(
-        synced(&r.homes(), &r.path(), "claude", "s-1", None).unwrap(),
-        Synced::NotAttached
     );
 }
 

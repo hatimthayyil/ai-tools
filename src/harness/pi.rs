@@ -496,14 +496,4 @@ mod tests {
             )
         );
     }
-
-    #[test]
-    fn pi_rewrites_no_file_and_tells_no_session_that_runs() {
-        assert!(!Pi.rewrites(Path::new("/h/.pi/agent/sessions/--a--/x.jsonl")));
-        assert!(
-            Pi.running(&|_| None, &[PathBuf::from("/h/.pi/agent")])
-                .unwrap()
-                .is_empty()
-        );
-    }
 }

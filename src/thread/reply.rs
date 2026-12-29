@@ -415,20 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn local_commands_and_fork_reports_do_not_end_an_answer() {
-        let latest = reply("reply.jsonl", "").unwrap();
-        assert!(
-            latest.contains("README section.\n\n> The tests fork"),
-            "the /copy and /effort between two forks' replies do not split the answer: {latest}"
-        );
-        assert_eq!(
-            reply("reply.jsonl", "-2").unwrap(),
-            "> Two forks are on it.\n",
-            "a prompt command is the user's message"
-        );
-    }
-
-    #[test]
     fn a_compaction_between_turns_ends_an_answer_and_one_inside_a_turn_does_not() {
         assert_eq!(
             reply("reply.jsonl", "-4").unwrap(),

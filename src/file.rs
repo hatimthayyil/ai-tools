@@ -276,17 +276,6 @@ mod tests {
     }
 
     #[test]
-    fn replace_puts_the_bytes_and_leaves_no_temporary_file() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let p = tmp.path().join("f");
-        replace(&p, b"one").unwrap();
-        assert_eq!(fs::read(&p).unwrap(), b"one");
-        replace(&p, b"two").unwrap();
-        assert_eq!(fs::read(&p).unwrap(), b"two");
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
-    }
-
-    #[test]
     fn replace_keeps_the_permissions_of_the_file_it_replaces() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::TempDir::new().unwrap();

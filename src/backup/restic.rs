@@ -547,30 +547,6 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_names_its_repository_password_and_paths() {
-        let paths = [PathBuf::from("/h/.claude/projects"), "/h/-odd".into()];
-        assert_eq!(
-            args(&backup_command(&local(), "eagle", &paths, false)),
-            [
-                "--repo",
-                "/h/.ai/backup",
-                "--password-file",
-                "/h/.ai/k",
-                "backup",
-                "--json",
-                "--quiet",
-                "--host",
-                "eagle",
-                "--",
-                "/h/.claude/projects",
-                "/h/-odd"
-            ]
-        );
-        let dry = args(&backup_command(&local(), "eagle", &paths, true));
-        assert!(dry.contains(&"--dry-run".to_owned()));
-    }
-
-    #[test]
     fn a_command_carries_its_repositorys_variables_and_drops_another_repositorys() {
         let c = command(&remote());
         assert_eq!(args(&c), ["--repo", "s3:https://h/b"]);

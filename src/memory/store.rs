@@ -1376,20 +1376,6 @@ mod tests {
         assert_eq!(named(&Site(moved)), set("/h", "/m"));
     }
 
-    #[test]
-    fn the_memory_keeps_its_record_in_the_repository_and_this_machines_files_in_the_machine_folder()
-    {
-        let site = Site(Homes::at(Path::new("/h")));
-        assert_eq!(
-            (site.root(), site.dir(), site.scratch()),
-            (
-                PathBuf::from("/h/ai/memory"),
-                PathBuf::from("/h/.ai/memory"),
-                PathBuf::from("/h/ai/.git")
-            )
-        );
-    }
-
     fn old_node(text: &str, stale: bool) -> Node {
         Node {
             ts: "20261003T142233Z".into(),

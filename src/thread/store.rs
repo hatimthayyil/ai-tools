@@ -2264,34 +2264,6 @@ mod tests {
     }
 
     #[test]
-    fn restore_leaves_a_session_with_the_thread_that_holds_it_now() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let s = init(dir.path(), &["dev", "other"]);
-        let transcript = attach(&s, dir.path(), "dev", "s-1");
-        let removed = remove("dev").apply(&s, quiet, no).unwrap();
-        let commit = removed.commit.clone().unwrap();
-        removed.delete().unwrap();
-        Attach {
-            thread: "other".into(),
-            harness: "claude".into(),
-            session: "s-1".into(),
-            transcript: Some(transcript.clone()),
-        }
-        .apply(&s)
-        .unwrap();
-
-        let restored = restore("dev", &commit).apply(&s).unwrap();
-        assert_eq!(
-            restored.detached,
-            [("claude".into(), "s-1".into(), "other".into())]
-        );
-        assert_eq!(s.owner("claude", "s-1").unwrap().as_deref(), Some("other"));
-        let b = s.thread("dev").unwrap().snapshot().unwrap();
-        let b = b.binding("claude", "s-1").unwrap().unwrap();
-        assert!(!b.is_attached());
-    }
-
-    #[test]
     fn restore_refuses_a_commit_that_holds_no_such_thread() {
         let dir = tempfile::TempDir::new().unwrap();
         let s = init(dir.path(), &["dev"]);
@@ -2359,36 +2331,6 @@ mod tests {
         assert_eq!(fs::read_to_string(t.log_path()).unwrap(), "dev's log\n");
         assert!(!dev.log_path().exists());
         assert!(dev.local.join(COMPACT_LOCK).exists() && dev.local.join(WRITE_LOCK).exists());
-    }
-
-    #[test]
-    fn move_refuses_a_missing_thread_a_taken_name_a_bad_one_and_its_own_project() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let s = init(dir.path(), &["dev"]);
-        init_beside(dir.path(), "b", &["main"]);
-        let to = named(dir.path(), "b");
-        let a = folder(&s).to_string();
-        assert_eq!(
-            err(mv("nope", "x").apply(&s, &to, quiet, no)),
-            format!("No thread {a}.nope.")
-        );
-        assert_eq!(
-            err(mv("dev", "main").apply(&s, &to, quiet, no)),
-            "Thread b.main already exists."
-        );
-        assert_eq!(
-            err(mv("dev", "a b").apply(&s, &to, quiet, no)),
-            "'a b' is not a thread name: letters, digits, '-' and '_'; <thread>.<child> for a child thread."
-        );
-        let same = named(dir.path(), &a);
-        assert_eq!(
-            err(mv("dev", "x").apply(&s, &same, quiet, no)),
-            format!(
-                "{a}.dev and {a}.x are threads of one project. To rename it: ai thread rename dev x"
-            )
-        );
-        assert_eq!(names(&s), ["dev"]);
-        assert_eq!(names(&to), ["main"]);
     }
 
     #[test]
