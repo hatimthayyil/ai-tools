@@ -21,7 +21,7 @@ craneLib.buildPackage (
       "${builtins.substring 0 4 d}-${builtins.substring 4 2 d}-${builtins.substring 6 2 d}";
     # checks.tests runs the tests.
     doCheck = false;
-    nativeBuildInputs = common.nativeBuildInputs ++ [
+    nativeBuildInputs = [
       pkgs.makeBinaryWrapper
       pkgs.installShellFiles
     ];

@@ -1,6 +1,5 @@
 {
   lib,
-  pkgs,
   craneLib,
 }:
 let
@@ -23,9 +22,6 @@ let
       ];
     };
     pname = "ai";
-    nativeBuildInputs = [ pkgs.pkg-config ];
-    # aws-lc-sys, rustls' crypto (via genai's reqwest), links the AWS-LC pkg-config finds.
-    buildInputs = [ pkgs.aws-lc ];
   };
 in
 {
