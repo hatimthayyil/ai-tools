@@ -3,6 +3,7 @@
   "private": true,
   "description": "nx, which runs the checks in CI",
   "devDependencies": {
-    "nx": "24.2.1"
+    "nx": "24.2.1",
+    "@monodon/rust": "3.0.0"
   }
 }

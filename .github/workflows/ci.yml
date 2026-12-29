@@ -1,58 +1,24 @@
 name: CI
-
-# Experiment C, not for merging. First: does the community plugin work with the current nx?
 on:
   pull_request:
-
 permissions:
   contents: read
-
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
-      - name: Make the lock file
-        run: |
-          node --version; cargo --version; cat /etc/machine-id
+      - run: |
           npm install --no-audit --no-fund
-          npx nx show projects
-          npx nx graph --file="$RUNNER_TEMP/graph.json"
-          jq '.graph.dependencies' "$RUNNER_TEMP/graph.json"
+          npm ls nx @nx/devkit
+          time npx nx show projects
+          npx nx show project ai-core --json
           cp package-lock.json "$RUNNER_TEMP/package-lock.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: lock
           path: ${{ runner.temp }}/package-lock.json
-      - name: The plugin with nx 24, as npm resolves it
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: npm install --no-audit --no-fund --save-dev @monodon/rust@3.0.0
-      - name: The plugin with nx 24, against its declared versions
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: |
-          npm install --no-audit --no-fund --save-dev --legacy-peer-deps @monodon/rust@3.0.0
-          npm ls nx @nx/devkit || true
-          jq '.plugins = ["@monodon/rust"]' nx.json > nx.tmp && mv nx.tmp nx.json
-          jq 'del(.implicitDependencies)' project.json > p.tmp && mv p.tmp project.json
-          npx nx reset
-          time npx nx graph --file="$RUNNER_TEMP/graph24.json"
-          jq '.graph.dependencies | map_values(map(.target))' "$RUNNER_TEMP/graph24.json" | head -40
-          npx nx show project ai-core --json
-      - name: The plugin with nx 22, the version it is made for
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: |
-          rm -rf node_modules package-lock.json .nx
-          jq '.devDependencies = {nx: "22.6.5", "@monodon/rust": "3.0.0"}' package.json > p.tmp && mv p.tmp package.json
-          npm install --no-audit --no-fund
-          npm ls nx @nx/devkit || true
-          jq '.plugins = ["@monodon/rust"]' nx.json > nx.tmp && mv nx.tmp nx.json
-          jq 'del(.implicitDependencies)' project.json > p.tmp && mv p.tmp project.json
-          time npx nx graph --file="$RUNNER_TEMP/graph22.json"
-          jq '.graph.dependencies | map_values(map(.target))' "$RUNNER_TEMP/graph22.json" | head -40

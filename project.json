@@ -2,7 +2,6 @@
   "$schema": "./node_modules/nx/schemas/project-schema.json",
   "name": "ai-tools",
   "projectType": "application",
-  "implicitDependencies": ["ai-core", "app-core"],
   "namedInputs": {
     "crate": [
       "{projectRoot}/src/**/*",
@@ -12,17 +11,52 @@
       "{projectRoot}/plugins/claude/hooks/register.ts",
       "{projectRoot}/THIRD-PARTY-NOTICES.txt"
     ],
-    "manifests": ["{workspaceRoot}/**/Cargo.toml", "rust"],
-    "sources": ["{workspaceRoot}/**/*.rs", "manifests"]
+    "manifests": [
+      "{workspaceRoot}/**/Cargo.toml",
+      "rust"
+    ],
+    "sources": [
+      "{workspaceRoot}/**/*.rs",
+      "manifests"
+    ]
   },
   "targets": {
     "build": {
-      "command": "cargo build --locked --package ai-tools",
-      "outputs": ["{workspaceRoot}/target/debug/ai"]
+      "executor": "@monodon/rust:build",
+      "options": {
+        "locked": true
+      },
+      "outputs": [
+        "{workspaceRoot}/target/debug/ai"
+      ]
     },
-    "test": { "command": "cargo nextest run --locked --package ai-tools" },
-    "lint": { "command": "cargo clippy --locked --package ai-tools --all-targets -- --deny warnings" },
-    "format": { "command": "cargo fmt --all --check", "cache": true, "inputs": ["sources"] },
-    "unused": { "command": "cargo machete", "cache": true, "inputs": ["sources"] }
+    "test": {
+      "command": "cargo nextest run --locked --package ai-tools"
+    },
+    "lint": {
+      "executor": "@monodon/rust:lint",
+      "options": {
+        "locked": true,
+        "all-targets": true,
+        "args": [
+          "--deny",
+          "warnings"
+        ]
+      }
+    },
+    "format": {
+      "command": "cargo fmt --all --check",
+      "cache": true,
+      "inputs": [
+        "sources"
+      ]
+    },
+    "unused": {
+      "command": "cargo machete",
+      "cache": true,
+      "inputs": [
+        "sources"
+      ]
+    }
   }
 }

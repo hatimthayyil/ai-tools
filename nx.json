@@ -2,9 +2,16 @@
   "$schema": "./node_modules/nx/schemas/nx-schema.json",
   "analytics": false,
   "parallel": 1,
+  "plugins": [
+    "@monodon/rust"
+  ],
   "namedInputs": {
-    "crate": ["{projectRoot}/**/*"],
-    "specs": ["{workspaceRoot}/spec/**/*"],
+    "crate": [
+      "{projectRoot}/**/*"
+    ],
+    "specs": [
+      "{workspaceRoot}/spec/**/*"
+    ],
     "rust": [
       "{workspaceRoot}/Cargo.toml",
       "{workspaceRoot}/Cargo.lock",
@@ -21,15 +28,30 @@
   "targetDefaults": {
     "build": {
       "cache": true,
-      "inputs": ["crate", "^crate", "rust"]
+      "inputs": [
+        "crate",
+        "^crate",
+        "rust"
+      ]
     },
     "test": {
       "cache": true,
-      "inputs": ["crate", "^crate", "rust", "specs", "nextest"]
+      "inputs": [
+        "crate",
+        "^crate",
+        "rust",
+        "specs",
+        "nextest"
+      ]
     },
     "lint": {
       "cache": true,
-      "inputs": ["crate", "^crate", "rust", "specs"]
+      "inputs": [
+        "crate",
+        "^crate",
+        "rust",
+        "specs"
+      ]
     }
   }
 }

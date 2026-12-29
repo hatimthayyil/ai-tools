@@ -3,8 +3,26 @@
   "name": "app-core",
   "projectType": "library",
   "targets": {
-    "build": { "command": "cargo build --locked --package app-core", "outputs": [] },
-    "test": { "command": "cargo nextest run --locked --package app-core" },
-    "lint": { "command": "cargo clippy --locked --package app-core --all-targets -- --deny warnings" }
+    "build": {
+      "executor": "@monodon/rust:build",
+      "options": {
+        "locked": true
+      },
+      "outputs": []
+    },
+    "test": {
+      "command": "cargo nextest run --locked --package app-core"
+    },
+    "lint": {
+      "executor": "@monodon/rust:lint",
+      "options": {
+        "locked": true,
+        "all-targets": true,
+        "args": [
+          "--deny",
+          "warnings"
+        ]
+      }
+    }
   }
 }
