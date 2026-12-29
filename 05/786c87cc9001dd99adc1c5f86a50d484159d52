@@ -1,0 +1,19 @@
+README.md
+  s_2a370200ce15ff::t_2564a629f9746c 199-200
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "05786c87cc9001dd99adc1c5f86a50d484159d52",
+  "prompts": {},
+  "sessions": {
+    "s_2a370200ce15ff": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-aeb37e83fced16ba4",
+        "model": "unknown"
+      },
+      "human_author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
