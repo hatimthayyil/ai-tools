@@ -232,4 +232,3 @@ fn report(e: anyhow::Error) {
         .then(miette::MietteHandlerOpts::new);
     eprint!("{}", ai_tools::error::render(e, terminal));
 }
-// Another comment, to see what cargo does.

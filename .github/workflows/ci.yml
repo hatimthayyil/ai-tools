@@ -26,6 +26,8 @@ jobs:
           # The branch alone, not merged with main, so that every run measures the same code.
           ref: ${{ github.event.pull_request.head.sha }}
 
+      - shell: bash
+        run: lscpu | grep "Model name"
       # The toolchain and the tools, from the flake.
       - shell: bash
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -66,12 +68,7 @@ jobs:
           cp "$RUNNER_TEMP/sources" target/sources
 
       - name: Build
-        run: |
-          lscpu | grep "Model name"; nproc
-          env | grep -iE "incremental|^CARGO|RUSTFLAGS" || true
-          du -sh target/debug/*/ target/debug/.fingerprint; ls target/debug/incremental | head -50
-          cargo build --locked -v 2>&1 | grep -v Fresh
-          find target -newer target/sources -type f -printf "%s %p\n" | sort -rn | head -20
+        run: cargo build --locked
       - name: Compile the tests
         run: cargo nextest run --locked --no-run
       - name: Run the tests
