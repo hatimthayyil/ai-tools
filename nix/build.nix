@@ -29,4 +29,6 @@ in
   # The dependencies, built once for the package and the checks. A new version in Cargo.toml
   # builds them again.
   cargoArtifacts = craneLib.buildDepsOnly common;
+  # The same dependencies in the dev profile, for the tests and clippy.
+  devCargoArtifacts = craneLib.buildDepsOnly (common // { CARGO_PROFILE = "dev"; });
 }

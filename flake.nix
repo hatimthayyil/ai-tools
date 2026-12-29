@@ -22,6 +22,7 @@
           inherit (import ./nix/build.nix { inherit lib craneLib; })
             common
             cargoArtifacts
+            devCargoArtifacts
             ;
           ai = import ./nix/package.nix {
             inherit
@@ -44,7 +45,7 @@
               pkgs
               craneLib
               common
-              cargoArtifacts
+              devCargoArtifacts
               ;
             inherit (dev.packages.${system}) quint;
           };
