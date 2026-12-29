@@ -4,29 +4,41 @@
 //! and a device's sequence numbers from having gaps; `store/schema.sql` says how. The schema is the
 //! store's format, so a store is never made twice in one format with different schemas: a change to
 //! the file takes a new [`FORMAT`].
+//!
+//! `record` is what the records say. `model` is the sessions and threads that they add up to, in memory.
 
 pub mod export;
+mod model;
 pub mod place;
+mod record;
 
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    ops::Range,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard},
 };
 
+use ai_core::thread::Address;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use jiff::Timestamp;
 use mti::prelude::{MagicTypeIdExt, V4};
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
-use serde::Serialize;
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Statement, TransactionBehavior,
+};
 
-use self::export::{Schedule, Snapshots};
+use self::{
+    export::{Schedule, Snapshots},
+    model::{At, Model},
+    record::{Device, Placement, Record},
+};
 use crate::{
-    api::{SnapshotStatus, StoreStatus},
+    api::{
+        self, AnyId, HarnessOperation, Item, ItemId, Operation, Refusal, SnapshotStatus,
+        StoreStatus, ThreadId,
+    },
     lock::{self, Lock},
 };
 
@@ -34,26 +46,11 @@ use crate::{
 const FORMAT: i64 = 1;
 const SCHEMA: &str = include_str!("store/schema.sql");
 
-/// A record to add. The store gives it its device, its sequence number and its time.
-#[cfg_attr(not(test), expect(dead_code, reason = "no route writes records yet"))]
-pub struct NewRecord {
-    kind: String,
-    body: String,
-}
-
-#[cfg_attr(not(test), expect(dead_code, reason = "no route writes records yet"))]
-impl NewRecord {
-    pub fn new(kind: &str, body: &impl Serialize) -> serde_json::Result<NewRecord> {
-        Ok(NewRecord {
-            kind: kind.to_owned(),
-            // Without spaces, as the database wants it.
-            body: serde_json::to_string(body)?,
-        })
-    }
-}
-
 pub struct Store {
-    db: Connection,
+    /// The connection that writes, and the only one that does.
+    db: Mutex<Connection>,
+    /// None after a change that failed, until it is read again: it may be ahead of the records.
+    model: RwLock<Option<Model>>,
     path: PathBuf,
     device: String,
     /// Why the store takes no more records, once it is found damaged.
@@ -83,7 +80,7 @@ impl Store {
     }
 
     fn at(path: PathBuf, place: &str, export: &Path, lock: Lock) -> Result<Store> {
-        let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mut db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         check(&db)?;
         export::refuse_older_store(export, &reached(&db)?)?;
         let damage = OnceLock::new();
@@ -107,15 +104,20 @@ impl Store {
             Some((id, at)) if at == place => id,
             _ => {
                 let id = "device".create_type_id::<V4>().to_string();
-                db.execute(
+                let change = db.transaction()?;
+                let after = reached(&change)?;
+                change.execute(
                     "INSERT OR REPLACE INTO own_device (one, id, place) VALUES (1, ?, ?)",
                     (&id, place),
                 )?;
+                Writer::new(&change, &id)?.add(&Record::Device(Device { after }))?;
+                change.commit()?;
                 id
             }
         };
         Ok(Store {
-            db,
+            model: RwLock::new(Some(Model::read(&db)?)),
+            db: Mutex::new(db),
             path,
             device,
             damage: Arc::new(damage),
@@ -128,57 +130,246 @@ impl Store {
         Ok(StoreStatus {
             device: self.device.clone(),
             // A device's numbers start at 0 and have no gaps. Counting the rows would read them all.
-            records: reached(&self.db)?.values().map(|last| last + 1).sum(),
+            records: reached(&reader(&self.path)?)?
+                .values()
+                .map(|last| last + 1)
+                .sum(),
             snapshot,
             damage: self.damage.get().cloned(),
         })
     }
 
-    /// Adds `records` in one change, all or none, and tells the sequence numbers they took.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no route writes records yet"))]
-    pub fn add(&mut self, records: &[NewRecord]) -> Result<Range<u64>> {
+    /// Does `operations` one after another and records them, in one change, up to the first that the model
+    /// refuses. One that is recorded already, by a client that sends it again, counts as done.
+    pub fn operate(&self, operations: &[Operation]) -> Result<Result<(), Refusal>> {
+        self.change(|change| do_and_record(change, operations))
+    }
+
+    /// Does `work`, which changes the model and records that. If it fails, neither is changed.
+    fn change<T>(&self, work: impl FnOnce(&mut Change) -> Result<T>) -> Result<T> {
         if let Some(damage) = self.damage.get() {
             bail!("{damage}. It takes no more records.");
         }
-        // Always to the millisecond, so that times are in order as text too.
-        let time = format!("{:.3}", Timestamp::now());
-        let change = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let first: u64 = change.query_row(
-            "SELECT coalesce(max(sequence_number) + 1, 0) FROM record WHERE device = ?",
-            [&self.device],
-            |row| row.get(0),
-        )?;
-        let mut next = first;
-        {
-            let mut insert = change.prepare(
-                "INSERT INTO record (device, sequence_number, kind, time, body)
-                 VALUES (?, ?, ?, ?, ?)",
-            )?;
-            for record in records {
-                insert.execute((&self.device, next, &record.kind, &time, &record.body))?;
-                next += 1;
-            }
+        let mut db = self.db.lock().map_err(failed)?;
+        let mut held = self.model.write().map_err(failed)?;
+        let mut model = match held.take() {
+            Some(model) => model,
+            None => Model::read(&db)?,
+        };
+        // Where this fails, the model is not put back.
+        let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let writer = Writer::new(&transaction, &self.device)?;
+        if model.next_of(&self.device) != Some(writer.next) {
+            // Something else added to the store. The lock is to prevent it, and a record that is added
+            // on top of a wrong model could never be taken back.
+            model = Model::read(&transaction)?;
         }
-        change.commit()?;
-        Ok(first..next)
+        let mut change = Change {
+            db: &transaction,
+            model: &mut model,
+            writer,
+        };
+        let outcome = work(&mut change)?;
+        let next = change.writer.next;
+        drop(change);
+        model.has_seen(&self.device, next);
+        transaction.commit()?;
+        *held = Some(model);
+        Ok(outcome)
+    }
+
+    pub fn threads(&self) -> Result<Vec<ThreadId>> {
+        self.read(|model| Ok(model.threads()))
+    }
+
+    pub fn thread(&self, id: ThreadId) -> Result<Option<api::Thread>> {
+        self.read(|model| Ok(model.told(id)))
+    }
+
+    pub fn item(&self, id: ItemId) -> Result<Option<Item>> {
+        Ok(self
+            .items(|_| Some(vec![id]))?
+            .and_then(|mut items| items.pop()))
+    }
+
+    /// The items at an address of a thread; `None` if nothing is there, or no turn or item.
+    pub fn items_at(&self, thread: ThreadId, address: Address) -> Result<Option<Vec<Item>>> {
+        self.items(|model| model.items_at(thread, address))
+    }
+
+    /// The items that `choose` names, with their contents. `None` if it names none, or one that is not
+    /// there. While it reads the contents, it holds up no write, and no write holds it up.
+    fn items(
+        &self,
+        choose: impl FnOnce(&Model) -> Option<Vec<ItemId>>,
+    ) -> Result<Option<Vec<Item>>> {
+        let records: Option<Vec<_>> = self.read(|model| {
+            Ok(choose(model).and_then(|ids| {
+                let record = |id: ItemId| {
+                    let (device, sequence_number) = model.record_of(id)?;
+                    Some((id, device.to_owned(), sequence_number))
+                };
+                ids.into_iter().map(record).collect()
+            }))
+        })?;
+        let Some(records) = records else {
+            return Ok(None);
+        };
+        let db = reader(&self.path)?;
+        let mut select = db.prepare(RECORD)?;
+        let mut items = Vec::new();
+        for (id, device, sequence_number) in records {
+            let (kind, body): (String, String) =
+                select.query_row((&device, sequence_number), |row| row.try_into())?;
+            items.push(match Record::read(&kind, &body)?.into_item() {
+                Some(item) => item,
+                None => bail!("Record {sequence_number} of {device} does not make the item {id}."),
+            });
+        }
+        Ok(Some(items))
+    }
+
+    /// What `look` finds in the model. It waits for a write under way, and a write waits for it.
+    fn read<T>(&self, look: impl FnOnce(&Model) -> Result<T>) -> Result<T> {
+        let held: RwLockReadGuard<_> = self.model.read().map_err(failed)?;
+        if let Some(model) = &*held {
+            return look(model);
+        }
+        drop(held);
+        let mut held = self.model.write().map_err(failed)?;
+        let model = match held.take() {
+            Some(model) => model,
+            None => Model::read(&reader(&self.path)?)?,
+        };
+        look(held.insert(model))
     }
 }
 
-/// The store as the server's async code reaches it: one caller at a time, on a thread that may wait for
-/// the disk.
+/// A change to the store under way.
+struct Change<'a> {
+    db: &'a Connection,
+    model: &'a mut Model,
+    writer: Writer<'a>,
+}
+
+impl Change<'_> {
+    /// Where the next record is to be.
+    fn next(&self) -> Result<At> {
+        self.model.at(self.writer.device, self.writer.next)
+    }
+}
+
+fn do_and_record(change: &mut Change, operations: &[Operation]) -> Result<Result<(), Refusal>> {
+    for (done, operation) in operations.iter().enumerate() {
+        let record = match operation {
+            Operation::Harness(operation) => Record::of_harness(operation.clone()),
+            Operation::Thread(operation) => Record::Operation(record::Operation::of(operation)),
+        };
+        if is_recorded(change.db, change.model, operation, &record)? {
+            continue;
+        }
+        let at = change.next()?;
+        let place = match operation {
+            Operation::Harness(operation) => change.model.harness(operation, at).map(|()| None),
+            Operation::Thread(operation) => change.model.thread(operation, at).map(Some),
+        };
+        let place = match place {
+            Ok(place) => place,
+            Err(error) => return Ok(Err(Refusal { error, done })),
+        };
+        change.writer.add(&record)?;
+        if let (Operation::Thread(operation), Some(place)) = (operation, place) {
+            let operation = operation.id;
+            let placement = Record::Placement(Placement { operation, place });
+            change.writer.add(&placement)?;
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// What a record says.
+const RECORD: &str = "SELECT kind, body FROM record WHERE device = ? AND sequence_number = ?";
+
+/// Adds records to a store, as one device and in one change.
+struct Writer<'a> {
+    insert: Statement<'a>,
+    device: &'a str,
+    /// The sequence number of the next record.
+    next: u64,
+    time: String,
+}
+
+impl<'a> Writer<'a> {
+    fn new(change: &'a Connection, device: &'a str) -> Result<Writer<'a>> {
+        Ok(Writer {
+            next: change.query_row(
+                "SELECT coalesce(max(sequence_number) + 1, 0) FROM record WHERE device = ?",
+                [device],
+                |row| row.get(0),
+            )?,
+            insert: change.prepare(
+                "INSERT INTO record (device, sequence_number, kind, time, body)
+                 VALUES (?, ?, ?, ?, ?)",
+            )?,
+            device,
+            // Always to the millisecond, so that times are in order as text too.
+            time: format!("{:.3}", Timestamp::now()),
+        })
+    }
+
+    fn add(&mut self, record: &Record) -> Result<()> {
+        let (kind, body) = record.write()?;
+        let added = self
+            .insert
+            .execute((self.device, self.next, kind, &self.time, body))?;
+        ensure!(added == 1, "The database took a record and did not add it.");
+        self.next += 1;
+        Ok(())
+    }
+}
+
+/// Whether `record`, which is of `operation`, is in the store: a record made the thing that it makes, and
+/// says the same. Of the end of a turn, whether the turn has ended.
+fn is_recorded(
+    db: &Connection,
+    model: &Model,
+    operation: &Operation,
+    record: &Record,
+) -> Result<bool> {
+    let makes: AnyId = match operation {
+        Operation::Harness(HarnessOperation::BeginSession(session)) => session.id.into(),
+        Operation::Harness(HarnessOperation::BeginTurn(turn)) => turn.id.into(),
+        Operation::Harness(HarnessOperation::AddItem(item)) => item.item.id.into(),
+        Operation::Harness(HarnessOperation::EndTurn(end)) => return Ok(model.has_ended(end)),
+        Operation::Thread(operation) => operation.id.into(),
+    };
+    let Some((device, sequence_number)) = model.record_of(makes) else {
+        return Ok(false);
+    };
+    let (kind, body) = record.write()?;
+    let is_same = db.query_row(RECORD, (device, sequence_number), |row| {
+        Ok(row.get_ref(0)?.as_str()? == kind && row.get_ref(1)?.as_str()? == body)
+    })?;
+    Ok(is_same)
+}
+
+/// The answer once a use of the store panicked. A change that was under way is not in the database.
+fn failed<T>(_: PoisonError<T>) -> anyhow::Error {
+    anyhow!("The server failed while it used the store. Restart it.")
+}
+
+/// The store as the server's async code reaches it, on threads that may wait for the disk.
 pub struct Shared {
     // It goes before the store: its thread has ended then.
     snapshots: Schedule,
-    store: Arc<Mutex<Store>>,
+    store: Arc<Store>,
 }
 
 impl Shared {
     pub fn new(store: Store, snapshots: Snapshots) -> io::Result<Shared> {
         Ok(Shared {
             snapshots: snapshots.start(&store)?,
-            store: Arc::new(Mutex::new(store)),
+            store: Arc::new(store),
         })
     }
 
@@ -187,19 +378,20 @@ impl Shared {
         self.with(move |store| store.status(snapshot)).await
     }
 
-    async fn with<T: Send + 'static>(
+    /// Brings the export up to date now.
+    pub async fn export(&self) -> Result<api::Export> {
+        let exporter = self.snapshots.exporter();
+        self.with(move |_| exporter.take()).await
+    }
+
+    pub async fn with<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
+        work: impl FnOnce(&Store) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut store = store
-                .lock()
-                .map_err(|_| anyhow!("The server failed while it used the store. Restart it."))?;
-            work(&mut store)
-        })
-        .await
-        .context("The server failed while it used the store")?
+        tokio::task::spawn_blocking(move || work(&store))
+            .await
+            .context("The server failed while it used the store")?
     }
 }
 

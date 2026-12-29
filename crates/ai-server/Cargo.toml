@@ -7,6 +7,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
+ai-core = { path = "../ai-core" }
 anyhow = "1.0.104"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 flate2 = "1.1.10"
@@ -28,4 +29,5 @@ tokio = { version = "1.54.1", default-features = false, features = ["macros", "n
 uuid = { version = "1.28.0", features = ["v5"] }
 
 [dev-dependencies]
+quint-connect = "0.1.2"
 tempfile = "3.27.0"

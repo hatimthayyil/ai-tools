@@ -1,15 +1,35 @@
 //! What the server and its clients say to each other: the paths, and the JSON bodies.
 
+mod id;
+mod operation;
+mod thread;
+
 use std::path::PathBuf;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+
+pub use self::{id::*, operation::*, thread::*};
 
 /// `GET`: the [`Status`] of the server.
 pub const STATUS: &str = "/v1/status";
 
 /// `POST` with a [`Stop`]: the server stops. It answers with its [`Identity`] as soon as it has begun to.
 pub const STOP: &str = "/v1/stop";
+
+/// `POST` with [`Operations`]: does them and records them. It answers with [`Done`], or with 409 and a
+/// [`Refusal`] if one is refused.
+pub const OPERATIONS: &str = "/v1/operations";
+
+/// `GET`: the [`Threads`]. Under it, `/<thread>` is a [`Thread`], and `/<thread>/items/<address>` the
+/// [`Items`] at an address of it, which is of a turn, of an item, or of a run of either.
+pub const THREADS: &str = "/v1/threads";
+
+/// `GET` of `/<item>` under it: the [`Item`].
+pub const ITEMS: &str = "/v1/items";
+
+/// `POST`: brings the export up to date, and answers with the [`Export`].
+pub const EXPORT: &str = "/v1/export";
 
 /// Which server this is.
 #[derive(Clone, Debug, Serialize, Deserialize)]

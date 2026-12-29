@@ -97,7 +97,7 @@ fn a_second_server_is_refused_and_the_first_still_answers() {
         "{status}"
     );
     assert!(status.contains("Device: device_"), "{status}");
-    assert!(status.contains("Records: 0\n"), "{status}");
+    assert!(status.contains("Records: 1\n"), "{status}");
     let mode = fs::metadata(socket(tmp.path())).unwrap().permissions();
     assert_eq!(mode.mode() & 0o777, 0o600, "others can open the socket");
 }
