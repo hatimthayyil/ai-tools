@@ -34,7 +34,6 @@ let
 in
 {
   inherit
-    src
     common
     cargoArtifacts
     ;

@@ -28,7 +28,6 @@
           pkgs = nixpkgs.legacyPackages.${system};
           craneLib = crane.mkLib pkgs;
           inherit (import ./nix/build.nix { inherit lib pkgs craneLib; })
-            src
             common
             cargoArtifacts
             ;
@@ -52,12 +51,10 @@
             inherit
               pkgs
               craneLib
-              dev
-              system
-              src
               common
               cargoArtifacts
               ;
+            inherit (dev.packages.${system}) quint;
           };
         };
     in

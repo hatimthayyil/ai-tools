@@ -1,9 +1,7 @@
 {
   pkgs,
   craneLib,
-  dev,
-  system,
-  src,
+  quint,
   common,
   cargoArtifacts,
 }:
@@ -17,7 +15,7 @@ let
         pkgs.git
         pkgs.cacert
         pkgs.restic
-        dev.packages.${system}.quint
+        quint
       ];
     }
   );
@@ -35,7 +33,7 @@ let
     }
   );
   machete = pkgs.runCommand "ai-machete" { nativeBuildInputs = [ pkgs.cargo-machete ]; } ''
-    cargo-machete ${src}
+    cargo-machete ${common.src}
     touch $out
   '';
 in
