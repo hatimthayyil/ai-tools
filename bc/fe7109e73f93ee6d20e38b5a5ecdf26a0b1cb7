@@ -1,0 +1,25 @@
+.github/workflows/ci.yml
+  s_0f62ba9e699844::t_e47f1601bc1a92 29-30,40-41,49
+flake.nix
+  s_0f62ba9e699844::t_ee253dd9ced14d 25,48
+nix/build.nix
+  s_0f62ba9e699844::t_cc642b80e36366 32-33
+nix/checks.nix
+  s_0f62ba9e699844::t_2cf3fd427f9298 6,13-14,27-28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bcfe7109e73f93ee6d20e38b5a5ecdf26a0b1cb7",
+  "prompts": {},
+  "sessions": {
+    "s_0f62ba9e699844": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ec0c7c2f-1f1f-4ee8-bad3-5b6fe86e0fe1",
+        "model": "unknown"
+      },
+      "human_author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
