@@ -6,14 +6,6 @@
   ...
 }:
 
-let
-  # The specifications, as paths within spec/. One task each, so a failure names its file.
-  specs = lib.optionals (builtins.pathExists ./spec) (
-    map (lib.removePrefix "${toString ./spec}/") (
-      lib.filter (lib.hasSuffix ".qnt") (map toString (lib.filesystem.listFilesRecursive ./spec))
-    )
-  );
-in
 {
   # https://devenv.sh/packages/
   packages = [
@@ -133,17 +125,15 @@ in
           xargs -0 ${lib.getExe config.treefmt.config.build.programs.nixfmt} --check
       '';
     };
-  }
-  // lib.listToAttrs (
-    map (
-      spec:
-      lib.nameValuePair "lint:spec:${lib.replaceStrings [ "/" ] [ "-" ] (lib.removeSuffix ".qnt" spec)}" {
-        description = "Type check of spec/${spec}";
-        cwd = config.devenv.root;
-        exec = "quint typecheck spec/${spec}";
-      }
-    ) specs
-  );
+    "lint:spec" = {
+      description = "Type check of every specification";
+      cwd = config.devenv.root;
+      exec = ''
+        find spec -name '*.qnt' -print0 |
+          xargs -0 -n1 -P8 sh -c 'quint typecheck "$1" || { echo "failed: $1"; exit 1; }' sh
+      '';
+    };
+  };
 
   # See full reference at https://devenv.sh/reference/options/
 }
