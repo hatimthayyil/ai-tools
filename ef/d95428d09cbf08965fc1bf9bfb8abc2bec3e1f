@@ -1,0 +1,29 @@
+.github/workflows/ci.yml
+  s_0f62ba9e699844::t_ff1abe1b4ccc0c 9,15,17-19
+crates/ai-core/project.json
+  s_0f62ba9e699844::t_4d9428876da464 6-26
+crates/app-core/project.json
+  s_0f62ba9e699844::t_47b0e6959b846b 6-26
+nx.json
+  s_0f62ba9e699844::t_f2d8c2684b1045 5-7,9-14,31-35,39-45,49-54
+package.json
+  s_0f62ba9e699844::t_8c70d85cc9e9a7 6-7
+project.json
+  s_0f62ba9e699844::t_1d717a6cf39d7e 14-21,25-52,54-60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "efd95428d09cbf08965fc1bf9bfb8abc2bec3e1f",
+  "prompts": {},
+  "sessions": {
+    "s_0f62ba9e699844": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ec0c7c2f-1f1f-4ee8-bad3-5b6fe86e0fe1",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
