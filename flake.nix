@@ -30,7 +30,6 @@
           inherit (import ./nix/build.nix { inherit lib pkgs craneLib; })
             src
             common
-            version
             cargoArtifacts
             ;
           ai = import ./nix/package.nix {
@@ -40,7 +39,6 @@
               pkgs
               craneLib
               common
-              version
               cargoArtifacts
               ;
           };
@@ -58,7 +56,6 @@
               system
               src
               common
-              version
               cargoArtifacts
               ;
           };

@@ -4,13 +4,12 @@
   pkgs,
   craneLib,
   common,
-  version,
   cargoArtifacts,
 }:
 craneLib.buildPackage (
   common
   // {
-    inherit version cargoArtifacts;
+    inherit cargoArtifacts;
     # `ai --version` prints the commit and its date. They are set here alone, so a new
     # commit rebuilds this crate but not the dependencies or the checks. The date is the
     # commit's, not the build's, so the build stays reproducible.
