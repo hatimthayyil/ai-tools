@@ -3,6 +3,7 @@ pub mod backup;
 pub mod command;
 pub mod converse;
 pub mod error;
+pub mod export;
 pub mod file;
 pub mod git;
 pub mod grep;

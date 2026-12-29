@@ -90,6 +90,11 @@ enum Command {
     #[command(about = "The server that is to own ai's store: run it here, or ask it which it is.")]
     Server(ai_tools::server::Cli),
     #[command(
+        about = "Write every record of ai's store to its export, compressed, and print where.",
+        after_help = "The folder is ~/.ai/export, or folder under [snapshots] in ~/.ai/ai.toml. Only what is new is added. The files are of text compressed by gzip, so that a search of the disk does not come across what they say. The README.md beside them says how to read them, and how to rebuild the store from them without ai. The server does the same by itself once a day, or as often as every under [snapshots] says."
+    )]
+    Export(ai_tools::export::Cli),
+    #[command(
         about = "Print a part of a long output, as the part before it names it: ai page 17:2."
     )]
     Page(ai_tools::page::Cli),
@@ -157,6 +162,7 @@ fn main() -> ExitCode {
             Command::View(cli) => cli.exec(),
             Command::App(cli) => cli.exec(),
             Command::Server(cli) => cli.exec(),
+            Command::Export(cli) => cli.exec(),
             Command::Page(cli) => cli.exec(),
             Command::Init(cli) => cli.exec(),
             Command::Commit(cli) => cli.exec(),

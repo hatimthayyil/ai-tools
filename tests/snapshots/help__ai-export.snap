@@ -1,0 +1,18 @@
+---
+source: tests/help.rs
+expression: help
+---
+Write every record of ai's store to its export, compressed, and print where.
+
+Usage: ai export [OPTIONS]
+
+Options:
+      --text <FOLDER>  write the records to FOLDER too, as plain text: a file for each device, a
+                       line for each record
+  -h, --help           Print help
+
+The folder is ~/.ai/export, or folder under [snapshots] in ~/.ai/ai.toml. Only what is new is added.
+The files are of text compressed by gzip, so that a search of the disk does not come across what
+they say. The README.md beside them says how to read them, and how to rebuild the store from them
+without ai. The server does the same by itself once a day, or as often as every under [snapshots]
+says.
