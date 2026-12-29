@@ -34,7 +34,6 @@ filter_unconventional = true
 commit_parsers = [
     { field = "breaking", pattern = "true", group = "Breaking changes" },
     { message = "^docs\\(upgrade\\)", group = "<!-- 0 -->Upgrading" },
-    { field = "id", pattern = "^7423ea01", group = "Features" },
     { message = "^feat", group = "Features" },
     { message = "^fix", group = "Bug fixes" },
     { message = "^perf", group = "Performance" },
