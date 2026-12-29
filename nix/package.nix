@@ -16,12 +16,9 @@ craneLib.buildPackage (
     AI_COMMIT = self.shortRev or self.dirtyShortRev or "unknown";
     AI_COMMIT_DATE =
       let
-        d = self.lastModifiedDate or null;
+        d = self.lastModifiedDate;
       in
-      if d == null then
-        "unknown"
-      else
-        "${builtins.substring 0 4 d}-${builtins.substring 4 2 d}-${builtins.substring 6 2 d}";
+      "${builtins.substring 0 4 d}-${builtins.substring 4 2 d}-${builtins.substring 6 2 d}";
     # checks.tests runs the tests.
     doCheck = false;
     nativeBuildInputs = common.nativeBuildInputs ++ [
