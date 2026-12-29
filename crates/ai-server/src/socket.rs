@@ -3,11 +3,15 @@
 use std::{
     fs::{self, Permissions},
     io,
-    os::unix::{fs::PermissionsExt, net::UnixStream},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener as StdListener, UnixStream},
+    },
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
+use listenfd::ListenFd;
 use tokio::net::{UnixListener, UnixSocket};
 
 /// How many connections may wait to be accepted.
@@ -19,6 +23,30 @@ pub fn path(data_folder: &Path) -> PathBuf {
     data_folder.join("server.sock")
 }
 
+/// The socket that a service manager passed to this process, if one did. It must be the one at `path`,
+/// where clients look. This changes the environment, so no other thread may run yet.
+pub fn passed(path: &Path) -> Result<Option<StdListener>> {
+    let Some(listener) = ListenFd::from_env()
+        .take_unix_listener(0)
+        .context("Cannot take the socket that the service manager passed")?
+    else {
+        return Ok(None);
+    };
+    let address = listener.local_addr()?;
+    let is_ours = match address.as_pathname() {
+        Some(at) => fs::canonicalize(at)? == fs::canonicalize(path)?,
+        None => false,
+    };
+    if !is_ours {
+        bail!(
+            "The service manager passed a socket at {address:?}, but the one of this data folder is {}.",
+            path.display()
+        );
+    }
+    listener.set_nonblocking(true)?;
+    Ok(Some(listener))
+}
+
 /// Listens on `path`, in place of a socket that a server left there. The caller holds the lock of
 /// the data folder, so no other server of ours listens; it refuses where another program does.
 ///
@@ -26,7 +54,11 @@ pub fn path(data_folder: &Path) -> PathBuf {
 /// ends: to remove it then could remove one that a service manager has put in its place meanwhile.
 pub fn listen(path: &Path) -> Result<UnixListener> {
     match UnixStream::connect(path) {
-        Ok(_) => bail!("Another program listens on {}.", path.display()),
+        Ok(_) => bail!(
+            "Another program listens on {}, such as the service manager, which starts a server by \
+             itself: `ai server status` tells which.",
+            path.display()
+        ),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(path)
             .with_context(|| format!("Cannot remove the old socket {}", path.display()))?,

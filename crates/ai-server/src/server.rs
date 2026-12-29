@@ -1,12 +1,17 @@
 //! The server's process: one for each data folder, from its start to a clean stop.
 
-use std::{fs, path::Path, pin::pin, sync::Arc, time::Duration};
+use std::{
+    env, fs, io, mem::MaybeUninit, os::unix::net::UnixListener as StdListener, path::Path,
+    pin::pin, ptr, sync::Arc, time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use tokio::{
+    net::UnixListener,
+    runtime::Builder,
     signal::unix::{Signal, SignalKind, signal},
-    sync::oneshot,
+    sync::{Notify, oneshot},
     time::sleep,
 };
 
@@ -21,9 +26,16 @@ use crate::{
 /// store, and to keep neither a logout nor a newer server waiting on a client that says nothing.
 pub const FINISHING: Duration = Duration::from_secs(10);
 
-/// Runs the server for `data_folder`, making the folder if it is missing, until SIGTERM or SIGINT.
-/// It then takes no new connection, and returns once the requests in flight are answered. One that is
-/// not within [`FINISHING`] is cut off, and so is each at a second signal; either is an error.
+/// How long the work of requests that were cut off may still run where nothing can interrupt it, such as
+/// a write to the store. The process ends then, and the store keeps the whole of a write or none of it.
+const CUT_OFF: Duration = Duration::from_secs(1);
+
+/// Runs the server for `data_folder`, making the folder if it is missing, until one of the [`StopSignals`]
+/// or a client asks it to stop. It then takes no new connection, and returns once the requests in flight
+/// are answered. One that is not within [`FINISHING`] is cut off, and so is each at a second signal but SIGHUP;
+/// either is an error.
+///
+/// It listens on the socket that a service manager passed to it, else on one of its own.
 ///
 /// `version` is that of `ai`. `ready` runs once the server takes connections.
 ///
@@ -32,6 +44,7 @@ pub fn run(data_folder: &Path, version: &str, ready: impl FnOnce() -> Result<()>
     fs::create_dir_all(data_folder)
         .with_context(|| format!("Cannot make {}", data_folder.display()))?;
     let _lock = lock::take(data_folder)?;
+    let passed = socket::passed(&socket::path(data_folder))?;
     let status = Status {
         version: version.to_owned(),
         program: env::current_exe().context("Cannot find this program")?,
@@ -39,23 +52,34 @@ pub fn run(data_folder: &Path, version: &str, ready: impl FnOnce() -> Result<()>
         process_id: std::process::id(),
         started: Timestamp::now(),
     };
-    tokio::runtime::Builder::new_multi_thread()
+    let shared = Shared {
+        status,
+        stop: Notify::new(),
+    };
+    let runtime = Builder::new_multi_thread()
         .enable_all()
         .build()
-        .context("Cannot start the server's runtime")?
-        .block_on(serve(data_folder, Shared { status }, ready))
+        .context("Cannot start the server's runtime")?;
+    let ended = runtime.block_on(serve(data_folder, passed, shared, ready));
+    runtime.shutdown_timeout(CUT_OFF);
+    ended
 }
 
 async fn serve(
     data_folder: &Path,
+    passed: Option<StdListener>,
     shared: Shared,
     ready: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    let shared = Arc::new(shared);
     let mut signals = StopSignals::new().context("Cannot handle signals")?;
-    let listener = socket::listen(&socket::path(data_folder))?;
+    let listener = match passed {
+        Some(listener) => UnixListener::from_std(listener)?,
+        None => socket::listen(&socket::path(data_folder))?,
+    };
     let (stop, stopped) = oneshot::channel::<()>();
     let mut serving = pin!(
-        axum::serve(listener, routes::router(Arc::new(shared)))
+        axum::serve(listener, routes::router(shared.clone()))
             .with_graceful_shutdown(async {
                 let _ = stopped.await;
             })
