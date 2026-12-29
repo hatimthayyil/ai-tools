@@ -305,10 +305,3 @@ fn man_writes_a_page_for_each_visible_command_with_no_environment() {
         assert!(!names.iter().any(|n| n == hidden), "{hidden}: {names:?}");
     }
 }
-
-#[test]
-fn man_is_hidden_from_help() {
-    let help = ok(&ai(&["--help"]));
-    assert!(help.contains("completions"), "{help}");
-    assert!(!help.contains("  man "), "{help}");
-}

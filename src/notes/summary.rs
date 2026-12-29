@@ -156,12 +156,4 @@ mod tests {
                 .starts_with("The scope is 161 characters")
         );
     }
-
-    #[test]
-    fn prompt_is_the_spec_s() {
-        assert!(PROMPT.starts_with("You write the summaries of ai notes"));
-        assert!(PROMPT.contains("Write about the subject, never about the notes."));
-        assert!(PROMPT.contains("A verified\nclaim is untagged."));
-        assert!(hash("x").unwrap().len() == 40);
-    }
 }

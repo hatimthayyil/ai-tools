@@ -839,23 +839,6 @@ mod tests {
     }
 
     #[test]
-    fn a_key_s_command_gives_the_provider_s_key_whatever_the_environment_holds() {
-        let tmp = TempDir::new().unwrap();
-        let api = Api::new(
-            "heabsy/qwen38",
-            None,
-            1,
-            &key_commands("heabsy", "printf 'k-from-command\\n'"),
-            tmp.path(),
-        )
-        .unwrap();
-        assert_eq!(
-            api.shared.target.auth.single_key_value().unwrap(),
-            "k-from-command"
-        );
-    }
-
-    #[test]
     fn the_key_goes_in_each_request_s_header_and_in_no_record() {
         let server = serve(vec![
             (

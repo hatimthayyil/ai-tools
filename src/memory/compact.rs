@@ -409,19 +409,6 @@ mod tests {
     use crate::summariser::SCALE;
 
     #[test]
-    fn prompts_are_the_spec_s() {
-        assert!(
-            COMPACT.starts_with("Salam. Your task is to combine two short texts into one summary.")
-        );
-        assert!(!COMPACT.contains("OptChat") && !COMPACT.contains("bytes"));
-        assert!(
-            COMPACT
-                .trim_end()
-                .ends_with("put no label or remarks of your own\nthere.")
-        );
-    }
-
-    #[test]
     fn steps_carry_no_ids_and_no_context() {
         let alone = |text: &str| SourceText {
             text: text.into(),

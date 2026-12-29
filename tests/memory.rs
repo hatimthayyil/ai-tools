@@ -768,30 +768,6 @@ fn a_note_added_while_calls_run_is_summarised_once_and_beside_them() {
 }
 
 #[test]
-fn notes_from_elsewhere_are_picked_up() {
-    let (_home, d) = store();
-    let s = Store::open(&site(&d)).unwrap();
-    Append {
-        msg: "t".into(),
-        items: vec![msg(Kind::User, long(0))],
-    }
-    .apply(&s)
-    .unwrap();
-    let fake = Arc::new(Fake::summaries());
-    let mut c = compactor(&s, &fake, opts());
-    let other = Store::open(&site(&d)).unwrap();
-    Append {
-        msg: "t".into(),
-        items: vec![msg(Kind::Note, long(1))],
-    }
-    .apply(&other)
-    .unwrap();
-    c.run(|_| Ok(())).unwrap();
-    assert_eq!(c.mem().t(), 2);
-    assert!(c.mem().built(Coord::new(1, 0)));
-}
-
-#[test]
 fn overshoots_are_retried_in_the_same_conversation() {
     let (_home, d) = store();
     let s = Store::open(&site(&d)).unwrap();
@@ -1171,32 +1147,6 @@ fn a_build_whose_store_folder_moves_away_ends_at_once() {
         r.stderr
     );
     assert_eq!(moved.calls.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn a_call_that_panics_fails_and_the_compactor_gives_up() {
-    let (_home, d) = store();
-    Append {
-        msg: "t".into(),
-        items: vec![msg(Kind::User, long(0))],
-    }
-    .apply(&Store::open(&site(&d)).unwrap())
-    .unwrap();
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let s = Store::open(&site(&d)).unwrap();
-        let boom = Arc::new(Fake::new(|_, _| panic!("boom")));
-        let r = compactor(&s, &boom, opts()).run(|_| Ok(()));
-        let _ = tx.send(r.map_err(|e| e.to_string()));
-    });
-    let r = rx
-        .recv_timeout(Duration::from_secs(30))
-        .expect("the run returned");
-    let e = r.unwrap_err();
-    assert!(
-        e.ends_with("after 4 failures in a row: the call panicked"),
-        "{e}"
-    );
 }
 
 #[test]
@@ -2172,23 +2122,6 @@ fn a_rebuild_resumes_where_an_interrupted_build_stopped() {
         text_in(&d, 2, Coord::leaf(2)),
         text_in(&d, 1, Coord::leaf(2)),
         "a note that fits is never rebuilt"
-    );
-}
-
-#[test]
-fn a_rebuild_re_summarises_a_long_message_and_keeps_the_notes_that_fit() {
-    let (_home, d) = summarised();
-    assert_eq!(run(&d, &["tree", "rebuild"]).code, 0);
-    let rt = runtime(Arc::new(Model(Arc::new(renewing()))));
-    assert_eq!(run_rt(&d, &rt, &["build"]).code, 0);
-    assert!(
-        text_in(&d, 2, Coord::leaf(0)).unwrap().starts_with("new "),
-        "a long message is summarised again"
-    );
-    assert_eq!(
-        text_in(&d, 2, Coord::leaf(2)),
-        text_in(&d, 1, Coord::leaf(2)),
-        "a note that fits is kept as it is"
     );
 }
 

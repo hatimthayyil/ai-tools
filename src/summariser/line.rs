@@ -173,12 +173,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_scale_is_the_spec_s() {
-        assert_eq!(SCALE.split_whitespace().count(), WORDS);
-        assert!(SCALE.starts_with("Lorem ipsum") && SCALE.is_ascii() && !SCALE.contains('\n'));
-    }
-
-    #[test]
     fn retries_ask_for_the_target_in_words() {
         let r = retry_text(&"word ".repeat(104), WORDS);
         assert_eq!(

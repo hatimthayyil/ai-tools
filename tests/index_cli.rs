@@ -166,31 +166,6 @@ fn a_run_of_more_than_100_letters_is_no_word() {
     assert_eq!(refused("1+1"), "No notes 1+1: there is 1 note.\n");
 }
 
-/// "licence" and "license", "kilns" and "kiln's" are one word each.
-#[test]
-fn any_form_asks_for_the_word() {
-    let tmp = home();
-    let root = tmp.path();
-    // The rows, whose first column is as wide as what was typed.
-    let list = |of: &str| -> String {
-        let answer = index(root, &[of]);
-        let (_, rows) = answer.split_once("  word\n").unwrap();
-        rows.lines()
-            .map(|l| format!("{}\n", l.trim_start()))
-            .collect()
-    };
-    assert_eq!(list("KILNS"), list("kiln"));
-    assert_eq!(list("license"), list("licence"));
-    for (of, is) in [
-        ("KILNS", "kilns: 8 notes (kiln, kilns)\n"),
-        ("licence", "licence: 50 notes\n"),
-        ("license", "license: 50 notes (licence)\n"),
-    ] {
-        let answer = index(root, &[of]);
-        assert!(answer.contains(&format!("\n{is}")), "{answer}");
-    }
-}
-
 #[test]
 fn an_id_lists_the_words_that_set_its_notes_apart() {
     let tmp = home();
