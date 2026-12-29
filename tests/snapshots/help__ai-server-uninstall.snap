@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+stop the server that systemd runs, and remove its units.
+
+Usage: ai server uninstall
+
+Options:
+  -h, --help  Print help
+
+It stays uninstalled until ai server install: a command that needs the server then fails where none
+runs.

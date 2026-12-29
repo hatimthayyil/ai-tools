@@ -1,78 +1,207 @@
-//! `ai server`: the server that is to own the store. The crate `ai-server` holds it; this is its
-//! command.
+//! `ai server`, and how a command of `ai` gets to the server that is to own the store. The crate
+//! `ai-server` holds the server itself.
+
+mod cli;
 
 use std::{
-    io::{self, Write},
-    process::ExitCode,
+    env,
+    ffi::{OsStr, OsString},
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
 };
 
-use ai_server::client::{self, Client};
-use anyhow::{Context, Result, anyhow};
-use clap::{Args, Subcommand};
+use ai_server::{
+    client::{Client, Error},
+    server::FINISHING,
+    service::{SERVICE, Service},
+};
+use anyhow::{Context, Result, anyhow, bail};
 
-use crate::{file::pretty, settings_file::Homes};
+pub use self::cli::Cli;
+use crate::{
+    file::{self, AtPath, pretty},
+    pid::Process,
+    settings_file::{HOME_VAR, Homes},
+};
 
-/// `ai server`.
-#[derive(Args)]
-pub struct Cli {
-    #[command(subcommand)]
-    command: Command,
+/// The version of this `ai`.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// How long `ai server` waits for a server to say what it is.
+const ANSWER: Duration = Duration::from_secs(5);
+
+/// How long it waits for one to stop: a while longer than a server may take.
+const STOP: Duration = FINISHING.saturating_add(Duration::from_secs(5));
+
+/// The lock that a command holds in `~/.ai` while it installs or uninstalls the service.
+const INSTALLING: &str = "server-install.lock";
+
+/// The file in `~/.ai` that says that the user uninstalled the service, so that no command but
+/// `ai server install` installs it again.
+const UNINSTALLED: &str = "server-uninstalled";
+
+/// An `ai`, as it looks for a server or installs one: this one, but for tests.
+pub struct Program {
+    pub version: String,
+    /// Its file.
+    pub path: PathBuf,
+    /// The `PATH` that it runs with.
+    pub search_path: OsString,
 }
 
-#[derive(Subcommand)]
-enum Command {
-    #[command(
-        about = "run the server here, until Ctrl-C or SIGTERM.",
-        after_help = "One server runs for each ~/.ai; a second one is refused. Ctrl-C or SIGTERM stops it once the requests it has are answered, 10 seconds later at most, and a second one at once."
-    )]
-    Run,
-    #[command(about = "which server runs; exits 1 when none does.")]
-    Status,
+impl Program {
+    fn this() -> Result<Program> {
+        Ok(Program {
+            version: VERSION.to_owned(),
+            path: env::current_exe().context("Cannot find this program.")?,
+            search_path: env::var_os("PATH").unwrap_or_default(),
+        })
+    }
+
+    /// The program that a service is to run to run this `ai`: the one on `PATH`, where that is this
+    /// program, as it goes on to name the later versions that are installed there; else this program.
+    fn to_run(&self) -> PathBuf {
+        let beside = self.path.with_file_name("ai");
+        on_path(&self.search_path)
+            .find(|ai| is_same_program(ai, &self.path))
+            .unwrap_or(match beside.is_file() {
+                true => beside,
+                false => self.path.clone(),
+            })
+    }
 }
 
-impl Cli {
-    pub fn exec(self) -> Result<ExitCode> {
-        // The data folder is `~/.ai`, not `~/ai`, which git carries to other machines.
-        let data_folder = Homes::user()?.machine;
-        let mut out = io::stdout();
-        match self.command {
-            Command::Run => {
-                let version = env!("CARGO_PKG_VERSION");
-                ai_server::server::run(&data_folder, version, || {
-                    writeln!(
-                        out,
-                        "ai server {version} for {}, process {}, listens on {}.",
-                        pretty(&data_folder),
-                        std::process::id(),
-                        pretty(&ai_server::socket_path(&data_folder)),
-                    )?;
-                    Ok(())
-                })?;
+/// Every `ai` on `path`, first to last.
+fn on_path(path: &OsStr) -> impl Iterator<Item = PathBuf> {
+    env::split_paths(path)
+        .map(|dir| dir.join("ai"))
+        .filter(|ai| ai.is_absolute() && ai.is_file())
+}
+
+/// Whether the programs `a` and `b` are one `ai`: in one folder, links followed. The Nix package wraps
+/// the program in a script beside it, so the files can differ.
+fn is_same_program(a: &Path, b: &Path) -> bool {
+    let folder = |p: &Path| Some(fs::canonicalize(p).ok()?.parent()?.to_path_buf());
+    folder(a).is_some_and(|a| folder(b) == Some(a))
+}
+
+/// The client of the server for `homes`. The data folder is `~/.ai`, not `~/ai`, which git carries
+/// to other machines.
+fn connect(homes: &Homes) -> Result<Client> {
+    Client::new(&homes.machine).context("Cannot start a client of the server")
+}
+
+/// The service of the server for `homes`; `None` where `AI_HOME` says where they are, as the service
+/// looks in the user's home alone.
+fn service(homes: &Homes) -> Option<Service> {
+    if env::var_os(HOME_VAR).is_some() || homes.machine != Homes::at(&homes.home).machine {
+        return None;
+    }
+    let config = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| homes.home.join(".config"));
+    Some(Service::new("systemctl", &homes.home, &config))
+}
+
+/// A server that [`stop`] ended.
+struct Stopped {
+    process_id: u32,
+    /// Whether it did not answer, and so was sent SIGTERM.
+    by_signal: bool,
+}
+
+/// Stops the server that `client` asks and waits until it has ended; `None` with no server. One that
+/// has the data folder but does not answer, as one whose socket another program took, gets SIGTERM.
+/// It is an error where that one is in another PID namespace, as its process id means another here.
+fn stop(client: &Client) -> Result<Option<Stopped>> {
+    // Looked up first, because a request would start a server where a service manager listens.
+    let Some(holder) = client.holder()? else {
+        return Ok(None);
+    };
+    let process_id = holder.process_id;
+    let mut by_signal = false;
+    if !holder.is_stopping {
+        match client.identity(ANSWER) {
+            Ok(server) => client.stop(server.process_id, STOP)?,
+            Err(Error::NotListening { .. } | Error::TimedOut(_) | Error::Unanswered(_)) => {
+                if !holder.is_in_our_namespace {
+                    bail!(
+                        "The server, process {process_id} of another container or sandbox, does not \
+                         answer. Stop it there: `ai server stop`."
+                    );
+                }
+                // A second signal would cut off the requests of one that has begun to stop meanwhile.
+                if client.holder()? == Some(holder)
+                    && let Some(process) = Process::of(process_id)
+                {
+                    process.signal(libc::SIGTERM);
+                    by_signal = true;
+                }
             }
-            Command::Status => {
-                let client = Client::new(&data_folder).context("Cannot start a client")?;
-                let status = client.status().map_err(|e| match e {
-                    client::Error::NoServer(folder) => anyhow!(
-                        "No server runs for {}. `ai server run` starts one.",
-                        pretty(&folder)
-                    ),
-                    e => e.into(),
-                })?;
-                writeln!(
-                    out,
-                    "Version: {}\nData folder: {}\nProcess: {}\nStarted: {:.0}",
-                    status.version,
-                    pretty(&status.data_folder),
-                    status.process_id,
-                    status.started,
-                )?;
-            }
+            Err(Error::NoServer(_) | Error::Stopping { .. }) => {}
+            Err(e) => return Err(e.into()),
         }
-        Ok(ExitCode::SUCCESS)
     }
+    client.wait_until_stopped(process_id, STOP)?;
+    Ok(Some(Stopped {
+        process_id,
+        by_signal,
+    }))
+}
 
-    /// Whether this command stops by itself on SIGTERM and SIGINT.
-    pub fn handles_termination(&self) -> bool {
-        matches!(self.command, Command::Run)
+/// Installs `service` to run `program` and starts it, in place of the server that `client` asks. The
+/// caller holds [`installing`].
+fn install(homes: &Homes, client: &Client, service: &Service, program: &Path) -> Result<()> {
+    service.install(program)?;
+    stop(client)?;
+    service.start()?;
+    let uninstalled = homes.machine.join(UNINSTALLED);
+    match fs::remove_file(&uninstalled) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e).at(&uninstalled),
+        _ => Ok(()),
     }
+}
+
+/// Uninstalls `service` until the user installs it again; `false` where it was not installed.
+pub fn uninstall(homes: &Homes, service: &Service) -> Result<bool> {
+    let _lock = installing(homes)?;
+    let is_supported = service.is_supported()?;
+    // First, so that a failure after it does not lose what the user chose.
+    file::replace(&homes.machine.join(UNINSTALLED), b"")?;
+    Ok(is_supported && service.uninstall()?)
+}
+
+/// The lock on installing and uninstalling the service, so that commands do it one after another.
+fn installing(homes: &Homes) -> Result<file::Lock> {
+    fs::create_dir_all(&homes.machine).at(&homes.machine)?;
+    file::lock(&homes.machine.join(INSTALLING))
+}
+
+/// `e` as `ai` tells it, for the server that `service` runs if it is installed.
+fn told(e: Error, service: Option<&Service>) -> anyhow::Error {
+    let nothing_answered = matches!(
+        e,
+        Error::NoServer(_) | Error::TimedOut(_) | Error::Unanswered(_)
+    );
+    if nothing_answered && service.is_some_and(failed) {
+        return anyhow!(
+            "The server cannot start: its service, {SERVICE}, failed. `journalctl --user --unit \
+             {SERVICE}` shows why."
+        );
+    }
+    match e {
+        Error::NoServer(folder) => anyhow!(
+            "No server runs for {}. `ai server run` starts one.",
+            pretty(&folder)
+        ),
+        e => e.into(),
+    }
+}
+
+/// Whether `service` failed to start a server; `false` too where its manager cannot tell, as this only
+/// adds to an error.
+fn failed(service: &Service) -> bool {
+    service.is_supported().unwrap_or(false) && service.has_failed().unwrap_or(false)
 }

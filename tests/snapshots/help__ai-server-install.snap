@@ -1,0 +1,17 @@
+---
+source: tests/help.rs
+expression: help
+---
+have systemd run the server from login on, and start it now.
+
+Usage: ai server install
+
+Options:
+  -h, --help  Print help
+
+It writes two units of your systemd user manager, a socket and the service that the socket starts,
+and enables them. The service runs the ai that this command is, by its path on PATH where it is
+there. A server that runs already is stopped first.
+
+It is for the ~/.ai of your home, not for another that AI_HOME names. systemd is the only service
+manager it knows so far.

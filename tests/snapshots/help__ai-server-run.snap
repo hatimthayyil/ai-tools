@@ -9,5 +9,5 @@ Usage: ai server run
 Options:
   -h, --help  Print help
 
-One server runs for each ~/.ai; a second one is refused. Ctrl-C or SIGTERM stops it once the
-requests it has are answered, 10 seconds later at most, and a second one at once.
+One server runs for each ~/.ai; a second one is refused. Ctrl-C, SIGTERM or a closed terminal stops
+it once the requests it has are answered, 10 seconds later at most, and a second one at once.

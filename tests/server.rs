@@ -1,18 +1,25 @@
-//! `ai server`, as the process that it is: starting, answering, refusing a second one, and stopping.
+//! `ai server`, as the process that it is: starting, answering, refusing a second one, stopping, and
+//! taking a socket passed to it; and how a command gets to a server that is not older than itself.
 
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     os::{
         fd::AsRawFd,
-        unix::{fs::PermissionsExt, net::UnixStream},
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    thread::sleep,
+    thread::{self, sleep},
     time::{Duration, Instant},
 };
 
+use ai_server::service::{SERVICE, SOCKET, Service};
+use ai_tools::{server::client_of, settings_file::Homes};
 use tempfile::TempDir;
 
 mod common;
@@ -135,4 +142,112 @@ fn unread(stream: &UnixStream) -> libc::c_int {
     let failed = unsafe { libc::ioctl(stream.as_raw_fd(), libc::TIOCOUTQ, &mut bytes) };
     assert_eq!(failed, 0);
     bytes
+}
+
+/// As under systemd: the socket is there before the server, and a request made then is answered once
+/// it runs. The socket stays open when the server ends, for the next one.
+#[test]
+fn a_server_answers_on_the_socket_passed_to_it() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join("home/.ai")).unwrap();
+    let listener = UnixListener::bind(socket(tmp.path())).unwrap();
+    let mut early = UnixStream::connect(socket(tmp.path())).unwrap();
+    early
+        .write_all(b"GET /v1/status HTTP/1.1\r\nHost: ai\r\nConnection: close\r\n\r\n")
+        .unwrap();
+
+    // The shell knows the process id that LISTEN_PID is to hold, which the server keeps.
+    let mut c = common::isolated("sh", tmp.path());
+    c.args([
+        "-c",
+        "LISTEN_FDS=1 LISTEN_PID=$$ exec \"$0\" server run",
+        env!("CARGO_BIN_EXE_ai"),
+    ]);
+    let fd = listener.as_raw_fd();
+    // SAFETY: fcntl and dup2 are async-signal-safe. The copy at 3 is left open for the program.
+    unsafe {
+        c.pre_exec(move || {
+            let passed = match fd {
+                3 => libc::fcntl(3, libc::F_SETFD, 0),
+                fd => libc::dup2(fd, 3),
+            };
+            match passed {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        });
+    }
+    let mut server = Server(c.spawn().unwrap());
+    let mut answer = String::new();
+    early.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+
+    common::ok(&command(tmp.path(), "stop").output().unwrap());
+    assert!(server.0.wait().unwrap().success());
+    UnixStream::connect(socket(tmp.path())).unwrap();
+}
+
+#[test]
+fn a_command_stops_an_older_server_and_says_what_to_run_without_a_service() {
+    let tmp = TempDir::new().unwrap();
+    let mut server = Server::start(tmp.path());
+    let homes = Homes::at(&tmp.path().join("home"));
+    let Err(e) = client_of(&homes, "999.0.0", None, &mut Vec::new()) else {
+        panic!("it took an older server");
+    };
+    assert!(e.to_string().contains("`ai server run` starts one"), "{e}");
+    assert!(server.0.wait().unwrap().success());
+}
+
+/// systemd is played by a script. What the units themselves do is not seen here.
+#[test]
+fn a_command_replaces_an_older_server_by_the_service_that_it_installs() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let homes = Homes::at(&home);
+    let systemctl = tmp.path().join("systemctl");
+    let units = home.join(".config/systemd/user");
+    fs::write(
+        &systemctl,
+        format!(
+            r#"#!/bin/sh
+export HOME='{home}' AI_HOME='{home}'
+case "$2 $3" in
+"show --property=UnitPath") echo '/elsewhere {units}' ;;
+"show --property=LoadState") test -e '{units}/{SOCKET}' && echo loaded || echo not-found ;;
+"start {SOCKET}")
+    rm '{socket}'
+    '{ai}' server run >/dev/null 2>&1 &
+    while ! test -S '{socket}'; do sleep 0.01; done ;;
+esac
+"#,
+            home = home.display(),
+            units = units.display(),
+            socket = socket(tmp.path()).display(),
+            ai = env!("CARGO_BIN_EXE_ai"),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::new(&systemctl, &home.join(".config"));
+
+    let machine = homes.machine.clone();
+    let older = thread::spawn(move || ai_server::server::run(&machine, "0.0.1", || Ok(())));
+    wait_until("the older server listens", || {
+        UnixStream::connect(socket(tmp.path())).is_ok()
+    });
+
+    let mut notice = Vec::new();
+    let version = env!("CARGO_PKG_VERSION");
+    let client = client_of(&homes, version, Some(&service), &mut notice).unwrap();
+    older.join().unwrap().unwrap();
+    let status = client.status().unwrap();
+    assert_eq!(status.version, version);
+    let notice = String::from_utf8(notice).unwrap();
+    assert_eq!(notice.lines().count(), 2, "{notice}");
+    assert!(units.join(SERVICE).exists());
+
+    client.stop(status.process_id).unwrap();
+    assert!(service.uninstall().unwrap());
+    assert!(!units.join(SERVICE).exists() && !units.join(SOCKET).exists());
 }
