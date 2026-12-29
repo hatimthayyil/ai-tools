@@ -130,7 +130,8 @@ pub(crate) fn nearest(user: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn same(a: &Path, b: &Path) -> bool {
+/// Whether `a` and `b` are the same file or directory.
+pub(crate) fn same(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
             (fs::canonicalize(a), fs::canonicalize(b)),

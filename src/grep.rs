@@ -48,12 +48,6 @@ pub struct Pattern {
         help = "fixed strings, matched literally"
     )]
     fixed: bool,
-    #[arg(
-        short = 'P',
-        long = "perl-regexp",
-        help = "refused: no Perl regexes here"
-    )]
-    perl: bool,
     #[arg(short, long, help = "ignore case")]
     ignore_case: bool,
     #[arg(short, long = "word-regexp", help = "match whole words only")]
@@ -70,9 +64,6 @@ impl Pattern {
     /// The regex matching any of the patterns; a warning on stderr for each construct GNU grep
     /// warns of.
     pub fn regex(&self) -> Result<Regex> {
-        if self.perl {
-            bail!("There are no Perl regexes (-P) here: use -E for an extended regex.");
-        }
         let mut alts = Vec::new();
         for p in self.pattern.iter().chain(&self.regexp) {
             alts.push(match self.fixed {
@@ -117,7 +108,6 @@ impl Pattern {
             (self.basic, "-G"),
             (self.extended, "-E"),
             (self.fixed, "-F"),
-            (self.perl, "-P"),
             (self.ignore_case, "-i"),
             (self.word, "-w"),
             (self.line_number, "-n"),

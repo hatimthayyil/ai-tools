@@ -1418,11 +1418,7 @@ fn grep_reads_patterns_and_flags_as_gnu_grep() {
         (Some(1), "No match.\n".into())
     );
     for (args, err) in [
-        (
-            &["-P", "x"][..],
-            "There are no Perl regexes (-P) here: use -E for an extended regex.\n",
-        ),
-        (&[r"\(a"], "Unmatched ( or \\(\n"),
+        (&[r"\(a"][..], "Unmatched ( or \\(\n"),
         (&[r"\(a\)\1"], "Back-references (\\1) aren't supported.\n"),
     ] {
         let r = s.ai(&[&["grep"][..], args].concat());

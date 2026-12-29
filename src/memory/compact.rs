@@ -194,14 +194,6 @@ pub struct Compactor<'s> {
 }
 
 impl<'s> Compactor<'s> {
-    /// Takes the memory's compactor lock; `None` if another compactor holds it.
-    pub fn new(store: &'s Store, backend: Arc<dyn Backend>, opts: Options) -> Result<Option<Self>> {
-        let Some(lock) = store.try_lock()? else {
-            return Ok(None);
-        };
-        Compactor::locked(store, backend, opts, lock).map(Some)
-    }
-
     /// Holds `lock`, the memory's compactor lock, taken already.
     pub fn locked(
         store: &'s Store,

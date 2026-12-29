@@ -23,6 +23,17 @@ pub fn plural(n: u64, word: &str) -> String {
     format!("{n} {word}s")
 }
 
+/// `items`, each where it first comes.
+pub(crate) fn once(items: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for item in items {
+        if !kept.contains(&item) {
+            kept.push(item);
+        }
+    }
+    kept
+}
+
 /// `s` in single quotes, for a shell.
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))

@@ -5,6 +5,8 @@
 
 use std::cell::RefCell;
 
+use crate::text::once;
+
 thread_local! {
     /// What the [`gather`] that runs on this thread has gathered; `None` while none runs.
     static GATHERED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
@@ -60,17 +62,6 @@ impl Drop for Restore {
             write_lines(&mut std::io::stderr(), &told);
         }
     }
-}
-
-/// `lines` without a line already in them.
-fn once(lines: Vec<String>) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::with_capacity(lines.len());
-    for line in lines {
-        if !kept.contains(&line) {
-            kept.push(line);
-        }
-    }
-    kept
 }
 
 /// Writes `lines` to `out`, one on each line. A failure to write is passed over: this runs while

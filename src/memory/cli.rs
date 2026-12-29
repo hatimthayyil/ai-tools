@@ -307,8 +307,6 @@ pub struct Runtime {
     pub config: Box<dyn Fn() -> Result<Config>>,
     /// What `ai.toml` sets for the summariser, which `backend` makes, read by `build` alone.
     pub summariser: Box<dyn Fn() -> Result<summariser::Config>>,
-    /// Called by `build` when a round is done, while it still holds the compactor lock.
-    pub before_release: Box<dyn Fn()>,
     pub stdin: Box<dyn Fn() -> io::Result<String>>,
     /// Where paged output is saved for `ai page`.
     pub views: Box<dyn Fn() -> Result<PathBuf>>,
@@ -326,7 +324,6 @@ impl Default for Runtime {
             opts: Options::default(),
             config: Box::new(|| Ok(Config::default())),
             summariser: Box::new(|| Ok(summariser::Config::default())),
-            before_release: Box::new(|| {}),
             stdin: Box::new(|| io::read_to_string(io::stdin())),
             views: Box::new(page::cache),
             who: Box::new(prov::env_who),
@@ -974,7 +971,6 @@ fn round(
     r?;
     shown?;
     ran.built += c.built();
-    (rt.before_release)();
     Ok(())
 }
 
@@ -1026,7 +1022,7 @@ fn zoom_cmd(
     meta: &Meta,
 ) -> Result<ExitCode> {
     let c = line_id(id, s.log_len()?)?;
-    let Some(text) = zoom(s, c.id(), c.n(), Some(meta))? else {
+    let Some(text) = zoom(s, c.id(), c.n(), meta)? else {
         bail!("No line {c}.");
     };
     let command = format!("{ME} zoom {c}{}", meta.flags());
