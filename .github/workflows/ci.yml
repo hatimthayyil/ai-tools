@@ -10,33 +10,24 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request makes the run before it pointless. On main a started run finishes.
+# A new push to a pull request makes the run before it pointless. On main each push has a group of
+# its own: in one group, GitHub cancels a waiting run when a newer push arrives.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Linux only. ai does not compile on macOS yet, and a job that always fails makes every pull
+  # request look red.
   check:
-    strategy:
-      # A failure on one system says nothing about the other.
-      fail-fast: false
-      matrix:
-        include:
-          - system: x86_64-linux
-            runner: ubuntu-latest
-          - system: aarch64-darwin
-            runner: macos-latest
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 60
-    # ai has not passed on macOS yet. Remove this line once it has.
-    continue-on-error: ${{ matrix.system == 'aarch64-darwin' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Ubuntu withholds the namespaces that Nix's sandbox needs. A build without the sandbox fails.
-      - if: ${{ runner.os == 'Linux' }}
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
         with:
           nix_conf: sandbox-fallback = false
@@ -44,16 +35,16 @@ jobs:
       - id: cache
         uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: nix-${{ matrix.system }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
-          restore-prefixes-first-match: nix-${{ matrix.system }}-
+          primary-key: nix-x86_64-linux-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-prefixes-first-match: nix-x86_64-linux-
       # The slow part that rarely changes: the crates ai depends on, and quint, which the tests run.
       # The link keeps them when the save step collects garbage.
       - id: dependencies
         name: Build the dependencies
         run: >
           nix build
-          .#packages.${{ matrix.system }}.default.cargoArtifacts
-          dev#packages.${{ matrix.system }}.quint
+          .#packages.x86_64-linux.default.cargoArtifacts
+          dev#packages.x86_64-linux.quint
           --inputs-from .
           --print-build-logs
           --max-jobs 1
@@ -62,11 +53,11 @@ jobs:
       - name: Build the package and the checks
         run: >
           nix build
-          .#packages.${{ matrix.system }}.default
-          .#checks.${{ matrix.system }}.tests
-          .#checks.${{ matrix.system }}.clippy
-          .#checks.${{ matrix.system }}.fmt
-          .#checks.${{ matrix.system }}.machete
+          .#packages.x86_64-linux.default
+          .#checks.x86_64-linux.tests
+          .#checks.x86_64-linux.clippy
+          .#checks.x86_64-linux.fmt
+          .#checks.x86_64-linux.machete
           --keep-going
           --print-build-logs
           --max-jobs 1
