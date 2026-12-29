@@ -1,0 +1,14 @@
+crates/app-core/src/lib.rs
+  h_3b956d4cad68d1 43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "eeadcaf56b7bbb069e5d93255b195b046b4ca749",
+  "prompts": {},
+  "humans": {
+    "h_3b956d4cad68d1": {
+      "author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
