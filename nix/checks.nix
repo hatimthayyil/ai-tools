@@ -5,7 +5,7 @@
   common,
   cargoArtifacts,
 }:
-let
+{
   # cacert: the API backend's HTTP client loads the system's CA certificates, even in tests.
   tests = craneLib.cargoNextest (
     common
@@ -31,12 +31,4 @@ let
     cargo-machete ${common.src}
     touch $out
   '';
-in
-{
-  inherit
-    tests
-    fmt
-    clippy
-    machete
-    ;
 }
