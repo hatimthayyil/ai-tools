@@ -1,0 +1,28 @@
+---
+title: What is on screen, in the core of a page
+---
+%% Pictures: the type Screen (NoThread, NotFound, Showing) in spec/app_core.qnt, and in Showing the type
+%% Loading (Waiting, Failed, Loaded) of its feed. The function viewOf makes them.
+%% Moves: the events Open and Answer in after; opened, isToAsk and answered.
+%% An address counts only once the index is there: opened. The same address again changes nothing,
+%% unless its list failed: then it is asked for again.
+%% An address may come in each of the five states, so its arrow leaves the outer box.
+stateDiagram-v2
+  state "Whatever is on screen (Screen)" as Screen {
+    state "No thread<br/>(NoThread)" as NoThread
+    state "No such thread in the index<br/>(NotFound)" as NotFound
+    state "A list (Showing)" as Showing {
+      state "It is on its way<br/>(Waiting)" as Waiting
+      state "Its blocks<br/>(Loaded)" as Loaded
+      state "Why it cannot be read<br/>(Failed)" as Failed
+    }
+  }
+  state address <<choice>>
+  [*] --> NoThread : the core is new<br/>(NEW)
+  Screen --> address : an address comes,<br/>and the index is there<br/>(Open)
+  address --> NoThread : it names no list<br/>(Nowhere)
+  address --> NotFound : the index does not<br/>hold its thread<br/>(not holds)
+  address --> Waiting : its list is on its way,<br/>or is asked for now<br/>(Waiting, isToAsk)
+  address --> Loaded : its list is there<br/>(Loaded)
+  Waiting --> Loaded : the blocks come<br/>(Answer: Blocks)
+  Waiting --> Failed : an error comes<br/>(Answer: Failure)

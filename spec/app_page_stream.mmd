@@ -1,0 +1,26 @@
+---
+title: The page in its browser, and its stream
+---
+%% Pictures: the fields isShown and stream of the type Page in spec/app_page.qnt.
+%% States: isShown, and the type Line (Off, Asked, On). A hidden page is always Off:
+%% aHiddenPageHasNoStream.
+%% Moves: load and loaded; Shows, Hides, Asks, Attaches, Told, ToldInVain and Breaks in after. When each
+%% may come: canBe.
+stateDiagram-v2
+  state "Hidden, with no stream<br/>(not isShown, Off)" as Hidden
+  state "In front (isShown)" as Shown {
+    state "No stream<br/>(Off)" as Off
+    state "It has asked for a stream<br/>(Asked)" as Asked
+    state "It has a stream<br/>(On)" as On
+  }
+  state load <<choice>>
+  [*] --> load : the page is loaded<br/>(load)
+  load --> Hidden : behind another tab<br/>(not isShown)
+  load --> Off : in front<br/>(isShown)
+  Hidden --> Off : the reader comes back to it<br/>(Shows)
+  Shown --> Hidden : the reader leaves it,<br/>and any stream ends<br/>(Hides)
+  Off --> Asked : it asks for one<br/>(Asks)
+  Asked --> On : the server gives it one<br/>(Attaches)
+  Asked --> Off : the connection is lost<br/>(Breaks)
+  On --> On : the stream says<br/>what is new<br/>(Told)
+  On --> Off : the connection is lost<br/>(Breaks, ToldInVain)

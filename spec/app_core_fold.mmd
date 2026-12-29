@@ -1,0 +1,15 @@
+---
+title: A project in the sidebar
+---
+%% Pictures: the field folded of the type Core in spec/app_core.qnt, which the sidebar shows as isFolded.
+%% Moves: the events Start and Fold in after. A fold counts only once the index is there, and for a
+%% folder that it holds.
+stateDiagram-v2
+  state "Unfolded: all its threads are listed<br/>(not in folded)" as Unfolded
+  state "Folded: only the thread on screen is listed, if it is one of its own<br/>(in folded)" as Folded
+  state start <<choice>>
+  [*] --> start : the core starts<br/>(Start)
+  start --> Unfolded : the page did not say<br/>that it was folded<br/>(Limits: folded)
+  start --> Folded : the page said<br/>that it was folded<br/>(Limits: folded)
+  Unfolded --> Folded : the reader folds it<br/>(Fold, folded is true)
+  Folded --> Unfolded : the reader unfolds it<br/>(Fold, folded is false)

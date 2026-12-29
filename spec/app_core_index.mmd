@@ -1,0 +1,18 @@
+---
+title: The list of projects and threads, in the core of a page
+---
+%% Pictures: the field index of the type Core in spec/app_core.qnt.
+%% States: the type Loading (Waiting, Failed, Loaded). Before the start the field is Waiting too, but
+%% nothing was asked for: the field bound is 0, as in NEW.
+%% Moves: the events Start and Answer in after, and withIndex.
+%% No way out of Failed and Loaded: withIndex takes an answer only while Waiting, and a second Start
+%% changes nothing.
+stateDiagram-v2
+  state "Not started, and not asked for<br/>(bound is 0, as in NEW)" as NotStarted
+  state "Asked for, and not back yet<br/>(Waiting)" as Waiting
+  state "It is there, for good<br/>(Loaded)" as Loaded
+  state "It could not be read, for good<br/>(Failed)" as Failed
+  [*] --> NotStarted : the core is new<br/>(NEW)
+  NotStarted --> Waiting : the core starts, and asks the server<br/>(Start)
+  Waiting --> Loaded : the projects come<br/>(Answer: Projects)
+  Waiting --> Failed : an error comes<br/>(Answer: Failure)
