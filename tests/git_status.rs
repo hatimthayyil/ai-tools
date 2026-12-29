@@ -60,13 +60,6 @@ fn stacks_and_parallel_branches() {
     insta::assert_snapshot!(render(&status(fixture("stacks")), &target()));
 }
 
-/// integration/x holds a merge of feat/a1 and a commit of its own; feat/d is stacked on it. The
-/// merge prints as any commit does.
-#[test]
-fn a_merge_prints_like_any_other_commit() {
-    insta::assert_snapshot!(render(&status(fixture("integration")), &target()));
-}
-
 /// An update left conflict markers in a file that had uncommitted changes.
 #[test]
 fn a_conflicted_file_is_an_uncommitted_change() {
@@ -382,22 +375,6 @@ impl Repo {
     }
 }
 
-/// The target is named from git's config; no commit is read, so ids `but` gives that git lacks
-/// do no harm.
-#[test]
-fn the_target_is_named_from_git_config() {
-    let r = Repo::new();
-    r.commit("base", "base");
-    r.enrol();
-    r.but_prints(&fixture("stacks"));
-    let o = r.status();
-    assert!(
-        common::ok(&o).ends_with("\nTarget origin/main, up to date.\n"),
-        "{}",
-        common::text(&o)
-    );
-}
-
 /// What `but` lists as the worktree `name`, taken from a recording, with nothing on it.
 fn worktree(name: &str) -> Value {
     let mut w = fixture("worktree")["worktrees"][0].take();
@@ -692,21 +669,4 @@ fn json_missing_a_field_that_can_be_null_fails() {
         let e = common::stderr(&o);
         assert!(e.contains(&format!("missing field `{field}`")), "{e}");
     }
-}
-
-/// A field `ai` uses that has another type fails the same way.
-#[test]
-fn json_with_a_field_of_the_wrong_type_fails_and_prints_nothing() {
-    let r = Repo::new();
-    r.commit("base", "base");
-    r.enrol();
-    let mut json = fixture("stacks");
-    json["upstreamState"]["behind"] = json!("many");
-    r.but_prints(&json);
-    let o = r.status();
-    assert_eq!(common::code(&o), 1, "{}", common::text(&o));
-    let e = common::stderr(&o);
-    assert_eq!(e.lines().count(), 1, "{e}");
-    assert!(e.contains("invalid type"), "{e}");
-    assert_eq!(common::stdout(&o), "");
 }

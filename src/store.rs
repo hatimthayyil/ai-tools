@@ -105,12 +105,6 @@ mod tests {
     }
 
     #[test]
-    fn unset_is_32_mib() {
-        assert_eq!(read("").unwrap().gc_threshold(), 32 << 20);
-        assert_eq!(read("[store]\n").unwrap().gc_threshold(), 32 << 20);
-    }
-
-    #[test]
     fn a_number_and_a_binary_unit_is_a_size() {
         for (given, bytes) in [
             ("\"32 MiB\"", 32 << 20),

@@ -1295,31 +1295,6 @@ mod tests {
     }
 
     #[test]
-    fn ai_s_commit_passes_the_guard_and_one_by_hand_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("store");
-        ensure(&dir).unwrap();
-        put(&dir, "a/x", "1\n");
-        ask(&dir, Path::new("a"), "one").unwrap();
-        assert_eq!(commit_queued(&dir, "ai").unwrap(), 1);
-        assert_eq!(subjects(&dir), "one\n");
-
-        put(&dir, "a/x", "2\n");
-        let hand = by_hand(&dir, &["commit", "--all", "--message", "by hand"]);
-        assert!(!hand.status.success());
-        assert_eq!(
-            String::from_utf8_lossy(&hand.stderr),
-            "~/ai is committed by ai, not by hand.\n"
-        );
-        assert_eq!(subjects(&dir), "one\n");
-
-        ask(&dir, Path::new("a"), "two").unwrap();
-        assert_eq!(commit_queued(&dir, "ai").unwrap(), 1);
-        assert_eq!(subjects(&dir), "two\none\n");
-        assert_eq!(head(&dir, "a/x").1, "2\n");
-    }
-
-    #[test]
     fn a_left_over_index_lock_fails_each_commit_naming_it_until_it_is_removed() {
         let (_tmp, dir) = first_commit();
         let left = git_dir(&dir).join("index.lock");

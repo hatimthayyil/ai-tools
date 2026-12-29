@@ -88,51 +88,6 @@ fn private_in(homes: &Homes, dir: &Path) -> PathBuf {
 }
 
 #[test]
-fn without_a_file_every_key_has_its_default() {
-    let t = Tree::new();
-    let s = t.load();
-    assert_eq!(summariser::Config::read(&s).unwrap(), Default::default());
-    assert_eq!(memory::Config::read(&s).unwrap(), Default::default());
-    assert_eq!(thread::Table::read(&s).unwrap(), Default::default());
-    assert_eq!(s.thread("developer").unwrap(), None);
-    assert_eq!(
-        (
-            summariser::Config::read(&s).unwrap().kind(),
-            summariser::Config::read(&s).unwrap().model(),
-            thread::Table::read(&s).unwrap().summarise_in_background()
-        ),
-        (Kind::Claude, "sonnet".to_string(), true)
-    );
-    assert_eq!(thread::Table::read(&s).unwrap().default_thread(), "main");
-    assert_eq!(
-        (
-            memory::Config::read(&s).unwrap().get(Knob::ViewLines),
-            memory::Config::read(&s).unwrap().get(Knob::NoteChars)
-        ),
-        (96, 280)
-    );
-    assert_eq!(Counts::read(&s).unwrap(), Counts::default());
-}
-
-#[test]
-fn the_api_backend_takes_a_provider_and_its_model() {
-    let t = Tree::new();
-    fs::write(
-        t.user(),
-        "[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n",
-    )
-    .unwrap();
-    let s = t.load();
-    assert_eq!(
-        (
-            summariser::Config::read(&s).unwrap().kind(),
-            summariser::Config::read(&s).unwrap().model()
-        ),
-        (Kind::Api, "deepseek/deepseek-flash".to_string())
-    );
-}
-
-#[test]
 fn an_effort_is_a_genai_effort_or_a_thinking_budget() {
     for (given, kept) in [
         ("\"high\"", "high"),

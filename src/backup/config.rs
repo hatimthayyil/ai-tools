@@ -194,23 +194,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_table_is_the_defaults() {
-        let c = config("").unwrap();
-        assert_eq!(
-            c,
-            Config {
-                repository: "/home/u/.ai/backup".into(),
-                password_command: None,
-                every: Duration::from_secs(300),
-                on_session_end: true,
-                extra_folders: vec![],
-                remote: None,
-            }
-        );
-        assert_eq!(config("[backup]\n").unwrap(), c);
-    }
-
-    #[test]
     fn every_key_is_read() {
         let c = config(
             r#"

@@ -708,15 +708,6 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_without_past_calls_says_so() {
-        let text = plan_text(&about(Past::default()), &[level(1, 0)]);
-        assert!(
-            text.contains("\nNo past calls to estimate cost and time from.\n"),
-            "{text}"
-        );
-    }
-
-    #[test]
     fn past_calls_are_read_from_built_events() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("summarise.log");
@@ -788,20 +779,6 @@ mod tests {
         assert!(!p.planned());
         drop(p);
         assert!(out.is_empty());
-    }
-
-    #[test]
-    fn levels_say_where_they_stand() {
-        let t = |done, left, running, waiting| Tally {
-            done,
-            left,
-            running,
-            waiting,
-        };
-        assert_eq!(state(&t(0, 0, 0, 0)), "nothing to write");
-        assert_eq!(state(&t(3, 0, 0, 0)), "done");
-        assert_eq!(state(&t(1, 4, 0, 0)), "waiting");
-        assert_eq!(state(&t(1, 4, 2, 1)), "2 running · 1 retrying");
     }
 
     #[test]

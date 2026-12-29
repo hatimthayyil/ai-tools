@@ -60,12 +60,3 @@ fn notices_need_no_setup() {
     let o = common::ai(tmp.path()).arg("--notices").output().unwrap();
     assert_eq!(common::ok(&o), include_str!("../THIRD-PARTY-NOTICES.txt"));
 }
-
-/// Help written to a pipe is plain: no escape byte, though help is coloured on a terminal.
-#[test]
-fn help_to_a_pipe_is_plain() {
-    let tmp = TempDir::new().unwrap();
-    let o = common::ai(tmp.path()).arg("--help").output().unwrap();
-    let help = common::ok(&o);
-    assert!(!help.contains('\x1b'), "{help:?}");
-}

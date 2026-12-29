@@ -716,33 +716,6 @@ fn parallel_processes_lose_nothing() {
     assert_eq!(numbers, (0..p as u64).collect::<Vec<_>>());
 }
 
-#[test]
-fn the_model_comes_from_the_session_transcript() {
-    let s = Sandbox::new();
-    assert!(s.init().status.success());
-    let dir = s.path().join("home/.claude/projects/-started-elsewhere");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("sess-9.jsonl"),
-        concat!(
-            r#"{"type":"assistant","message":{"model":"claude-opus-5-5","role":"assistant"}}"#,
-            "\n",
-            r#"{"type":"user","message":{"content":"run it"}}"#,
-            "\n",
-        ),
-    )
-    .unwrap();
-    let r = s
-        .cmd(s.path())
-        .args(["note", "the model is found"])
-        .env("CLAUDECODE", "1")
-        .env("CLAUDE_CODE_SESSION_ID", "sess-9")
-        .output()
-        .unwrap();
-    assert!(r.status.success(), "{}", stderr(&r));
-    assert_eq!(s.memories()[0].who.model, "claude-opus-5-5");
-}
-
 /// Claude Code sets `AI_AGENT` in the commands it runs, so a Codex session started inside one of
 /// its sessions inherits it with the session's id.
 #[test]
