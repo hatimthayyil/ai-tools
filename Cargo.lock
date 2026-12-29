@@ -27,10 +27,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-server"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jiff",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "ai-tools"
 version = "0.21.1"
 dependencies = [
  "ai-core",
+ "ai-server",
  "anstream",
  "anstyle",
  "anyhow",
