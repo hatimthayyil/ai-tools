@@ -29,9 +29,11 @@ jobs:
           name: lock
           path: ${{ runner.temp }}/package-lock.json
       - name: The plugin with nx 24, as npm resolves it
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: npm install --no-audit --no-fund --save-dev @monodon/rust@3.0.0
       - name: The plugin with nx 24, against its declared versions
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: |
           npm install --no-audit --no-fund --save-dev --legacy-peer-deps @monodon/rust@3.0.0

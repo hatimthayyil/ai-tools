@@ -1,4 +1,5 @@
 {
+  "name": "ai-tools",
   "private": true,
   "description": "nx, which runs the checks in CI",
   "devDependencies": {
