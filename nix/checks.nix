@@ -19,12 +19,7 @@ let
       ];
     }
   );
-  fmt = craneLib.cargoFmt (
-    common
-    // {
-      cargoExtraArgs = "--all";
-    }
-  );
+  fmt = craneLib.cargoFmt common;
   clippy = craneLib.cargoClippy (
     common
     // {
