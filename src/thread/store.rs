@@ -192,7 +192,7 @@ pub fn everywhere(homes: &Homes) -> Result<Vec<(String, Result<Vec<Version>>)>> 
     for (project, dir) in folders(&homes.repo.join(PROJECTS))? {
         let id = read_id(&dir)?;
         if id.is_some() {
-            refuse_dotted(&dir)?;
+            refuse_dotted(homes, &dir)?;
         }
         refuse_old(homes, &dir, id.as_deref())?;
         for (name, thread) in folders(&dir.join(THREADS))? {
@@ -261,27 +261,15 @@ fn folder_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-/// Refuses the project folder `folder` of `~/ai/projects` while its name holds a dot, as an
-/// earlier ai, whose project names could hold one, may have named it: no address can name it
-/// now, so its threads are refused rather than passed over. `~/ai` refuses a commit by hand
-/// without `--no-verify`, which the rename it asks for needs.
-fn refuse_dotted(folder: &Path) -> Result<()> {
+/// Refuses the project folder `folder` of `~/ai/projects` in `homes` while its name holds a dot, as
+/// an earlier ai, whose project names could hold one, may have named it: its threads are refused
+/// ([`Store::refuse_odd`]) rather than passed over.
+fn refuse_dotted(homes: &Homes, folder: &Path) -> Result<()> {
     let name = folder.file_name().unwrap_or_default().to_string_lossy();
-    if name.contains('.') {
-        let repo = folder.parent().and_then(Path::parent).unwrap_or(folder);
-        bail!(
-            "The project's folder {} has a dot in its name, which a thread's address, \
-             <project>.<thread>, keeps to end the project's name. Rename it in one commit, by \
-             hand: git -C {repo} mv {PROJECTS}/{name} {PROJECTS}/{new} && git -C {repo} commit \
-             --no-verify -m 'Rename project {name} to {new}'. ai finds the folder by its id. Then \
-             run `ai init` in each checkout of the project, which links its private settings \
-             there again.",
-            pretty(folder),
-            repo = pretty(repo),
-            new = name.replace('.', "-")
-        );
+    match name.contains('.') {
+        true => Err(Store::refuse_odd(homes, folder)),
+        false => Ok(()),
     }
-    Ok(())
 }
 
 /// The threads of one project, shared by its checkouts: a directory of [threads](Thread) in the
@@ -324,7 +312,7 @@ impl Store {
     fn of(project: Project, homes: &Homes, cwd: &Path) -> Result<Store> {
         project.refuse_unconverted(homes)?;
         let root = Store::root(homes, &project)?;
-        refuse_dotted(&root)?;
+        refuse_dotted(homes, &root)?;
         refuse_old(homes, &root, Some(&project.id))?;
         file::check_format(&root, FORMAT, "thread")?;
         Ok(Store {
@@ -351,7 +339,7 @@ impl Store {
                 let meant = !folder.is_empty()
                     && (name == folder || name.starts_with(&format!("{folder}.")));
                 if meant && name.contains('.') && read_id(&dir)?.is_some() {
-                    refuse_dotted(&dir)?;
+                    refuse_dotted(homes, &dir)?;
                 }
             }
             bail!(
@@ -367,7 +355,7 @@ impl Store {
     /// address can begin with, which a checkout of the project opens too; one that holds a dot is
     /// refused, as there.
     pub(crate) fn in_folder(homes: &Homes, root: PathBuf, id: String, cwd: &Path) -> Result<Store> {
-        refuse_dotted(&root)?;
+        refuse_dotted(homes, &root)?;
         refuse_old(homes, &root, Some(&id))?;
         file::check_format(&root, FORMAT, "thread")?;
         Ok(Store {
@@ -491,14 +479,14 @@ impl Store {
             .and_then(|n| n.to_str())
             .unwrap_or_default();
         if !folder_name(project) {
-            return Err(self.refuse_odd(folder));
+            return Err(Store::refuse_odd(&self.homes, folder));
         }
         Ok(format!("{project}.{name}"))
     }
 
     /// The refusal of the project's folder `folder`, whose name no address can begin with, which
-    /// says how to rename it: by hand, as [`refuse_dotted`]'s does.
-    fn refuse_odd(&self, folder: &Path) -> anyhow::Error {
+    /// says how to rename it by hand: `~/ai` refuses a commit by hand without `--no-verify`.
+    fn refuse_odd(homes: &Homes, folder: &Path) -> anyhow::Error {
         let name = folder.file_name().unwrap_or_default().to_string_lossy();
         let mut new: String = name
             .chars()
@@ -511,7 +499,7 @@ impl Store {
         while folder.with_file_name(&new).exists() {
             new.push_str("-2");
         }
-        let repo = pretty(&self.homes.repo);
+        let repo = pretty(&homes.repo);
         let (old, to) = (format!("{PROJECTS}/{name}"), format!("{PROJECTS}/{new}"));
         anyhow!(
             "The project's folder {} has a name a thread's address can't begin with: use letters, \
@@ -523,7 +511,7 @@ impl Store {
             pretty(folder),
             word(&old),
             repo::by_hand(
-                &self.homes.repo,
+                &homes.repo,
                 Path::new(&to),
                 &[Path::new(&old)],
                 &format!("Rename project {name} to {new}")

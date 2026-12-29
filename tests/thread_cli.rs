@@ -4744,12 +4744,15 @@ fn a_project_folder_with_a_dot_is_refused_until_renamed() {
         &ai,
         &["commit", "-q", "--no-verify", "-m", "an earlier ai's name"],
     );
-    let refused = "The project's folder ~/ai/projects/re.po has a dot in its name, which a \
-                   thread's address, <project>.<thread>, keeps to end the project's name. Rename \
-                   it in one commit, by hand: git -C ~/ai mv projects/re.po projects/re-po && git \
-                   -C ~/ai commit --no-verify -m 'Rename project re.po to re-po'. ai finds the \
-                   folder by its id. Then run `ai init` in each checkout of the project, which \
-                   links its private settings there again.\n";
+    let refused = "The project's folder ~/ai/projects/re.po has a name a thread's address can't \
+                   begin with: use letters, digits, '-' and '_'. Rename it by hand. First bring \
+                   ~/ai up to date on every computer that shares it: a thread added there later \
+                   under the old name would not be found. Then run the command that ends this, and \
+                   `ai init` in each checkout of the project, which links its private settings \
+                   there again; ai finds the folder by its id. The command: mv \
+                   ~/ai/projects/re.po ~/ai/projects/re-po && git -C ~/ai add --all -- \
+                   projects/re.po projects/re-po && git -C ~/ai commit --no-verify -m 'Rename \
+                   project re.po to re-po' -- projects/re.po projects/re-po\n";
     fails(s.ai(&["list"]), refused);
     fails(s.ai(&["new", "two"]), refused);
     fails(s.ai(&["session-name", "dev"]), refused);
@@ -4778,17 +4781,17 @@ fn a_project_folder_with_a_dot_is_refused_until_renamed() {
         "nothing moved"
     );
 
-    git(&ai, &["mv", "projects/re.po", "projects/re-po"]);
-    git(
-        &ai,
-        &[
-            "commit",
-            "-q",
-            "--no-verify",
-            "-m",
-            "Rename project re.po to re-po",
-        ],
-    );
+    fs::rename(&dotted, ai.join("projects/re-po")).unwrap();
+    let paths = ["--", "projects/re.po", "projects/re-po"];
+    git(&ai, &[&["add", "--all"][..], &paths].concat());
+    let commit = [
+        "commit",
+        "-q",
+        "--no-verify",
+        "-m",
+        "Rename project re.po to re-po",
+    ];
+    git(&ai, &[&commit[..], &paths].concat());
     ok(s.ai(&["session-name", "dev"]), "re-po.dev\n");
     assert_eq!(
         fs::read_link(s.repo().join("ai.local.toml")).unwrap(),
