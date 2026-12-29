@@ -1,6 +1,7 @@
 # Home Manager module: installs `ai` with its shell completions and man pages
-# (programs.ai-tools), and backs up every harness's transcripts with `ai backup`
-# (services.ai-tools.backup). Both use programs.ai-tools.package.
+# (programs.ai-tools), backs up every harness's transcripts with `ai backup`
+# (services.ai-tools.backup), and runs `ai server` (services.ai-tools.server). All use
+# programs.ai-tools.package.
 self:
 {
   config,
@@ -25,6 +26,8 @@ in
 
   options.services.ai-tools = {
     backup.enable = lib.mkEnableOption "backing up every harness's transcripts with restic, again and again, as [backup] in ~/.ai/ai.toml sets it";
+    # Off by default: no command needs the server yet.
+    server.enable = lib.mkEnableOption "the server of ai for ~/.ai, from login on";
   };
 
   config = lib.mkMerge [
@@ -45,6 +48,32 @@ in
           Restart = "on-failure";
           RestartSec = "30s";
           Nice = 10;
+        };
+        Install.WantedBy = [ "default.target" ];
+      };
+    })
+
+    (lib.mkIf config.services.ai-tools.server.enable {
+      # The units that `ai server install` writes, which crates/ai-server/src/service.rs explains.
+      # Home Manager makes these links, and `ai` leaves a service that is a link alone.
+      systemd.user.sockets.ai-tools-server = {
+        Unit.Description = "The socket of ai's server";
+        Socket = {
+          ListenStream = "%h/.ai/server.sock";
+          SocketMode = "0600";
+        };
+        Install.WantedBy = [ "sockets.target" ];
+      };
+      systemd.user.services.ai-tools-server = {
+        Unit = {
+          Description = "ai's server";
+          Requires = [ "ai-tools-server.socket" ];
+          After = [ "ai-tools-server.socket" ];
+        };
+        Service = {
+          ExecStart = "${lib.getExe cfg.package} server run";
+          UnsetEnvironment = "AI_HOME";
+          Restart = "on-failure";
         };
         Install.WantedBy = [ "default.target" ];
       };
