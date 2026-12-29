@@ -19,7 +19,7 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           craneLib = crane.mkLib pkgs;
-          inherit (import ./nix/build.nix { inherit lib pkgs craneLib; })
+          inherit (import ./nix/build.nix { inherit lib craneLib; })
             common
             cargoArtifacts
             ;
