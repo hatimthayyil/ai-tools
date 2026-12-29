@@ -9,15 +9,16 @@ use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use tokio::{
     net::UnixListener,
-    runtime::Builder,
+    runtime::{Builder, Runtime},
     signal::unix::{Signal, SignalKind, signal},
     sync::{Notify, oneshot},
+    task::JoinHandle,
     time::sleep,
 };
 
 use crate::{
     api::Status,
-    lock,
+    lock::{self, Lock},
     routes::{self, Shared},
     socket,
 };
@@ -30,21 +31,44 @@ pub const FINISHING: Duration = Duration::from_secs(10);
 /// a write to the store. The process ends then, and the store keeps the whole of a write or none of it.
 const CUT_OFF: Duration = Duration::from_secs(1);
 
-/// Runs the server for `data_folder`, making the folder if it is missing, until one of the [`StopSignals`]
-/// or a client asks it to stop. It then takes no new connection, and returns once the requests in flight
-/// are answered. One that is not within [`FINISHING`] is cut off, and so is each at a second signal but SIGHUP;
-/// either is an error.
+/// Runs the server for `data_folder` as this process's own work: as [`start`] does, but until one of the
+/// [`StopSignals`] too, and on the socket that a service manager passed to the process, if one did. It
+/// returns once the server has ended. A second one but SIGHUP cuts off the requests in flight, which is an
+/// error.
 ///
-/// It listens on the socket that a service manager passed to it, else on one of its own.
+/// `ready` runs once the server takes connections.
 ///
-/// `version` is that of `ai`. `ready` runs once the server takes connections.
-///
-/// The process must have no handler of its own for the two signals: it would run as well.
+/// The process must have no handler of its own for those signals: it would run as well. This changes the
+/// environment, so no other thread may run yet.
 pub fn run(data_folder: &Path, version: &str, ready: impl FnOnce() -> Result<()>) -> Result<()> {
+    let passed = socket::passed(&socket::path(data_folder))?;
+    let server = start_on(passed, data_folder, version)?;
+    let signals = {
+        let _entered = server.runtime().enter();
+        StopSignals::new().context("Cannot handle signals")?
+    };
+    ready()?;
+    server.stop_on(signals)
+}
+
+/// Starts the server for `data_folder` in this process, making the folder if it is missing. It listens
+/// once this returns, and goes on until the [`Server`] is stopped or a client asks it to stop. It then
+/// takes no new connection and answers the requests in flight; one that is not answered within
+/// [`FINISHING`] is cut off, which is an error.
+///
+/// `version` is that of `ai`.
+///
+/// A process may run servers for several data folders. Neither this nor what the [`Server`] does may be
+/// called inside a tokio runtime.
+pub fn start(data_folder: &Path, version: &str) -> Result<Server> {
+    start_on(None, data_folder, version)
+}
+
+/// Starts a server on the socket `passed` to this process, else on one of its own.
+fn start_on(passed: Option<StdListener>, data_folder: &Path, version: &str) -> Result<Server> {
     fs::create_dir_all(data_folder)
         .with_context(|| format!("Cannot make {}", data_folder.display()))?;
-    let _lock = lock::take(data_folder)?;
-    let passed = socket::passed(&socket::path(data_folder))?;
+    let lock = lock::take(data_folder)?;
     let status = Status {
         version: version.to_owned(),
         program: env::current_exe().context("Cannot find this program")?,
@@ -54,29 +78,87 @@ pub fn run(data_folder: &Path, version: &str, ready: impl FnOnce() -> Result<()>
     };
     let shared = Shared {
         status,
-        stop: Notify::new(),
+        stop: Arc::new(Notify::new()),
     };
     let runtime = Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("Cannot start the server's runtime")?;
-    let ended = runtime.block_on(serve(data_folder, passed, shared, ready));
-    runtime.shutdown_timeout(CUT_OFF);
-    ended
+    let listener = {
+        let _entered = runtime.enter();
+        match passed {
+            Some(listener) => UnixListener::from_std(listener)?,
+            None => socket::listen(&socket::path(data_folder))?,
+        }
+    };
+    let stop = shared.stop.clone();
+    let serving = runtime.spawn(serve(lock, listener, Arc::new(shared)));
+    Ok(Server {
+        running: Some((runtime, serving)),
+        stop,
+    })
 }
 
-async fn serve(
-    data_folder: &Path,
-    passed: Option<StdListener>,
-    shared: Shared,
-    ready: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    let shared = Arc::new(shared);
-    let mut signals = StopSignals::new().context("Cannot handle signals")?;
-    let listener = match passed {
-        Some(listener) => UnixListener::from_std(listener)?,
-        None => socket::listen(&socket::path(data_folder))?,
-    };
+/// A server that runs in this process. Dropped, it stops as by [`Server::stop`].
+pub struct Server {
+    /// `None` once its end has been waited for.
+    running: Option<(Runtime, JoinHandle<Result<()>>)>,
+    /// Tells it to stop.
+    stop: Arc<Notify>,
+}
+
+impl Server {
+    /// Has it stop, and returns once it has ended. It has let go of its data folder then, so another may
+    /// start for it. It is no error that a client had it stop before.
+    pub fn stop(mut self) -> Result<()> {
+        self.end()
+    }
+
+    fn end(&mut self) -> Result<()> {
+        let Some((runtime, serving)) = self.running.take() else {
+            return Ok(());
+        };
+        self.stop.notify_one();
+        let ended = runtime.block_on(serving);
+        runtime.shutdown_timeout(CUT_OFF);
+        ended.context("The server failed")?
+    }
+
+    /// Waits until it has ended, and has it stop at the first of `signals`.
+    fn stop_on(mut self, mut signals: StopSignals) -> Result<()> {
+        let (runtime, mut serving) = self.running.take().expect("it was not waited for");
+        let ended = runtime.block_on(async {
+            tokio::select! {
+                ended = &mut serving => return ended.context("The server failed")?,
+                () = signals.next() => self.stop.notify_one(),
+            }
+            tokio::select! {
+                ended = &mut serving => ended.context("The server failed")?,
+                () = signals.hurry() => {
+                    bail!("Stopped by a second signal, before every request was answered.")
+                }
+            }
+        });
+        runtime.shutdown_timeout(CUT_OFF);
+        ended
+    }
+
+    fn runtime(&self) -> &Runtime {
+        &self.running.as_ref().expect("it was not waited for").0
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Err(e) = self.end() {
+            eprintln!("{e:#}");
+        }
+    }
+}
+
+/// Serves until told to stop, then until the requests in flight are answered. The lock is the first
+/// argument, and so is let go of last.
+async fn serve(_lock: Lock, listener: UnixListener, shared: Arc<Shared>) -> Result<()> {
     let (stop, stopped) = oneshot::channel::<()>();
     let mut serving = pin!(
         axum::serve(listener, routes::router(shared.clone()))
@@ -85,20 +167,17 @@ async fn serve(
             })
             .into_future()
     );
-    ready()?;
     tokio::select! {
         ended = &mut serving => return ended.context("The server failed"),
-        () = signals.next() => {}
         () = shared.stop.notified() => {}
     }
     // Only what others are told depends on it, not the stop.
-    if let Err(e) = lock::note_stopping(data_folder) {
+    if let Err(e) = lock::note_stopping(&shared.status.data_folder) {
         eprintln!("Cannot note in the lock that the server stops: {e}");
     }
     drop(stop);
     tokio::select! {
         ended = &mut serving => ended.context("The server failed"),
-        () = signals.hurry() => bail!("Stopped by a second signal, before every request was answered."),
         () = sleep(FINISHING) => bail!(
             "Stopped {} s after it was asked to, before every request was answered.",
             FINISHING.as_secs()

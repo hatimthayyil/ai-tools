@@ -14,7 +14,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    thread::{self, sleep},
+    thread::sleep,
     time::{Duration, Instant},
 };
 
@@ -247,15 +247,11 @@ fn a_command_replaces_an_older_server_and_installs_the_service_until_it_is_unins
     // The older server runs in this process.
     let service = service(tmp.path(), std::process::id(), &this.path);
 
-    let machine = homes.machine.clone();
-    let older = thread::spawn(move || ai_server::server::run(&machine, "0.0.1", || Ok(())));
-    wait_until("the older server listens", || {
-        UnixStream::connect(socket(tmp.path())).is_ok()
-    });
+    let older = ai_server::server::start(&homes.machine, "0.0.1").unwrap();
 
     let mut notice = Vec::new();
     let client = client_of(&homes, &this, Some(&service), LIMIT, &mut notice).unwrap();
-    older.join().unwrap().unwrap();
+    older.stop().unwrap();
     let status = client.status(LIMIT).unwrap();
     assert_eq!(status.version, version);
     let notice = String::from_utf8(notice).unwrap();

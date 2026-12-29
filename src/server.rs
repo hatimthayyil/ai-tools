@@ -14,7 +14,7 @@ use std::{
 
 use ai_server::{
     client::{Client, Error},
-    server::FINISHING,
+    server::{self, FINISHING, Server},
     service::{SERVICE, Service},
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -88,6 +88,11 @@ fn on_path(path: &OsStr) -> impl Iterator<Item = PathBuf> {
 fn is_same_program(a: &Path, b: &Path) -> bool {
     let folder = |p: &Path| Some(fs::canonicalize(p).ok()?.parent()?.to_path_buf());
     folder(a).is_some_and(|a| folder(b) == Some(a))
+}
+
+/// Starts the server for `homes` in this process, as [`server::start`] says.
+pub fn start(homes: &Homes) -> Result<Server> {
+    server::start(&homes.machine, VERSION)
 }
 
 /// The client of the server for `homes`. The data folder is `~/.ai`, not `~/ai`, which git carries

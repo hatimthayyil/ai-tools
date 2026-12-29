@@ -16,7 +16,7 @@ use crate::api::{self, Failure, Status, Stop};
 pub struct Shared {
     pub status: Status,
     /// Told when a client asks the server to stop.
-    pub stop: Notify,
+    pub stop: Arc<Notify>,
 }
 
 pub fn router(shared: Arc<Shared>) -> Router {
