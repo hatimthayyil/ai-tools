@@ -1,4 +1,4 @@
-//! The act that makes a thread: New thread. It is always possible, so it has no condition.
+//! The operation that makes a thread: New thread. It is always possible, so it has no condition.
 
 use std::collections::BTreeMap;
 

@@ -1,7 +1,8 @@
 // The rules about numbers and addresses: no two things have the same address,
 // and none changes.
 //
-// The last five compare the thread before an act with the thread after it.
+// The last five compare the thread before an operation with the thread after
+// it.
 module address_rules {
   import turn.Id from "./turn"
   import turn.Turn from "./turn"

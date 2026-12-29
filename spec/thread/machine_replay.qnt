@@ -1,8 +1,8 @@
 // Runs of the machine for the tests of `crates/ai-core` to repeat in Rust.
 //
-// Each act is the machine's own. After each one the run takes a look: a step
-// that changes nothing and says what is there then, and which acts are
-// possible. The Rust does the acts, and is compared at each look.
+// Each operation is the machine's own. After each one the run takes a look: a
+// step that changes nothing and says what is there then, and which operations
+// are possible. The Rust does the operations, and is compared at each look.
 module machine_replay {
   import turn.Id from "./turn"
   import turn.Turn from "./turn"
@@ -24,20 +24,20 @@ module machine_replay {
   import rule_helpers.idsInOrder from "./rule_helpers"
   import rule_helpers.idsOf from "./rule_helpers"
   import thread_segments.branchesOf from "./thread_segments"
-  import harness_acts from "./harness_acts"
-  import branch_acts from "./branch_acts"
-  import segment_acts from "./segment_acts"
-  import sidethread_acts from "./sidethread_acts"
+  import harness_operations from "./harness_operations"
+  import branch_operations from "./branch_operations"
+  import segment_operations from "./segment_operations"
+  import sidethread_operations from "./sidethread_operations"
   // The two sizes are for the machine's own `step`, which is not used here.
   import machine(MOST_BRANCHES = 0, MOST_SESSIONS = 0).* from "./machine"
 
-  // What each act can be given so that its condition holds. Start has no
+  // What each operation can be given so that its condition holds. Start has no
   // condition.
   //
-  // An act that is given one thing is asked about with every id given so far,
-  // whatever has it, and with the next one, which nothing has. An act that is
-  // given several is asked about with the ids of such things, in the thread or
-  // not, and with the next one.
+  // An operation that is given one thing is asked about with every id given so
+  // far, whatever has it, and with the next one, which nothing has. An
+  // operation that is given several is asked about with the ids of such things,
+  // in the thread or not, and with the next one.
   type Possible = {
     beginSession: Set[(Harness, str)],
     beginTurn: Set[Id],
@@ -57,10 +57,10 @@ module machine_replay {
     addLink: Set[(Id, Id, Id)],
   }
 
-  // An act with what it is given, or a look. The ids that an act gives to new
-  // things are not told: they are the next ones, in the order that the machine
-  // says. New thread has the name of the sequence that it begins, for the
-  // message when the Rust fails in it.
+  // An operation with what it is given, or a look. The ids that an operation
+  // gives to new things are not told: they are the next ones, in the order that
+  // the machine says. New thread has the name of the sequence that it begins,
+  // for the message when the Rust fails in it.
   type Action =
     | NewThread({ sequence: str })
     | BeginSession({ harness: Harness, key: str })
@@ -89,8 +89,8 @@ module machine_replay {
   // Quint Connect reads each step from this variable.
   var lastAction: Action
 
-  action acts(act: Action): bool = all {
-    match act {
+  action operates(operation: Action): bool = all {
+    match operation {
       | NewThread(_) => init
       | BeginSession(its) => beginSession(its.harness, its.key)
       | BeginTurn(its) => beginTurn(its.session)
@@ -112,7 +112,7 @@ module machine_replay {
           nextId' = nextId,
         }
     },
-    lastAction' = act,
+    lastAction' = operation,
   }
 
   // The look.
@@ -128,30 +128,32 @@ module machine_replay {
 
   val possible: Possible = {
     beginSession: tuples(HARNESSES, KEYS).filter(((harness, key)) =>
-      harness_acts::canBeginSession(sessions, harness, key)),
-    beginTurn: ids.filter(id => harness_acts::canBeginTurn(sessions, id)),
-    addItem: ids.filter(id => harness_acts::canAddItem(sessions, id)),
-    endTurn: ids.filter(id => harness_acts::canEndTurn(sessions, id)),
-    renameBranch: ids.filter(id => branch_acts::canRenameBranch(thread, id)),
+      harness_operations::canBeginSession(sessions, harness, key)),
+    beginTurn: ids.filter(id => harness_operations::canBeginTurn(sessions, id)),
+    addItem: ids.filter(id => harness_operations::canAddItem(sessions, id)),
+    endTurn: ids.filter(id => harness_operations::canEndTurn(sessions, id)),
+    renameBranch: ids.filter(id =>
+      branch_operations::canRenameBranch(thread, id)),
     openSegment: tuples(askedBranches, askedSessions)
       .filter(((branchId, sessionId)) =>
-        segment_acts::canOpenSegment(sessions, thread, branchId, sessionId)),
-    sync: ids.filter(id => segment_acts::canSync(thread, id)),
+        segment_operations::canOpenSegment(sessions, thread, branchId,
+          sessionId)),
+    sync: ids.filter(id => segment_operations::canSync(thread, id)),
     foldBranch: ids.filter(id =>
-      branch_acts::canFoldBranch(sessions, thread, id)),
+      branch_operations::canFoldBranch(sessions, thread, id)),
     landBranch: ids.filter(id =>
-      branch_acts::canLandBranch(sessions, thread, id)),
+      branch_operations::canLandBranch(sessions, thread, id)),
     deleteBranch: ids.filter(id =>
-      branch_acts::canDeleteBranch(sessions, thread, id)),
+      branch_operations::canDeleteBranch(sessions, thread, id)),
     restoreBranch: ids.filter(id =>
-      branch_acts::canRestoreBranch(thread, id)),
+      branch_operations::canRestoreBranch(thread, id)),
     startSidethread: tuples(askedSessions, askedItems)
       .filter(((sessionId, senderId)) =>
-        sidethread_acts::canStartSidethread(sessions, thread, sessionId,
+        sidethread_operations::canStartSidethread(sessions, thread, sessionId,
           senderId)),
     addLink: tuples(askedSidethreads, askedItems, askedItems)
       .filter(((sidethreadId, insideId, outsideId)) =>
-        sidethread_acts::canAddLink(thread, sidethreadId, insideId,
+        sidethread_operations::canAddLink(thread, sidethreadId, insideId,
           outsideId)),
   }
 
@@ -179,7 +181,7 @@ module machine_replay {
         addressInSidethread(sidethread, id))).flatten(),
   ).flatten()
 
-  action looks: bool = acts(Look({
+  action looks: bool = operates(Look({
     sessions: sessions,
     thread: thread,
     free: nextId,
@@ -189,19 +191,19 @@ module machine_replay {
     possible: possible,
   }))
 
-  // Known sequences: the ones that a random run seldom comes to, and acts that
-  // change nothing. At each look every other act is asked about too, so a
-  // sequence stands for more than its name says. Most follow a path of the test
-  // files, or several, one after the other.
+  // Known sequences: the ones that a random run seldom comes to, and operations
+  // that change nothing. At each look every other operation is asked about too,
+  // so a sequence stands for more than its name says. Most follow a path of the
+  // test files, or several, one after the other.
   //
-  // Ids are given in order, so each is known. The ones that an act gives are
-  // beside it.
+  // Ids are given in order, so each is known. The ones that an operation gives
+  // are beside it.
 
   run begins(sequence: str): bool =
-    acts(NewThread({ sequence: sequence })).then(looks)
+    operates(NewThread({ sequence: sequence })).then(looks)
 
-  // An act, and a look at what it did.
-  run does(act: Action): bool = acts(act).then(looks)
+  // An operation, and a look at what it did.
+  run does(operation: Action): bool = operates(operation).then(looks)
 
   // Sessions one and two, and branches b0 and b1. The next id is 5.
   pure val one = 1
@@ -251,7 +253,7 @@ module machine_replay {
       .then(does(OpenSegment({ branch: b0, session: two }))) // 23
 
   // Session one has said five turns, the last one open, when a branch takes it.
-  // One act copies them all.
+  // One operation copies them all.
   run aSessionOpensWithFiveTurnsTest =
     twoOnTwoBranches("aSessionOpensWithFiveTurnsTest")
       .then(does(BeginTurn({ session: one }))) // 5, 6
@@ -320,8 +322,8 @@ module machine_replay {
   // A fold and a land of an empty stack, a sync with nothing to take in, a
   // rename to the same name, and folds with nothing open: one that takes away a
   // segment that stayed empty, and one with turn 9 outside.
-  run anActMayChangeNothingTest =
-    twoOnTwoBranches("anActMayChangeNothingTest")
+  run anOperationMayChangeNothingTest =
+    twoOnTwoBranches("anOperationMayChangeNothingTest")
       .then(does(FoldBranch({ branch: b0 })))
       .then(does(LandBranch({ branch: b0 })))
       .then(does(OpenSegment({ branch: b0, session: one }))) // 5
@@ -448,95 +450,96 @@ module machine_replay {
       .then(does(StartSidethread({ session: two, sender: 7 }))) // 12, 13
       .then(does(AddLink({ sidethread: 12, inside: 10, outside: 8 })))
 
-  // Any sequence of the acts. A look is a step too, so 50 acts are 100 steps.
+  // Any sequence of the operations. A look is a step too, so 50 operations are
+  // 100 steps.
 
-  action anyRun: bool = acts(NewThread({ sequence: "a random sequence" }))
+  action anyRun: bool = operates(NewThread({ sequence: "a random sequence" }))
 
   action anyStep: bool = match lastAction {
-    | Look(look) => anyAct(look.possible)
+    | Look(look) => anyOperation(look.possible)
     | _ => looks
   }
 
-  // Any one act that is possible. The acts are in the groups of the machine's
-  // `step`, but the last two groups share one place, and a fold, a land and a
-  // sync that would change nothing are passed over. So more of the runs come to
-  // a land.
-  action anyAct(can: Possible): bool = any {
-    harnessActs(can),
-    copyActs(can),
-    settleActs(can),
-    any { branchActs(can), sidethreadActs(can) },
+  // Any one operation that is possible. The operations are in the groups of the
+  // machine's `step`, but the last two groups share one place, and a fold, a
+  // land and a sync that would change nothing are passed over. So more of the
+  // runs come to a land.
+  action anyOperation(can: Possible): bool = any {
+    harnessOperations(can),
+    copyOperations(can),
+    settleOperations(can),
+    any { branchOperations(can), sidethreadOperations(can) },
   }
 
-  action harnessActs(can: Possible): bool = any {
+  action harnessOperations(can: Possible): bool = any {
     all {
       sessions.size() < 3,
       {
         nondet its = can.beginSession.oneOf()
-        acts(BeginSession({ harness: its._1, key: its._2 }))
+        operates(BeginSession({ harness: its._1, key: its._2 }))
       },
     },
-    { nondet id = can.beginTurn.oneOf() acts(BeginTurn({ session: id })) },
-    { nondet id = can.addItem.oneOf() acts(AddItem({ session: id })) },
-    { nondet id = can.endTurn.oneOf() acts(EndTurn({ session: id })) },
+    { nondet id = can.beginTurn.oneOf() operates(BeginTurn({ session: id })) },
+    { nondet id = can.addItem.oneOf() operates(AddItem({ session: id })) },
+    { nondet id = can.endTurn.oneOf() operates(EndTurn({ session: id })) },
   }
 
-  action copyActs(can: Possible): bool = any {
+  action copyOperations(can: Possible): bool = any {
     {
       nondet its = can.openSegment.oneOf()
-      acts(OpenSegment({ branch: its._1, session: its._2 }))
+      operates(OpenSegment({ branch: its._1, session: its._2 }))
     },
     {
       nondet id = can.sync
-        .filter(id => segment_acts::sync(sessions, thread, id) != thread)
+        .filter(id => segment_operations::sync(sessions, thread, id) != thread)
         .oneOf()
-      acts(Sync({ segment: id }))
+      operates(Sync({ segment: id }))
     },
   }
 
-  action settleActs(can: Possible): bool = any {
+  action settleOperations(can: Possible): bool = any {
     {
       nondet id = can.foldBranch
-        .filter(id => branch_acts::foldBranch(thread, id) != thread)
+        .filter(id => branch_operations::foldBranch(thread, id) != thread)
         .oneOf()
-      acts(FoldBranch({ branch: id }))
+      operates(FoldBranch({ branch: id }))
     },
     {
       nondet id = can.landBranch
-        .filter(id => branch_acts::landBranch(thread, id) != thread)
+        .filter(id => branch_operations::landBranch(thread, id) != thread)
         .oneOf()
-      acts(LandBranch({ branch: id }))
+      operates(LandBranch({ branch: id }))
     },
   }
 
-  action branchActs(can: Possible): bool = any {
+  action branchOperations(can: Possible): bool = any {
     all {
       branchesOf(thread).size() < 2,
-      { nondet name = NAMES.oneOf() acts(StartBranch({ name: name })) },
+      { nondet name = NAMES.oneOf() operates(StartBranch({ name: name })) },
     },
     {
       nondet id = can.renameBranch.oneOf()
       nondet name = NAMES.oneOf()
-      acts(RenameBranch({ branch: id, name: name }))
+      operates(RenameBranch({ branch: id, name: name }))
     },
     {
       nondet id = can.deleteBranch.oneOf()
-      acts(DeleteBranch({ branch: id }))
+      operates(DeleteBranch({ branch: id }))
     },
     {
       nondet id = can.restoreBranch.oneOf()
-      acts(RestoreBranch({ branch: id }))
+      operates(RestoreBranch({ branch: id }))
     },
   }
 
-  action sidethreadActs(can: Possible): bool = any {
+  action sidethreadOperations(can: Possible): bool = any {
     {
       nondet its = can.startSidethread.oneOf()
-      acts(StartSidethread({ session: its._1, sender: its._2 }))
+      operates(StartSidethread({ session: its._1, sender: its._2 }))
     },
     {
       nondet its = can.addLink.oneOf()
-      acts(AddLink({ sidethread: its._1, inside: its._2, outside: its._3 }))
+      operates(AddLink({ sidethread: its._1, inside: its._2, outside: its._3 }))
     },
   }
 }

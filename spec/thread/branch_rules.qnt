@@ -12,10 +12,10 @@ module branch_rules {
   import list.asSet from "./list"
   import thread_segments.branchesOf from "./thread_segments"
   import thread_segments.segmentsOf from "./thread_segments"
-  import branch_acts.canFoldBranch from "./branch_acts"
-  import branch_acts.canLandBranch from "./branch_acts"
-  import branch_acts.foldBranch from "./branch_acts"
-  import branch_acts.landBranch from "./branch_acts"
+  import branch_operations.canFoldBranch from "./branch_operations"
+  import branch_operations.canLandBranch from "./branch_operations"
+  import branch_operations.foldBranch from "./branch_operations"
+  import branch_operations.landBranch from "./branch_operations"
   import rule_helpers.eachOnce from "./rule_helpers"
   import rule_helpers.idsOf from "./rule_helpers"
 
@@ -100,8 +100,8 @@ module branch_rules {
   // Right after Fold, the branch's base is the trunk's tip, and its stack has
   // no open segment.
   //
-  // This rule and the next one try the act itself, on each branch that it is
-  // possible on. They do not see what the machine does with it.
+  // This rule and the next one try the operation itself, on each branch that it
+  // is possible on. They do not see what the machine does with it.
   pure def aFoldedBranchIsAtTheTip(sessions: Set[Session],
       thread: Thread): bool =
     idsOf(thread.branches).filter(id => canFoldBranch(sessions, thread, id))

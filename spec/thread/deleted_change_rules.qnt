@@ -1,7 +1,7 @@
-// The rules about change for deleted branches: what one act may do to them, and
-// how a branch comes to be deleted and comes back.
+// The rules about change for deleted branches: what one operation may do to
+// them, and how a branch comes to be deleted and comes back.
 //
-// Each compares the thread before an act with the thread after it.
+// Each compares the thread before an operation with the thread after it.
 module deleted_change_rules {
   import turn.Ended from "./turn"
   import thread.Thread from "./thread"
@@ -12,7 +12,8 @@ module deleted_change_rules {
   // The branches that stay deleted stay as they are, and in their order. One
   // that is newly deleted comes after them.
   //
-  // That no act changes more than one is in `anActChangesAtMostOneBranch`.
+  // That no operation changes more than one is in
+  // `anOperationChangesAtMostOneBranch`.
   pure def deletedBranchesStayAsTheyAre(before: Thread,
       after: Thread): bool = {
     pure val stillDeleted = idsOf(asSet(after.deletedBranches))

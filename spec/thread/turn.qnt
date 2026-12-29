@@ -3,10 +3,10 @@
 //
 // Begin with this file. Read first what the things are: turn, copy, session,
 // segment, trunk, branch, sidethread, number, address, thread. Then read the
-// acts: those of the harness in `harness_acts.qnt`, and those of the thread in
-// the other files whose names end in `_acts`. Then read `machine.qnt`, which
-// runs them, and then the rules. `walk_test.qnt` shows how the harness's acts
-// and the thread's meet, case by case.
+// operations: those of the harness in `harness_operations.qnt`, and those of
+// the thread in the other files whose names end in `_operations`. Then read
+// `machine.qnt`, which runs them, and then the rules. `walk_test.qnt` shows how
+// the harness's operations and the thread's meet, case by case.
 //
 // The comment on each concept opens with its definition. A type gives the parts
 // that the definition names. In this file and the others, a type may not

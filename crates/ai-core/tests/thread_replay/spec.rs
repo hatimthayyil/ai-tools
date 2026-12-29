@@ -1,7 +1,7 @@
 //! The types of `spec/thread/machine_replay.qnt`, as Quint writes their values, and what each is in
 //! Rust. A field that a type here does not name fails the test, so that a new one is not
-//! passed over. The fields of an act or a look itself are not held to that: `switch!` passes over
-//! one that `main.rs` does not name.
+//! passed over. The fields of an operation or a look itself are not held to that: `switch!` passes
+//! over one that `main.rs` does not name.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -100,7 +100,7 @@ impl Address {
     }
 }
 
-/// What each act can be given so that its condition holds.
+/// What each operation can be given so that its condition holds.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Possible {

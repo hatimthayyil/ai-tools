@@ -1,6 +1,6 @@
-// The act that makes a thread: New thread. It is always possible, so it has no
-// condition.
-module thread_acts {
+// The operation that makes a thread: New thread. It is always possible, so it
+// has no condition.
+module thread_operations {
   import turn.Id from "./turn"
   import thread.Thread from "./thread"
 

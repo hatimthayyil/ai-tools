@@ -1,4 +1,4 @@
-// How the harness's acts and the thread's meet, case by case. The harness
+// How the harness's operations and the thread's meet, case by case. The harness
 // writes at any time, and the thread copies when it syncs.
 //
 // Every path begins with two sessions, `one` and `two`, and two branches, `b0`
@@ -17,12 +17,12 @@ module walk_test {
   import thread_segments.isAllIn from "./thread_segments"
   import session.sessionById from "./session"
   import rule_helpers.idsInOrder from "./rule_helpers"
-  import segment_acts.canOpenSegment from "./segment_acts"
-  import branch_acts.canDeleteBranch from "./branch_acts"
-  import branch_acts.canFoldBranch from "./branch_acts"
-  import branch_acts.canLandBranch from "./branch_acts"
-  import sidethread_acts.canAddLink from "./sidethread_acts"
-  import sidethread_acts.canStartSidethread from "./sidethread_acts"
+  import segment_operations.canOpenSegment from "./segment_operations"
+  import branch_operations.canDeleteBranch from "./branch_operations"
+  import branch_operations.canFoldBranch from "./branch_operations"
+  import branch_operations.canLandBranch from "./branch_operations"
+  import sidethread_operations.canAddLink from "./sidethread_operations"
+  import sidethread_operations.canStartSidethread from "./sidethread_operations"
   import machine(MOST_BRANCHES = 2, MOST_SESSIONS = 2).* from "./machine"
 
   pure val one = 1
@@ -39,7 +39,7 @@ module walk_test {
 
   def stackOf(branchId: Id): Stack = thread.branches.branchById(branchId).stack
 
-  // Whether an act is possible now.
+  // Whether an operation is possible now.
   def mayOpen(branchId: Id, sessionId: Id): bool =
     canOpenSegment(sessions, thread, branchId, sessionId)
   def mayFold(branchId: Id): bool = canFoldBranch(sessions, thread, branchId)

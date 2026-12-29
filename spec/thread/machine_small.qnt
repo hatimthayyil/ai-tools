@@ -1,15 +1,15 @@
 // The machine at a small size, and the cases that a run of it should reach: how
 // the harness and the thread can stand to each other, and where things can be.
 //
-// The cases that show only in what one act does are in `machine_changes.qnt`,
-// and so is each act by itself.
+// The cases that show only in what one operation does are in
+// `machine_changes.qnt`, and so is each operation by itself.
 module machine_small {
   import turn.Id from "./turn"
   import turn.Open from "./turn"
   import turn.hasOpenTurn from "./turn"
   import session.Session from "./session"
   import session.sessionById from "./session"
-  import harness_acts.isInATurn from "./harness_acts"
+  import harness_operations.isInATurn from "./harness_operations"
   import segment.Segment from "./segment"
   import trunk.segmentsOfTrunk from "./trunk"
   import trunk.tip from "./trunk"
@@ -33,14 +33,14 @@ module machine_small {
     from "./machine"
 
   // What was there earlier in the run. It is no part of the model: the machine
-  // does not know of it, and no act reads it.
+  // does not know of it, and no operation reads it.
 
-  // Every branch that was among the deleted ones before the last act or
+  // Every branch that was among the deleted ones before the last operation or
   // earlier, as it was there. A restored branch does not look restored.
   var everDeleted: Set[Branch]
 
-  // Every session that a segment with no turns named, before the last act or
-  // earlier.
+  // Every session that a segment with no turns named, before the last operation
+  // or earlier.
   var everSilent: Set[Id]
 
   // Those of them that no segment named afterwards: they were folded away.

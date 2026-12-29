@@ -36,9 +36,9 @@ module branch {
   pure def view(trunk: Trunk, branch: Branch): List[Segment] =
     segmentsOfTrunk(trunk).slice(0, branch.base).concat(branch.stack)
 
-  // A stack's open segment, which most acts ask about or change. It is the last
-  // one: Open a segment adds at the end, and only when no segment is open. The
-  // rule `onlyTheLastOfAStackMayBeOpen` says so.
+  // A stack's open segment, which most operations ask about or change. It is
+  // the last one: Open a segment adds at the end, and only when no segment is
+  // open. The rule `onlyTheLastOfAStackMayBeOpen` says so.
 
   // Whether a stack has an open segment.
   pure def hasOpenSegment(stack: Stack): bool =

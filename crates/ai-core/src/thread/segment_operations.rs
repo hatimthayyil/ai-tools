@@ -1,5 +1,5 @@
-//! The acts that take in what the harness wrote: Open a segment and Sync. They read the sessions
-//! and change the thread.
+//! The operations that take in what the harness wrote: Open a segment and Sync. They read the
+//! sessions and change the thread.
 
 use super::{
     Id, Refused, Segment, Sessions, State, Thread, branch::open_segment_of,
@@ -86,8 +86,8 @@ impl Thread {
     /// Sync: on an open segment of a thread: makes its turns whole copies of those turns of its
     /// session that no other segment of the thread has a copy of, in the session's order.
     ///
-    /// The segment is a branch's or a sidethread's. The act is possible also when there is nothing
-    /// to take in.
+    /// The segment is a branch's or a sidethread's. The operation is possible also when there is
+    /// nothing to take in.
     pub fn sync(&mut self, sessions: &Sessions, segment_id: Id) -> Result<(), Refused> {
         self.can_sync(sessions, segment_id)?;
         let open = self.open_segment_by_id(segment_id)?;

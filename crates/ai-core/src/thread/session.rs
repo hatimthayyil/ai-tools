@@ -22,7 +22,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// Takes the sets of ids from the turns. From here on the harness's acts keep them.
+    /// Takes the sets of ids from the turns. From here on the harness's operations keep them.
     pub fn new(id: Id, harness: Harness, key: String, turns: Vec<Turn>) -> Self {
         let items = turns.iter().flat_map(|turn| &turn.items);
         Self {
@@ -38,8 +38,9 @@ impl Session {
 
 /// A set of sessions, by id.
 ///
-/// Only the harness's acts change it, and they are its only methods that do. An act of a thread is
-/// given it to read. So whoever reads a harness's files repeats here what the harness did.
+/// Only the harness's operations change it, and they are its only methods that do. An operation of
+/// a thread is given it to read. So whoever reads a harness's files repeats here what the harness
+/// did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sessions(pub(super) BTreeMap<Id, Session>);
 

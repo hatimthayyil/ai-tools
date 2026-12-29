@@ -3,7 +3,7 @@
 // Every path begins with three sessions, `one`, `two` and `three`, which have
 // each said one turn, and three branches, `b0`, `b1` and `b2`. Ids are given in
 // order, so each is known: the next one is 13.
-module branch_acts_test {
+module branch_operations_test {
   import turn.Ended from "./turn"
   import turn.Id from "./turn"
   import turn.Open from "./turn"

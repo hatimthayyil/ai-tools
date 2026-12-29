@@ -1,11 +1,12 @@
-//! Repeats runs of `spec/thread/machine_replay.qnt` in Rust: the harness's acts on the sessions,
-//! and the thread's acts on the thread. At each look, which is after every act, it compares:
+//! Repeats runs of `spec/thread/machine_replay.qnt` in Rust: the harness's operations on the
+//! sessions, and the thread's operations on the thread. At each look, which is after every
+//! operation, it compares:
 //!
 //! - all the sessions and the whole thread;
 //! - the view of each branch;
 //! - the addresses of all branches, sidethreads, turns and items, which are made of their numbers;
-//! - which acts are possible, of every act with every id. It also tries each, on a copy. An act that
-//!   is not possible must be refused and change nothing.
+//! - which operations are possible, of every operation with every id. It also tries each, on a
+//!   copy. An operation that is not possible must be refused and change nothing.
 //!
 //! A run that fails prints a seed. `QUINT_SEED=<seed>` in the environment has it again, and
 //! `QUINT_VERBOSE=1` prints each step.
@@ -184,7 +185,8 @@ impl Driver for Replay {
 
 impl Replay {
     fn repeat(&mut self, step: &Step) -> Result {
-        // The ids that an act gives, in the order that the specification's machine gives them.
+        // The ids that an operation gives, in the order that the specification's machine gives
+        // them.
         let [new, new2] = [0, 1].map(|n| Id(self.next_id + n));
         let SessionsAndThread { sessions, thread } = &mut self.both;
 
@@ -240,7 +242,8 @@ fn known_sequences() -> impl Driver {
     Replay::new(String::new())
 }
 
-/// Other runs each time, of 50 acts. A look is a step too, and the first is at the new thread.
+/// Other runs each time, of 50 operations. A look is a step too, and the first is at the new
+/// thread.
 #[quint_run(
     spec = "../../spec/thread/machine_replay.qnt",
     init = "anyRun",
@@ -248,6 +251,6 @@ fn known_sequences() -> impl Driver {
     max_samples = 24,
     max_steps = 101
 )]
-fn any_sequence_of_acts() -> impl Driver {
+fn any_sequence_of_operations() -> impl Driver {
     Replay::new(String::new())
 }

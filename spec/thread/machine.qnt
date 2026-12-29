@@ -1,10 +1,10 @@
-// The machine: one thread and the sessions beside it, changed by one act at a
-// time.
+// The machine: one thread and the sessions beside it, changed by one operation
+// at a time.
 //
-// It has every act, in any order. The harness's: Begin a session, Begin a turn,
-// Add an item and End the turn. The thread's: New thread, Start, Rename, Open a
-// segment, Sync, Fold, Land, Delete, Restore, Start a sidethread and Add a
-// link.
+// It has every operation, in any order. The harness's: Begin a session, Begin a
+// turn, Add an item and End the turn. The thread's: New thread, Start, Rename,
+// Open a segment, Sync, Fold, Land, Delete, Restore, Start a sidethread and Add
+// a link.
 module machine {
   import turn.Id from "./turn"
   import turn.Item from "./turn"
@@ -20,17 +20,17 @@ module machine {
   import list.lastOf from "./list"
   import thread_segments.branchesOf from "./thread_segments"
   import thread_segments.segmentsOf from "./thread_segments"
-  import harness_acts from "./harness_acts"
-  import thread_acts from "./thread_acts"
-  import branch_acts from "./branch_acts"
-  import segment_acts from "./segment_acts"
-  import sidethread_acts from "./sidethread_acts"
+  import harness_operations from "./harness_operations"
+  import thread_operations from "./thread_operations"
+  import branch_operations from "./branch_operations"
+  import segment_operations from "./segment_operations"
+  import sidethread_operations from "./sidethread_operations"
   import rule_helpers.idsOf from "./rule_helpers"
   import rule_helpers.itemsOf from "./rule_helpers"
   import rule_helpers.turnsOfSessions from "./rule_helpers"
 
-  // How many branches, and how many sessions, `step` makes at most. The acts
-  // have no such limit, and a test may make more.
+  // How many branches, and how many sessions, `step` makes at most. The
+  // operations have no such limit, and a test may make more.
   const MOST_BRANCHES: int
   const MOST_SESSIONS: int
 
@@ -51,7 +51,8 @@ module machine {
   val sessionsAndThread: SessionsAndThread =
     { sessions: sessions, thread: thread }
 
-  // An item with this id. No act reads a content, so all have the same one.
+  // An item with this id. No operation reads a content, so all have the same
+  // one.
   pure def newItem(id: Id): Item = { id: id, content: "said" }
 
   // A turn in this state, with this id and this many items. As `beginTurn` and
@@ -64,24 +65,25 @@ module machine {
   // New thread, with no sessions yet.
   action init: bool = all {
     sessions' = Set(),
-    thread' = thread_acts::newThread(0),
+    thread' = thread_operations::newThread(0),
     nextId' = 1,
   }
 
-  // The harness's acts. The thread stays as it is.
+  // The harness's operations. The thread stays as it is.
 
   // The session has the next id.
   action beginSession(harness: Harness, key: str): bool = all {
-    harness_acts::canBeginSession(sessions, harness, key),
-    sessions' = harness_acts::beginSession(sessions, nextId, harness, key),
+    harness_operations::canBeginSession(sessions, harness, key),
+    sessions' =
+      harness_operations::beginSession(sessions, nextId, harness, key),
     thread' = thread,
     nextId' = nextId + 1,
   }
 
   // The turn has the next id, and its item the one after it.
   action beginTurn(sessionId: Id): bool = all {
-    harness_acts::canBeginTurn(sessions, sessionId),
-    sessions' = harness_acts::beginTurn(sessions, sessionId, nextId,
+    harness_operations::canBeginTurn(sessions, sessionId),
+    sessions' = harness_operations::beginTurn(sessions, sessionId, nextId,
       newItem(nextId + 1)),
     thread' = thread,
     nextId' = nextId + 2,
@@ -89,49 +91,49 @@ module machine {
 
   // The item has the next id.
   action addItem(sessionId: Id): bool = all {
-    harness_acts::canAddItem(sessions, sessionId),
+    harness_operations::canAddItem(sessions, sessionId),
     sessions' =
-      harness_acts::addItem(sessions, sessionId, newItem(nextId)),
+      harness_operations::addItem(sessions, sessionId, newItem(nextId)),
     thread' = thread,
     nextId' = nextId + 1,
   }
 
   action endTurn(sessionId: Id): bool = all {
-    harness_acts::canEndTurn(sessions, sessionId),
-    sessions' = harness_acts::endTurn(sessions, sessionId),
+    harness_operations::canEndTurn(sessions, sessionId),
+    sessions' = harness_operations::endTurn(sessions, sessionId),
     thread' = thread,
     nextId' = nextId,
   }
 
-  // The thread's acts. The sessions stay as they are.
+  // The thread's operations. The sessions stay as they are.
 
   // The branch has the next id.
   action startBranch(name: Name): bool = all {
     sessions' = sessions,
-    thread' = branch_acts::startBranch(thread, nextId, name),
+    thread' = branch_operations::startBranch(thread, nextId, name),
     nextId' = nextId + 1,
   }
 
   action renameBranch(branchId: Id, name: Name): bool = all {
-    branch_acts::canRenameBranch(thread, branchId),
+    branch_operations::canRenameBranch(thread, branchId),
     sessions' = sessions,
-    thread' = branch_acts::renameBranch(thread, branchId, name),
+    thread' = branch_operations::renameBranch(thread, branchId, name),
     nextId' = nextId,
   }
 
   // The segment has the next id.
   action openSegment(branchId: Id, sessionId: Id): bool = all {
-    segment_acts::canOpenSegment(sessions, thread, branchId, sessionId),
+    segment_operations::canOpenSegment(sessions, thread, branchId, sessionId),
     sessions' = sessions,
-    thread' = segment_acts::openSegment(sessions, thread, branchId, sessionId,
-      nextId),
+    thread' = segment_operations::openSegment(sessions, thread, branchId,
+      sessionId, nextId),
     nextId' = nextId + 1,
   }
 
   action sync(segmentId: Id): bool = all {
-    segment_acts::canSync(thread, segmentId),
+    segment_operations::canSync(thread, segmentId),
     sessions' = sessions,
-    thread' = segment_acts::sync(sessions, thread, segmentId),
+    thread' = segment_operations::sync(sessions, thread, segmentId),
     nextId' = nextId,
   }
 
@@ -140,58 +142,60 @@ module machine {
     sync(lastOf(branchById(thread.branches, branchId).stack).id)
 
   action foldBranch(branchId: Id): bool = all {
-    branch_acts::canFoldBranch(sessions, thread, branchId),
+    branch_operations::canFoldBranch(sessions, thread, branchId),
     sessions' = sessions,
-    thread' = branch_acts::foldBranch(thread, branchId),
+    thread' = branch_operations::foldBranch(thread, branchId),
     nextId' = nextId,
   }
 
   action landBranch(branchId: Id): bool = all {
-    branch_acts::canLandBranch(sessions, thread, branchId),
+    branch_operations::canLandBranch(sessions, thread, branchId),
     sessions' = sessions,
-    thread' = branch_acts::landBranch(thread, branchId),
+    thread' = branch_operations::landBranch(thread, branchId),
     nextId' = nextId,
   }
 
   action deleteBranch(branchId: Id): bool = all {
-    branch_acts::canDeleteBranch(sessions, thread, branchId),
+    branch_operations::canDeleteBranch(sessions, thread, branchId),
     sessions' = sessions,
-    thread' = branch_acts::deleteBranch(thread, branchId),
+    thread' = branch_operations::deleteBranch(thread, branchId),
     nextId' = nextId,
   }
 
   action restoreBranch(branchId: Id): bool = all {
-    branch_acts::canRestoreBranch(thread, branchId),
+    branch_operations::canRestoreBranch(thread, branchId),
     sessions' = sessions,
-    thread' = branch_acts::restoreBranch(thread, branchId),
+    thread' = branch_operations::restoreBranch(thread, branchId),
     nextId' = nextId,
   }
 
   // The sidethread has the next id, and its segment the one after it.
   action startSidethread(sessionId: Id, senderId: Id): bool = all {
-    sidethread_acts::canStartSidethread(sessions, thread, sessionId, senderId),
+    sidethread_operations::canStartSidethread(sessions, thread, sessionId,
+      senderId),
     sessions' = sessions,
-    thread' = sidethread_acts::startSidethread(sessions, thread, sessionId,
-      senderId, nextId, nextId + 1),
+    thread' = sidethread_operations::startSidethread(sessions, thread,
+      sessionId, senderId, nextId, nextId + 1),
     nextId' = nextId + 2,
   }
 
   action addLink(sidethreadId: Id, insideId: Id, outsideId: Id): bool = all {
-    sidethread_acts::canAddLink(thread, sidethreadId, insideId, outsideId),
+    sidethread_operations::canAddLink(thread, sidethreadId, insideId,
+      outsideId),
     sessions' = sessions,
     thread' =
-      sidethread_acts::addLink(thread, sidethreadId, insideId, outsideId),
+      sidethread_operations::addLink(thread, sidethreadId, insideId, outsideId),
     nextId' = nextId,
   }
 
-  // Any one act but New thread. The acts are in five groups, and each group is
-  // as likely as another. So the harness may write at any time, and the thread
-  // may copy at any time.
+  // Any one operation but New thread. The operations are in five groups, and
+  // each group is as likely as another. So the harness may write at any time,
+  // and the thread may copy at any time.
   //
-  // An act on a branch is tried with deleted ones too, and Restore with ones
-  // that are not deleted. An act on a segment is tried with any of the
-  // thread's, and one on an item with any that was said, in the thread or not.
-  // The conditions refuse what does not fit.
+  // An operation on a branch is tried with deleted ones too, and Restore with
+  // ones that are not deleted. An operation on a segment is tried with any of
+  // the thread's, and one on an item with any that was said, in the thread or
+  // not. The conditions refuse what does not fit.
   action step: bool = any {
     harnessStep,
     copyStep,
@@ -203,7 +207,7 @@ module machine {
   // The branches and deleted branches, by their ids.
   val branchIds: Set[Id] = idsOf(branchesOf(thread))
 
-  // Any act of the harness, on any session. A key may be taken.
+  // Any operation of the harness, on any session. A key may be taken.
   action harnessStep: bool = any {
     all {
       sessions.size() < MOST_SESSIONS,

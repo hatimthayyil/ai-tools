@@ -8,8 +8,8 @@ module sidethread {
   // Link: The ids of two items from two different segments.
   type Link = (Id, Id)
 
-  // The two ids of a link. The acts put the item in the sidethread first, but
-  // which of them is first has no meaning.
+  // The two ids of a link. The operations put the item in the sidethread first,
+  // but which of them is first has no meaning.
   pure def idsOfLink(link: Link): Set[Id] = Set(link._1, link._2)
 
   // Sidethread: An id, a count given by Start a sidethread, a segment and an

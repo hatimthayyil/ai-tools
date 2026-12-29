@@ -1,9 +1,9 @@
-// The acts that take in what the harness wrote: Open a segment and Sync. They
-// read the sessions and change the thread.
+// The operations that take in what the harness wrote: Open a segment and Sync.
+// They read the sessions and change the thread.
 //
-// Each act has a condition, `can...`, which says when it is possible, and a
-// change, which gives the thread after it.
-module segment_acts {
+// Each operation has a condition, `can...`, which says when it is possible, and
+// a change, which gives the thread after it.
+module segment_operations {
   import turn.Id from "./turn"
   import turn.Open from "./turn"
   import session.Session from "./session"
@@ -34,8 +34,8 @@ module segment_acts {
   // session that no other segment of the thread has a copy of, in the session's
   // order; there may be none.
   //
-  // Before the act the new segment is not there, so every segment of the thread
-  // is another one.
+  // Before the operation the new segment is not there, so every segment of the
+  // thread is another one.
   //
   // The spec knows one thread. Whether another thread has the session is not
   // asked.
@@ -83,8 +83,8 @@ module segment_acts {
   // turns of its session that no other segment of the thread has a copy of, in
   // the session's order.
   //
-  // The segment is a branch's or a sidethread's. The act does not ask which. It
-  // is possible also when there is nothing to take in.
+  // The segment is a branch's or a sidethread's. The operation does not ask
+  // which. It is possible also when there is nothing to take in.
   pure def canSync(thread: Thread, segmentId: Id): bool =
     openSegmentsOf(thread).exists(open => open.id == segmentId)
 

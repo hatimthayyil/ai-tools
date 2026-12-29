@@ -1,10 +1,10 @@
-// Known paths through the harness's acts. Ids are given in order, so each is
-// known: session `one` has 1.
-module harness_acts_test {
+// Known paths through the harness's operations. Ids are given in order, so each
+// is known: session `one` has 1.
+module harness_operations_test {
   import turn.Ended from "./turn"
   import turn.Open from "./turn"
   import session.sessionById from "./session"
-  import thread_acts.newThread from "./thread_acts"
+  import thread_operations.newThread from "./thread_operations"
   import machine(MOST_BRANCHES = 0, MOST_SESSIONS = 2).* from "./machine"
 
   pure val one = 1
@@ -39,7 +39,7 @@ module harness_acts_test {
       .expect(sessions.map(session => (session.harness, session.key))
         == Set(("claude", "one"), ("codex", "one")))
 
-  // Each act is on one session. The other stays as it is, and so does the
+  // Each operation is on one session. The other stays as it is, and so does the
   // thread.
   run onlyTheNamedSessionGrowsTest =
     init

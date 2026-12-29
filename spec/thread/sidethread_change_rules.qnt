@@ -1,8 +1,8 @@
-// The rules about change for sidethreads: how one starts, and what one act may
-// do to them and their links.
+// The rules about change for sidethreads: how one starts, and what one
+// operation may do to them and their links.
 //
-// Each compares what was there before an act with what is there after it. That
-// no sidethread is taken away is in `noIdIsLost`.
+// Each compares what was there before an operation with what is there after it.
+// That no sidethread is taken away is in `noIdIsLost`.
 module sidethread_change_rules {
   import session.sessionById from "./session"
   import sidethread.Sidethread from "./sidethread"
@@ -45,8 +45,8 @@ module sidethread_change_rules {
     before.sidethreads.forall(old => after.sidethreads.exists(now =>
       now.id == old.id and now.links.beginsWith(old.links)))
 
-  // A sidethread changes alone: an act that changes one, or starts one, changes
-  // no other sidethread, no branch and not the trunk.
+  // A sidethread changes alone: an operation that changes one, or starts one,
+  // changes no other sidethread, no branch and not the trunk.
   pure def aSidethreadChangesAlone(before: Thread, after: Thread): bool = {
     pure val changed = before.sidethreads.exclude(after.sidethreads)
       .union(after.sidethreads.exclude(before.sidethreads))

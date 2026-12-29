@@ -14,7 +14,7 @@ module sidethread_rules {
   import thread_segments.itemIdsOfSegment from "./thread_segments"
   import thread_segments.itemIdsOfThread from "./thread_segments"
 
-  // A sidethread's segment is open. So no act ends it.
+  // A sidethread's segment is open. So no operation ends it.
   pure def aSidethreadIsOpen(thread: Thread): bool =
     thread.sidethreads.forall(sidethread => sidethread.segment.state == Open)
 

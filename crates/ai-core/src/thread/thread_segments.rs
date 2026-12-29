@@ -34,13 +34,15 @@ impl Thread {
             .any(|segment| segment.session_id == session_id)
     }
 
-    /// The session with this id, for an act to read. Every act that reads a session gets it here.
+    /// The session with this id, for an operation to read. Every operation that reads a session
+    /// gets it here.
     ///
     /// It must be as the thread has copied it: its first turns are those that the thread has of it,
     /// and no segment of another session has any of its turns or items. In the specification this is always so, because
-    /// nothing but the harness's acts changes a session. Here the caller reads the session again
-    /// from the harness's files each time. If it is not as it was, a sync would drop what the thread
-    /// holds, and later words would be passed over as if they were there. So the act is refused.
+    /// nothing but the harness's operations changes a session. Here the caller reads the session
+    /// again from the harness's files each time. If it is not as it was, a sync would drop what the
+    /// thread holds, and later words would be passed over as if they were there. So the operation
+    /// is refused.
     pub(super) fn read_session<'s>(
         &self,
         sessions: &'s Sessions,

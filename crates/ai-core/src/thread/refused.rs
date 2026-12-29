@@ -2,11 +2,11 @@ use std::{error::Error, fmt};
 
 use super::Id;
 
-/// Why an act was not done. It changed nothing.
+/// Why an operation was not done. It changed nothing.
 ///
-/// Each but the last four is a part of an act's condition in the specification. Those four, and
-/// `NoSession` where an act only reads a session that the thread names, refuse what the caller gave
-/// and what cannot be so there.
+/// Each but the last four is a part of an operation's condition in the specification. Those four,
+/// and `NoSession` where an operation only reads a session that the thread names, refuse what the
+/// caller gave and what cannot be so there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
     /// Another session of the harness has the key.
