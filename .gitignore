@@ -28,3 +28,7 @@ __pycache__/
 # insta: snapshots awaiting review
 *.snap.new
 *.pending-snap
+
+# nx
+/node_modules/
+/.nx/

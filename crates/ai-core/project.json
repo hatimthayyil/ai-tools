@@ -1,0 +1,10 @@
+{
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "name": "ai-core",
+  "projectType": "library",
+  "targets": {
+    "build": { "command": "cargo build --locked --package ai-core", "outputs": [] },
+    "test": { "command": "cargo nextest run --locked --package ai-core" },
+    "lint": { "command": "cargo clippy --locked --package ai-core --all-targets -- --deny warnings" }
+  }
+}

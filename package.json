@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "nx, which runs the checks in CI",
+  "devDependencies": {
+    "nx": "24.2.1"
+  }
+}

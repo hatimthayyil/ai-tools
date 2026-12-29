@@ -1,0 +1,35 @@
+{
+  "$schema": "./node_modules/nx/schemas/nx-schema.json",
+  "analytics": false,
+  "parallel": 1,
+  "namedInputs": {
+    "crate": ["{projectRoot}/**/*"],
+    "specs": ["{workspaceRoot}/spec/**/*"],
+    "rust": [
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/flake.nix",
+      "{workspaceRoot}/flake.lock",
+      "{workspaceRoot}/nix/ci-shell.nix"
+    ],
+    "nextest": [
+      "{workspaceRoot}/.config/nextest.toml",
+      "{workspaceRoot}/tools/nextest-tmpdir.sh"
+    ]
+  },
+  "targetDefaults": {
+    "build": {
+      "cache": true,
+      "inputs": ["crate", "^crate", "rust"]
+    },
+    "test": {
+      "cache": true,
+      "inputs": ["crate", "^crate", "rust", "specs", "nextest"]
+    },
+    "lint": {
+      "cache": true,
+      "inputs": ["crate", "^crate", "rust", "specs"]
+    }
+  }
+}

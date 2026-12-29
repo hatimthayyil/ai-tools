@@ -1,85 +1,56 @@
 name: CI
 
-# Experiment B, not for merging: cargo directly, in one build folder kept between runs.
+# Experiment C, not for merging. First: does the community plugin work with the current nx?
 on:
   pull_request:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-defaults:
-  run:
-    shell: nix develop /tmp/ci-shell --command bash -euo pipefail {0}
-
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The branch alone, not merged with main, so that every run measures the same code.
           ref: ${{ github.event.pull_request.head.sha }}
-
-      # The toolchain and the tools, from the flake.
-      - shell: bash
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
-        with:
-          nix_conf: sandbox-fallback = false
-      - name: Restore the Nix store
-        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with:
-          primary-key: experiment-b-nix-${{ hashFiles('flake.nix', 'flake.lock', 'nix/ci-shell.nix') }}
-          gc-max-store-size: 1G
-      - name: Make the shell
-        shell: bash
-        run: nix develop .#ci --profile /tmp/ci-shell --command true
-
-      # The action drops our own crates and every program from a build folder it knows, so it is
-      # given a folder that does not exist, and the real one as a further directory to keep.
-      - name: Restore the build folder
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: experiment-b-cargo
-          cmd-format: nix develop /tmp/ci-shell --command {0}
-          workspaces: . -> target/none
-          cache-directories: target
-          cache-bin: false
-          cache-on-failure: false
-      # A checkout gives every file the present time, and cargo compiles again what is newer than
-      # its build. A file with the content it had in the kept build gets an old time.
-      - name: Give unchanged files an old time
+      - name: Make the lock file
         run: |
-          export LC_ALL=C
-          git ls-files -s | sort > "$RUNNER_TEMP/sources"
-          if [ -f target/sources ]; then
-            comm -12 "$RUNNER_TEMP/sources" target/sources | cut -f2 | tr '\n' '\0' |
-              xargs -0 -r touch --no-create --date=2000-01-01
-          fi
-          mkdir -p target
-          cp "$RUNNER_TEMP/sources" target/sources
-
-      - name: Build
-        run: cargo build --locked
-      - name: Compile the tests
-        run: cargo nextest run --locked --no-run
-      - name: Run the tests
-        run: cargo nextest run --locked
-      - name: Clippy
+          node --version; cargo --version; cat /etc/machine-id
+          npm install --no-audit --no-fund
+          npx nx show projects
+          npx nx graph --file="$RUNNER_TEMP/graph.json"
+          jq '.graph.dependencies' "$RUNNER_TEMP/graph.json"
+          cp package-lock.json "$RUNNER_TEMP/package-lock.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: lock
+          path: ${{ runner.temp }}/package-lock.json
+      - name: The plugin with nx 24, as npm resolves it
+        continue-on-error: true
+        run: npm install --no-audit --no-fund --save-dev @monodon/rust@3.0.0
+      - name: The plugin with nx 24, against its declared versions
+        continue-on-error: true
+        run: |
+          npm install --no-audit --no-fund --save-dev --legacy-peer-deps @monodon/rust@3.0.0
+          npm ls nx @nx/devkit || true
+          jq '.plugins = ["@monodon/rust"]' nx.json > nx.tmp && mv nx.tmp nx.json
+          jq 'del(.implicitDependencies)' project.json > p.tmp && mv p.tmp project.json
+          npx nx reset
+          time npx nx graph --file="$RUNNER_TEMP/graph24.json"
+          jq '.graph.dependencies | map_values(map(.target))' "$RUNNER_TEMP/graph24.json" | head -40
+          npx nx show project ai-core --json
+      - name: The plugin with nx 22, the version it is made for
         if: ${{ !cancelled() }}
-        run: cargo clippy --locked --all-targets -- --deny warnings
-      - name: Format
-        if: ${{ !cancelled() }}
-        run: cargo fmt --all --check
-      - name: Unused dependencies
-        if: ${{ !cancelled() }}
-        run: cargo machete
-      - name: Sizes
-        if: ${{ !cancelled() }}
-        run: du -sh target target/debug/* ~/.cargo/registry | sort -h | tail -12
+        continue-on-error: true
+        run: |
+          rm -rf node_modules package-lock.json .nx
+          jq '.devDependencies = {nx: "22.6.5", "@monodon/rust": "3.0.0"}' package.json > p.tmp && mv p.tmp package.json
+          npm install --no-audit --no-fund
+          npm ls nx @nx/devkit || true
+          jq '.plugins = ["@monodon/rust"]' nx.json > nx.tmp && mv nx.tmp nx.json
+          jq 'del(.implicitDependencies)' project.json > p.tmp && mv p.tmp project.json
+          time npx nx graph --file="$RUNNER_TEMP/graph22.json"
+          jq '.graph.dependencies | map_values(map(.target))' "$RUNNER_TEMP/graph22.json" | head -40
