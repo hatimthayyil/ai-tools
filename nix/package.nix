@@ -33,10 +33,6 @@ craneLib.buildPackage (
     postInstall = ''
       mkdir -p $out/share/ai
       cp -r --no-preserve=mode ${../plugins} $out/share/ai/plugins
-      # The notices that a copy of the program must come with, for the word tables in it.
-      mkdir -p $out/share/doc/ai
-      cp --no-preserve=mode ${../THIRD-PARTY-NOTICES.txt} \
-        $out/share/doc/ai/THIRD-PARTY-NOTICES.txt
       installShellCompletion --cmd ai \
         --bash <($out/bin/ai completions bash) \
         --fish <($out/bin/ai completions fish) \
