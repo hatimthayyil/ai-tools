@@ -1,17 +1,16 @@
-// The rules about the trunk, stacks, bases, views and deleted branches.
+// The rules about where segments and sessions are, and about the trunk, stacks,
+// bases and deleted branches.
 module branch_rules {
+  import turn.Ended from "./turn"
   import turn.Id from "./turn"
-  import segment.Ended from "./segment"
+  import session.Session from "./session"
   import trunk.segmentsOfTrunk from "./trunk"
   import trunk.tip from "./trunk"
+  import branch.branchById from "./branch"
   import branch.hasOpenSegment from "./branch"
-  import branch.view from "./branch"
-  import number.turnsOf from "./number"
   import thread.Thread from "./thread"
   import list.asSet from "./list"
   import thread_segments.branchesOf from "./thread_segments"
-  import thread_segments.deletedOf from "./thread_segments"
-  import thread_segments.notDeletedOf from "./thread_segments"
   import thread_segments.segmentsOf from "./thread_segments"
   import branch_acts.canFoldBranch from "./branch_acts"
   import branch_acts.canLandBranch from "./branch_acts"
@@ -21,11 +20,7 @@ module branch_rules {
   import rule_helpers.idsOf from "./rule_helpers"
 
   // A segment is in one place: on the trunk, in one stack, or in one
-  // sidethread.
-  //
-  // This follows from `aTurnIsInAtMostOneSegment`, with `aSegmentHasATurn` and
-  // `noTwoThingsShareAnId`. It is kept because it says plainly that Land moves
-  // segments and leaves none behind.
+  // sidethread. So Land moves segments and leaves none behind.
   pure def aSegmentIsInOnePlace(thread: Thread): bool =
     eachOnce(segmentsOf(thread))
 
@@ -46,9 +41,10 @@ module branch_rules {
         places.append(
           (InSidethread(sidethread.id), sidethread.segment.sessionId))))
 
-  // A session is in one place. The segments that name it are next to each other
-  // in one stack, or are next to each other on the trunk under the id of one
-  // branch, or are the one segment of a sidethread.
+  // A session is in one place: on one branch, deleted or not, or in one
+  // sidethread. The segments that name it are next to each other in the stack
+  // of that branch, or are next to each other on the trunk under its id, or are
+  // the one segment of a sidethread.
   //
   // So of any two segments that name it, the later one has the place of the
   // earlier one, and comes directly after a segment that names it there too.
@@ -101,52 +97,35 @@ module branch_rules {
     branchesOf(thread).forall(branch =>
       0 <= branch.base and branch.base <= tip(thread.trunk))
 
-  // Right after Fold, the branch's base is the trunk's tip.
+  // Right after Fold, the branch's base is the trunk's tip, and its stack has
+  // no open segment.
   //
-  // This rule and the next two try the act itself, on each branch that it is
+  // This rule and the next one try the act itself, on each branch that it is
   // possible on. They do not see what the machine does with it.
-  pure def foldSetsTheBaseToTheTip(thread: Thread): bool =
-    thread.branches.keys().filter(name => canFoldBranch(thread, name))
-      .forall(name => {
-        pure val after = foldBranch(thread, name)
-        after.branches.get(name).base == tip(after.trunk)
+  pure def aFoldedBranchIsAtTheTip(sessions: Set[Session],
+      thread: Thread): bool =
+    idsOf(thread.branches).filter(id => canFoldBranch(sessions, thread, id))
+      .forall(id => {
+        pure val folded = foldBranch(thread, id).branches.branchById(id)
+        folded.base == tip(thread.trunk) and not(hasOpenSegment(folded.stack))
       })
 
-  // Right after Fold, the branch's stack has no open segment.
-  pure def foldLeavesNothingOpen(thread: Thread): bool =
-    thread.branches.keys().filter(name => canFoldBranch(thread, name))
-      .forall(name =>
-        not(hasOpenSegment(foldBranch(thread, name).branches.get(name).stack)))
-
-  // Right after Land, the branch's base is the trunk's tip.
-  pure def landSetsTheBaseToTheTip(thread: Thread): bool =
-    thread.branches.keys().filter(name => canLandBranch(thread, name))
-      .forall(name => {
-        pure val after = landBranch(thread, name)
-        after.branches.get(name).base == tip(after.trunk)
+  // Right after Land, the branch's base is the trunk's tip, and its stack is
+  // empty.
+  pure def aLandedBranchIsAtTheTip(sessions: Set[Session],
+      thread: Thread): bool =
+    idsOf(thread.branches).filter(id => canLandBranch(sessions, thread, id))
+      .forall(id => {
+        pure val after = landBranch(thread, id)
+        pure val landed = after.branches.branchById(id)
+        landed.base == tip(after.trunk) and landed.stack == List()
       })
-
-  // A turn on the trunk has the same number there and in every view that shows
-  // it.
-  //
-  // This follows from `aTurnIsInAtMostOneSegment`, with
-  // `aBaseIsWithinTheTrunk`. It is kept because people read and type these
-  // numbers, whichever view they look at.
-  pure def aTrunkTurnHasOneNumber(thread: Thread): bool =
-    branchesOf(thread).forall(branch => {
-      pure val onTrunk = turnsOf(segmentsOfTrunk(thread.trunk))
-      pure val seen = turnsOf(view(thread.trunk, branch))
-      onTrunk.indices().forall(i => seen.indices().forall(j =>
-        onTrunk[i].id == seen[j].id implies i == j))
-    })
 
   // A deleted branch is among the deleted ones only once, and is not one of the
   // thread's branches too.
-  //
-  // `noBranchHasTwoNames` is about the thread's branches among themselves.
   pure def aDeletedBranchIsInOnePlace(thread: Thread): bool = and {
-    eachOnce(deletedOf(thread)),
-    idsOf(asSet(deletedOf(thread))).intersect(idsOf(notDeletedOf(thread)))
+    eachOnce(thread.deletedBranches),
+    idsOf(asSet(thread.deletedBranches)).intersect(idsOf(thread.branches))
       == Set(),
   }
 
@@ -154,8 +133,9 @@ module branch_rules {
   //
   // This follows from `aDeletedBranchIsInOnePlace`, with
   // `aBranchIsDeletedAsItIs`, `deletedBranchesStayAsTheyAre` and
-  // `aNewBranchStartsAtTheTip`. It is kept because Add a turn and Add an item
-  // rely on it: they change no deleted branch.
+  // `aNewBranchStartsAtTheTip`. It is kept because Sync relies on it: it
+  // changes no deleted branch.
   pure def aDeletedBranchHasNothingOpen(thread: Thread): bool =
-    asSet(deletedOf(thread)).forall(branch => not(hasOpenSegment(branch.stack)))
+    asSet(thread.deletedBranches)
+      .forall(branch => not(hasOpenSegment(branch.stack)))
 }

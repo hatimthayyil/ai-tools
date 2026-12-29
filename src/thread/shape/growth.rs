@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use ai_core::thread::{Id, Refused};
+use ai_core::thread_v1::{Id, Refused};
 use anyhow::Result;
 use jiff::Timestamp;
 

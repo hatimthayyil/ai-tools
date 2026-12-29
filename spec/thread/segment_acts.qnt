@@ -1,81 +1,95 @@
-// The act that adds a segment to a stack: Open a segment.
+// The acts that take in what the harness wrote: Open a segment and Sync. They
+// read the sessions and change the thread.
 //
-// It has a condition, `canOpenSegment`, which says when it is possible, and a
-// change, which gives the sessions and the thread after it.
+// Each act has a condition, `can...`, which says when it is possible, and a
+// change, which gives the thread after it.
 module segment_acts {
   import turn.Id from "./turn"
-  import turn.Item from "./turn"
+  import turn.Open from "./turn"
   import session.Session from "./session"
-  import session.hasANameOfItsOwn from "./session"
-  import segment.Open from "./segment"
+  import session.hasSession from "./session"
+  import session.sessionById from "./session"
   import branch.Stack from "./branch"
+  import branch.branchById from "./branch"
+  import branch.hasBranch from "./branch"
   import branch.hasOpenSegment from "./branch"
-  import list.beginsWith from "./list"
-  import sessions_and_thread.SessionsAndThread from "./sessions_and_thread"
-  import sessions_and_thread.sessionById from "./sessions_and_thread"
-  import sessions_and_thread.withStack from "./sessions_and_thread"
-  import sessions_and_thread.withTurns from "./sessions_and_thread"
+  import thread.Thread from "./thread"
+  import thread.withBranch from "./thread"
+  import list.lastOf from "./list"
+  import thread_segments.asSyncWouldMakeIt from "./thread_segments"
+  import thread_segments.copiesOfTheRest from "./thread_segments"
+  import thread_segments.isAllIn from "./thread_segments"
   import thread_segments.isNamedIn from "./thread_segments"
-  import thread_segments.turnsOutside from "./thread_segments"
-
-  // Whether the last segment of a stack names this session.
-  pure def isNamedLastIn(session: Session, stack: Stack): bool =
-    stack.length() > 0 and stack[stack.length() - 1].sessionId == session.id
-
-  // Whether a session is this known one, with nothing changed but for turns
-  // that may have come after the known ones.
-  pure def goesOnFrom(session: Session, known: Session): bool = and {
-    { ...session, turns: known.turns } == known,
-    session.turns.beginsWith(known.turns),
-  }
+  import thread_segments.openSegmentById from "./thread_segments"
+  import thread_segments.openSegmentsOf from "./thread_segments"
+  import thread_segments.segmentsOf from "./thread_segments"
+  import thread_segments.withSegment from "./thread_segments"
 
   // Open a segment: On one of a thread's branches, if its stack has no open
-  // segment: adds an open segment to the end of the stack. Its session is one
-  // that no segment of the thread names, or the one that the last segment of
-  // the stack names. The segment holds the turns of that session that are in no
-  // segment, and one new turn, which holds one item. The new turn is added to
-  // the end of the session.
+  // segment: adds an open segment to the end of the stack. If the stack was
+  // empty, its session is one that no other segment of the thread names. If
+  // not, its session is the one that the segment before it names; or, if every
+  // turn of that session has a copy in the thread, one that no other segment of
+  // the thread names. The new segment holds a whole copy of each turn of its
+  // session that no other segment of the thread has a copy of, in the session's
+  // order; there may be none.
   //
-  // A session that no segment names is given with the turns that it already
-  // has, if any. This act adds it to the sessions. One that goes on is given
-  // with the turns that the thread has of it, and after them those that wait in
-  // the harness, if any: said after a fold, or while the branch was deleted.
-  // That the ids of turns that come in are new, and those of their items, is
-  // not checked, as with every new id.
-  //
-  // That no other session has its harness and name is asked because the
-  // definition of Session says it.
+  // Before the act the new segment is not there, so every segment of the thread
+  // is another one.
   //
   // The spec knows one thread. Whether another thread has the session is not
   // asked.
-  pure def canOpenSegment(before: SessionsAndThread, name: str,
-      session: Session): bool = and {
-    before.thread.branches.keys().contains(name),
-    not(hasOpenSegment(before.thread.branches.get(name).stack)),
-    or {
-      not(session.isNamedIn(before.thread)),
-      and {
-        session.isNamedLastIn(before.thread.branches.get(name).stack),
-        session.goesOnFrom(before.sessions.sessionById(session.id)),
-      },
-    },
-    session.hasANameOfItsOwn(before.sessions),
+  //
+  // Nor is it asked whether the session is a subagent's: the sessions do not
+  // tell. Such a session, once it has spoken on a branch, can never become a
+  // sidethread, as a segment names it for good. So the code, which knows a
+  // subagent's session, must not open one on a branch.
+  pure def canOpenSegment(sessions: Set[Session], thread: Thread, branchId: Id,
+      sessionId: Id): bool = and {
+    thread.branches.hasBranch(branchId),
+    sessions.hasSession(sessionId),
+    not(hasOpenSegment(thread.branches.branchById(branchId).stack)),
+    mayComeNextOn(thread.branches.branchById(branchId).stack, sessions, thread,
+      sessionId),
   }
 
-  pure def openSegment(before: SessionsAndThread, name: str, session: Session,
-      segmentId: Id, turnId: Id, first: Item): SessionsAndThread = {
-    pure val turn = { id: turnId, items: List(first) }
+  // Whether the session with this id may be the session of a new segment, at
+  // the end of a stack of this thread.
+  pure def mayComeNextOn(stack: Stack, sessions: Set[Session], thread: Thread,
+      sessionId: Id): bool =
+    if (stack.length() == 0) not(sessionId.isNamedIn(thread))
+    else or {
+      sessionId == lastOf(stack).sessionId,
+      and {
+        sessions.sessionById(lastOf(stack).sessionId).isAllIn(thread),
+        not(sessionId.isNamedIn(thread)),
+      },
+    }
+
+  pure def openSegment(sessions: Set[Session], thread: Thread, branchId: Id,
+      sessionId: Id, segmentId: Id): Thread = {
+    pure val branch = thread.branches.branchById(branchId)
     pure val segment = {
       id: segmentId,
-      sessionId: session.id,
+      sessionId: sessionId,
       state: Open,
-      turns: session.turnsOutside(before.thread).append(turn),
+      turns: sessions.sessionById(sessionId)
+        .copiesOfTheRest(segmentsOf(thread)),
     }
-    pure val stack = before.thread.branches.get(name).stack
-    {
-      sessions:
-        before.sessions.withTurns(session, session.turns.append(turn)),
-      thread: before.thread.withStack(name, stack.append(segment)),
-    }
+    thread.withBranch({ ...branch, stack: branch.stack.append(segment) })
   }
+
+  // Sync: On an open segment of a thread: makes its turns whole copies of those
+  // turns of its session that no other segment of the thread has a copy of, in
+  // the session's order.
+  //
+  // The segment is a branch's or a sidethread's. The act does not ask which. It
+  // is possible also when there is nothing to take in.
+  pure def canSync(thread: Thread, segmentId: Id): bool =
+    openSegmentsOf(thread).exists(open => open.id == segmentId)
+
+  pure def sync(sessions: Set[Session], thread: Thread,
+      segmentId: Id): Thread =
+    thread.withSegment(
+      openSegmentById(thread, segmentId).asSyncWouldMakeIt(sessions, thread))
 }

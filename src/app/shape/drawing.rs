@@ -15,7 +15,7 @@ use std::{
     str::FromStr,
 };
 
-use ai_core::thread::Id;
+use ai_core::thread_v1::Id;
 use app_core::ThreadId;
 use datastar::{consts::ElementPatchMode, prelude::PatchElements};
 use maud::{Html, display, html};

@@ -1,101 +1,140 @@
-// The acts on a thread's branches: Start, Fold, Land, Delete and Restore. They
-// change the thread and no session.
+// The acts on a thread's branches: Start, Rename, Fold, Land, Delete and
+// Restore. They change the thread and no session. Fold, Land and Delete read
+// the sessions.
 //
 // Each act has a condition, `can...`, which says when it is possible, and a
 // change, which gives the thread after it.
 module branch_acts {
   import turn.Id from "./turn"
+  import turn.hasOpenTurn from "./turn"
+  import session.Session from "./session"
+  import session.sessionById from "./session"
   import trunk.tip from "./trunk"
+  import branch.Name from "./branch"
+  import branch.branchById from "./branch"
+  import branch.hasBranch from "./branch"
   import branch.hasOpenSegment from "./branch"
-  import branch.withOpenSegmentEnded from "./branch"
+  import branch.withNothingOpen from "./branch"
   import thread.Thread from "./thread"
-  import thread.lastPositionOf from "./thread"
-  import thread.withoutName from "./thread"
+  import thread.withBranch from "./thread"
   import list.asSet from "./list"
-  import list.withoutPosition from "./list"
+  import list.lastOf from "./list"
+  import thread_segments.asSyncWouldMakeIt from "./thread_segments"
+  import thread_segments.isAllIn from "./thread_segments"
 
-  // Start: Adds a branch to a thread's branches, under a name that none of the
-  // thread's branches has. Its base is the trunk's tip and its stack is empty.
-  pure def canStartBranch(thread: Thread, name: str): bool =
-    not(thread.branches.keys().contains(name))
-
-  pure def startBranch(thread: Thread, name: str, id: Id): Thread = {
-    pure val branch = { id: id, base: tip(thread.trunk), stack: List() }
-    { ...thread, branches: thread.branches.put(name, branch) }
+  // Start: Adds a branch to a thread's branches. Its count is how many branches
+  // and deleted branches the thread had before it. Its name is given. Its base
+  // is the trunk's tip and its stack is empty.
+  //
+  // It is always possible, so it has no condition.
+  pure def startBranch(thread: Thread, id: Id, name: Name): Thread = {
+    pure val branch = {
+      id: id,
+      count: thread.branches.size() + thread.deletedBranches.length(),
+      name: name,
+      base: tip(thread.trunk),
+      stack: List(),
+    }
+    { ...thread, branches: thread.branches.union(Set(branch)) }
   }
 
-  // Fold: On one of a thread's branches: ends the open segment of its stack, if
-  // there is one, and sets the branch's base to the trunk's tip.
-  pure def canFoldBranch(thread: Thread, name: str): bool =
-    thread.branches.keys().contains(name)
+  // Rename: Changes the name of one of a thread's branches.
+  //
+  // The new name may be one that another branch has, or the one it had.
+  pure def canRenameBranch(thread: Thread, branchId: Id): bool =
+    thread.branches.hasBranch(branchId)
 
-  pure def foldBranch(thread: Thread, name: str): Thread = {
-    pure val branch = thread.branches.get(name)
-    pure val folded = {
+  pure def renameBranch(thread: Thread, branchId: Id, name: Name): Thread =
+    thread.withBranch(
+      { ...thread.branches.branchById(branchId), name: name })
+
+  // Fold: On one of a thread's branches, if the open segment of its stack, when
+  // there is one, is as Sync would make it and holds no open turn: ends that
+  // segment, or takes it away if it holds no turn; and sets the branch's base
+  // to the trunk's tip.
+  pure def canFoldBranch(sessions: Set[Session], thread: Thread,
+      branchId: Id): bool = and {
+    thread.branches.hasBranch(branchId),
+    {
+      pure val stack = thread.branches.branchById(branchId).stack
+      not(hasOpenSegment(stack)) or and {
+        lastOf(stack) == lastOf(stack).asSyncWouldMakeIt(sessions, thread),
+        not(hasOpenTurn(lastOf(stack).turns)),
+      }
+    },
+  }
+
+  pure def foldBranch(thread: Thread, branchId: Id): Thread = {
+    pure val branch = thread.branches.branchById(branchId)
+    thread.withBranch({
       ...branch,
       base: tip(thread.trunk),
-      stack: withOpenSegmentEnded(branch.stack),
-    }
-    { ...thread, branches: thread.branches.set(name, folded) }
+      stack: withNothingOpen(branch.stack),
+    })
   }
 
-  // Land: On one of a thread's branches, if its stack has no open segment:
-  // moves the segments of the stack, in order, to the end of the trunk, each
-  // with the branch's id, then sets the branch's base to the trunk's tip.
-  pure def canLandBranch(thread: Thread, name: str): bool = and {
-    thread.branches.keys().contains(name),
-    not(hasOpenSegment(thread.branches.get(name).stack)),
+  // Land: On one of a thread's branches, if its stack has no open segment and,
+  // when the stack is not empty, every turn of the session that its last
+  // segment names has a copy in the thread: moves the segments of the stack, in
+  // order, to the end of the trunk, each with the branch's id, then sets the
+  // branch's base to the trunk's tip.
+  pure def canLandBranch(sessions: Set[Session], thread: Thread,
+      branchId: Id): bool = and {
+    thread.branches.hasBranch(branchId),
+    {
+      pure val stack = thread.branches.branchById(branchId).stack
+      and {
+        not(hasOpenSegment(stack)),
+        stack.length() == 0
+          or sessions.sessionById(lastOf(stack).sessionId).isAllIn(thread),
+      }
+    },
   }
 
-  pure def landBranch(thread: Thread, name: str): Thread = {
-    pure val branch = thread.branches.get(name)
+  pure def landBranch(thread: Thread, branchId: Id): Thread = {
+    pure val branch = thread.branches.branchById(branchId)
     pure val trunk = branch.stack.foldl(thread.trunk, (done, segment) =>
-      done.append({ segment: segment, branchId: branch.id }))
-    pure val landed = { ...branch, base: tip(trunk), stack: List() }
-    { ...thread, trunk: trunk, branches: thread.branches.set(name, landed) }
+      done.append({ segment: segment, branchId: branchId }))
+    { ...thread, trunk: trunk }
+      .withBranch({ ...branch, base: tip(trunk), stack: List() })
   }
 
-  // Delete: On one of a thread's branches: ends the open segment of its stack,
-  // if there is one, and moves the branch from the thread's branches to the end
-  // of its deleted branches.
+  // Delete: On one of a thread's branches, under the condition of Fold: ends
+  // the open segment of its stack, or takes it away if it holds no turn; and
+  // moves the branch from the thread's branches to the end of its deleted
+  // branches. The base stays.
   //
-  // The session of the ended segment can go on only when the branch is
-  // restored. A deleted branch stays in the thread, so links into its segments
-  // still hold.
-  pure def canDeleteBranch(thread: Thread, name: str): bool =
-    thread.branches.keys().contains(name)
+  // The session of the last segment can go on only when the branch is restored.
+  // A deleted branch stays in the thread, so links into its segments still
+  // hold.
+  pure def canDeleteBranch(sessions: Set[Session], thread: Thread,
+      branchId: Id): bool =
+    canFoldBranch(sessions, thread, branchId)
 
-  pure def deleteBranch(thread: Thread, name: str): Thread = {
-    pure val branch = thread.branches.get(name)
-    pure val deleted =
-      { ...branch, stack: withOpenSegmentEnded(branch.stack) }
+  pure def deleteBranch(thread: Thread, branchId: Id): Thread = {
+    pure val branch = thread.branches.branchById(branchId)
+    pure val deleted = { ...branch, stack: withNothingOpen(branch.stack) }
     {
       ...thread,
-      branches: thread.branches.withoutName(name),
-      deletedBranches: thread.deletedBranches.append((name, deleted)),
+      branches: thread.branches.exclude(Set(branch)),
+      deletedBranches: thread.deletedBranches.append(deleted),
     }
   }
 
-  // Restore: Moves the last of a thread's deleted branches that had a given
-  // name back to its branches, under a name that none of the thread's branches
-  // has.
+  // Restore: Moves one of a thread's deleted branches back to its branches.
   //
-  // The new name may be the old one. The branch has the base and the stack that
-  // it was deleted with. The other deleted branches keep their order.
-  pure def canRestoreBranch(thread: Thread, oldName: str,
-      newName: str): bool = and {
-    asSet(thread.deletedBranches).exists(((had, _)) => had == oldName),
-    not(thread.branches.keys().contains(newName)),
-  }
+  // The branch has the count, the name, the base and the stack that it was
+  // deleted with. The other deleted branches keep their order.
+  pure def canRestoreBranch(thread: Thread, branchId: Id): bool =
+    asSet(thread.deletedBranches).hasBranch(branchId)
 
-  pure def restoreBranch(thread: Thread, oldName: str,
-      newName: str): Thread = {
-    pure val position = thread.deletedBranches.lastPositionOf(oldName)
-    pure val restored = thread.deletedBranches[position]._2
+  pure def restoreBranch(thread: Thread, branchId: Id): Thread = {
+    pure val restored = asSet(thread.deletedBranches).branchById(branchId)
     {
       ...thread,
-      branches: thread.branches.put(newName, restored),
-      deletedBranches: thread.deletedBranches.withoutPosition(position),
+      branches: thread.branches.union(Set(restored)),
+      deletedBranches:
+        thread.deletedBranches.select(deleted => deleted.id != branchId),
     }
   }
 }

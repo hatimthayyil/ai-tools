@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, fmt};
 
-use ai_core::thread::{
+use ai_core::thread_v1::{
     Branch, Id, Segment, Sidethread, State, segment_number, segments_of_trunk, turn_number, view,
 };
 
@@ -97,7 +97,7 @@ impl Shape {
     /// The state of a segment, how much it holds, and its turns' addresses. `all` are the segments among which
     /// `holder` numbers them.
     fn turns(&self, holder: Holder, all: &[&Segment], segment: &Segment) -> String {
-        let address = |turn: Option<&ai_core::thread::Turn>| {
+        let address = |turn: Option<&ai_core::thread_v1::Turn>| {
             let number = turn_number(all.iter().copied(), turn?.id)?;
             Some(self.turn(holder, number))
         };

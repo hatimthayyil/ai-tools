@@ -1,39 +1,44 @@
 // The rules about change for sidethreads: how one starts, and what one act may
 // do to them and their links.
 //
-// Each compares the thread before an act with the thread after it. That no
-// sidethread is taken away is in `noIdIsLost`.
+// Each compares what was there before an act with what is there after it. That
+// no sidethread is taken away is in `noIdIsLost`.
 module sidethread_change_rules {
+  import session.sessionById from "./session"
+  import sidethread.Sidethread from "./sidethread"
   import sidethread.idsOfLink from "./sidethread"
   import thread.Thread from "./thread"
+  import sessions_and_thread.SessionsAndThread from "./sessions_and_thread"
   import list.beginsWith from "./list"
-  import thread_segments.itemIdsOfSegment from "./thread_segments"
-  import thread_segments.openSegmentsOf from "./thread_segments"
+  import thread_segments.itemIdsOfThread from "./thread_segments"
   import rule_helpers.idsOf from "./rule_helpers"
 
-  // The segment of a new sidethread holds one turn, which holds one item.
-  pure def aNewSidethreadHoldsOneItem(before: Thread, after: Thread): bool =
-    after.sidethreads
-      .filter(sidethread =>
-        not(idsOf(before.sidethreads).contains(sidethread.id)))
-      .forall(sidethread => and {
-        sidethread.segment.turns.length() == 1,
-        sidethread.segment.turns[0].items.length() == 1,
-      })
+  // The sidethreads that were not there before.
+  pure def newSidethreads(before: Thread, after: Thread): Set[Sidethread] =
+    after.sidethreads.filter(sidethread =>
+      not(idsOf(before.sidethreads).contains(sidethread.id)))
 
-  // A new sidethread has one link, to its sender: an item that was in an open
-  // segment of the thread.
+  // The segment of a new sidethread holds a whole copy of each turn of its
+  // session, and there is one. The count of the sidethread is how many there
+  // were.
+  pure def aNewSidethreadHoldsItsWholeSession(before: Thread,
+      after: SessionsAndThread): bool =
+    newSidethreads(before, after.thread).forall(sidethread => and {
+      sidethread.count == before.sidethreads.size(),
+      sidethread.segment.turns.length() > 0,
+      sidethread.segment.turns
+        == after.sessions.sessionById(sidethread.segment.sessionId).turns,
+    })
+
+  // A new sidethread has one link, to its sender: an item that the thread had
+  // before.
   pure def aNewSidethreadHasOneLinkToItsSender(before: Thread,
       after: Thread): bool =
-    after.sidethreads
-      .filter(sidethread =>
-        not(idsOf(before.sidethreads).contains(sidethread.id)))
-      .forall(sidethread => and {
-        sidethread.links.length() == 1,
-        openSegmentsOf(before).exists(open =>
-          itemIdsOfSegment(open).intersect(idsOfLink(sidethread.links[0]))
-            != Set()),
-      })
+    newSidethreads(before, after).forall(sidethread => and {
+      sidethread.links.length() == 1,
+      idsOfLink(sidethread.links[0]).intersect(itemIdsOfThread(before))
+        != Set(),
+    })
 
   // A sidethread's links only grow, at the end. So no link changes or goes.
   pure def aSidethreadsLinksGrowAtTheEnd(before: Thread, after: Thread): bool =
@@ -41,14 +46,13 @@ module sidethread_change_rules {
       now.id == old.id and now.links.beginsWith(old.links)))
 
   // A sidethread changes alone: an act that changes one, or starts one, changes
-  // no other sidethread and no branch.
+  // no other sidethread, no branch and not the trunk.
   pure def aSidethreadChangesAlone(before: Thread, after: Thread): bool = {
     pure val changed = before.sidethreads.exclude(after.sidethreads)
       .union(after.sidethreads.exclude(before.sidethreads))
     changed == Set() or and {
       idsOf(changed).size() == 1,
-      after.branches == before.branches,
-      after.deletedBranches == before.deletedBranches,
+      after == { ...before, sidethreads: after.sidethreads },
     }
   }
 }

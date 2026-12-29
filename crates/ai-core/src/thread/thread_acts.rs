@@ -13,7 +13,7 @@ impl Thread {
             trunk: Trunk::new(),
             branches: BTreeMap::new(),
             deleted_branches: Vec::new(),
-            sidethreads: Vec::new(),
+            sidethreads: BTreeMap::new(),
         }
     }
 }

@@ -1,77 +1,99 @@
-//! The act that adds a segment to a stack: Open a segment.
+//! The acts that take in what the harness wrote: Open a segment and Sync. They read the sessions
+//! and change the thread.
 
-use super::{Id, Item, Refused, Segment, State, Thread, Turn, branch::has_open_segment};
+use super::{
+    Id, Refused, Segment, Sessions, State, Thread, branch::open_segment_of,
+    thread_segments::copies_of_the_rest,
+};
 
 impl Thread {
-    /// The turns are all those that the session has, as its harness has them. A session that goes
-    /// on must begin with the turns that the thread has of it, unchanged. After them come those
-    /// that wait in the harness, if any: said after a fold, or while the branch was deleted.
-    ///
-    /// For the caller to see to: that these are all the turns of the session, that one which goes
-    /// on has the harness and the name it had, and that no other session has its harness and name.
-    /// Whether another thread has the session is not asked.
-    pub fn can_open_segment(&self, name: &str, session_id: Id, session_turns: &[Turn]) -> bool {
-        self.branches.get(name).is_some_and(|branch| {
-            !has_open_segment(&branch.stack)
-                && (!self.is_session_named(session_id)
-                    || (is_session_named_last(&branch.stack, session_id)
-                        && goes_on_from(session_turns, known_turns(&branch.stack, session_id))))
-        })
+    pub fn can_open_segment(
+        &self,
+        sessions: &Sessions,
+        branch_id: Id,
+        session_id: Id,
+    ) -> Result<(), Refused> {
+        let stack = &self.branch(branch_id)?.stack;
+        self.read_session(sessions, session_id)?;
+        if open_segment_of(stack).is_some() {
+            return Err(Refused::SegmentIsOpen(branch_id));
+        }
+        self.may_come_next_on(stack, sessions, session_id)
     }
 
-    /// Open a segment: on one of a thread's branches, if its stack has no open segment: adds an
-    /// open segment to the end of the stack. Its session is one that no segment of the thread
-    /// names, or the one that the last segment of the stack names. The segment holds the turns of
-    /// that session that are in no segment, and one new turn, which holds one item. The new turn is
-    /// added to the end of the session.
+    /// Whether the session with this id may be the session of a new segment, at the end of a stack
+    /// of this thread.
+    fn may_come_next_on(
+        &self,
+        stack: &[Segment],
+        sessions: &Sessions,
+        session_id: Id,
+    ) -> Result<(), Refused> {
+        let last = stack.last().map(|segment| segment.session_id);
+        if last == Some(session_id) {
+            return Ok(());
+        }
+        if self.is_session_named(session_id) {
+            return Err(Refused::SessionHasItsPlace(session_id));
+        }
+        if let Some(last) = last
+            && !self.is_all_in(self.read_session(sessions, last)?)
+        {
+            return Err(Refused::TurnsAreOutside(last));
+        }
+        Ok(())
+    }
+
+    /// Open a segment: on one of a thread's branches, if its stack has no open segment: adds an open
+    /// segment to the end of the stack. If the stack was empty, its session is one that no other
+    /// segment of the thread names. If not, its session is the one that the segment before it names;
+    /// or, if every turn of that session has a copy in the thread, one that no other segment of the
+    /// thread names. The new segment holds a whole copy of each turn of its session that no other
+    /// segment of the thread has a copy of, in the session's order; there may be none.
     ///
-    /// That the new turn is added to the session is for the caller to see to.
+    /// For the caller to see to:
+    /// - No other thread has the session.
+    /// - The session is not a subagent's. Such a session, once it has spoken on a branch, can never
+    ///   become a sidethread.
+    /// - Each session is given as it is now. When a newer session comes after an older one, a turn
+    ///   that the older one has said since it was read is shut out, without an error.
     pub fn open_segment(
         &mut self,
-        name: &str,
+        sessions: &Sessions,
+        branch_id: Id,
         session_id: Id,
-        session_turns: Vec<Turn>,
         segment_id: Id,
-        turn_id: Id,
-        first: Item,
     ) -> Result<(), Refused> {
-        if !self.can_open_segment(name, session_id, &session_turns) {
-            return Err(Refused);
-        }
-        let mut turns = self.turns_outside(session_turns);
-        turns.push(Turn {
-            id: turn_id,
-            items: vec![first],
-        });
-        let branch = self.branches.get_mut(name).ok_or(Refused)?;
-        branch.stack.push(Segment {
+        self.can_open_segment(sessions, branch_id, session_id)?;
+        self.is_new_segment(segment_id)?;
+        let session = self.read_session(sessions, session_id)?;
+        let segment = Segment {
             id: segment_id,
             session_id,
             state: State::Open,
-            turns,
-        });
+            turns: copies_of_the_rest(session, self.segments()),
+        };
+        self.branch_mut(branch_id)?.stack.push(segment);
         Ok(())
     }
-}
 
-/// Whether the last segment of a stack names this session.
-fn is_session_named_last(stack: &[Segment], session_id: Id) -> bool {
-    stack
-        .last()
-        .is_some_and(|segment| segment.session_id == session_id)
-}
+    pub fn can_sync(&self, sessions: &Sessions, segment_id: Id) -> Result<(), Refused> {
+        let open = self.open_segment_by_id(segment_id)?;
+        self.read_session(sessions, open.session_id)?;
+        Ok(())
+    }
 
-/// The turns that the thread has of the session that the last segment of a stack names. All of its
-/// segments are in that stack.
-fn known_turns(stack: &[Segment], session_id: Id) -> impl Iterator<Item = &Turn> {
-    stack
-        .iter()
-        .filter(move |segment| segment.session_id == session_id)
-        .flat_map(|segment| &segment.turns)
-}
-
-/// Whether the turns of a session begin with the known ones, unchanged.
-fn goes_on_from<'a>(session_turns: &[Turn], mut known: impl Iterator<Item = &'a Turn>) -> bool {
-    let mut turns = session_turns.iter();
-    known.all(|turn| turns.next() == Some(turn))
+    /// Sync: on an open segment of a thread: makes its turns whole copies of those turns of its
+    /// session that no other segment of the thread has a copy of, in the session's order.
+    ///
+    /// The segment is a branch's or a sidethread's. The act is possible also when there is nothing
+    /// to take in.
+    pub fn sync(&mut self, sessions: &Sessions, segment_id: Id) -> Result<(), Refused> {
+        self.can_sync(sessions, segment_id)?;
+        let open = self.open_segment_by_id(segment_id)?;
+        let session = self.read_session(sessions, open.session_id)?;
+        let synced = self.as_sync_would_make_it(open, session);
+        *self.open_segment_by_id_mut(segment_id)? = synced;
+        Ok(())
+    }
 }

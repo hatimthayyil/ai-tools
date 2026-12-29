@@ -6,28 +6,26 @@ module thread {
   import sidethread.Sidethread from "./sidethread"
 
   // Thread: An id, a trunk, a set of branches, an ordered list of deleted
-  // branches, and a set of sidethreads. Each of its branches has its own name.
-  // Each deleted branch has the name it had.
+  // branches, and a set of sidethreads. No two of its branches and deleted
+  // branches have the same count. No two of its sidethreads have the same
+  // count. The segments of a thread are those of its trunk, of the stacks of
+  // its branches and deleted branches, and of its sidethreads.
+  //
+  // `segmentsOf`, in `thread_segments.qnt`, gives the segments of a thread.
   type Thread = {
     id: Id,
     trunk: Trunk,
-    // By name, so that no two have the same one.
-    branches: str -> Branch,
-    // Each with the name it had, in the order in which they were deleted. Two
-    // of them may have had the same name.
-    deletedBranches: List[(str, Branch)],
+    branches: Set[Branch],
+    // In the order in which they were deleted.
+    deletedBranches: List[Branch],
     sidethreads: Set[Sidethread],
   }
 
-  // Branches and their names, for Delete and Restore.
-
-  // The branches without the one of this name.
-  pure def withoutName(branches: str -> Branch, name: str): str -> Branch =
-    branches.keys().exclude(Set(name)).mapBy(other => branches.get(other))
-
-  // The position of the last branch in a list that has this name. The list must
-  // have one.
-  pure def lastPositionOf(named: List[(str, Branch)], name: str): int =
-    named.indices().filter(i => named[i]._1 == name)
-      .fold(0, (latest, i) => if (i > latest) i else latest)
+  // The thread with one of its branches changed. The branch has the id of the
+  // one whose place it takes.
+  pure def withBranch(thread: Thread, changed: Branch): Thread = {
+    ...thread,
+    branches: thread.branches.map(branch =>
+      if (branch.id == changed.id) changed else branch),
+  }
 }

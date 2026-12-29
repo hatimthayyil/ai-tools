@@ -1,6 +1,6 @@
 // What the rules use to speak of all the things that the sessions and the
-// thread hold. `machine_changes.qnt` and some tests use it too. The branches
-// and segments are in `thread_segments.qnt`.
+// thread hold. The machine and some tests use it too. The branches and segments
+// are in `thread_segments.qnt`.
 module rule_helpers {
   import turn.Id from "./turn"
   import turn.Item from "./turn"

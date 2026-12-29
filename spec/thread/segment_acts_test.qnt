@@ -1,149 +1,135 @@
-// Known paths through Open a segment, Add a turn and Add an item, and what
-// they do to the sessions.
+// Known paths through Open a segment and Sync. More of them, where the harness
+// writes in between, are in `walk_test.qnt`.
 //
-// Ids are given in order, so each is known: a new session has one, its turns
-// from before have the next, if there are any, and then come the segment that
-// it opens and the new turn. Turns that waited have the ids before the segment
-// that takes them in.
+// Every path begins with two sessions, `one` and `two`, and two branches, `b0`
+// and `b1`. Ids are given in order, so each is known: the next one is 5. A turn
+// has one, and its items have the ones after it.
 module segment_acts_test {
+  import turn.Ended from "./turn"
   import turn.Id from "./turn"
-  import turn.Turn from "./turn"
-  import segment.Ended from "./segment"
-  import segment.Open from "./segment"
-  import sessions_and_thread.sessionById from "./sessions_and_thread"
-  import machine(BRANCH_NAMES = Set("a", "b")).* from "./machine"
+  import turn.Open from "./turn"
+  import session.sessionById from "./session"
+  import branch.Branch from "./branch"
+  import branch.branchById from "./branch"
+  import rule_helpers.idsInOrder from "./rule_helpers"
+  import machine(MOST_BRANCHES = 2, MOST_SESSIONS = 2).* from "./machine"
 
-  // The turns of each session, by the session's id.
-  val turnsBySession: Id -> List[Turn] =
-    sessions.map(session => session.id)
-      .mapBy(id => sessions.sessionById(id).turns)
+  pure val one = 1
+  pure val two = 2
+  pure val b0 = 3
+  pure val b1 = 4
 
-  // Branch a has landed segment 4, so branch b is behind the tip when it opens
-  // segment 8. Its base stays.
-  run aSegmentOpensBehindTheTipTest =
+  run begin =
     init
-      .then(startBranch("a"))
-      .then(startBranch("b"))
-      .then(openSegment("a"))
-      .then(foldBranch("a"))
-      .then(landBranch("a"))
-      .then(openSegment("b"))
-      .expect(thread.trunk.length() == 1)
-      .expect(thread.branches.get("b").base == 0)
-      .expect(thread.branches.get("b").stack == List(
-        { id: 8, sessionId: 7, state: Open, turns: List(newTurn(9)) }))
+      .then(beginSession("claude", "one"))
+      .then(beginSession("claude", "two"))
+      .then(startBranch("first"))
+      .then(startBranch("second"))
 
-  // Session 2 has turns 3 and 5 from before. Segment 7 holds them, and the new
-  // turn 8 after them. Segment 10, which the session opens after the fold,
-  // holds only the new turn 11.
+  def branch(branchId: Id): Branch = thread.branches.branchById(branchId)
+
+  // Session one has turns 5 and 8 before it comes in. The second is open. The
+  // segment holds a whole copy of both.
   run aSessionComesInWholeTest =
-    init
-      .then(startBranch("a"))
-      .then(openSegmentWith("a", newSession("claude", "one", 2)))
-      .then(foldBranch("a"))
-      .then(openSegmentWith("a", sessions.sessionById(2)))
-      .expect(thread.branches.get("a").stack == List(
-        {
-          id: 7,
-          sessionId: 2,
-          state: Ended,
-          turns: List(newTurn(3), newTurn(5), newTurn(8)),
-        },
-        { id: 10, sessionId: 2, state: Open, turns: List(newTurn(11)) }))
-      .expect(turnsBySession == Map(
-        2 -> List(newTurn(3), newTurn(5), newTurn(8), newTurn(11))))
+    begin
+      .then(beginTurn(one))
+      .then(addItem(one))
+      .then(endTurn(one))
+      .then(beginTurn(one))
+      .then(openSegment(b0, one))
+      .expect(branch(b0).stack == List({ id: 10, sessionId: one, state: Open,
+        turns: List(turnOf(Ended, 5, 2), turnOf(Open, 8, 1)) }))
 
-  // Two sessions have the same name, from two harnesses.
-  run twoHarnessesGiveOneNameTest =
-    init
-      .then(startBranch("a"))
-      .then(startBranch("b"))
-      .then(openSegmentWith("a", newSession("claude", "one", 0)))
-      .then(openSegmentWith("b", newSession("codex", "one", 0)))
-      .expect(sessions.map(session => (session.harness, session.name))
-        == Set(("claude", "one"), ("codex", "one")))
+  // Branch b0 has landed a segment, so branch b1 is behind the tip when it
+  // opens one. Its base stays.
+  run aSegmentOpensBehindTheTipTest =
+    begin
+      .then(beginTurn(one))
+      .then(endTurn(one))
+      .then(openSegment(b0, one))
+      .then(foldBranch(b0))
+      .then(landBranch(b0))
+      .then(openSegment(b1, two))
+      .expect(thread.trunk.length() == 1)
+      .expect(branch(b1).base == 0)
+      .expect(branch(b1).stack
+        == List({ id: 8, sessionId: two, state: Open, turns: List() }))
 
-  // Session 2 has segment 3. After the fold it goes on in segment 6.
-  run aSessionGoesOnAfterAFoldTest =
-    init
-      .then(startBranch("a"))
-      .then(openSegment("a"))
-      .then(foldBranch("a"))
-      .then(openSegmentWith("a", sessions.sessionById(2)))
-      .expect(thread.branches.get("a").stack == List(
-        { id: 3, sessionId: 2, state: Ended, turns: List(newTurn(4)) },
-        { id: 6, sessionId: 2, state: Open, turns: List(newTurn(7)) }))
-      .expect(turnsBySession == Map(2 -> List(newTurn(4), newTurn(7))))
+  // One sync takes in the rest of the last turn, its end, and two later turns.
+  run aSyncTakesInAllThatCameTest =
+    begin
+      .then(openSegment(b0, one))
+      .then(beginTurn(one))
+      .then(syncBranch(b0))
+      .then(addItem(one))
+      .then(endTurn(one))
+      .then(beginTurn(one))
+      .then(endTurn(one))
+      .then(beginTurn(one))
+      .expect(branch(b0).stack[0].turns == List(turnOf(Open, 6, 1)))
+      .then(syncBranch(b0))
+      .expect(branch(b0).stack[0].turns
+        == List(turnOf(Ended, 6, 2), turnOf(Ended, 9, 1), turnOf(Open, 11, 1)))
 
-  // Branch a comes back under another name, and is still the branch of session
-  // 2. The session goes on in segment 6.
-  run aSessionGoesOnAfterARestoreTest =
-    init
-      .then(startBranch("a"))
-      .then(openSegment("a"))
-      .then(deleteBranch("a"))
-      .then(restoreBranch("a", "b"))
-      .then(openSegmentWith("b", sessions.sessionById(2)))
-      .expect(thread.branches.get("b").stack == List(
-        { id: 3, sessionId: 2, state: Ended, turns: List(newTurn(4)) },
-        { id: 6, sessionId: 2, state: Open, turns: List(newTurn(7)) }))
-      .expect(turnsBySession == Map(2 -> List(newTurn(4), newTurn(7))))
+  // Only Fold and Delete end a segment. The turn has ended and the thread has
+  // all of it, and the segment is still open. So the branch cannot land yet.
+  run aSyncLeavesItsSegmentOpenTest =
+    begin
+      .then(openSegment(b0, one))
+      .then(beginTurn(one))
+      .then(endTurn(one))
+      .then(syncBranch(b0))
+      .expect(branch(b0).stack == List({ id: 5, sessionId: one, state: Open,
+        turns: List(turnOf(Ended, 6, 1)) }))
+      .then(landBranch(b0).fail())
 
-  // After the fold session 2 gets turns 6 and 8 in the harness. When it goes
-  // on, segment 10 takes them in, with the new turn 11 after them.
-  run waitingTurnsComeInAfterAFoldTest =
-    init
-      .then(startBranch("a"))
-      .then(openSegment("a"))
-      .then(foldBranch("a"))
-      .then(openSegmentWith("a",
-        sessions.sessionById(2).withWaitingTurns(2)))
-      .expect(thread.branches.get("a").stack == List(
-        { id: 3, sessionId: 2, state: Ended, turns: List(newTurn(4)) },
-        {
-          id: 10,
-          sessionId: 2,
-          state: Open,
-          turns: List(newTurn(6), newTurn(8), newTurn(11)),
-        }))
-      .expect(turnsBySession == Map(
-        2 -> List(newTurn(4), newTurn(6), newTurn(8), newTurn(11))))
+  // The second sync finds nothing new. The turn is still open in its session.
+  run aSyncWritesToNoSessionTest =
+    begin
+      .then(openSegment(b0, one))
+      .then(beginTurn(one))
+      .then(syncBranch(b0))
+      .then(syncBranch(b0))
+      .expect(sessions.sessionById(one).turns == List(turnOf(Open, 6, 1)))
+      .expect(sessions.sessionById(two).turns == List())
 
-  // The same, with the turns written while the branch was deleted.
-  run waitingTurnsComeInAfterARestoreTest =
-    init
-      .then(startBranch("a"))
-      .then(openSegment("a"))
-      .then(deleteBranch("a"))
-      .then(restoreBranch("a", "a"))
-      .then(openSegmentWith("a",
-        sessions.sessionById(2).withWaitingTurns(2)))
-      .expect(thread.branches.get("a").stack == List(
-        { id: 3, sessionId: 2, state: Ended, turns: List(newTurn(4)) },
-        {
-          id: 10,
-          sessionId: 2,
-          state: Open,
-          turns: List(newTurn(6), newTurn(8), newTurn(11)),
-        }))
-      .expect(turnsBySession == Map(
-        2 -> List(newTurn(4), newTurn(6), newTurn(8), newTurn(11))))
+  // A sync leaves alone what an earlier segment of the session holds.
+  run aSyncTakesInOnlyWhatNoOtherSegmentHoldsTest =
+    begin
+      .then(beginTurn(one))
+      .then(endTurn(one))
+      .then(openSegment(b0, one))
+      .then(foldBranch(b0))
+      .then(openSegment(b0, one))
+      .expect(branch(b0).stack[1].turns == List())
+      .then(beginTurn(one))
+      .then(syncBranch(b0))
+      .expect(branch(b0).stack == List(
+        { id: 7, sessionId: one, state: Ended,
+          turns: List(turnOf(Ended, 5, 1)) },
+        { id: 8, sessionId: one, state: Open,
+          turns: List(turnOf(Open, 9, 1)) }))
 
-  // Session 3 has segment 4, on branch a. Session 7 has segment 8, on branch b.
-  // Segment 4 gets turn 11, and that turn gets item 13.
-  run onlyTheNamedSessionGrowsTest =
-    init
-      .then(startBranch("a"))
-      .then(startBranch("b"))
-      .then(openSegment("a"))
-      .then(openSegment("b"))
-      .then(addTurn(4))
-      .expect(turnsBySession == Map(
-        3 -> List(newTurn(5), newTurn(11)),
-        7 -> List(newTurn(9))))
-      .then(addItem(4))
-      .expect(turnsBySession == Map(
-        3 -> List(newTurn(5),
-          { id: 11, items: List(newItem(12), newItem(13)) }),
-        7 -> List(newTurn(9))))
+  // Two sessions speak, and each branch has one of them. A sync on one branch
+  // changes that branch alone, and it has only its own session's words.
+  run aSyncIsOfOneSegmentTest =
+    begin
+      .then(openSegment(b0, one))
+      .then(openSegment(b1, two))
+      .then(beginTurn(one))
+      .then(beginTurn(two))
+      .then(syncBranch(b1))
+      .expect(branch(b0).stack[0].turns == List())
+      .expect(branch(b1).stack[0].turns == List(turnOf(Open, 9, 1)))
+
+  // A newer session is let in when all that the older one said has a copy.
+  run aNewerSessionComesInTest =
+    begin
+      .then(beginTurn(one))
+      .then(endTurn(one))
+      .then(openSegment(b0, one))
+      .then(foldBranch(b0))
+      .then(openSegment(b0, two))
+      .expect(idsInOrder(branch(b0).stack) == List(7, 8))
+      .expect(branch(b0).stack[1].sessionId == two)
 }

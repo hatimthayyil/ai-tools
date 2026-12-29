@@ -2,14 +2,14 @@
 
 use super::{Id, Segment};
 
-/// A segment on a trunk, with the id of the branch that landed it.
+/// A segment on a trunk, with the id of a branch: the one that landed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LandedSegment {
     pub segment: Segment,
     pub branch_id: Id,
 }
 
-/// An ordered list of segments, each with the id of the branch that landed it.
+/// An ordered list of segments, each with the id of a branch.
 pub type Trunk = Vec<LandedSegment>;
 
 /// The segments of a trunk, in their order, without the ids of the branches.

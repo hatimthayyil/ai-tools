@@ -3,11 +3,10 @@ module trunk {
   import turn.Id from "./turn"
   import segment.Segment from "./segment"
 
-  // A segment on a trunk, with the id of the branch that landed it.
+  // A segment on a trunk, with the id of a branch: the one that landed it.
   type LandedSegment = { segment: Segment, branchId: Id }
 
-  // Trunk: An ordered list of segments, each with the id of the branch that
-  // landed it.
+  // Trunk: An ordered list of segments, each with the id of a branch.
   type Trunk = List[LandedSegment]
 
   // The segments of a trunk, in their order, without the ids of the branches.

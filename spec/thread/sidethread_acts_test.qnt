@@ -1,156 +1,164 @@
 // Known paths through Start a sidethread and Add a link.
 //
 // Ids are given in order, so each is known. Every path here begins the same.
-// Branch a has segment 3, with turn 4 and item 5. From item 5, sidethread 7 is
-// started. It has segment 8, with turn 9 and item 10, and its session is 6.
+// Session `one` is on branch `b0`. It has said turn 5, which is open, with
+// items 6 and 7. Session `two` is a subagent's, and has said turn 8, with item
+// 9: its brief. Session `three` is another subagent's, with turn 10 and item
+// 11. The branch has segment 12.
 module sidethread_acts_test {
+  import turn.Ended from "./turn"
   import turn.Id from "./turn"
-  import segment.Open from "./segment"
+  import turn.Open from "./turn"
   import sidethread.Sidethread from "./sidethread"
-  import sidethread.idsOfLink from "./sidethread"
-  import sessions_and_thread.sessionById from "./sessions_and_thread"
-  import number.turnNumber from "./number"
   import rule_helpers.idsInOrder from "./rule_helpers"
-  import thread_segments.itemIdsOfSegment from "./thread_segments"
-  import machine(BRANCH_NAMES = Set("a")).* from "./machine"
+  import machine(MOST_BRANCHES = 1, MOST_SESSIONS = 3).* from "./machine"
 
-  run startASidethread =
+  pure val one = 1
+  pure val two = 2
+  pure val three = 3
+  pure val b0 = 4
+
+  run begin =
     init
-      .then(startBranch("a"))
-      .then(openSegment("a"))
-      .then(startSidethread(5))
+      .then(beginSession("claude", "one"))
+      .then(beginSession("claude", "two"))
+      .then(beginSession("claude", "three"))
+      .then(startBranch("first"))
+      .then(beginTurn(one))
+      .then(addItem(one))
+      .then(beginTurn(two))
+      .then(beginTurn(three))
+      .then(openSegment(b0, one))
+
+  // From item 6, sidethread 13 is started, with segment 14.
+  run startASidethread = begin.then(startSidethread(two, 6))
 
   def sidethreadById(id: Id): Sidethread =
     thread.sidethreads.filter(sidethread => sidethread.id == id)
       .getOnlyElement()
 
-  // The two ids of each link of a sidethread.
-  def linkedIdsOf(id: Id): List[Set[Id]] =
-    sidethreadById(id).links.foldl(List(), (pairs, link) =>
-      pairs.append(idsOfLink(link)))
-
-  // One open segment of one turn of one item, and one link, which holds the
-  // item's id. The session holds this turn and no other.
   run aSidethreadStartsTest =
     startASidethread
-      .expect(sidethreadById(7).segment == {
-        id: 8,
-        sessionId: 6,
-        state: Open,
-        turns: List({ id: 9, items: List(newItem(10)) }),
-      })
-      .expect(linkedIdsOf(7) == List(Set(5, 10)))
-      .expect(sessions.sessionById(6).turns
-        == sidethreadById(7).segment.turns)
+      .expect(thread.sidethreads == Set({
+        id: 13,
+        count: 0,
+        segment: { id: 14, sessionId: two, state: Open,
+          turns: List(turnOf(Open, 8, 1)) },
+        links: List((9, 6)),
+      }))
 
-  // The machine gives each session a name of its own. Session 2 is of branch a,
-  // and session 6 is of the sidethread.
-  run aSessionHasItsHarnessAndItsNameTest =
+  // The subagent has said two turns before the thread learns of it. Both come
+  // in. The link holds the first item of the first.
+  run aSidethreadStartsWithAllThatWasSaidTest =
+    begin
+      .then(endTurn(two))
+      .then(beginTurn(two))
+      .then(startSidethread(two, 7))
+      .expect(sidethreadById(15).segment.turns
+        == List(turnOf(Ended, 8, 1), turnOf(Open, 13, 1)))
+      .expect(sidethreadById(15).links == List((9, 7)))
+
+  // Sidethreads are counted from 0, by themselves.
+  run sidethreadsAreCountedTest =
     startASidethread
-      .expect(sessions.map(session =>
-          (session.id, session.harness, session.name))
-        == Set((2, "claude", "one"), (6, "claude", "two")))
+      .then(startSidethread(three, 6))
+      .expect(thread.sidethreads.map(s => (s.id, s.count))
+        == Set((13, 0), (15, 1)))
 
-  // The sender's branch folds and lands. The sidethread goes on, and its link
-  // holds the same two ids, of which one is of an item that is now on the
-  // trunk.
-  run aSidethreadGoesOnAfterItsSenderLandsTest =
-    startASidethread
-      .then(foldBranch("a"))
-      .then(landBranch("a"))
-      .then(addTurn(8))
-      .then(addItem(8))
-      .expect(sidethreadById(7).segment.state == Open)
-      .expect(sidethreadById(7).segment.turns == List(
-        { id: 9, items: List(newItem(10)) },
-        { id: 11, items: List(newItem(12), newItem(13)) }))
-      .expect(linkedIdsOf(7) == List(Set(5, 10)))
-      .expect(itemIdsOfSegment(thread.trunk[0].segment).contains(5))
-
-  // The sender's branch is deleted. The sidethread goes on, and its link holds
-  // the same two ids, of which one is of an item that is now in a deleted
-  // branch.
-  run aSidethreadGoesOnAfterItsSenderIsDeletedTest =
-    startASidethread
-      .then(deleteBranch("a"))
-      .then(addItem(8))
-      .expect(sidethreadById(7).segment.state == Open)
-      .expect(sidethreadById(7).segment.turns == List(
-        { id: 9, items: List(newItem(10), newItem(11)) }))
-      .expect(linkedIdsOf(7) == List(Set(5, 10)))
-      .expect(itemIdsOfSegment(thread.deletedBranches[0]._2.stack[0])
-        .contains(5))
-
-  // A turn is counted among the sidethread's own turns, from 0.
-  run aTurnHasItsNumberInASidethreadTest =
-    startASidethread
-      .then(addTurn(3))
-      .then(addTurn(8))
-      .expect(turnNumber(List(sidethreadById(7).segment), 9) == 0)
-      .expect(turnNumber(List(sidethreadById(7).segment), 13) == 1)
-
-  // The report is item 11 of the sidethread, and is received as item 12 of
-  // branch a. Their link comes after the first one.
-  run aReportIsLinkedTest =
-    startASidethread
-      .then(addItem(8))
-      .then(addItem(3))
-      .then(addLink(7, 11, 12))
-      .expect(linkedIdsOf(7) == List(Set(5, 10), Set(11, 12)))
-
-  // The same item of a sidethread is linked to two items. Item 10 has the first
-  // link already, and gets one to item 11 of branch a.
-  run anItemIsLinkedToTwoOthersTest =
-    startASidethread
-      .then(addItem(3))
-      .then(addLink(7, 10, 11))
-      .expect(linkedIdsOf(7) == List(Set(5, 10), Set(10, 11)))
-
-  // The outside item of an added link may be in an ended segment. Here it is on
-  // the trunk.
-  run anItemOnTheTrunkIsLinkedTest =
-    startASidethread
-      .then(foldBranch("a"))
-      .then(landBranch("a"))
-      .then(addItem(8))
-      .then(addLink(7, 11, 5))
-      .expect(linkedIdsOf(7) == List(Set(5, 10), Set(11, 5)))
-
-  // Here it is in an ended segment of a stack.
-  run anItemOfAnEndedSegmentIsLinkedTest =
-    startASidethread
-      .then(foldBranch("a"))
-      .then(addItem(8))
-      .then(addLink(7, 11, 5))
-      .expect(linkedIdsOf(7) == List(Set(5, 10), Set(11, 5)))
-
-  // Here it is in a deleted branch.
-  run anItemOfADeletedBranchIsLinkedTest =
-    startASidethread
-      .then(deleteBranch("a"))
-      .then(addItem(8))
-      .then(addLink(7, 11, 5))
-      .expect(linkedIdsOf(7) == List(Set(5, 10), Set(11, 5)))
-
-  // The sender, item 5, is not in the last turn of its segment. Sidethread 14
-  // has item 17.
-  run aSidethreadStartsFromAnEarlierTurnTest =
-    startASidethread
-      .then(addTurn(3))
-      .then(startSidethread(5))
-      .expect(linkedIdsOf(14) == List(Set(5, 17)))
-
-  // Sidethread 12 is started from item 10 of sidethread 7. It has segment 13,
-  // with item 15. A turn or a link added to it goes to it alone. The outside
-  // item of the added link is in sidethread 7.
+  // Sidethread 15 is started from item 9 of sidethread 13. A sync takes in the
+  // words of its own session.
   run aSidethreadStartsFromAnotherTest =
     startASidethread
-      .then(startSidethread(10))
-      .expect(linkedIdsOf(12) == List(Set(10, 15)))
-      .then(addTurn(13))
-      .expect(idsInOrder(sidethreadById(12).segment.turns) == List(14, 16))
-      .expect(idsInOrder(sidethreadById(7).segment.turns) == List(9))
-      .then(addLink(12, 17, 10))
-      .expect(linkedIdsOf(12) == List(Set(10, 15), Set(17, 10)))
-      .expect(linkedIdsOf(7) == List(Set(5, 10)))
+      .then(startSidethread(three, 9))
+      .expect(sidethreadById(15).links == List((11, 9)))
+      .then(addItem(two))
+      .then(addItem(three))
+      .then(sync(16))
+      .expect(idsInOrder(sidethreadById(15).segment.turns[0].items)
+        == List(11, 18))
+      .expect(idsInOrder(sidethreadById(13).segment.turns[0].items) == List(9))
+
+  // Turn 5 is ended, and turn 13 comes after it.
+  run oneHasSpokenAgain =
+    begin
+      .then(endTurn(one))
+      .then(beginTurn(one))
+      .then(endTurn(one))
+      .then(syncBranch(b0))
+
+  // The sender's segment may be open, ended in a stack, on the trunk, or in a
+  // deleted branch. The sender need not be in the last turn.
+  run aSidethreadStartsFromAnEarlierTurnTest =
+    oneHasSpokenAgain
+      .then(startSidethread(two, 6))
+      .expect(sidethreadById(15).links == List((9, 6)))
+
+  run aSidethreadStartsFromAnEndedSegmentTest =
+    oneHasSpokenAgain
+      .then(foldBranch(b0))
+      .then(startSidethread(two, 6))
+      .expect(sidethreadById(15).links == List((9, 6)))
+
+  run aSidethreadStartsFromTheTrunkTest =
+    oneHasSpokenAgain
+      .then(foldBranch(b0))
+      .then(landBranch(b0))
+      .then(startSidethread(two, 6))
+      .expect(sidethreadById(15).links == List((9, 6)))
+
+  run aSidethreadStartsFromADeletedBranchTest =
+    oneHasSpokenAgain
+      .then(deleteBranch(b0))
+      .then(startSidethread(two, 6))
+      .expect(sidethreadById(15).links == List((9, 6)))
+
+  // The report is item 15 of the sidethread, and is received as item 16 of the
+  // branch. Their link comes after the first one.
+  run aReportIsLinkedTest =
+    startASidethread
+      .then(addItem(two))
+      .then(addItem(one))
+      .then(sync(14))
+      .then(syncBranch(b0))
+      .then(addLink(13, 15, 16))
+      .expect(sidethreadById(13).links == List((9, 6), (15, 16)))
+
+  // The same item of a sidethread is linked to two others.
+  run anItemIsLinkedToTwoOthersTest =
+    startASidethread
+      .then(addLink(13, 9, 7))
+      .expect(sidethreadById(13).links == List((9, 6), (9, 7)))
+
+  // Only the named sidethread gets the link. The outside item is of the other
+  // one.
+  run aLinkGoesToOneSidethreadTest =
+    startASidethread
+      .then(startSidethread(three, 6))
+      .then(addLink(15, 11, 9))
+      .expect(sidethreadById(15).links == List((11, 6), (11, 9)))
+      .expect(sidethreadById(13).links == List((9, 6)))
+
+  // The outside item of an added link may be in an ended segment: in a stack,
+  // on the trunk, or in a deleted branch.
+  run anItemOfAnEndedSegmentIsLinkedTest =
+    oneHasSpokenAgain
+      .then(startSidethread(two, 6))
+      .then(foldBranch(b0))
+      .then(addLink(15, 9, 7))
+      .expect(sidethreadById(15).links == List((9, 6), (9, 7)))
+
+  run anItemOnTheTrunkIsLinkedTest =
+    oneHasSpokenAgain
+      .then(startSidethread(two, 6))
+      .then(foldBranch(b0))
+      .then(landBranch(b0))
+      .then(addLink(15, 9, 7))
+      .expect(sidethreadById(15).links == List((9, 6), (9, 7)))
+
+  run anItemOfADeletedBranchIsLinkedTest =
+    oneHasSpokenAgain
+      .then(startSidethread(two, 6))
+      .then(deleteBranch(b0))
+      .then(addLink(15, 9, 7))
+      .expect(sidethreadById(15).links == List((9, 6), (9, 7)))
 }

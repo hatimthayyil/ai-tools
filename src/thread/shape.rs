@@ -27,7 +27,7 @@ use std::{
     sync::Arc,
 };
 
-use ai_core::thread::{self as core, Id, Refused, State};
+use ai_core::thread_v1::{self as core, Id, Refused, State};
 use anyhow::Result;
 use ring::digest::{Context, SHA256};
 

@@ -2,17 +2,21 @@
 //
 // `quint run` checks every invariant here in every state of a run. What each
 // rule says is at its definition, in the file that its line names. The cases
-// that some rules about change need are in `machine_changes.qnt`.
+// that the rules need are in `machine_small.qnt` and `machine_changes.qnt`.
 module machine_rules {
   import sessions_and_thread.SessionsAndThread from "./sessions_and_thread"
   import id_rules from "./id_rules"
+  import address_rules from "./address_rules"
   import turn_rules from "./turn_rules"
   import branch_rules from "./branch_rules"
   import sidethread_rules from "./sidethread_rules"
+  import session_change_rules from "./session_change_rules"
+  import segment_change_rules from "./segment_change_rules"
   import change_rules from "./change_rules"
   import deleted_change_rules from "./deleted_change_rules"
   import sidethread_change_rules from "./sidethread_change_rules"
-  import machine(BRANCH_NAMES = Set("a", "b")) as small from "./machine"
+  import machine(MOST_BRANCHES = 2, MOST_SESSIONS = 3) as small
+    from "./machine"
 
   // The sessions and the thread as they were before the last act, for the rules
   // about change. Empty until the first act. It is no part of the model: the
@@ -31,28 +35,38 @@ module machine_rules {
     small::step,
   }
 
-  // Ids and names.
+  // Ids, keys, counts and addresses.
   invariant noTwoThingsShareAnId = id_rules::noTwoThingsShareAnId(now)
-  invariant noTwoSessionsShareAName =
-    id_rules::noTwoSessionsShareAName(now.sessions)
-  invariant noBranchHasTwoNames = id_rules::noBranchHasTwoNames(now.thread)
+  invariant noTwoSessionsShareAKey =
+    id_rules::noTwoSessionsShareAKey(now.sessions)
+  invariant noTwoBranchesShareACount =
+    id_rules::noTwoBranchesShareACount(now.thread)
+  invariant noTwoSidethreadsShareACount =
+    id_rules::noTwoSidethreadsShareACount(now.thread)
+  invariant noTwoThingsShareAnAddress =
+    address_rules::noTwoThingsShareAnAddress(now.thread)
 
-  // Items, turns, sessions and segments.
-  invariant aSessionEndsWhereItsOpenSegmentEnds =
-    turn_rules::aSessionEndsWhereItsOpenSegmentEnds(now.sessions, now.thread)
+  // Items, turns and their copies.
+  invariant onlyTheLastTurnOfASessionMayBeOpen =
+    turn_rules::onlyTheLastTurnOfASessionMayBeOpen(now.sessions)
+  invariant aTurnHasAnItem =
+    turn_rules::aTurnHasAnItem(now.sessions, now.thread)
+  invariant anItemIsInOneTurn = turn_rules::anItemIsInOneTurn(now.sessions)
   invariant aSegmentIsAPartOfItsSession =
     turn_rules::aSegmentIsAPartOfItsSession(now.sessions, now.thread)
+  invariant onlyTheLastOfAnOpenSegmentMayBeBehind =
+    turn_rules::onlyTheLastOfAnOpenSegmentMayBeBehind(now.sessions, now.thread)
+  invariant aSessionIsCopiedFromItsStart =
+    turn_rules::aSessionIsCopiedFromItsStart(now.sessions, now.thread)
+  invariant aTurnIsCopiedOnce = turn_rules::aTurnIsCopiedOnce(now.thread)
+  invariant noTurnIsCutAcrossTwoSegments =
+    turn_rules::noTurnIsCutAcrossTwoSegments(now.sessions, now.thread)
+  invariant anEndedSegmentHasATurn =
+    turn_rules::anEndedSegmentHasATurn(now.thread)
   invariant noTwoOpenSegmentsNameOneSession =
     turn_rules::noTwoOpenSegmentsNameOneSession(now.thread)
-  invariant aSessionIsWhollyInItsSegments =
-    turn_rules::aSessionIsWhollyInItsSegments(now.sessions, now.thread)
-  invariant aSegmentHasATurn = turn_rules::aSegmentHasATurn(now.thread)
-  invariant aTurnHasAnItem = turn_rules::aTurnHasAnItem(now.sessions)
-  invariant aTurnIsInAtMostOneSegment =
-    turn_rules::aTurnIsInAtMostOneSegment(now.thread)
-  invariant anItemIsInOneTurn = turn_rules::anItemIsInOneTurn(now.sessions)
 
-  // The trunk, stacks, bases and views.
+  // Places, the trunk, stacks and bases.
   invariant aSegmentIsInOnePlace =
     branch_rules::aSegmentIsInOnePlace(now.thread)
   invariant aSessionIsInOnePlace =
@@ -67,14 +81,10 @@ module machine_rules {
     branch_rules::onlyTheLastOfAStackMayBeOpen(now.thread)
   invariant aBaseIsWithinTheTrunk =
     branch_rules::aBaseIsWithinTheTrunk(now.thread)
-  invariant foldSetsTheBaseToTheTip =
-    branch_rules::foldSetsTheBaseToTheTip(now.thread)
-  invariant foldLeavesNothingOpen =
-    branch_rules::foldLeavesNothingOpen(now.thread)
-  invariant landSetsTheBaseToTheTip =
-    branch_rules::landSetsTheBaseToTheTip(now.thread)
-  invariant aTrunkTurnHasOneNumber =
-    branch_rules::aTrunkTurnHasOneNumber(now.thread)
+  invariant aFoldedBranchIsAtTheTip =
+    branch_rules::aFoldedBranchIsAtTheTip(now.sessions, now.thread)
+  invariant aLandedBranchIsAtTheTip =
+    branch_rules::aLandedBranchIsAtTheTip(now.sessions, now.thread)
 
   // Deleted branches.
   invariant aDeletedBranchIsInOnePlace =
@@ -84,28 +94,57 @@ module machine_rules {
 
   // Sidethreads and their links.
   invariant aSidethreadIsOpen = sidethread_rules::aSidethreadIsOpen(now.thread)
-  invariant aSidethreadHasItsSessionToItself =
-    sidethread_rules::aSidethreadHasItsSessionToItself(now.sessions, now.thread)
   invariant aSidethreadsFirstItemIsLinked =
-    sidethread_rules::aSidethreadsFirstItemIsLinked(now.thread)
+    sidethread_rules::aSidethreadsFirstItemIsLinked(now.sessions, now.thread)
   invariant aLinkHasOneItemOutside =
     sidethread_rules::aLinkHasOneItemOutside(now.thread)
   invariant noTwoLinksHaveTheSameIds =
     sidethread_rules::noTwoLinksHaveTheSameIds(now.thread)
 
-  // Change, from before the last act to now.
+  // Change of sessions, from before the last act to now.
+  invariant noActChangesBoth = before.forall(old =>
+    session_change_rules::noActChangesBoth(old, now))
+  invariant aSessionKeepsItsHarnessAndKey = before.forall(old =>
+    session_change_rules::aSessionKeepsItsHarnessAndKey(
+      old.sessions, now.sessions))
+  invariant aSessionGrowsAtItsEnd = before.forall(old =>
+    session_change_rules::aSessionGrowsAtItsEnd(old.sessions, now.sessions))
+  invariant anEndedTurnNeverChanges = before.forall(old =>
+    session_change_rules::anEndedTurnNeverChanges(old.sessions, now.sessions))
+
+  // Change of numbers and addresses.
+  invariant noAddressChanges = before.forall(old =>
+    address_rules::noAddressChanges(old.thread, now.thread))
+  invariant aTurnKeepsItsNumberOnTheTrunk = before.forall(old =>
+    address_rules::aTurnKeepsItsNumberOnTheTrunk(old.thread, now.thread))
+  invariant aTurnKeepsItsNumberOnItsBranch = before.forall(old =>
+    address_rules::aTurnKeepsItsNumberOnItsBranch(old.thread, now.thread))
+  invariant aTurnKeepsItsNumberInItsSidethread = before.forall(old =>
+    address_rules::aTurnKeepsItsNumberInItsSidethread(old.thread, now.thread))
+  invariant anItemKeepsItsNumber = before.forall(old =>
+    address_rules::anItemKeepsItsNumber(old.thread, now.thread))
+
+  // Change of segments.
+  invariant aNewSegmentHoldsWhatNoSegmentHeld = before.forall(old =>
+    segment_change_rules::aNewSegmentHoldsWhatNoSegmentHeld(old, now))
+  invariant aSegmentGrowsAtItsEnd = before.forall(old =>
+    segment_change_rules::aSegmentGrowsAtItsEnd(old.thread, now.thread))
+  invariant anEndedSegmentNeverChanges = before.forall(old =>
+    segment_change_rules::anEndedSegmentNeverChanges(old.thread, now.thread))
+  invariant aSegmentEndsWithAllThatWasSaid = before.forall(old =>
+    segment_change_rules::aSegmentEndsWithAllThatWasSaid(old.thread, now))
+  invariant aSegmentEndsAsItWas = before.forall(old =>
+    segment_change_rules::aSegmentEndsAsItWas(old.thread, now.thread))
+  invariant aStackLandsWithAllThatItsLastSessionSaid = before.forall(old =>
+    segment_change_rules::aStackLandsWithAllThatItsLastSessionSaid(
+      old.thread, now))
+  invariant aNewerSessionComesInAfterAllOfTheOlder = before.forall(old =>
+    segment_change_rules::aNewerSessionComesInAfterAllOfTheOlder(
+      old.thread, now))
+
+  // Change of the trunk and the branches.
   invariant noIdIsLost = before.forall(old =>
     change_rules::noIdIsLost(old, now))
-  invariant aSessionKeepsItsHarnessAndName = before.forall(old =>
-    change_rules::aSessionKeepsItsHarnessAndName(old, now))
-  invariant aSessionGrowsAtItsEnd = before.forall(old =>
-    change_rules::aSessionGrowsAtItsEnd(old, now))
-  invariant aNewSegmentHoldsWhatNoSegmentHeld = before.forall(old =>
-    change_rules::aNewSegmentHoldsWhatNoSegmentHeld(old, now))
-  invariant aSegmentGrowsAtItsEnd = before.forall(old =>
-    change_rules::aSegmentGrowsAtItsEnd(old.thread, now.thread))
-  invariant anEndedSegmentNeverChanges = before.forall(old =>
-    change_rules::anEndedSegmentNeverChanges(old.thread, now.thread))
   invariant theTrunkGrowsAtItsEnd = before.forall(old =>
     change_rules::theTrunkGrowsAtItsEnd(old.thread, now.thread))
   invariant theTrunkGainsAWholeStack = before.forall(old =>
@@ -114,18 +153,18 @@ module machine_rules {
     change_rules::aStackKeepsItsOrder(old.thread, now.thread))
   invariant aNewBranchStartsAtTheTip = before.forall(old =>
     change_rules::aNewBranchStartsAtTheTip(old.thread, now.thread))
-  invariant aBranchKeepsItsName = before.forall(old =>
-    change_rules::aBranchKeepsItsName(old.thread, now.thread))
+  invariant aCountNeverChanges = before.forall(old =>
+    change_rules::aCountNeverChanges(old.thread, now.thread))
+  invariant aNameChangesAlone = before.forall(old =>
+    change_rules::aNameChangesAlone(old.thread, now.thread))
   invariant aBaseNeverGoesDown = before.forall(old =>
     change_rules::aBaseNeverGoesDown(old.thread, now.thread))
   invariant aBaseMovesOnlyToTheTip = before.forall(old =>
     change_rules::aBaseMovesOnlyToTheTip(old.thread, now.thread))
   invariant anActChangesAtMostOneBranch = before.forall(old =>
     change_rules::anActChangesAtMostOneBranch(old.thread, now.thread))
-  invariant aTrunkTurnKeepsItsNumber = before.forall(old =>
-    change_rules::aTrunkTurnKeepsItsNumber(old.thread, now.thread))
-  invariant aViewKeepsItsNumbersWhileTheBaseStays = before.forall(old =>
-    change_rules::aViewKeepsItsNumbersWhileTheBaseStays(old.thread, now.thread))
+  invariant aViewGrowsAtItsEndWhileTheBaseStays = before.forall(old =>
+    change_rules::aViewGrowsAtItsEndWhileTheBaseStays(old.thread, now.thread))
 
   // Change of the deleted branches.
   invariant deletedBranchesStayAsTheyAre = before.forall(old =>
@@ -134,13 +173,11 @@ module machine_rules {
     deleted_change_rules::aBranchIsDeletedAsItIs(old.thread, now.thread))
   invariant aBranchIsRestoredAsItWas = before.forall(old =>
     deleted_change_rules::aBranchIsRestoredAsItWas(old.thread, now.thread))
-  invariant theLastDeletedOfItsNameIsRestored = before.forall(old =>
-    deleted_change_rules::theLastDeletedOfItsNameIsRestored(
-      old.thread, now.thread))
 
   // Change of sidethreads and their links.
-  invariant aNewSidethreadHoldsOneItem = before.forall(old =>
-    sidethread_change_rules::aNewSidethreadHoldsOneItem(old.thread, now.thread))
+  invariant aNewSidethreadHoldsItsWholeSession = before.forall(old =>
+    sidethread_change_rules::aNewSidethreadHoldsItsWholeSession(
+      old.thread, now))
   invariant aNewSidethreadHasOneLinkToItsSender = before.forall(old =>
     sidethread_change_rules::aNewSidethreadHasOneLinkToItsSender(
       old.thread, now.thread))

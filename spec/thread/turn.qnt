@@ -1,10 +1,12 @@
 // A turn: one step of the conversation, with the items in it. The ids that all
-// things have are here too.
+// things have are here too, and the states of turns and segments.
 //
-// Begin with this file. Read first what the things are: turn, session, segment,
-// trunk, branch, sidethread, number, thread. Then read the acts, in the files
-// whose names end in `_acts`, then `machine.qnt`, which runs them, and then the
-// rules.
+// Begin with this file. Read first what the things are: turn, copy, session,
+// segment, trunk, branch, sidethread, number, address, thread. Then read the
+// acts: those of the harness in `harness_acts.qnt`, and those of the thread in
+// the other files whose names end in `_acts`. Then read `machine.qnt`, which
+// runs them, and then the rules. `walk_test.qnt` shows how the harness's acts
+// and the thread's meet, case by case.
 //
 // The comment on each concept opens with its definition. A type gives the parts
 // that the definition names. In this file and the others, a type may not
@@ -12,20 +14,20 @@
 // the rules, in the files whose names end in `_rules`.
 module turn {
   // Id: A value given to a thing when it is made. The thing keeps it, and no
-  // other thing is ever given the same value.
+  // other thing is ever given the same value. A copy of a thing has the id of
+  // that thing.
   type Id = int
 
   // Item: An id and a content.
   type Item = { id: Id, content: str }
 
-  // Turn: An id and an ordered list of items.
-  type Turn = { id: Id, items: List[Item] }
+  // State: One of two values: open or ended.
+  type State = Open | Ended
 
-  // The last of some turns. There must be one.
-  pure def lastTurnOf(turns: List[Turn]): Turn = turns[turns.length() - 1]
+  // Turn: An id, a state and an ordered list of items.
+  type Turn = { id: Id, state: State, items: List[Item] }
 
-  // The turns with one more item, at the end of the last turn.
-  pure def withItem(turns: List[Turn], added: Item): List[Turn] =
-    turns.replaceAt(turns.length() - 1,
-      { ...lastTurnOf(turns), items: lastTurnOf(turns).items.append(added) })
+  // Whether some turn among these is open.
+  pure def hasOpenTurn(turns: List[Turn]): bool =
+    turns.select(turn => turn.state == Open).length() > 0
 }

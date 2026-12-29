@@ -16,7 +16,7 @@ use std::{
     thread,
 };
 
-use ai_core::thread::{self as core, Id, Segment, view};
+use ai_core::thread_v1::{self as core, Id, Segment, view};
 use anyhow::{Context, Result, anyhow, bail};
 use app_core::ThreadId;
 use jiff::Timestamp;
