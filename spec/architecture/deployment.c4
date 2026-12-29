@@ -1,0 +1,109 @@
+// Where the parts are, for each of the five types of user. Two devices stand for any number.
+deployment {
+  one = usertype '1. One computer, no network' {
+    #planned
+    computer = computer 'Your computer' {
+      #planned
+      ai = instanceOf ai
+      folder = instanceOf ai.folder
+    }
+    computer.ai -[planned]-> computer.folder 'keeps large files'
+  }
+
+  two = usertype '2. Your own machines, your own network' {
+    #planned
+    laptop = computer 'Your laptop' {
+      #planned
+      ai = instanceOf ai
+    }
+    desktop = computer 'Your desktop' {
+      #planned
+      ai = instanceOf ai
+    }
+    machine = computer 'A machine of yours that is always on' {
+      #planned
+      sync = instanceOf syncService {
+        title 'Sync service'
+        description 'Runs in workerd, Cloudflare\'s own program for running Workers elsewhere.'
+      }
+      files = instanceOf ai.bundledStore {
+        title 'Bundled S3 store'
+        description 'Or any S3 store that you run.'
+      }
+    }
+    laptop.ai -[proposed]-> machine.files 'moves files, by signed links'
+    desktop.ai -[proposed]-> machine.files 'moves files, by signed links'
+  }
+
+  three = usertype '3. Your own Cloudflare account (comes first)' {
+    #planned
+    laptop = computer 'Your laptop' {
+      #planned
+      ai = instanceOf ai
+    }
+    desktop = computer 'Your desktop' {
+      #planned
+      ai = instanceOf ai
+    }
+    cloudflare = cloud 'Your Cloudflare account' {
+      #planned
+      sync = instanceOf syncService {
+        description 'Our Worker, put into your account.'
+      }
+    }
+    bucket = place 'Your storage' {
+      #planned
+      files = instanceOf s3 {
+        title 'Your R2 bucket'
+        description 'In the same account. Or another bucket that you name.'
+      }
+    }
+  }
+
+  four = usertype '4. Our service, your own bucket (later)' {
+    #planned
+    laptop = computer 'Your laptop' {
+      #planned
+      ai = instanceOf ai
+    }
+    desktop = computer 'Your desktop' {
+      #planned
+      ai = instanceOf ai
+    }
+    cloudflare = cloud 'Our Cloudflare account' {
+      #planned
+      sync = instanceOf syncService {
+        description 'Our Worker, in our account.'
+      }
+    }
+    bucket = place 'Your storage' {
+      #planned
+      files = instanceOf s3 {
+        title 'Your bucket'
+        description 'Any S3 store that you name.'
+      }
+    }
+  }
+
+  five = usertype '5. Our service, fully hosted (later)' {
+    #planned
+    laptop = computer 'Your laptop' {
+      #planned
+      ai = instanceOf ai
+    }
+    desktop = computer 'Your desktop' {
+      #planned
+      ai = instanceOf ai
+    }
+    cloudflare = cloud 'Our Cloudflare account' {
+      #planned
+      sync = instanceOf syncService {
+        description 'Our Worker, in our account.'
+      }
+      files = instanceOf s3 {
+        title 'Our R2 bucket'
+        description 'Holds your files, in our account.'
+      }
+    }
+  }
+}

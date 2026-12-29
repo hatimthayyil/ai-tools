@@ -1,0 +1,80 @@
+// The words of the model: what kinds of parts there are, and how far along each part is.
+//
+// Every part and every connection has one of three tags. A connection gets its tag from its kind,
+// as in `a -[planned]-> b`. The colours and signs of the parts are in views.c4.
+specification {
+  // It exists and works today.
+  tag built {
+    color #2f9e44
+  }
+  // Hatim has decided it. It is not built yet.
+  tag planned {
+    color #1c7ed6
+  }
+  // A suggestion. Hatim has not ruled on it.
+  tag proposed {
+    color #e8890c
+  }
+
+  // The signs on the parts.
+  color sign #ffffff
+
+  element person {
+    style {
+      shape person
+    }
+  }
+  element system
+  element program
+  element window {
+    style {
+      shape browser
+    }
+  }
+  element part {
+    style {
+      shape component
+    }
+  }
+  element agent {
+    style {
+      shape agent
+    }
+  }
+  element store {
+    style {
+      shape cylinder
+    }
+  }
+  element files {
+    style {
+      shape storage
+    }
+  }
+  element bucket {
+    style {
+      shape bucket
+    }
+  }
+
+  relationship built {
+    #built
+    color green
+    line solid
+  }
+  relationship planned {
+    #planned
+    color blue
+    line dashed
+  }
+  relationship proposed {
+    #proposed
+    color amber
+    line dotted
+  }
+
+  deploymentNode usertype
+  deploymentNode computer
+  deploymentNode cloud
+  deploymentNode place
+}
