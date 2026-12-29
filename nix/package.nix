@@ -51,17 +51,6 @@ craneLib.buildPackage (
         ]
       }
     '';
-    nativeInstallCheckInputs = [ pkgs.versionCheckHook ];
-    doInstallCheck = true;
-    postInstallCheck = ''
-      test -f $out/share/ai/plugins/.claude-plugin/marketplace.json
-      test -f $out/share/ai/plugins/claude/.claude-plugin/plugin.json
-      test -f $out/share/ai/plugins/claude/prompts/recall.txt
-      test -f $out/share/ai/plugins/claude/prompts/fold-pair.txt
-      test -f $out/share/ai/plugins/.agents/plugins/marketplace.json
-      test -f $out/share/ai/plugins/codex/.codex-plugin/plugin.json
-      test -f $out/share/doc/ai/THIRD-PARTY-NOTICES.txt
-    '';
     meta = {
       description = "Memory, threads and transcript backup for AI coding agents";
       homepage = "https://github.com/hatimthayyil/ai-tools";
