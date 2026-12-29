@@ -47,47 +47,6 @@ craneLib.buildPackage (
         ]
       }
     '';
-    meta = {
-      description = "Memory, threads and transcript backup for AI coding agents";
-      homepage = "https://github.com/hatimthayyil/ai-tools";
-      # ai's own licence, then that of Datastar and those of the data in the word tables, all
-      # built into it. Their notices are in THIRD-PARTY-NOTICES.txt. The last are plain sets:
-      # lib.licenses has no attribute for most of them, and nixpkgs 25.11 has none for WordNet
-      # either.
-      license = [
-        lib.licenses.asl20
-        lib.licenses.mit
-        {
-          shortName = "bsdMarkModifications";
-          spdxId = "BSD-Mark-Modifications";
-          fullName = "BSD Mark Modifications License";
-          url = "https://spdx.org/licenses/BSD-Mark-Modifications.html";
-          free = true;
-        }
-        {
-          shortName = "wordnet";
-          spdxId = "WordNet";
-          fullName = "WordNet License";
-          url = "https://spdx.org/licenses/WordNet.html";
-          free = true;
-        }
-        {
-          shortName = "esdb";
-          spdxId = "LicenseRef-ESDB";
-          fullName = "English Speller Database notice";
-          url = "https://github.com/hatimthayyil/ai-tools/blob/main/THIRD-PARTY-NOTICES.txt";
-          free = true;
-        }
-        {
-          shortName = "varcon";
-          spdxId = "LicenseRef-VarCon";
-          fullName = "VarCon word list notice";
-          url = "https://github.com/hatimthayyil/ai-tools/blob/main/THIRD-PARTY-NOTICES.txt";
-          free = true;
-        }
-      ];
-      mainProgram = "ai";
-      platforms = lib.platforms.unix;
-    };
+    meta.mainProgram = "ai";
   }
 )
