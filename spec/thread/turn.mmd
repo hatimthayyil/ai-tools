@@ -1,0 +1,12 @@
+---
+title: A turn, as the harness writes it in its session
+---
+%% Pictures: the type State (Open, Ended) in spec/thread/turn.qnt.
+%% Moves: beginTurn, addItem and endTurn in spec/thread/harness_operations.qnt.
+%% No way out of Ended: the rule anEndedTurnNeverChanges in spec/thread/session_change_rules.qnt.
+stateDiagram-v2
+  state "Open<br/>(State: Open)" as Open
+  state "Ended, and never changes again<br/>(State: Ended)" as Ended
+  [*] --> Open : the harness begins a turn, with its first item<br/>(beginTurn)
+  Open --> Open : it adds an item<br/>(addItem)
+  Open --> Ended : it ends the turn<br/>(endTurn)

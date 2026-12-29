@@ -1,0 +1,22 @@
+---
+title: The copy of a turn that a thread holds
+---
+%% Pictures: spec/thread/copy.qnt.
+%% States: isWholeCopyOf in copy.qnt, with State (Open, Ended) in turn.qnt. A copy that is not whole is
+%% open: isCopyOf in copy.qnt.
+%% No way out of the last state: an ended turn never changes (anEndedTurnNeverChanges in
+%% session_change_rules.qnt).
+%% The harness's moves: addItem and endTurn in harness_operations.qnt. They change the turn, not the copy.
+%% The thread's moves: openSegment and sync in segment_operations.qnt, startSidethread in sidethread_operations.qnt.
+stateDiagram-v2
+  state "Whole, and the turn is open<br/>(isWholeCopyOf, Open)" as WholeOpen
+  state "Behind the turn<br/>(not isWholeCopyOf, Open)" as Behind
+  state "Whole, and the turn has ended<br/>(isWholeCopyOf, Ended)" as WholeEnded
+  state taken <<choice>>
+  [*] --> taken : the thread takes the turn in<br/>(openSegment, sync or startSidethread)
+  taken --> WholeOpen : the turn is still open<br/>(State: Open)
+  taken --> WholeEnded : the turn has ended<br/>(State: Ended)
+  WholeOpen --> Behind : the harness adds an item or ends the turn<br/>(addItem, endTurn)
+  Behind --> Behind : the harness goes on<br/>(addItem, endTurn)
+  Behind --> WholeOpen : Sync, and the turn<br/>is still open<br/>(sync)
+  Behind --> WholeEnded : Sync, and the turn<br/>has ended<br/>(sync)

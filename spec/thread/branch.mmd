@@ -1,0 +1,38 @@
+---
+title: A branch of a thread
+---
+%% Pictures: the type Branch in spec/thread/branch.qnt.
+%% States: which list of the thread holds the branch (branches or deletedBranches, in thread.qnt), and
+%% whether its stack is empty, ends in an open segment (hasOpenSegment, in branch.qnt), or neither.
+%% Moves: startBranch, foldBranch, landBranch, deleteBranch and restoreBranch in branch_operations.qnt;
+%% openSegment and sync in segment_operations.qnt.
+%% A deleted branch has nothing open: aDeletedBranchHasNothingOpen in branch_rules.qnt.
+%% Which session a new segment may have: canOpenSegment and mayComeNextOn in segment_operations.qnt.
+%% When Fold, Delete and Land may come: canFoldBranch, canDeleteBranch and canLandBranch in
+%% branch_operations.qnt.
+%% Whether a segment stays: withNothingOpen in branch.qnt. An open one that holds no turn is taken away.
+%% Not drawn: renameBranch. It changes the name alone, in the three states that are not deleted.
+stateDiagram-v2
+  state "Empty<br/>(branches, stack is empty)" as Empty
+  state "Its last segment is open<br/>(branches, hasOpenSegment)" as Open
+  state "All its segments are ended<br/>(branches, not hasOpenSegment)" as Ended
+  state "Deleted, empty<br/>(deletedBranches, stack is empty)" as DeletedEmpty
+  state "Deleted, with ended segments<br/>(deletedBranches, not hasOpenSegment)" as DeletedEnded
+  note right of Open
+    Fold and Delete wait here until Sync has taken in all that was said, and no turn is open (canFoldBranch).
+  end note
+  [*] --> Empty : Start<br/>(startBranch)
+  Empty --> Open : Open a segment, of a<br/>session new to the thread<br/>(openSegment)
+  Open --> Open : Sync takes in what is new<br/>(sync)
+  Open --> Ended : Fold, and a segment stays<br/>(foldBranch)
+  Open --> Empty : Fold, and none stays<br/>(foldBranch)
+  Ended --> Open : Open a segment, of the<br/>same session or, once that<br/>is all in, of a new one<br/>(openSegment)
+  Ended --> Empty : Land, once the last<br/>session is all in<br/>(landBranch)
+  Ended --> Ended : Fold moves<br/>the base only<br/>(foldBranch)
+  Empty --> Empty : Fold or Land moves<br/>the base only<br/>(foldBranch, landBranch)
+  Empty --> DeletedEmpty : Delete<br/>(deleteBranch)
+  Open --> DeletedEmpty : Delete, and none stays<br/>(deleteBranch)
+  Open --> DeletedEnded : Delete, and a segment stays<br/>(deleteBranch)
+  Ended --> DeletedEnded : Delete<br/>(deleteBranch)
+  DeletedEmpty --> Empty : Restore<br/>(restoreBranch)
+  DeletedEnded --> Ended : Restore<br/>(restoreBranch)
