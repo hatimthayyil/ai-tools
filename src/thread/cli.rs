@@ -2268,8 +2268,7 @@ fn hook(
 /// answer's `told`: a harness shows what a hook answers, and not always its stderr.
 fn answer(homes: &Homes, cwd: &Path, h: Harness, format: &dyn Hook, event: &Event) -> Answer {
     let (acted, told) = gather(|| act(homes, cwd, h, event));
-    let instructions =
-        (event.kind == Kind::Fold).then(|| harness::hook::instructions(format, false));
+    let instructions = (event.kind == Kind::Fold).then(|| harness::hook::instructions(format));
     Answer {
         told,
         instructions,
@@ -3331,7 +3330,7 @@ mod tests {
         assert_eq!(
             answered(Kind::Fold),
             Answer {
-                instructions: Some(harness::hook::instructions(hook, false)),
+                instructions: Some(harness::hook::instructions(hook)),
                 ..Answer::none()
             }
         );
