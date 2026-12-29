@@ -1,0 +1,281 @@
+// The pictures. In all of them:
+//
+//   built      green, a tick, a solid line          it exists and works today
+//   planned    blue, a clock, a dashed line         Hatim has decided it; it is not built yet
+//   proposed   amber, a question, a dotted line     a suggestion he has not ruled on
+//
+// A grey line joins connections that are not all at the same stage.
+global {
+  styleGroup status {
+    style element.tag = #built {
+      color green
+      icon bootstrap:check-circle-fill
+      iconColor sign
+      notation 'Built: works today'
+    }
+    style element.tag = #planned {
+      color blue
+      icon bootstrap:clock
+      iconColor sign
+      notation 'Planned: decided, not built'
+    }
+    style element.tag = #proposed {
+      color amber
+      icon bootstrap:question-circle-fill
+      iconColor sign
+      notation 'Proposed: not ruled on'
+    }
+  }
+}
+
+views {
+  global style status
+
+  view index {
+    title '1. The system and its surroundings'
+    description 'What ai is connected to.'
+    order 1
+    include
+      user,
+      ai,
+      harnesses,
+      sessionFiles,
+      zotero,
+      syncService,
+      s3,
+      otherDevice
+    include
+      user -> ai with { title 'talks to agents, reads threads' },
+      harnesses -> ai with { title 'use the ai commands as tools' },
+      ai -> sessionFiles with {
+        title 'reads the files, without ACP (Antigravity: planned)'
+        color green
+        line solid
+      },
+      ai -> syncService with { multiple true },
+      otherDevice -> syncService with { multiple true }
+  }
+
+  view one-device {
+    title '2. The running parts on one device'
+    description 'Each box is a program, or a place where data is kept. That the server is a program of its own, with the window, the browser and the commands as its clients, is proposed.'
+    order 2
+    include user
+    group 'Your device' {
+      color muted
+      opacity 10%
+      border solid
+      include
+        ai,
+        ai.window,
+        ai.commands,
+        ai.server,
+        ai.store,
+        ai.folder,
+        ai.bundledStore
+      group 'Made by others' {
+        color muted
+        opacity 10%
+        border solid
+        include browser, harnesses, sessionFiles, zotero
+      }
+    }
+    include
+      ai.server -> sessionFiles with {
+        title 'reads the files, without ACP (Antigravity: planned)'
+        color green
+        line solid
+      },
+      ai.server -> ai.bundledStore with { title 'has it built in, and keeps files there' },
+      ai.server -> ai.store with { title 'alone writes it' }
+  }
+
+  view server of ai.server {
+    title '4. The inside of the server'
+    description 'The green parts work today inside the ai commands or in ai app. They have yet to move into the server. That the bundled S3 store is built into the server is proposed.'
+    order 9
+    include
+      *,
+      ai.server.readers.*,
+      ai.window,
+      browser,
+      ai.commands,
+      harnesses,
+      sessionFiles,
+      zotero,
+      ai.store,
+      ai.folder,
+      ai.bundledStore,
+      s3,
+      syncService
+    exclude user, otherDevice
+    exclude harnesses -> ai.commands
+    exclude harnesses -> sessionFiles
+    autoLayout LeftRight 160 40
+  }
+
+  dynamic view flow-message {
+    title '5. One message to an agent, and back'
+    description 'Claude Code is the example. The others work the same way, once the Antigravity reader is built. Only the harness driver uses ACP. What was said reaches the store another way: a reader takes it from the file that the harness writes.'
+    order 10
+    variant sequence
+    user -[planned]-> ai.window 'writes a message'
+    ai.window -[proposed]-> ai.server.pages 'sends it, over local HTTP'
+    ai.server.pages -[planned]-> ai.server.driver 'passes it on'
+    ai.server.driver -[planned]-> harnesses.claude 'sends it, over ACP'
+    opt 'when the agent needs a tool of ours' {
+      harnesses.claude -[built]-> ai.commands 'runs one, such as "ai memory note"'
+      ai.commands -[proposed]-> ai.server.socket 'asks the server'
+    }
+    harnesses.claude -[planned]-> ai.server.driver 'gives the reply, over ACP'
+    ai.server.driver -[planned]-> ai.server.pages 'passes it on'
+    ai.server.pages -[proposed]-> ai.window 'shows it, over local HTTP'
+    ai.window -[planned]-> user 'shows the reply'
+    harnesses.claude -[built]-> sessionFiles 'writes what was said to its own file'
+    ai.server.readers.claude -[built]-> sessionFiles 'reads the file, without ACP'
+    ai.server.readers.claude -[built]-> ai.server.thread 'hands over what was said'
+    ai.server.thread -[planned]-> ai.store 'adds it as records'
+  }
+
+  dynamic view flow-sync {
+    title '6. Two devices syncing'
+    description 'Each device goes on working offline. The order that your account gives is the one that counts, on every device.'
+    order 11
+    variant sequence
+    include
+      ai.server.thread,
+      ai.store,
+      ai.server.sync,
+      syncService.worker,
+      syncService.account,
+      otherDevice
+    opt 'while both are offline' {
+      ai.server.thread -[planned]-> ai.store 'adds what you do here'
+      otherDevice -[planned]-> otherDevice 'adds what you do there'
+    }
+    ai.server.sync -[planned]-> syncService.worker 'back online: sends the new records'
+    syncService.worker -[planned]-> syncService.account 'passes them on'
+    syncService.account -[planned]-> syncService.account 'gives each operation its place in the order'
+    syncService.account -[planned]-> syncService.worker 'gives the places'
+    syncService.worker -[planned]-> ai.server.sync 'tells the places'
+    otherDevice -[planned]-> syncService.worker 'back online: sends its new records'
+    syncService.worker -[planned]-> syncService.account 'passes them on'
+    syncService.account -[planned]-> syncService.account 'places them after the first device\'s'
+    syncService.account -[planned]-> syncService.worker 'gives the places, and what is new'
+    syncService.worker -[planned]-> otherDevice 'tells the places, and what the first device did'
+    ai.server.sync -[planned]-> syncService.worker 'asks what is new'
+    syncService.worker -[planned]-> ai.server.sync 'gives what the other device did'
+    ai.server.sync -[planned]-> ai.store 'adds the places, and what the other device did'
+  }
+
+  dynamic view flow-file {
+    title '7. A file going to storage'
+    description 'With a sync service. The file itself never passes through the Worker. On one computer without a network, only the first two steps happen.'
+    order 12
+    variant sequence
+    include
+      ai.server.files,
+      ai.folder,
+      syncService.worker,
+      s3,
+      otherDevice
+    ai.server.files -[proposed]-> ai.server.files 'names the file by its content'
+    ai.server.files -[planned]-> ai.folder 'keeps it on this device'
+    ai.server.files -[proposed]-> syncService.worker 'asks for a link to send it by'
+    syncService.worker -[proposed]-> ai.server.files 'gives a signed link: permission to store this one file, for a short time'
+    ai.server.files -[proposed]-> s3 'sends the file, by the link'
+    opt 'when your other device needs the file' {
+      otherDevice -[proposed]-> syncService.worker 'asks for a link to fetch it by'
+      syncService.worker -[proposed]-> otherDevice 'gives a signed link'
+      otherDevice -[proposed]-> s3 'fetches the file, by the link'
+    }
+  }
+}
+
+// Views of where the parts are take no shared styles and no styles by tag. All parts in them are
+// planned, so each view gives every part that style.
+views {
+
+  deployment view devices {
+    title '3. The parts across devices'
+    description 'A grey line joins two things that are at different stages: the syncing is planned, the signed links are proposed.'
+    order 3
+    include one, one.**, two, two.**, three, three.**, four, four.**, five, five.**
+    include
+      two.** -> two.machine.sync with { title 'syncs records, asks for signed links' },
+      three.** -> three.cloudflare.sync with { title 'syncs records, asks for signed links' },
+      four.** -> four.cloudflare.sync with { title 'syncs records, asks for signed links' },
+      five.** -> five.cloudflare.sync with { title 'syncs records, asks for signed links' }
+    style * {
+      color blue
+      icon bootstrap:clock
+      iconColor sign
+      notation 'Planned: decided, not built'
+    }
+  }
+
+  deployment view devices-one {
+    title '3.1 One computer, no network'
+    order 4
+    include one, one.**
+    include one.** -> one.** with { multiple true }
+    style * {
+      color blue
+      icon bootstrap:clock
+      iconColor sign
+      notation 'Planned: decided, not built'
+    }
+  }
+
+  deployment view devices-two {
+    title '3.2 Your own machines, your own network'
+    order 5
+    include two, two.**
+    include two.** -> two.** with { multiple true }
+    style * {
+      color blue
+      icon bootstrap:clock
+      iconColor sign
+      notation 'Planned: decided, not built'
+    }
+  }
+
+  deployment view devices-three {
+    title '3.3 Your own Cloudflare account (comes first)'
+    order 6
+    include three, three.**
+    include three.** -> three.** with { multiple true }
+    style * {
+      color blue
+      icon bootstrap:clock
+      iconColor sign
+      notation 'Planned: decided, not built'
+    }
+  }
+
+  deployment view devices-four {
+    title '3.4 Our service, your own bucket (later)'
+    order 7
+    include four, four.**
+    include four.** -> four.** with { multiple true }
+    style * {
+      color blue
+      icon bootstrap:clock
+      iconColor sign
+      notation 'Planned: decided, not built'
+    }
+  }
+
+  deployment view devices-five {
+    title '3.5 Our service, fully hosted (later)'
+    order 8
+    include five, five.**
+    include five.** -> five.** with { multiple true }
+    style * {
+      color blue
+      icon bootstrap:clock
+      iconColor sign
+      notation 'Planned: decided, not built'
+    }
+  }
+}

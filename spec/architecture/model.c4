@@ -1,0 +1,310 @@
+// The parts of ai-tools and how they are connected.
+model {
+  user = person 'You' {
+    #built
+    description 'The person who works with the agents and owns the conversations.'
+  }
+
+  browser = window 'Browser' {
+    #built
+    description 'Any web browser on this device.'
+  }
+
+  // Everything of ours that is on one device.
+  ai = system 'ai on your device' {
+    #planned
+    description 'Keeps your conversations with agents, your memory, rules and library. It has all your data and works offline.'
+
+    window = window 'Desktop application' {
+      #planned
+      description 'The window in which you talk to your agents and read your threads.'
+    }
+
+    commands = program 'ai commands' {
+      #built
+      description 'The tools the agents use, such as "ai memory note".'
+      link https://github.com/hatimthayyil/ai-tools/blob/main/src/main.rs 'source: src/main.rs'
+    }
+
+    server = program 'ai server' {
+      #planned
+      summary 'Always on. It alone writes the store.'
+      description '''
+        Always on. It alone writes the store.
+
+        That there is one, and that nothing else writes the store, is decided. That it is a program of its
+        own, with the window, the browser and the commands as its clients, is proposed.
+      '''
+
+      pages = part 'Pages' {
+        #built
+        summary 'Draws what the window and the browser show.'
+        description '''
+          Draws what the window and the browser show.
+
+          Works today in `ai app`: a small server you start by hand, for reading only.
+        '''
+        link https://github.com/hatimthayyil/ai-tools/blob/main/spec/app.qnt 'spec: spec/app.qnt'
+        link https://github.com/hatimthayyil/ai-tools/blob/main/spec/app_core.qnt 'spec: spec/app_core.qnt'
+        link https://github.com/hatimthayyil/ai-tools/blob/main/spec/app_tab.qnt 'spec: spec/app_tab.qnt'
+        link https://github.com/hatimthayyil/ai-tools/blob/main/spec/app_page.qnt 'spec: spec/app_page.qnt'
+        link https://github.com/hatimthayyil/ai-tools/tree/main/src/app 'source: src/app'
+        link https://github.com/hatimthayyil/ai-tools/tree/main/crates/app-core 'source: crates/app-core'
+      }
+
+      socket = part 'Socket' {
+        #proposed
+        description 'The door by which the ai commands reach the server.'
+      }
+
+      driver = part 'Harness driver' {
+        #planned
+        summary 'Starts agents and talks to them, always over ACP.'
+        description '''
+          Starts agents and talks to them, always over the Agent Client Protocol (ACP), a common
+          language for driving agents. It is the only part that uses ACP.
+
+          An earlier driver, for Claude Code alone and without ACP, is parked in `src/converse`.
+        '''
+        link https://github.com/hatimthayyil/ai-tools/blob/main/src/converse.rs 'parked source: src/converse.rs'
+      }
+
+      readers = part 'Session readers' {
+        #built
+        description 'Read what was said from each harness\'s own files. They do not use ACP.'
+        link https://github.com/hatimthayyil/ai-tools/blob/main/spec/thread/harness_operations.qnt 'spec: spec/thread/harness_operations.qnt'
+        link https://github.com/hatimthayyil/ai-tools/blob/main/src/harness.rs 'source: src/harness.rs'
+
+        claude = part 'Claude Code reader' {
+          #built
+          description 'Reads Claude Code\'s session files.'
+          link https://github.com/hatimthayyil/ai-tools/blob/main/src/harness/claude/read.rs 'source: src/harness/claude/read.rs'
+        }
+        codex = part 'Codex reader' {
+          #built
+          description 'Reads Codex\'s session files.'
+          link https://github.com/hatimthayyil/ai-tools/blob/main/src/harness/codex/read.rs 'source: src/harness/codex/read.rs'
+        }
+        pi = part 'Pi reader' {
+          #built
+          description 'Reads Pi\'s session files.'
+          link https://github.com/hatimthayyil/ai-tools/blob/main/src/harness/pi/read.rs 'source: src/harness/pi/read.rs'
+        }
+        antigravity = part 'Antigravity reader' {
+          #planned
+          description 'Will read Antigravity\'s session files.'
+        }
+      }
+
+      thread = part 'ai thread' {
+        #built
+        summary 'Long conversations that go on across sessions and harnesses.'
+        description '''
+          Long conversations that go on across sessions and harnesses.
+
+          Works today inside the ai commands. It has yet to move into the server.
+        '''
+        link https://github.com/hatimthayyil/ai-tools/blob/main/spec/thread/turn.qnt 'spec: spec/thread, begin with turn.qnt'
+        link https://github.com/hatimthayyil/ai-tools/tree/main/src/thread 'source: src/thread'
+        link https://github.com/hatimthayyil/ai-tools/blob/main/crates/ai-core/src/thread.rs 'source: crates/ai-core/src/thread.rs'
+      }
+
+      memory = part 'ai memory' {
+        #built
+        summary 'Short notes that every agent in every project can read.'
+        description '''
+          Short notes that every agent in every project can read.
+
+          Works today inside the ai commands. It has yet to move into the server.
+        '''
+        link https://github.com/hatimthayyil/ai-tools/blob/main/spec/index.qnt 'spec, of its word index: spec/index.qnt'
+        link https://github.com/hatimthayyil/ai-tools/tree/main/src/memory 'source: src/memory'
+      }
+
+      rule = part 'ai rule' {
+        #built
+        summary 'The rules you and your agents keep.'
+        description '''
+          The rules you and your agents keep. An agent is shown those about what it is doing.
+
+          Works today inside the ai commands. It has yet to move into the server.
+        '''
+        link https://github.com/hatimthayyil/ai-tools/blob/main/spec/rule/rule.qnt 'spec: spec/rule, begin with rule.qnt'
+        link https://github.com/hatimthayyil/ai-tools/tree/main/src/rule 'source: src/rule'
+        link https://github.com/hatimthayyil/ai-tools/blob/main/crates/ai-core/src/rule.rs 'source: crates/ai-core/src/rule.rs'
+      }
+
+      library = part 'ai library' {
+        #built
+        summary 'Finds and reads your references. Zotero is its first source.'
+        description '''
+          Finds and reads your references. Zotero is its first source.
+
+          Works today inside the ai commands. It has yet to move into the server.
+        '''
+        link https://github.com/hatimthayyil/ai-tools/tree/main/src/library 'source: src/library'
+      }
+
+      sync = part 'Sync' {
+        #planned
+        description 'Sends new records to your other devices, and fetches theirs.'
+      }
+
+      files = part 'File mover' {
+        #planned
+        description 'Moves large files between this device and where they are stored.'
+      }
+    }
+
+    store = store 'Store' {
+      #planned
+      summary 'All your records, in one SQLite database. Records are only added.'
+      description '''
+        All your records, in one SQLite database, outside git. Records are only added, never changed
+        or removed.
+
+        Today the records are plain files in a git repository, `~/ai`, and each ai command writes
+        them itself.
+      '''
+    }
+
+    folder = files 'Files folder' {
+      #planned
+      description 'Large files on this device.'
+    }
+
+    bundledStore = bucket 'Bundled S3 store' {
+      #planned
+      summary 'Comes with ai, for people who keep everything on their own machines.'
+      description '''
+        Comes with ai, for people who keep everything on their own machines.
+
+        That it comes with ai is decided. That it is built into the server, and is no program of its own, is
+        proposed.
+      '''
+    }
+  }
+
+  harnesses = system 'Agent harnesses' {
+    #built
+    summary 'The programs that run agents: Claude Code, Codex, Pi and Antigravity.'
+    description '''
+      The programs that run agents. Others make them.
+
+      Antigravity speaks ACP itself. Claude Code, Codex and Pi speak it through adapters that others
+      make.
+    '''
+
+    claude = agent 'Claude Code' {
+      #built
+      description 'Anthropic\'s agent.'
+    }
+    codex = agent 'Codex' {
+      #built
+      description 'OpenAI\'s agent.'
+    }
+    pi = agent 'Pi' {
+      #built
+      description 'An open source agent.'
+    }
+    antigravity = agent 'Antigravity' {
+      #built
+      description 'Google\'s agent.'
+    }
+  }
+
+  sessionFiles = files 'Session files' {
+    #built
+    description 'Each harness\'s own record of what was said, on this device.'
+  }
+
+  zotero = program 'Zotero' {
+    #built
+    description 'Keeps your books and papers.'
+  }
+
+  syncService = system 'Sync service' {
+    #planned
+    description 'Where your devices meet. It keeps the one order of everything done in your account.'
+
+    worker = program 'Sync Worker' {
+      #planned
+      description 'A small program on Cloudflare, or on a machine of yours. It answers your devices.'
+    }
+    account = store 'Your account\'s object' {
+      #planned
+      description 'One for each user (a Durable Object). It puts what your devices did into one order.'
+    }
+  }
+
+  s3 = bucket 'S3 store' {
+    #planned
+    description 'Holds large files. Any store of the S3 kind that you name.'
+  }
+
+  otherDevice = system 'Your other device' {
+    #planned
+    description 'Another computer of yours, with the same parts and all your data.'
+  }
+
+  // The user and the clients of the server
+  user -[planned]-> ai.window 'talks to agents, reads threads'
+  user -[proposed]-> browser 'may use instead of the window'
+  ai.window -[proposed]-> ai.server.pages 'shows its pages, over local HTTP'
+  browser -[proposed]-> ai.server.pages 'shows its pages, over local HTTP' {
+    description 'Works today with `ai app`, for reading.'
+  }
+  ai.commands -[proposed]-> ai.server.socket 'ask the server, by a socket' {
+    description '''
+      Today each command does its work itself, without a server.
+
+      Codex\'s default sandbox refuses sockets, so its setup must let ai through.
+    '''
+  }
+
+  // Driving agents: the one place where ACP is used
+  ai.server.pages -[planned]-> ai.server.driver 'passes on your messages'
+  ai.server.driver -[planned]-> harnesses 'drives, over ACP'
+
+  // What the agents do
+  harnesses -[built]-> ai.commands 'use as tools'
+  harnesses -[built]-> sessionFiles 'write what was said'
+
+  // Reading what was said: no ACP
+  ai.server.readers.claude -[built]-> sessionFiles 'reads the files, without ACP'
+  ai.server.readers.codex -[built]-> sessionFiles 'reads the files, without ACP'
+  ai.server.readers.pi -[built]-> sessionFiles 'reads the files, without ACP'
+  ai.server.readers.antigravity -[planned]-> sessionFiles 'reads the files, without ACP'
+  ai.server.readers.claude -[built]-> ai.server.thread 'hands over what was said'
+  ai.server.readers.codex -[built]-> ai.server.thread 'hands over what was said'
+  ai.server.readers.pi -[built]-> ai.server.thread 'hands over what was said'
+  ai.server.readers.antigravity -[planned]-> ai.server.thread 'hands over what was said'
+
+  // Inside the server
+  ai.server.pages -[built]-> ai.server.thread 'reads'
+  ai.server.socket -[proposed]-> ai.server.thread 'passes on commands'
+  ai.server.socket -[proposed]-> ai.server.memory 'passes on commands'
+  ai.server.socket -[proposed]-> ai.server.rule 'passes on commands'
+  ai.server.socket -[proposed]-> ai.server.library 'passes on commands'
+  ai.server.library -[built]-> zotero 'finds and reads entries'
+
+  // The store: only the server writes it
+  ai.server.thread -[planned]-> ai.store 'adds records'
+  ai.server.memory -[planned]-> ai.store 'adds records'
+  ai.server.rule -[planned]-> ai.store 'adds records'
+  ai.server.sync -[planned]-> ai.store 'adds what other devices did'
+
+  // Between devices
+  ai.server.sync -[planned]-> syncService.worker 'sends and fetches records'
+  syncService.worker -[planned]-> syncService.account 'passes on, for this user'
+  otherDevice -[planned]-> syncService.worker 'sends and fetches records'
+
+  // Large files
+  ai.server.files -[planned]-> ai.folder 'keeps files'
+  ai.server.files -[proposed]-> syncService.worker 'asks for signed links'
+  ai.server.files -[proposed]-> s3 'moves files, by signed links'
+  ai.server.files -[proposed]-> ai.bundledStore 'moves files, by signed links'
+  otherDevice -[proposed]-> syncService.worker 'asks for signed links'
+  otherDevice -[proposed]-> s3 'moves files, by signed links'
+  ai.server -[proposed]-> ai.bundledStore 'has it built in'
+}
