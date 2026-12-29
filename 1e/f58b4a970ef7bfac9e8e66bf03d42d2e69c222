@@ -1,0 +1,21 @@
+.github/workflows/ci.yml
+  s_09cbd552c8ab17::t_9cc133f72d652c 2-4,7,10-23,27,32,34-42,44-128
+package-lock.json
+  s_09cbd552c8ab17::t_577360d2df8ec6 1-4063
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1ef58b4a970ef7bfac9e8e66bf03d42d2e69c222",
+  "prompts": {},
+  "sessions": {
+    "s_09cbd552c8ab17": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a3119ec5b1be6726e",
+        "model": "unknown"
+      },
+      "human_author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
