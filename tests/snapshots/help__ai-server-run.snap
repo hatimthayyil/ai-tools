@@ -1,0 +1,13 @@
+---
+source: tests/help.rs
+expression: help
+---
+run the server here, until Ctrl-C or SIGTERM.
+
+Usage: ai server run
+
+Options:
+  -h, --help  Print help
+
+One server runs for each ~/.ai; a second one is refused. Ctrl-C or SIGTERM stops it once the
+requests it has are answered, 10 seconds later at most, and a second one at once.
