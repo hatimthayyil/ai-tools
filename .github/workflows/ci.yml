@@ -28,6 +28,8 @@ jobs:
           persist-credentials: false
           # The branch alone, not merged with main, so that every run measures the same code.
           ref: ${{ github.event.pull_request.head.sha }}
+      - shell: bash
+        run: lscpu | grep "Model name"
       # Ubuntu withholds the namespaces that Nix's sandbox needs. A build without the sandbox fails.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
