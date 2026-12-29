@@ -1,0 +1,51 @@
+use std::time::Duration;
+
+use ai_core::thread::Address;
+use axum::http::{Method, StatusCode};
+use serde::de::IgnoredAny;
+
+use super::{Client, Error, json, read};
+use crate::api::{
+    self, Item, ItemId, Items, Operation, Operations, Refusal, Thread, ThreadId, Threads,
+};
+
+impl Client {
+    /// Does operations one after another, up to the first that is refused, which is an error. Those that
+    /// were done before are passed over, so it is safe to ask again where no answer came.
+    pub fn operate(&self, operations: Vec<Operation>, limit: Duration) -> Result<(), Error> {
+        let of = operations.len();
+        let body = json(&Operations { operations });
+        let (status, body) = self.exchange(Method::POST, api::OPERATIONS, body, limit)?;
+        if status == StatusCode::CONFLICT {
+            let Refusal { error: why, done } =
+                serde_json::from_slice(&body).map_err(Error::Unreadable)?;
+            return Err(Error::OperationRefused { done, of, why });
+        }
+        read::<IgnoredAny>(status, &body).map(|_| ())
+    }
+
+    pub fn threads(&self, limit: Duration) -> Result<Vec<ThreadId>, Error> {
+        let Threads { threads } = self.get(api::THREADS, limit)?;
+        Ok(threads)
+    }
+
+    pub fn thread(&self, id: ThreadId, limit: Duration) -> Result<Thread, Error> {
+        self.get(&format!("{}/{id}", api::THREADS), limit)
+    }
+
+    /// The items at an address of a thread, which is of a turn, of an item, or of a run of either.
+    pub fn items_at(
+        &self,
+        thread: ThreadId,
+        address: Address,
+        limit: Duration,
+    ) -> Result<Vec<Item>, Error> {
+        let path = format!("{}/{thread}/items/{address}", api::THREADS);
+        let Items { items } = self.get(&path, limit)?;
+        Ok(items)
+    }
+
+    pub fn item(&self, id: ItemId, limit: Duration) -> Result<Item, Error> {
+        self.get(&format!("{}/{id}", api::ITEMS), limit)
+    }
+}

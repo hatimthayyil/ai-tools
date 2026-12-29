@@ -5,6 +5,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{BranchId, Item, ItemId, SegmentId, SessionId, SidethreadId, ThreadId, TurnId};
 
+/// `GET`: the [`Threads`]. Under it, `/<thread>` is a [`Thread`], and `/<thread>/items/<address>` the
+/// [`Items`] at an address of it, which is of a turn, of an item, or of a run of either.
+pub const THREADS: &str = "/v1/threads";
+
+/// `GET` of `/<item>` under it: the [`Item`].
+pub const ITEMS: &str = "/v1/items";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Threads {
     pub threads: Vec<ThreadId>,

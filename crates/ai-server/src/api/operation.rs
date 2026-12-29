@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{BranchId, ItemId, OperationId, SegmentId, SessionId, SidethreadId, ThreadId, TurnId};
 
+/// `POST` with [`Operations`]: does them and records them. It answers with [`Done`], or with 409 and a
+/// [`Refusal`] if one is refused.
+pub const OPERATIONS: &str = "/v1/operations";
+
 /// Operations to do one after another, up to the first that is refused.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

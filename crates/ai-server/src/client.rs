@@ -1,9 +1,13 @@
-//! The client: how a command of `ai` asks the server.
+//! The client: how a command of `ai` asks the server. The methods of each area are in a file of its own.
+
+mod status;
+mod store;
+mod threads;
 
 use std::{
     io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use axum::http::{
@@ -13,14 +17,11 @@ use axum::http::{
 use http_body_util::{BodyExt, Full};
 use hyper::{body::Bytes, client::conn::http1};
 use hyper_util::rt::TokioIo;
-use serde::{
-    Serialize,
-    de::{DeserializeOwned, IgnoredAny},
-};
+use serde::{Serialize, de::DeserializeOwned};
 use tokio::{net::UnixStream, runtime::Runtime, time::timeout};
 
 use crate::{
-    api::{self, Failure, Identity, Status, Stop},
+    api::Failure,
     lock::{self, Holder},
     socket,
 };
@@ -55,6 +56,9 @@ pub enum Error {
     TimedOut(Duration),
     #[error("The server answered {status}: {message}")]
     Refused { status: StatusCode, message: String },
+    /// None of the operations from this one on was done.
+    #[error("Operation {} of {of} was refused: {why}.", .done + 1)]
+    OperationRefused { done: usize, of: usize, why: String },
     #[error("The server, process {process_id}, was asked to stop and has not yet.")]
     NotStopped { process_id: u32 },
     #[error("Cannot tell whether a server runs for {data_folder}")]
@@ -94,84 +98,47 @@ impl Client {
         lock::holder(&self.data_folder).map_err(|cause| self.unknown(cause))
     }
 
-    pub fn status(&self, limit: Duration) -> Result<Status, Error> {
-        self.ask(Method::GET, api::STATUS, Vec::new(), limit)
+    fn get<T: DeserializeOwned>(&self, path: &str, limit: Duration) -> Result<T, Error> {
+        let (status, body) = self.exchange(Method::GET, path, Vec::new(), limit)?;
+        read(status, &body)
     }
 
-    /// Which server answers, also where it is of another version than this client.
-    pub fn identity(&self, limit: Duration) -> Result<Identity, Error> {
-        self.ask(Method::GET, api::STATUS, Vec::new(), limit)
-    }
-
-    /// Asks the server that is `process_id` to stop, and waits until it has, both within `limit`. It is no
-    /// error that it has stopped before, or that another server came after it, which goes on.
-    pub fn stop(&self, process_id: u32, limit: Duration) -> Result<(), Error> {
-        let start = Instant::now();
-        match self.post::<_, IgnoredAny>(api::STOP, &Stop { process_id }, limit) {
-            Ok(_)
-            | Err(Error::NoServer(_) | Error::NotListening { .. } | Error::Stopping { .. }) => {}
-            Err(Error::Refused { status, .. }) if status == StatusCode::CONFLICT => {}
-            Err(e) => return Err(e),
-        }
-        self.wait_until_stopped(process_id, limit.saturating_sub(start.elapsed()))
-    }
-
-    /// Waits until the server that is `process_id` has ended, up to `limit`. One that stops may take
-    /// [`FINISHING`](crate::server::FINISHING) and a little more.
-    pub fn wait_until_stopped(&self, process_id: u32, limit: Duration) -> Result<(), Error> {
-        match lock::wait_for_release(&self.data_folder, process_id, limit) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(Error::NotStopped { process_id }),
-            Err(cause) => Err(self.unknown(cause)),
-        }
-    }
-
-    fn post<B: Serialize, T: DeserializeOwned>(
+    fn post<T: DeserializeOwned>(
         &self,
-        path: &'static str,
-        body: &B,
+        path: &str,
+        body: &impl Serialize,
         limit: Duration,
     ) -> Result<T, Error> {
-        let body = serde_json::to_vec(body).expect("what the interface sends is JSON");
-        self.ask(Method::POST, path, body, limit)
+        let (status, body) = self.exchange(Method::POST, path, json(body), limit)?;
+        read(status, &body)
     }
 
-    fn ask<T: DeserializeOwned>(
+    fn exchange(
         &self,
         method: Method,
-        path: &'static str,
+        path: &str,
         body: Vec<u8>,
         limit: Duration,
-    ) -> Result<T, Error> {
+    ) -> Result<(StatusCode, Bytes), Error> {
         let request = Request::builder()
             .method(method)
             .uri(path)
             .header(HOST, "ai")
             .header(CONTENT_TYPE, "application/json")
             .body(Full::new(Bytes::from(body)))
-            .expect("the path is a constant of the interface");
+            .expect("ids and addresses can stand in a path as they are");
         self.runtime
             .block_on(async { timeout(limit, self.send(request)).await })
             .unwrap_or_else(|_| Err(self.not_serving(Some(Error::TimedOut(limit)))))
     }
 
-    async fn send<T: DeserializeOwned>(&self, request: Request<Full<Bytes>>) -> Result<T, Error> {
+    async fn send(&self, request: Request<Full<Bytes>>) -> Result<(StatusCode, Bytes), Error> {
         let stream = self.connect().await?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
         // It carries the request and the answer. What fails in it fails the request too.
         tokio::spawn(connection);
         let (head, body) = sender.send_request(request).await?.into_parts();
-        let body = body.collect().await?.to_bytes();
-        if !head.status.is_success() {
-            return Err(Error::Refused {
-                status: head.status,
-                message: match serde_json::from_slice::<Failure>(&body) {
-                    Ok(failure) => failure.error,
-                    Err(_) => String::from_utf8_lossy(&body).into_owned(),
-                },
-            });
-        }
-        serde_json::from_slice(&body).map_err(Error::Unreadable)
+        Ok((head.status, body.collect().await?.to_bytes()))
     }
 
     /// A connection to the server. With no socket, or one that nobody listens on, no server runs, or it
@@ -210,4 +177,22 @@ impl Client {
             (Ok(None), None) => Error::NoServer(data_folder),
         }
     }
+}
+
+fn json(body: &impl Serialize) -> Vec<u8> {
+    serde_json::to_vec(body).expect("what the interface sends is JSON")
+}
+
+/// What an answer says, or the failure that it tells of.
+fn read<T: DeserializeOwned>(status: StatusCode, body: &[u8]) -> Result<T, Error> {
+    if !status.is_success() {
+        return Err(Error::Refused {
+            status,
+            message: match serde_json::from_slice::<Failure>(body) {
+                Ok(failure) => failure.error,
+                Err(_) => String::from_utf8_lossy(body).into_owned(),
+            },
+        });
+    }
+    serde_json::from_slice(body).map_err(Error::Unreadable)
 }

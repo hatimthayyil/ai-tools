@@ -1,0 +1,42 @@
+//! The store as a whole: how it is, and its export.
+
+use std::path::PathBuf;
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+/// `POST`: brings the export up to date, and answers with the [`Export`].
+pub const EXPORT: &str = "/v1/export";
+
+/// The store of a server.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StoreStatus {
+    /// The device that it adds records as.
+    pub device: String,
+    /// How many records it holds, of every device.
+    pub records: u64,
+    pub snapshot: SnapshotStatus,
+    /// Why it takes no more records, once a snapshot found it damaged.
+    pub damage: Option<String>,
+}
+
+/// How the snapshots of the store go.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SnapshotStatus {
+    /// When the last one was taken; absent until the server has looked.
+    pub last: Option<Timestamp>,
+    /// Why the server's latest try at one failed, if it did.
+    pub failure: Option<String>,
+    /// Files in the export's folder of records that the export did not make.
+    pub strays: Vec<PathBuf>,
+}
+
+/// The complete export of the store, up to date.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Export {
+    pub folder: PathBuf,
+    /// The time that it is of.
+    pub time: Timestamp,
+    /// Files in its folder of records that it did not make.
+    pub strays: Vec<PathBuf>,
+}
