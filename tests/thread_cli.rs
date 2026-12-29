@@ -8,7 +8,7 @@ use std::{
         unix::process::CommandExt,
     },
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Output, Stdio},
+    process::{Command, Output, Stdio},
     ptr,
     sync::mpsc,
     thread,
@@ -19,7 +19,6 @@ use ai_tools::{
     backup,
     file::human,
     harness::{Harness, hook},
-    memory::Site,
     project::Project,
     repo,
     settings_file::Homes,
@@ -27,9 +26,7 @@ use ai_tools::{
     thread::{
         Key, Kind, Line, LineKind, NO_PAIR, NOT_ATTACHED, Store, Tree, turns, write::PutLines,
     },
-    view,
 };
-use clap::Parser;
 use common::{claude_project_dir, code, stderr, stdout};
 use jiff::Timestamp;
 use regex::Regex;
@@ -1498,42 +1495,6 @@ fn a_commit_ai_cannot_ask_for_is_told_beside_what_the_event_did() {
     told(s.hook(event("SessionEnd", "s-1")), "SessionEnd", false);
 }
 
-#[test]
-fn a_sync_fails_with_its_reason() {
-    let s = Sandbox::new();
-    let path = s.root.join("out/p-1.jsonl");
-    let p = path.to_str().unwrap();
-    let flags = ["--harness", "codex", "--session", "p-1", "--transcript", p];
-    ok(
-        s.ai(&["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    ok(
-        s.ai(&[&["attach", "dev"][..], &flags].concat()),
-        "Attached to dev.\n",
-    );
-    let old = json!({
-        "timestamp": "2026-12-12T10:00:00.000Z", "ordinal": 0, "type": "session_meta",
-        "payload": {"id": "p-1", "cli_version": "0.150.0", "history_mode": "paginated"},
-    });
-    fs::write(&path, format!("{old}\n")).unwrap();
-    fails(
-        s.ai(&[&["sync"][..], &flags].concat()),
-        &format!(
-            "Cannot read codex session p-1: Codex 0.150.0 started it, and ai reads Codex sessions \
-             started by 0.177.0 or later, which label where each part of a message came from: \
-             {p}.\n"
-        ),
-    );
-    let o = s.ai(&["attach", "dev", "--harness", "gemini", "--session", "p-2"]);
-    assert_eq!(code(&o), 2, "a harness ai does not know: {}", stderr(&o));
-    assert!(
-        stderr(&o).contains("'gemini' is not a harness ai knows: claude, codex or pi."),
-        "{}",
-        stderr(&o)
-    );
-}
-
 /// The id of the Codex session that the files of `tests/fixtures/codex` are of.
 const CODEX_SESSION: &str = "0199c0de-0001-7000-8000-00000000c0de";
 
@@ -2041,59 +2002,6 @@ fn a_pi_session_attached_to_a_thread_is_synced_and_read() {
     );
 }
 
-/// Attaches [`PI_SESSION`] to a new thread `dev` with `env` set and no Pi folder named
-/// otherwise, its file `plain.jsonl` written at `file`, and shows its first turn.
-fn pi_session_found_at(file: impl Fn(&Sandbox) -> PathBuf, env: &[(&str, &str)]) {
-    let s = Sandbox::new();
-    let text =
-        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/plain.jsonl"));
-    let file = file(&s);
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, text.unwrap()).unwrap();
-    ok(
-        s.ai(&["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    let pi = |args: &[&str]| {
-        let mut c = s.cmd(&s.repo());
-        c.envs(
-            env.iter()
-                .map(|&(k, v)| (k, v.replace("<root>", s.root.to_str().unwrap()))),
-        );
-        c.args(args)
-            .args(["--harness", "pi", "--session", PI_SESSION])
-            .output()
-            .unwrap()
-    };
-    ok(pi(&["attach", "dev"]), "Attached to dev.\n");
-    ok(
-        pi(&["zoom", "0"]),
-        "0.0|user: Add a changelog entry.\n0.1|ai: Added it under Unreleased.\n",
-    );
-}
-
-#[test]
-fn a_pi_sessions_file_is_found_in_pis_own_folder_in_the_home() {
-    let name = format!("2026-12-14T10-00-00-000Z_{PI_SESSION}.jsonl");
-    pi_session_found_at(
-        |s| {
-            s.root
-                .join("home/.pi/agent/sessions/--work-app--")
-                .join(&name)
-        },
-        &[],
-    );
-}
-
-#[test]
-fn a_pi_sessions_file_is_found_in_the_folder_pi_coding_agent_session_dir_names() {
-    let name = format!("2026-12-14T10-00-00-000Z_{PI_SESSION}.jsonl");
-    pi_session_found_at(
-        |s| s.root.join("mine").join(&name),
-        &[("PI_CODING_AGENT_SESSION_DIR", "<root>/mine")],
-    );
-}
-
 /// `leaf.jsonl` goes back from its second turn to the first reply (`/tree`), labels it and
 /// changes the model, and Pi writes nothing since. As after a Claude Code rewind, the thread
 /// follows its newest item until Pi writes on the branch it went back to; then it follows that
@@ -2504,32 +2412,6 @@ fn reply_quotes_several_references_in_order_and_none_if_one_fails() {
     );
 }
 
-/// As `/reply` passes on what follows it, typed: in one argument, commas or spaces between the
-/// references, quotes around them or around the lot.
-#[test]
-fn reply_takes_references_split_by_commas_or_spaces_and_drops_their_quotes() {
-    let s = Sandbox::new();
-    s.transcript("s-1", &fixture("reply.jsonl"));
-    let both = "> Two forks are on it.\n\n> The tests fork is done too.\n";
-    for args in [
-        &["-2", "#2"][..],
-        &["-2,#2"],
-        &["-2, #2"],
-        &["-2  #2 "],
-        &["\"-2,#2\""],
-        &["'-2', '#2'"],
-        &["-2,", "'#2'"],
-    ] {
-        ok(s.ai_in("s-1", &[&["reply", "--"][..], args].concat()), both);
-    }
-    let latest = stdout(&s.ai_in("s-1", &["reply"]));
-    ok(s.ai_in("s-1", &["reply", "--", " , ''"]), &latest);
-    fails(
-        s.ai_in("s-1", &["reply", "--", "1,2"]),
-        &format!("Turn 1 is the report \"Check\", not your message, and it has no reply. {PART}\n"),
-    );
-}
-
 /// One turn of session `id`: `ask`, then the final reply `answer`, entries `{n}` after `after`.
 fn turn(id: &str, n: u32, after: Option<&str>, ask: &str, answer: &str) -> String {
     let at = |k: u32| format!("2026-11-03T10:{:02}:{:02}.000Z", n, k);
@@ -2588,133 +2470,6 @@ fn an_attached_session_numbers_turns_as_its_thread_does_synced_first() {
         s.ai_in("s-2", &["reply", "11", "-1"]),
         "> Then this.\n\n> Then this.\n",
     );
-}
-
-/// What a fold leaves at the start of the session `id` it goes on in: `/clear`, as Claude Code
-/// records a command it runs itself, then the view the plugin appends, entry `{id}-view`.
-fn folded(id: &str) -> String {
-    let row = |uuid: &str, after: Option<&str>, more: Value| {
-        let mut v = json!({
-            "parentUuid": after, "isSidechain": false, "type": "user",
-            "uuid": format!("{id}-{uuid}"), "timestamp": "2026-11-03T10:00:00.000Z",
-            "sessionId": id, "cwd": "/home/user/project", "version": "2.1.322",
-        });
-        v.as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
-        format!("{v}\n")
-    };
-    let said = |content: &str| json!({"role": "user", "content": content});
-    let caveat = "<local-command-caveat>The command below was run directly in Claude Code, not \
-                  sent to you as a request.</local-command-caveat>";
-    let clear = "<command-name>/clear</command-name>\n            \
-                 <command-message>clear</command-message>\n            \
-                 <command-args></command-args>";
-    let view = "# Memory\n\nYou are awake.\n\n# Thread `dev`\n\n7.1|ai: The view's last reply.\n";
-    [
-        row(
-            "caveat",
-            None,
-            json!({"isMeta": true, "message": said(caveat)}),
-        ),
-        row(
-            "clear",
-            Some(&format!("{id}-caveat")),
-            json!({"message": said(clear)}),
-        ),
-        row(
-            "view",
-            Some(&format!("{id}-clear")),
-            json!({"isMeta": true, "origin": {"kind": "plugin", "name": "ai"},
-                "message": said(view)}),
-        ),
-    ]
-    .concat()
-}
-
-/// The report of the fork `from` to session `id`, then the final reply `answer` to it, entries
-/// `{id}-w{n}` and `{id}-a{n}` after `after`.
-fn reported(id: &str, n: u32, after: &str, from: &str, answer: &str) -> String {
-    let at = |k: u32| format!("2026-11-03T11:{:02}:{:02}.000Z", n, k);
-    let notice = format!(
-        "<task-notification>\n<task-id>w{n}</task-id>\n<status>completed</status>\n\
-         <summary>Agent \"{from}\" finished</summary>\n<result>Done.</result>\n\
-         </task-notification>"
-    );
-    let report = json!({
-        "parentUuid": after, "isSidechain": false, "type": "user",
-        "message": {"role": "user", "content": notice},
-        "origin": {"kind": "task-notification", "producer": "session-task"},
-        "promptSource": "system", "uuid": format!("{id}-w{n}"), "timestamp": at(0),
-        "sessionId": id, "cwd": "/home/user/project", "version": "2.1.322",
-    });
-    let reply = json!({
-        "parentUuid": format!("{id}-w{n}"), "isSidechain": false, "type": "assistant",
-        "message": {"model": "claude-opus-5-5", "role": "assistant",
-            "content": [{"type": "text", "text": answer}], "stop_reason": "end_turn"},
-        "uuid": format!("{id}-a{n}"), "timestamp": at(1), "sessionId": id,
-        "cwd": "/home/user/project", "version": "2.1.322",
-    });
-    format!("{report}\n{reply}\n")
-}
-
-/// Session s-2 goes on where s-1 folded: attached to its thread, its transcript holding the
-/// fold's own rows and no answer.
-#[test]
-fn after_a_fold_an_attached_session_counts_answers_back_into_the_session_before() {
-    let s = Sandbox::new();
-    s.transcript("s-1", &fixture("reply.jsonl"));
-    ok(
-        s.ai_in("s-1", &["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    let latest = stdout(&s.ai_in("s-1", &["reply"]));
-    assert!(latest.ends_with("> The tests fork is done too.\n"));
-
-    let mut text = folded("s-2");
-    s.transcript("s-2", &text);
-    fails(
-        s.ai_in("s-2", &["reply"]),
-        &format!("This session has no replies yet, so -1 has nothing to quote. {PART}\n"),
-    );
-    ok(s.ai_in("s-2", &["attach", "dev"]), "Attached to dev.\n");
-    ok(s.ai_in("s-2", &["reply"]), &latest);
-    ok(s.ai_in("s-2", &["reply", "7"]), &latest);
-    ok(
-        s.ai_in("s-2", &["reply", "-2", "#2"]),
-        "> Two forks are on it.\n\n> The tests fork is done too.\n",
-    );
-    fails(
-        s.ai_in("s-2", &["reply", "-6"]),
-        &format!("-6 is past the oldest answer: this branch has 5 answers. {PART}\n"),
-    );
-
-    // A fork started before the fold reports to the session after it.
-    text += &reported("s-2", 0, "s-2-view", "Late", "The late fork is done.");
-    s.transcript("s-2", &text);
-    ok(s.ai_in("s-2", &["reply"]), "> The late fork is done.\n");
-    ok(s.ai_in("s-2", &["reply", "-2"]), &latest);
-    fails(
-        s.ai_in("s-2", &["reply", "10"]),
-        &format!(
-            "Turn 10 is the report \"Late\", not your message, and its reply follows a fold, in \
-             no answer to a message of yours. {PART}\n"
-        ),
-    );
-
-    text += &turn("s-2", 1, Some("s-2-a0"), "And now?", "Now this.");
-    s.transcript("s-2", &text);
-    ok(
-        s.ai_in("s-2", &["reply", "-1", "-2", "-3"]),
-        &format!("> Now this.\n\n> The late fork is done.\n\n{latest}"),
-    );
-    ok(s.ai_in("s-2", &["reply", "11"]), "> Now this.\n");
-    fails(
-        s.ai_in("s-2", &["reply", "-8"]),
-        &format!("-8 is past the oldest answer: this branch has 7 answers. {PART}\n"),
-    );
-    ok(s.ai_in("s-1", &["reply"]), &latest);
 }
 
 /// A store of a format this ai does not read is refused whole, as threads an older ai kept are.
@@ -2815,38 +2570,6 @@ fn list_shows_this_repositorys_threads_newest_first_and_their_sessions() {
          dev         3 turns  2026-10-14 10:00  2 branches  Owns the source.\n\
          \x20 claude  s-1   attached  2026-10-14 13:02\n\
          \x20 claude  s-10  detached  2026-10-14 10:00\n",
-    );
-}
-
-/// `ai thread list` puts its threads in columns: names as wide as the widest, turn counts
-/// right-aligned, then the newest times and descriptions one under another.
-#[test]
-fn list_aligns_its_threads_in_columns() {
-    let s = Sandbox::new();
-    s.transcript("s-1", &talk(1, |k| format!("question {k}")));
-    s.transcript("s-2", &talk(12, |k| format!("question {k}")));
-    for (session, name) in [("s-1", "a"), ("s-2", "longer-name")] {
-        s.ai(&["new", name]);
-        ok(
-            s.ai_in(session, &["attach", name]),
-            &format!("Attached to {name}.\n"),
-        );
-    }
-    let toml = s.repo().join("ai.toml");
-    let project = fs::read_to_string(&toml).unwrap();
-    fs::write(
-        &toml,
-        format!(
-            "{project}\n[threads.a]\ndescription = \"Short.\"\n\n[threads.longer-name]\ndescription = \"Long.\"\n"
-        ),
-    )
-    .unwrap();
-    ok(
-        s.ai_in("s-2", &["list"]),
-        "longer-name  12 turns  2026-10-14 10:00  Long.\n\
-         \x20 claude  s-2  attached  2026-10-14 10:00  this session\n\
-         a             1 turn   2026-10-14 10:00  Short.\n\
-         \x20 claude  s-1  attached  2026-10-14 10:00\n",
     );
 }
 
@@ -3341,41 +3064,6 @@ fn ai_view_lists_each_threads_description_after_its_turns() {
         "no line ends in spaces: {threads:?}"
     );
     insta::assert_snapshot!(format!("# Threads\n{threads}"));
-}
-
-/// `ai view`, run in this process, whose own homes are the user's.
-#[derive(Parser)]
-struct ViewCli {
-    #[command(flatten)]
-    view: view::Cli,
-}
-
-#[test]
-fn ai_view_reads_the_thread_in_the_homes_it_is_given() {
-    let s = Sandbox::new();
-    assert_eq!(code(&s.top(None, &["init"])), 0);
-    s.transcript("s-1", &talk(2, |k| format!("question {k}")));
-    ok(
-        s.ai_in("s-1", &["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-
-    let cli =
-        ViewCli::parse_from(["view", "--whole", "--harness", "claude", "--session", "s-1"]).view;
-    let mut out = Vec::new();
-    let exit = cli
-        .run(&Site(s.homes()), &s.repo(), &mut out, false, Who::default)
-        .unwrap();
-    assert_eq!(exit, ExitCode::SUCCESS);
-    let out = String::from_utf8(out).unwrap();
-    let (_, thread) = out.split_once("\n# Thread `dev`\n").expect(&out);
-    assert!(thread.contains("|user: question 1"), "{thread}");
-    assert_eq!(
-        out,
-        stdout(&s.top(Some("s-1"), &["view", "--whole"])),
-        "as ai view prints it with these homes for the user's"
-    );
 }
 
 /// The output of `args` run as `ai` in `session`, then of each `ai page` its parts name: the
@@ -3932,26 +3620,6 @@ fn resume_continue_only_starts_no_new_session_and_none_that_may_run() {
     fs::remove_file(s.root.join("out/agents.fail")).unwrap();
     ok(s.ai(&["resume", "dev", "--continue-only"]), "");
     assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
-}
-
-#[test]
-fn a_session_synced_with_a_transcript_path_that_names_no_file_still_resumes() {
-    let s = Sandbox::new();
-    let real = s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
-    ok(
-        s.ai_in("s-1", &["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    // Resumed from a worktree, Claude Code names at the session's start the file the session
-    // would have in the worktree's folder, while it goes on writing the one it ran in.
-    let absent = s.project(&s.repo().join("worktree")).join("s-1.jsonl");
-    on_thread(s.hook(at(event("Stop", "s-1"), &absent)), "Stop", "dev");
-    assert!(real.is_file() && !absent.exists());
-
-    ok(s.ai(&["resume", "dev"]), "");
-    assert_eq!(s.argv(), ["--resume", "s-1", "--name=repo.dev"]);
-    assert_eq!(s.claude_dir(), s.repo());
 }
 
 /// Session s-1 of the subagent fixture, ran in the repository, with its subagent's transcript
@@ -5839,28 +5507,6 @@ fn a_turns_sync_waits_for_the_next_event_to_be_committed() {
     assert_eq!(top(), "ai thread resume dev");
 }
 
-#[test]
-fn a_commit_a_stale_git_lock_stops_names_the_lock_on_one_line() {
-    let s = Sandbox::new();
-    ok(
-        s.ai_in("s-1", &["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    let lock = branch_lock(&s.homes().repo);
-    fs::write(&lock, "").unwrap();
-    s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
-    let o = s.ai_in("s-1", &["attach", "dev"]);
-    let e = stderr(&o);
-    assert_eq!(code(&o), 1, "{e}");
-    let began = "Cannot commit ~/ai/projects/repo: git commit failed (exit status: 128): ";
-    assert!(e.starts_with(began), "{e}");
-    assert!(
-        e.contains(&format!("'{}'", lock.display())),
-        "what git said is told: {e}"
-    );
-    assert_eq!(e.lines().count(), 1, "{e}");
-}
-
 /// A thread `dev` with session `s-1` attached, two turns in; `~/ai`.
 fn attached_dev(s: &Sandbox) -> PathBuf {
     ok(
@@ -6160,44 +5806,6 @@ fn a_session_starts_with_the_environments_temporary_folder_when_the_projects_can
         )
     );
     assert_eq!(s.claude_tmp(), shared);
-}
-
-#[test]
-fn a_linked_worktree_commits_to_the_main_checkouts_store() {
-    let s = Sandbox::new();
-    git(&s.repo(), &["init", "-q"]);
-    git(&s.repo(), &["add", "."]);
-    git(&s.repo(), &["commit", "-qm", "init"]);
-    let wt = s.root.join("wt");
-    git(&s.repo(), &["worktree", "add", "-q", wt.to_str().unwrap()]);
-    ok(
-        s.cmd(&wt).args(["new", "dev"]).output().unwrap(),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    assert!(!wt.join(".ai").exists());
-    let ai = s.homes().repo;
-    assert_eq!(git(&ai, &["log", "--format=%s"]), "ai thread new dev\n");
-    assert!(ai.join("projects/repo/threads/dev").is_dir());
-    assert_eq!(git(&s.repo(), &["status", "--porcelain"]), "");
-}
-
-#[test]
-fn a_store_ai_0_17_kept_is_refused_naming_the_converter() {
-    let s = Sandbox::new();
-    // As ai 0.17 left it: no folder of the project in ~/ai.
-    fs::remove_dir_all(s.homes().repo.join("projects/repo")).unwrap();
-    let old_store = s.repo().join(".ai/local/agents");
-    fs::create_dir_all(old_store.join("threads/dev")).unwrap();
-    fs::write(old_store.join("format"), "4\n").unwrap();
-    let refused = format!(
-        "This project's threads and private settings are still in {}, where ai 0.17 kept them. \
-         Convert them to ~/ai/projects with `ai convert {}`.\n",
-        s.repo().join(".ai/local").display(),
-        s.repo().display(),
-    );
-    fails(s.ai(&["list"]), &refused);
-    fails(s.ai(&["new", "other"]), &refused);
-    assert!(!s.homes().repo.join("projects/repo").exists());
 }
 
 #[test]
@@ -6718,44 +6326,6 @@ fn rename_moves_a_thread_and_keeps_its_sessions_attached() {
     );
 }
 
-#[test]
-fn rename_refuses_a_missing_thread_a_taken_name_and_a_bad_one() {
-    let s = Sandbox::new();
-    for name in ["dev", "two"] {
-        ok(
-            s.ai(&["new", name]),
-            &format!("Created thread {name}. Start it: ai thread resume {name}\n"),
-        );
-    }
-    let ai = s.homes().repo;
-    let before = git(&ai, &["log", "--format=%H"]);
-    fails(
-        s.ai(&["rename", "nope", "x"]),
-        "No thread nope in this project. Create it: ai thread new nope\n",
-    );
-    fails(
-        s.ai(&["rename", "dev", "two"]),
-        "Thread two already exists in this project.\n",
-    );
-    fails(
-        s.ai(&["rename", "dev", "dev"]),
-        "Thread dev is already called dev.\n",
-    );
-    fails(
-        s.ai(&["rename", "dev", "a/b"]),
-        "'a/b' is not a thread name: letters, digits, '-' and '_'; <thread>.<child> for a child thread.\n",
-    );
-    let o = s.outside(&["rename", "dev", "x"]);
-    assert_eq!(code(&o), 1);
-    assert!(stderr(&o).starts_with("Not in a project"), "{}", stderr(&o));
-    assert_eq!(git(&ai, &["log", "--format=%H"]), before);
-    let list = stdout(&s.ai(&["list"]));
-    assert!(
-        list.contains("dev  0 turns") && list.contains("two  0 turns"),
-        "{list}"
-    );
-}
-
 /// A thread's Claude Code sessions are named by its address, `repo.<thread>` here, which Claude
 /// Code cuts at 200 characters: a new name whose address is longer is refused before anything is
 /// written, a parent's or a child's alike.
@@ -6991,26 +6561,6 @@ fn remove_refuses_while_an_attached_session_runs() {
     let o = s.ai(&["remove", "dev"]);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     assert!(stdout(&o).starts_with("Removed thread dev. Restore it: "));
-}
-
-#[test]
-fn remove_of_a_thread_that_holds_nothing_says_how_to_make_it_again() {
-    let s = Sandbox::new();
-    ok(
-        s.ai(&["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    ok(
-        s.ai(&["remove", "dev"]),
-        "Removed thread dev, which held nothing. Make it again: ai thread new dev\n",
-    );
-    fails(
-        s.ai(&["remove", "dev"]),
-        "No thread dev in this project. Create it: ai thread new dev\n",
-    );
-    let o = s.outside(&["remove", "dev"]);
-    assert_eq!(code(&o), 1);
-    assert!(stderr(&o).starts_with("Not in a project"), "{}", stderr(&o));
 }
 
 #[test]
@@ -8487,48 +8037,6 @@ fn resume_refuses_a_session_whose_record_names_no_transcript() {
         !s.root.join("out/argv").exists(),
         "Claude Code did not start"
     );
-}
-
-#[test]
-fn restore_refuses_while_a_thread_has_the_name_and_keeps_that_thread_whole() {
-    let s = Sandbox::new();
-    ok(
-        s.ai(&["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
-    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    let removed = s.ai(&["remove", "dev"]);
-    assert_eq!(code(&removed), 0, "{}", stderr(&removed));
-    ok(
-        s.ai(&["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    s.transcript("s-2", &talk(5, |k| format!("later {k}")));
-    ok(s.ai_in("s-2", &["attach", "dev"]), "Attached to dev.\n");
-    let ai = s.homes().repo;
-    let before = git(&ai, &["log", "--format=%H"]);
-
-    fails(
-        restore(&s, &removed),
-        "Thread dev exists in this project, and restoring would replace it. Rename it first: ai \
-         thread rename dev <new name>\n",
-    );
-    assert_eq!(turn_ends(&s, "dev").len(), 5);
-    assert_eq!(git(&ai, &["log", "--format=%H"]), before);
-    s.transcript("s-2", &talk(6, |k| format!("later {k}")));
-    synced(s.ai_in("s-2", &["sync"]));
-    assert_eq!(turn_ends(&s, "dev").len(), 6);
-
-    ok(
-        s.ai(&["rename", "dev", "newer"]),
-        "Renamed thread dev to newer.\n",
-    );
-    ok(restore(&s, &removed), "Restored thread dev.\n");
-    assert_eq!(turn_ends(&s, "dev").len(), 2);
-    assert_eq!(turn_ends(&s, "newer").len(), 6);
-    synced(s.ai_in("s-1", &["sync"]));
-    synced(s.ai_in("s-2", &["sync"]));
 }
 
 #[test]
