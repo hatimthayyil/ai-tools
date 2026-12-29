@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ai_core::thread::{self as core, Id, Segment, Sidethread, State, view};
+use ai_core::thread_v1::{self as core, Id, Segment, Sidethread, State, view};
 use app_core::ThreadId;
 use maud::{DOCTYPE, Html, html};
 use serde_json::Value;

@@ -17,7 +17,7 @@ mod watch;
 
 use std::sync::Arc;
 
-use ai_core::thread::Id;
+use ai_core::thread_v1::Id;
 use app_core::ThreadId;
 use axum::{
     Router,

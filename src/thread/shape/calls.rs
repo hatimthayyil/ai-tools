@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ai_core::thread::Id;
+use ai_core::thread_v1::Id;
 use jiff::Timestamp;
 use serde_json::Value;
 

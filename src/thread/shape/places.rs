@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use ai_core::thread::{Id, Segment, item_number, segments_of_trunk, turn_number, view};
+use ai_core::thread_v1::{Id, Segment, item_number, segments_of_trunk, turn_number, view};
 
 use super::Shape;
 

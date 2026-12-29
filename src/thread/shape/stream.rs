@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use ai_core::thread::Id;
+use ai_core::thread_v1::Id;
 use anyhow::Result;
 use jiff::Timestamp;
 
