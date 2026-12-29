@@ -46,3 +46,26 @@ pub struct Failure {
     /// What went wrong, in a sentence for the user.
     pub error: String,
 }
+
+/// The store of a server.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StoreStatus {
+    /// The device that it adds records as.
+    pub device: String,
+    /// How many records it holds, of every device.
+    pub records: u64,
+    pub snapshot: SnapshotStatus,
+    /// Why it takes no more records, once a snapshot found it damaged.
+    pub damage: Option<String>,
+}
+
+/// How the snapshots of the store go.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SnapshotStatus {
+    /// When the last one was taken; absent until the server has looked.
+    pub last: Option<Timestamp>,
+    /// Why the server's latest try at one failed, if it did.
+    pub failure: Option<String>,
+    /// Files in the export's folder of records that the export did not make.
+    pub strays: Vec<PathBuf>,
+}

@@ -38,10 +38,15 @@ dependencies = [
  "jiff",
  "libc",
  "listenfd",
+ "mti",
+ "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

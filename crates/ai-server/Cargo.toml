@@ -17,7 +17,14 @@ hyper-util = { version = "0.1.21", features = ["tokio"] }
 jiff = { version = "0.2.37", features = ["serde"] }
 libc = "0.2.190"
 listenfd = "1.0.2"
+mti = "1.1.2"
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "fallible_uint", "hooks"] }
+rustix = { version = "1.1.5", features = ["system"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = { version = "1.0.151", features = ["raw_value"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+uuid = { version = "1.28.0", features = ["v5"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
