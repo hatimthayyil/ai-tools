@@ -42,7 +42,7 @@ use crate::{
     settings_file::{FILE, Homes},
     summariser::{self, Backend, WAIT},
     tell::{gather, tell},
-    text::{plural, word},
+    text::{once, plural, word},
     thread::{
         complete,
         id::Id,
@@ -550,17 +550,6 @@ impl Targets {
     }
 }
 
-/// `names`, each where it first comes.
-fn once(names: Vec<String>) -> Vec<String> {
-    let mut once: Vec<String> = Vec::new();
-    for n in names {
-        if !once.contains(&n) {
-            once.push(n);
-        }
-    }
-    once
-}
-
 /// A session a command names.
 #[derive(Clone)]
 struct Current {
@@ -599,14 +588,6 @@ impl Session {
             transcript: self.transcript,
         }))
     }
-}
-
-/// Every harness whose sessions ai can start and resume, in the order of [`Harness::ALL`].
-fn runnable() -> Vec<Harness> {
-    Harness::ALL
-        .into_iter()
-        .filter(|h| h.adapter().launcher().is_some())
-        .collect()
 }
 
 /// `--harness` with each of `harnesses`, as an error offers them: `--harness claude or --harness
@@ -1120,9 +1101,9 @@ fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<Exi
         Ok(None) => format!(
             "No ai.toml sets [thread] harness, the harness its first session starts in: choose \
              one with `ai init`, or start it now: {}",
-            flags(Some(&resume), &runnable())
+            flags(Some(&resume), &Harness::runnable())
         ),
-        _ => format!("Start it: {}", flags(Some(&resume), &runnable())),
+        _ => format!("Start it: {}", flags(Some(&resume), &Harness::runnable())),
     };
     writeln!(out, "Created thread {name}. {start}")?;
     Ok(ExitCode::SUCCESS)
@@ -1777,7 +1758,7 @@ fn resume(
                 "Thread {name}'s newest session is a {} one, a harness this ai does not know. \
                  Start a new session in one it can run: {}",
                 b.harness,
-                flags(Some(&command), &runnable())
+                flags(Some(&command), &Harness::runnable())
             )
         })?,
         (None, None) => match Table::first_harness(&store.settings())? {
@@ -1791,7 +1772,7 @@ fn resume(
                     "Thread {name} has no session to continue, and no ai.toml sets [thread] \
                      harness, the harness a thread's first session starts in. Choose one with \
                      `ai init`, or name one: {}",
-                    flags(Some(&command), &runnable())
+                    flags(Some(&command), &Harness::runnable())
                 )
             }
         },
@@ -1817,7 +1798,7 @@ fn resume(
         };
         bail!(
             "{from}. ai thread cannot {verb} {h} sessions yet. {instead}: {}",
-            flags(Some(&command), &runnable())
+            flags(Some(&command), &Harness::runnable())
         )
     };
     let b = match (continued, &newest) {

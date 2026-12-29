@@ -66,6 +66,14 @@ impl Harness {
         }
     }
 
+    /// Every harness whose sessions ai can start and resume, in the order of [`Harness::ALL`].
+    pub(crate) fn runnable() -> Vec<Harness> {
+        Harness::ALL
+            .into_iter()
+            .filter(|h| h.adapter().launcher().is_some())
+            .collect()
+    }
+
     /// What answers for it: the one place a harness is matched to its module.
     pub fn adapter(self) -> &'static dyn Adapter {
         match self {

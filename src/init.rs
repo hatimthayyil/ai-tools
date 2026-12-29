@@ -19,7 +19,7 @@ use crate::{
     project::Project,
     prompt,
     settings::Settings,
-    settings_file::{FILE, Homes},
+    settings_file::{FILE, Homes, same},
     text::plural,
     thread::{complete, user_harness, write_user_harness},
 };
@@ -161,17 +161,9 @@ fn memory_step(
     })
 }
 
-/// The harnesses ai can start a session in.
-fn runnable() -> Vec<Harness> {
-    Harness::ALL
-        .into_iter()
-        .filter(|h| h.adapter().launcher().is_some())
-        .collect()
-}
-
 /// `ai init --harness <name>` for each harness ai can start, as a line offers them.
 fn choices() -> String {
-    runnable()
+    Harness::runnable()
         .iter()
         .map(|h| format!("ai init --harness {h}"))
         .collect::<Vec<_>>()
@@ -216,12 +208,15 @@ fn harness_step(
             ));
         }
         (None, None, None, Some(ask)) => {
-            let found: Vec<Harness> = runnable().into_iter().filter(|h| on_path(*h)).collect();
+            let found: Vec<Harness> = Harness::runnable()
+                .into_iter()
+                .filter(|h| on_path(*h))
+                .collect();
             if found.is_empty() {
                 return Ok(format!(
                     "Harness: not chosen, as no harness ai can start is on PATH ({}). Install \
                      one and run ai init again, or choose one with {}.",
-                    runnable()
+                    Harness::runnable()
                         .iter()
                         .map(|h| h.name())
                         .collect::<Vec<_>>()
@@ -304,15 +299,6 @@ fn project_step(homes: &Homes, cwd: &Path) -> Result<String> {
         false => format!("Project: {}, {}, at {at}.", p.name, p.id),
         true => format!("Project: made {at} the project {}, {}.", p.name, p.id),
     })
-}
-
-/// Whether `a` and `b` are the same directory.
-fn same(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (fs::canonicalize(a), fs::canonicalize(b)),
-            (Ok(a), Ok(b)) if a == b
-        )
 }
 
 /// Whether `dir` is `top` or inside it.

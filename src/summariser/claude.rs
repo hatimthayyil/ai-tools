@@ -45,8 +45,8 @@ pub fn find() -> Result<OsString> {
 }
 
 /// `claude -p` with the flags every call shares: stream-json both ways, isolated from the
-/// user's settings, 5-minute cache marks. Callers add their own flags after `--tools`.
-pub fn command(program: &OsStr, model: &str, effort: &str, system: &Path, tools: &str) -> Command {
+/// user's settings, no tools, 5-minute cache marks. Its caller adds flags of its own.
+fn command(program: &OsStr, model: &str, effort: &str, system: &Path) -> Command {
     let mut c = Command::new(program);
     c.args(["-p", "--model", model, "--effort", effort])
         .args([
@@ -64,7 +64,7 @@ pub fn command(program: &OsStr, model: &str, effort: &str, system: &Path, tools:
         ])
         .arg("--system-prompt-file")
         .arg(system)
-        .args(["--tools", tools])
+        .args(["--tools", ""])
         .env("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -403,7 +403,7 @@ impl ClaudeCode {
     /// This backend's `claude -p` for session `session`, without tools, in safe mode, its
     /// system prompt read from `system_file`.
     pub fn command(&self, system_file: &Path, session: &str) -> Command {
-        let mut c = command(&self.program, &self.model, &self.effort, system_file, "");
+        let mut c = command(&self.program, &self.model, &self.effort, system_file);
         c.args(["--safe-mode", "--session-id", session]);
         c
     }

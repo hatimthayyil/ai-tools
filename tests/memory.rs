@@ -16,7 +16,7 @@ use ai_tools::{
     memory::{
         Append, Cli, Compactor, Config, CopyTree, Event, Field, GaveUp, HIDDEN, Kind, LONG_PROMPT,
         Mem, Message, Meta, Options, PLACEHOLDER, Place, PutNode, REMIND_EVERY, REMINDER, RETRY,
-        Runtime, Site, Store, View, zoom,
+        Runtime, Site, Snapshot, Store, View, zoom,
     },
     repo,
     settings_file::Homes,
@@ -57,6 +57,14 @@ fn is_day(l: &str) -> bool {
     l.len() == 10 && l.parse::<jiff::civil::Date>().is_ok()
 }
 
+/// What line `id+n` of `snap` opens into, less the date header over messages of one day.
+fn zoomed(snap: &Snapshot, id: u64, n: u64) -> Option<String> {
+    let text = zoom(snap, id, n, &Meta::default()).unwrap()?;
+    let (day, lines) = text.split_once('\n').unwrap();
+    assert!(is_day(day), "{text}");
+    Some(lines.into())
+}
+
 struct Out {
     code: u8,
     stdout: String,
@@ -71,7 +79,6 @@ fn runtime(backend: Arc<dyn Backend>) -> Runtime {
         opts: opts(),
         config: Box::new(|| Ok(quiet(Config::default()))),
         summariser: Box::new(|| Ok(Default::default())),
-        before_release: Box::new(|| {}),
         stdin: Box::new(|| Ok(String::new())),
         views: Box::new(|| Ok(views())),
         who: Box::new(ai_tools::memory::prov::Told::default),
@@ -394,9 +401,8 @@ impl Conversation for FakeConv {
 }
 
 fn compactor<'s>(s: &'s Store, fake: &Arc<Fake>, opts: Options) -> Compactor<'s> {
-    Compactor::new(s, Arc::new(Model(fake.clone())), opts)
-        .unwrap()
-        .expect("the lock is free")
+    let lock = s.try_lock().unwrap().expect("the lock is free");
+    Compactor::locked(s, Arc::new(Model(fake.clone())), opts, lock).unwrap()
 }
 
 fn opts() -> Options {
@@ -486,7 +492,7 @@ fn short_messages_are_their_own_nodes() {
         "the merge of a long line and a full one is not free"
     );
     assert_eq!(
-        zoom(&snap, 2, 2, None).unwrap().unwrap(),
+        zoomed(&snap, 2, 2).unwrap(),
         format!("2|{HIDDEN}\n3|{line}")
     );
     let (built, _) = PutNode {
@@ -506,7 +512,7 @@ fn short_messages_are_their_own_nodes() {
     .unwrap();
     assert!(again.is_empty(), "built nodes never change");
     assert_eq!(
-        zoom(&s.snapshot().unwrap(), 0, 4, None).unwrap().unwrap(),
+        zoomed(&s.snapshot().unwrap(), 0, 4).unwrap(),
         format!("0|user: hi there\n1|ai: hello\n2|{HIDDEN}\n3|{line}"),
         "a line over a free half and a merged half opens into all four messages"
     );
@@ -550,7 +556,7 @@ fn zoom_opens_two_levels() {
     .apply(&s)
     .unwrap();
     let snap = s.snapshot().unwrap();
-    let z = |id, n| zoom(&snap, id, n, None).unwrap();
+    let z = |id, n| zoomed(&snap, id, n);
     let pair = |i: u64| format!("user: w{i} m user: w{} m", i + 1);
     let four = |i: u64| format!("{} {}", pair(i), pair(i + 2));
     assert_eq!(z(1, 1).unwrap(), "1|user: w1\nm");
@@ -602,12 +608,8 @@ fn zoom_opens_two_levels() {
     let ts = snap.message(0).unwrap().ts;
     let day = format!("{}-{}-{}", &ts[..4], &ts[4..6], &ts[6..8]);
     assert_eq!(
-        zoom(&snap, 0, 2, Some(&meta)).unwrap().unwrap(),
+        zoom(&snap, 0, 2, &meta).unwrap().unwrap(),
         format!("{day}\n0|user|-|user: w0 m\n1|user|-|user: w1 m")
-    );
-    assert_eq!(
-        zoom(&snap, 16, 1, Some(&Meta::default())).unwrap().unwrap(),
-        format!("{day}\n16|ai: {}", long(16))
     );
 }
 
@@ -652,17 +654,9 @@ fn the_compactor_builds_everything_and_settles() {
             assert_eq!(loaded.text(k), c.mem().text(k), "{k}");
         }
     }
-    assert!(
-        Compactor::new(&s, Arc::new(Model(fake.clone())), Options::default())
-            .unwrap()
-            .is_none()
-    );
+    assert!(s.try_lock().unwrap().is_none());
     drop(c);
-    assert!(
-        Compactor::new(&s, Arc::new(Model(fake.clone())), Options::default())
-            .unwrap()
-            .is_some()
-    );
+    assert!(s.try_lock().unwrap().is_some());
 }
 
 /// Note 0 has no line when the summariser reads the memory, and another writes it, with the line
@@ -1887,6 +1881,36 @@ fn a_summariser_logs_timestamped_events_to_summarise_log() {
     }
 }
 
+/// A [`Model`] that calls `late` once: after a build of one line has read the memory for the last
+/// time, and while it still holds the lock. A build asks for the jobs each time it looks for lines
+/// to start: before that line's call, after it, and once it has read the memory again.
+struct Late {
+    model: Model,
+    asked: AtomicUsize,
+    late: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Backend for Late {
+    fn jobs(&self) -> usize {
+        if self.asked.fetch_add(1, Ordering::SeqCst) == 2 {
+            (self.late)();
+        }
+        self.model.jobs()
+    }
+
+    fn agent(&self) -> &str {
+        self.model.agent()
+    }
+
+    fn model(&self) -> &str {
+        self.model.model()
+    }
+
+    fn open(&self, system: &str) -> Result<Box<dyn Conversation>> {
+        self.model.open(system)
+    }
+}
+
 #[test]
 fn a_note_whose_summariser_finds_the_lock_taken_still_gets_built() {
     let (_home, d) = store();
@@ -1897,24 +1921,22 @@ fn a_note_whose_summariser_finds_the_lock_taken_still_gets_built() {
     }
     .apply(&s)
     .unwrap();
-    let model: Arc<dyn Backend> = Arc::new(Model(Arc::new(Fake::summaries())));
     let late = Arc::new(Mutex::new(None::<String>));
-    let (dir, seen, m2) = (d.clone(), late.clone(), model.clone());
-    let mut rt = runtime(model);
-    rt.before_release = Box::new(move || {
-        let mut seen = seen.lock().unwrap();
-        if seen.is_some() {
-            return;
-        }
-        Append {
-            msg: "note".into(),
-            items: vec![msg(Kind::Note, long(1))],
-        }
-        .apply(&Store::open(&site(&dir)).unwrap())
-        .unwrap();
-        *seen = Some(run_rt(&dir, &runtime(m2.clone()), &["build"]).stdout);
-    });
-    let r = run_rt(&d, &rt, &["build"]);
+    let (dir, seen) = (d.clone(), late.clone());
+    let model = Late {
+        model: Model(Arc::new(Fake::summaries())),
+        asked: AtomicUsize::new(0),
+        late: Box::new(move || {
+            Append {
+                msg: "note".into(),
+                items: vec![msg(Kind::Note, long(1))],
+            }
+            .apply(&Store::open(&site(&dir)).unwrap())
+            .unwrap();
+            *seen.lock().unwrap() = Some(run(&dir, &["build"]).stdout);
+        }),
+    };
+    let r = run_rt(&d, &runtime(Arc::new(model)), &["build"]);
     assert_eq!(
         late.lock().unwrap().as_deref(),
         Some("A compactor is already running; it will build these too.\n"),
