@@ -69,3 +69,13 @@ pub struct SnapshotStatus {
     /// Files in the export's folder of records that the export did not make.
     pub strays: Vec<PathBuf>,
 }
+
+/// The complete export of the store, up to date.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Export {
+    pub folder: PathBuf,
+    /// The time that it is of.
+    pub time: Timestamp,
+    /// Files in its folder of records that it did not make.
+    pub strays: Vec<PathBuf>,
+}

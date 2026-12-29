@@ -16,4 +16,4 @@ mod socket;
 mod store;
 
 pub use socket::path as socket_path;
-pub use store::export::Snapshots;
+pub use store::export::{Snapshots, write_text};
