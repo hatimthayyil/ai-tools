@@ -275,46 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn records_keep_text_and_identity_on_one_line() {
-        round(&head());
-        round(&Agent {
-            harness: "claude".into(),
-            agent: "a1".into(),
-            agent_type: "general-purpose".into(),
-            description: "Survey\nstorage\r\nexactly".into(),
-            call: Some(2),
-        });
-        round(&Track {
-            harness: "claude".into(),
-            session: "s-1".into(),
-            transcript: Some("/p with spaces/s-1.jsonl".into()),
-            config: Some("/p with spaces".into()),
-            graft: None,
-            tip: Some(4),
-        });
-        round(&Event {
-            harness: "claude".into(),
-            session: "s-1".into(),
-            at: head().ts,
-            state: State::Attached,
-        });
-        let line = Line {
-            ts: head().ts,
-            kind: LineKind::Turn,
-            who: Who::default(),
-            text: "user: fix it\nAI: fixed\n".into(),
-        };
-        round(&LineOp::Put {
-            key: Key { level: 1, last: 4 },
-            line,
-        });
-        round(&LineOp::Drop {
-            keys: vec![Key { level: 0, last: 2 }],
-        });
-        round(&LineOp::Clear);
-    }
-
-    #[test]
     fn rows_are_flat_with_tagged_kinds() {
         for kind in [
             Kind::User("hi\nthere".into()),

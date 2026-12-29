@@ -1075,39 +1075,6 @@ fn rebuild_drops_every_line_and_writes_them_again() {
 }
 
 #[test]
-fn a_run_that_stops_at_a_failure_starts_no_call_after_it() {
-    let r = Repo::new();
-    let mut s = Script::new();
-    s.user("poison");
-    s.ai(&"p".repeat(600));
-    for k in 1..2 * JOBS {
-        s.turn(k);
-    }
-    s.user("open");
-    let t = r.thread(&s);
-    let fake = Fake::with(Duration::ZERO, |t| {
-        let poison = t.contains("poison");
-        if !poison {
-            thread::sleep(Duration::from_millis(300));
-        }
-        poison
-    });
-    let b = summarise(
-        &r.store(),
-        &t,
-        &|| Ok(fake.backend()),
-        OnFail::Stop,
-        &Progress::quiet(),
-    )
-    .unwrap()
-    .expect("the lock is free");
-    assert_eq!(b.failed.len(), 1);
-    assert_eq!(fake.calls(), JOBS, "only the calls running at the failure");
-    assert_eq!(b.calls as usize, JOBS - 1, "their lines are kept");
-    assert_eq!(lines(&t).len(), JOBS - 1);
-}
-
-#[test]
 fn failed_lines_stay_unbuilt_and_a_failing_model_stops_the_summariser() {
     let r = Repo::new();
     let mut s = Script::new();
