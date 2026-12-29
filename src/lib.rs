@@ -23,6 +23,7 @@ pub mod rule;
 pub mod server;
 pub mod settings;
 pub mod settings_file;
+pub mod snapshots;
 pub mod store;
 pub mod summariser;
 pub mod tell;
