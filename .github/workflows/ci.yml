@@ -63,6 +63,8 @@ jobs:
 
       - shell: bash
         run: lscpu | grep "Model name"
+      - shell: bash
+        run: lscpu | grep "Model name"
       # The toolchain and the tools, from the flake.
       - if: steps.plan.outputs.work != ''
         shell: bash
