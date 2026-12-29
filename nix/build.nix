@@ -18,13 +18,12 @@ let
       ../tools/convert
       # Built into the program: `ai --notices` prints it.
       ../THIRD-PARTY-NOTICES.txt
-      (lib.fileset.maybeMissing ../spec)
+      ../spec
     ];
   };
   common = {
     inherit src;
     pname = "ai";
-    strictDeps = true;
     nativeBuildInputs = [ pkgs.pkg-config ];
     # aws-lc-sys, rustls' crypto (via genai's reqwest), links the AWS-LC pkg-config finds.
     buildInputs = [ pkgs.aws-lc ];
