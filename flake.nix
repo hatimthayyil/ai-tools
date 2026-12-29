@@ -48,12 +48,17 @@
               ;
             inherit (dev.packages.${system}) quint;
           };
+          devShells.ci = import ./nix/ci-shell.nix {
+            inherit pkgs;
+            inherit (dev.packages.${system}) quint;
+          };
         }
       );
     in
     {
       packages = lib.mapAttrs (_: outputs: outputs.packages) perSystem;
       checks = lib.mapAttrs (_: outputs: outputs.checks) perSystem;
+      devShells = lib.mapAttrs (_: outputs: outputs.devShells) perSystem;
       homeModules.default = import ./nix/home.nix self;
     };
 }

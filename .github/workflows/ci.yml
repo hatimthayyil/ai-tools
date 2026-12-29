@@ -1,24 +1,21 @@
 name: CI
 
-# Only the tip is checked: a commit inside a branch may fail its tests.
+# Experiment B, not for merging: cargo directly, in one build folder kept between runs.
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new push to a pull request makes the run before it pointless. On main each push has a group of
-# its own: in one group, GitHub cancels a waiting run when a newer push arrives.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: nix develop /tmp/ci-shell --command bash -euo pipefail {0}
 
 jobs:
-  # Linux only. ai does not compile on macOS yet, and a job that always fails makes every pull
-  # request look red.
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -26,46 +23,63 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Ubuntu withholds the namespaces that Nix's sandbox needs. A build without the sandbox fails.
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # The branch alone, not merged with main, so that every run measures the same code.
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      # The toolchain and the tools, from the flake.
+      - shell: bash
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
         with:
           nix_conf: sandbox-fallback = false
-      # The key names the files that decide the dependencies' build.
-      - id: cache
-        uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+      - name: Restore the Nix store
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: nix-x86_64-linux-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
-          restore-prefixes-first-match: nix-x86_64-linux-
-      # The slow part that rarely changes: the crates ai depends on, and quint, which the tests run.
-      # The link keeps them when the save step collects garbage.
-      - id: dependencies
-        name: Build the dependencies
-        run: >
-          nix build
-          .#packages.x86_64-linux.default.cargoArtifacts
-          dev#packages.x86_64-linux.quint
-          --inputs-from .
-          --print-build-logs
-          --max-jobs 1
-          --out-link "$RUNNER_TEMP/dependencies"
-      # One build at a time, because each uses every core. --keep-going shows every failure.
-      - name: Build the package and the checks
-        run: >
-          nix build
-          .#packages.x86_64-linux.default
-          .#checks.x86_64-linux.tests
-          .#checks.x86_64-linux.clippy
-          .#checks.x86_64-linux.fmt
-          .#checks.x86_64-linux.machete
-          --keep-going
-          --print-build-logs
-          --max-jobs 1
-          --no-link
-      # A step of its own, so that a failed check does not lose the dependencies. GitHub keeps 10 GB
-      # of caches for a repository, and a 5 GB store takes about 2 GB of it.
-      - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && steps.cache.outputs.hit-primary-key != 'true' }}
-        uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+          primary-key: experiment-b-nix-${{ hashFiles('flake.nix', 'flake.lock', 'nix/ci-shell.nix') }}
+          gc-max-store-size: 1G
+      - name: Make the shell
+        shell: bash
+        run: nix develop .#ci --profile /tmp/ci-shell --command true
+
+      # The action drops our own crates and every program from a build folder it knows, so it is
+      # given a folder that does not exist, and the real one as a further directory to keep.
+      - name: Restore the build folder
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          primary-key: ${{ steps.cache.outputs.primary-key }}
-          gc-max-store-size: 5G
+          prefix-key: experiment-b-cargo
+          cmd-format: nix develop /tmp/ci-shell --command {0}
+          workspaces: . -> target/none
+          cache-directories: target
+          cache-bin: false
+          cache-on-failure: false
+      # A checkout gives every file the present time, and cargo compiles again what is newer than
+      # its build. A file with the content it had in the kept build gets an old time.
+      - name: Give unchanged files an old time
+        run: |
+          export LC_ALL=C
+          git ls-files -s | sort > "$RUNNER_TEMP/sources"
+          if [ -f target/sources ]; then
+            comm -12 "$RUNNER_TEMP/sources" target/sources | cut -f2 | tr '\n' '\0' |
+              xargs -0 -r touch --no-create --date=2000-01-01
+          fi
+          mkdir -p target
+          cp "$RUNNER_TEMP/sources" target/sources
+
+      - name: Build
+        run: cargo build --locked
+      - name: Compile the tests
+        run: cargo nextest run --locked --no-run
+      - name: Run the tests
+        run: cargo nextest run --locked
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets -- --deny warnings
+      - name: Format
+        if: ${{ !cancelled() }}
+        run: cargo fmt --all --check
+      - name: Unused dependencies
+        if: ${{ !cancelled() }}
+        run: cargo machete
+      - name: Sizes
+        if: ${{ !cancelled() }}
+        run: du -sh target target/debug/* ~/.cargo/registry | sort -h | tail -12
