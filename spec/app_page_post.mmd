@@ -1,0 +1,16 @@
+---
+title: What the page sends to the server, one event at a time
+---
+%% Pictures: the type Post (NoPost, Going, Answered) in spec/app_page.qnt.
+%% Moves: Sends, Arrives, Hears and Loses in after; sends and heard.
+%% An event that was lost, or not taken, stays the first in waiting, and is sent again: heard.
+stateDiagram-v2
+  state "Nothing is on its way<br/>(NoPost)" as NoPost
+  state "An event is on its way to the server<br/>(Going)" as Going
+  state "The answer is on its way back<br/>(Answered)" as Answered
+  [*] --> NoPost : the page is loaded<br/>(loaded)
+  NoPost --> Going : the page sends the<br/>first event that waits<br/>(Sends)
+  Going --> Answered : it arrives<br/>(Arrives)
+  Answered --> NoPost : the page hears the answer<br/>(Hears)
+  Going --> NoPost : the event is lost<br/>(Loses)
+  Answered --> NoPost : the answer is lost<br/>(Loses)

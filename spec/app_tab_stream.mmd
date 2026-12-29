@@ -1,0 +1,15 @@
+---
+title: A stream from a tab to its page
+---
+%% Pictures: the type Stream in spec/app_tab.qnt.
+%% States: its field drew, of the type LastView (NoView, Has).
+%% Moves: the inputs Attach, Draw, StreamEnded and Leave in after; withStream, drawn, withoutStream and
+%% ended. A tab without a stream can end too, but then there is no stream to end.
+stateDiagram-v2
+  state "It has said nothing yet<br/>(NoView)" as NoView
+  state "Its page has a view<br/>(Has)" as Has
+  [*] --> NoView : a page asks for a stream<br/>(Attach)
+  NoView --> Has : it says which tab it is of,<br/>and all that the page shows<br/>(Draw)
+  Has --> Has : it says what is new,<br/>if anything is<br/>(Draw)
+  NoView --> [*] : it ends, or another takes<br/>its place, or the page<br/>is unloaded (StreamEnded,<br/>Attach, Leave)
+  Has --> [*] : it ends, or another takes<br/>its place, or the page<br/>is unloaded (StreamEnded,<br/>Attach, Leave)

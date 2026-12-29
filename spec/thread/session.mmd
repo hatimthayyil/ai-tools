@@ -1,0 +1,13 @@
+---
+title: A session, which belongs to a harness
+---
+%% Pictures: the type Session in spec/thread/session.qnt.
+%% States: isInATurn in spec/thread/harness_operations.qnt, true or false. It asks if the last turn is open.
+%% Moves: beginSession, beginTurn, addItem and endTurn in spec/thread/harness_operations.qnt.
+stateDiagram-v2
+  state "Between turns: no turn yet, or the last one has ended<br/>(not isInATurn)" as Between
+  state "In a turn: the last turn is open<br/>(isInATurn)" as InATurn
+  [*] --> Between : the harness<br/>begins a session<br/>(beginSession)
+  Between --> InATurn : it begins a turn<br/>(beginTurn)
+  InATurn --> InATurn : it adds an item<br/>(addItem)
+  InATurn --> Between : it ends the turn<br/>(endTurn)

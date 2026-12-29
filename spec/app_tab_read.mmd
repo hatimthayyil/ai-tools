@@ -1,0 +1,14 @@
+---
+title: A thread that the server reads for a tab
+---
+%% Pictures: the type Read in spec/app_tab.qnt.
+%% States: which field of Tabs has it, queue or reading.
+%% Moves: given puts it in the queue; begun starts it while fewer than READS are being read; ReadDone in
+%% after ends it; ended drops it from the queue with its tab.
+stateDiagram-v2
+  state "It waits its turn<br/>(queue)" as Queue
+  state "It is being read<br/>(reading)" as Reading
+  [*] --> Queue : the tab's core asks for a list<br/>(given)
+  Queue --> Reading : there is room, and it is<br/>the first in line<br/>(begun, READS)
+  Queue --> [*] : its tab ends,<br/>and it is never read<br/>(ended)
+  Reading --> [*] : it is read, and its tab<br/>gets the answer, if still held<br/>(ReadDone)

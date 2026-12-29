@@ -1,0 +1,23 @@
+---
+title: The server of ai app
+---
+%% Pictures: the type Server (Off, Serving, Ended) and the type Why (NoProjects, NoneReadable) in
+%% spec/app.qnt.
+%% Moves: init, start, ask and stop. Which way a start goes: started.
+%% Not drawn: change. It writes to the store, and the server stays as it is.
+stateDiagram-v2
+  state "Not running<br/>(Off)" as Off
+  state "Running: it answers requests from the index it read<br/>(Serving)" as Serving
+  state "Ended with an error (Ended)" as Ended {
+    state "There is no folder of projects<br/>(NoProjects)" as NoProjects
+    state "There are projects, and none can be read<br/>(NoneReadable)" as NoneReadable
+  }
+  state read <<choice>>
+  [*] --> Off : at first<br/>(init)
+  Off --> read : it is started,<br/>and reads the store<br/>(start)
+  Ended --> read : it is started again<br/>(start)
+  read --> Serving : a project can be read,<br/>or there is no project<br/>(started)
+  read --> NoProjects : there is no folder<br/>(NoFolder)
+  read --> NoneReadable : there are projects,<br/>and none can be read<br/>(nothingReadable)
+  Serving --> Serving : a request comes<br/>(ask)
+  Serving --> Off : it is stopped<br/>(stop)

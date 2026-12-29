@@ -1,0 +1,25 @@
+---
+title: One list of blocks, in the core of a page
+---
+%% Pictures: one entry of the field lists of the type Core in spec/app_core.qnt. A list is a thread's
+%% own, or that of one of its subagents (ListName).
+%% States: the type Loading (Waiting, Failed, Loaded), and the type Selection (NoBlock, Selected) for a
+%% list that is there. Not asked for: lists has no entry for it.
+%% Moves: the events Open, Answer, Press, Click and InSight in after; opened, isToAsk, answered,
+%% atItsEnd, placed and flipped. The last three events count only for the list on screen: shownOf.
+%% No way out of Loaded: isToAsk is false for a list that is there.
+stateDiagram-v2
+  state "Not asked for<br/>(not in lists)" as NotAsked
+  state "Asked for, and not back yet<br/>(Waiting)" as Waiting
+  state "It could not be read<br/>(Failed)" as Failed
+  state "It is there (Loaded)" as Loaded {
+    state "It has no blocks<br/>(NoBlock)" as NoBlock
+    state "One block is selected<br/>(Selected)" as Selected
+  }
+  [*] --> NotAsked : the core is new<br/>(NEW)
+  NotAsked --> Waiting : the address names it, and<br/>the index holds its thread<br/>(Open)
+  Waiting --> NoBlock : it comes, empty<br/>(Answer: Blocks)
+  Waiting --> Selected : it comes, with its<br/>newest block selected<br/>(Answer: Blocks)
+  Waiting --> Failed : an error comes<br/>(Answer: Failure)
+  Failed --> Waiting : the address names it again<br/>(Open)
+  Selected --> Selected : a key, a click,<br/>or what the reader sees<br/>(Press, Click, InSight)

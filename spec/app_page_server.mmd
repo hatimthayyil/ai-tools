@@ -1,0 +1,15 @@
+---
+title: Whether the server answers, as the page knows it
+---
+%% Pictures: the field isLost of the type Page in spec/app_page.qnt.
+%% Moves: Breaks, ToldInVain, Loses, Told and Hears in after; loses, told and heard.
+%% Another loss while isLost changes nothing. While isLost, does takes no key, click or fold. A new
+%% address (picks) still waits to be sent.
+stateDiagram-v2
+  state "It answers<br/>(not isLost)" as Answers
+  state "It is silent, and the page takes no key, click or fold<br/>(isLost)" as Silent
+  [*] --> Answers : the page is loaded<br/>(begin)
+  Answers --> Silent : the stream is lost<br/>(Breaks, ToldInVain)
+  Answers --> Silent : an event for the page's tab, or its answer, is lost<br/>(Loses)
+  Silent --> Answers : the stream says something<br/>(Told)
+  Silent --> Answers : the page hears that its tab took an event<br/>(Hears)

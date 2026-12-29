@@ -1,0 +1,20 @@
+---
+title: A tab, on the server
+---
+%% Pictures: one entry of the field held of the type Tabs in spec/app_tab.qnt.
+%% States: whether the field stream of the tab has one stream or none. A tab without one is in idle.
+%% The end: it is no longer in held. Its id is not held again: anEndedTabStaysEnded.
+%% Moves: the inputs Attach, StreamEnded, Leave and Clock in after; withStream,
+%% withoutStream and ended. Post, Draw and ReadDone keep a tab in the state that it is in, and are not
+%% drawn.
+stateDiagram-v2
+  state "It has a stream to its page<br/>(stream has one)" as WithStream
+  state "It goes on without a stream<br/>(in idle)" as Idle
+  [*] --> WithStream : a page asks for a stream,<br/>and names no held tab<br/>(Attach)
+  WithStream --> WithStream : a stream is asked for again,<br/>and takes the place<br/>of the old one<br/>(Attach)
+  WithStream --> Idle : its stream has ended<br/>(StreamEnded)
+  Idle --> WithStream : its page asks for a stream<br/>(Attach)
+  WithStream --> [*] : the page is unloaded<br/>(Leave)
+  Idle --> [*] : the page is unloaded<br/>(Leave)
+  Idle --> [*] : too long without a stream<br/>(Clock, HOURS)
+  Idle --> [*] : too many tabs without one,<br/>and it is the longest so<br/>(StreamEnded, IDLE)

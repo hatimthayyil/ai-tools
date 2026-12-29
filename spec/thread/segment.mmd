@@ -1,0 +1,29 @@
+---
+title: A segment, by where it is in the thread
+---
+%% Pictures: the type Segment in spec/thread/segment.qnt, with State (Open, Ended) in turn.qnt.
+%% Places: the type Place (InStack, OnTrunk, InSidethread) in branch_rules.qnt.
+%% Moves: openSegment and sync in segment_operations.qnt; foldBranch, deleteBranch and landBranch in
+%% branch_operations.qnt; startSidethread in sidethread_operations.qnt.
+%% How Fold and Delete end a segment or take it away: withNothingOpen in branch.qnt.
+%% When they may: canFoldBranch in branch_operations.qnt. When Land may: canLandBranch there.
+%% On a branch is also on a deleted one (branchesOf in thread_segments.qnt). There every segment is
+%% ended, and none lands until the branch is restored.
+stateDiagram-v2
+  state "On a branch (InStack)" as InStack {
+    state "Open<br/>(State: Open)" as StackOpen
+    state "Ended<br/>(State: Ended)" as StackEnded
+  }
+  state "On the trunk (OnTrunk)" as OnTrunk {
+    state "Ended<br/>(State: Ended)" as TrunkEnded
+  }
+  state "In a sidethread (InSidethread)" as InSidethread {
+    state "Open, and no operation ends it<br/>(State: Open)" as SideOpen
+  }
+  [*] --> StackOpen : Open a segment<br/>(openSegment)
+  StackOpen --> StackOpen : Sync takes in<br/>what is new<br/>(sync)
+  StackOpen --> StackEnded : Fold or Delete ends it,<br/>if it holds a turn<br/>(foldBranch, deleteBranch)
+  StackOpen --> [*] : Fold or Delete<br/>takes it away,<br/>if it holds no turn<br/>(foldBranch, deleteBranch)
+  StackEnded --> TrunkEnded : Land<br/>(landBranch)
+  [*] --> SideOpen : Start a sidethread<br/>(startSidethread)
+  SideOpen --> SideOpen : Sync takes in<br/>what is new<br/>(sync)

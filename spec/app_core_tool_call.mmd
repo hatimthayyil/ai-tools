@@ -1,0 +1,12 @@
+---
+title: A block of tool calls, in a list that is there
+---
+%% Pictures: the field open of the type Kept in spec/app_core.qnt, which the page shows as isOpen.
+%% Moves: flipped, for the events Press (OpenOrClose) and Click (onHead) in after. Closed at first:
+%% atItsEnd. Only a block of the kind Tools opens.
+stateDiagram-v2
+  state "Closed<br/>(not in open)" as Closed
+  state "Open: it shows its calls<br/>(in open)" as Open
+  [*] --> Closed : its list comes<br/>(Answer: Blocks)
+  Closed --> Open : its key or a click on its head<br/>(OpenOrClose, onHead)
+  Open --> Closed : its key or a click on its head<br/>(OpenOrClose, onHead)
