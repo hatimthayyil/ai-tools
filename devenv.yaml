@@ -23,6 +23,3 @@ inputs:
 imports:
   - dev/envs/quint
   - dev/envs/rust
-# Off: loading secrets prompts on every shell entry, and builds need none. For the key: secretspec run --reason "<why>" -- <command>
-secretspec:
-  enable: false
