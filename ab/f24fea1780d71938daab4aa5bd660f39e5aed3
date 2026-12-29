@@ -1,0 +1,19 @@
+crates/app-core/src/lib.rs
+  s_fb7f1b739bb014::t_9fe2d96bb842e9 43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "abf24fea1780d71938daab4aa5bd660f39e5aed3",
+  "prompts": {},
+  "sessions": {
+    "s_fb7f1b739bb014": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad8250197a23ca467",
+        "model": "unknown"
+      },
+      "human_author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
