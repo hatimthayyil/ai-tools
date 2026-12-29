@@ -2,24 +2,9 @@
   pkgs,
   lib,
   config,
-  inputs,
   ...
 }:
 
-let
-  # The specifications, as paths within spec/. One task each, so a failure names its file.
-  specs = lib.optionals (builtins.pathExists ./spec) (
-    map (lib.removePrefix "${toString ./spec}/") (
-      lib.filter (lib.hasSuffix ".qnt") (map toString (lib.filesystem.listFilesRecursive ./spec))
-    )
-  );
-  needsClaude = ''
-    command -v claude >/dev/null || {
-      echo "claude (Claude Code) is not on the PATH; the plugin's checks run with it" >&2
-      exit 1
-    }
-  '';
-in
 {
   # https://devenv.sh/packages/
   packages = [
@@ -45,12 +30,12 @@ in
     exec = ''
       set -euo pipefail
       cd "$DEVENV_ROOT"
-      out=/hatimthayyil/tmp/cargo-crap-report
-      export CARGO_TARGET_DIR=/hatimthayyil/tmp/ai-tools-cov
+      out="$DEVENV_STATE/crap"
+      export CARGO_TARGET_DIR="$DEVENV_STATE/crap-target"
       mkdir -p "$out"
       cargo llvm-cov nextest --ignore-run-fail --lcov --output-path "$out/lcov.info"
-      cargo crap --lcov "$out/lcov.info" --exclude 'ai/**' --format markdown --output "$out/crap.md"
-      cargo crap --lcov "$out/lcov.info" --exclude 'ai/**' "$@"
+      cargo crap --lcov "$out/lcov.info" --format markdown --output "$out/crap.md"
+      cargo crap --lcov "$out/lcov.info" "$@"
     '';
   };
 
@@ -102,7 +87,7 @@ in
       description = "The Claude Code plugin's tests; needs claude on the PATH";
       before = [ "devenv:enterTest" ];
       cwd = config.devenv.root;
-      exec = needsClaude + "claude plugin test plugins/claude";
+      exec = "claude plugin test plugins/claude";
     };
 
     "lint:cli" = {
@@ -118,7 +103,7 @@ in
     "lint:plugin" = {
       description = "Type check of the plugin and its tests, and check of the manifests; needs claude on the PATH";
       cwd = config.devenv.root;
-      exec = needsClaude + ''
+      exec = ''
         claude plugin validate --strict plugins/claude
         claude plugin validate --strict plugins
       '';
@@ -139,24 +124,15 @@ in
           xargs -0 ${lib.getExe config.treefmt.config.build.programs.nixfmt} --check
       '';
     };
-
-    # Neither a test nor a lint: it builds the package and its checks in the Nix sandbox.
-    "package:check" = {
-      description = "Builds the Nix package and runs the flake's checks";
+    "lint:spec" = {
+      description = "Type check of every specification";
       cwd = config.devenv.root;
-      exec = "nix flake check";
+      exec = ''
+        find spec -name '*.qnt' -print0 |
+          xargs -0 -n1 -P8 sh -c 'quint typecheck "$1" || { echo "failed: $1"; exit 1; }' sh
+      '';
     };
-  }
-  // lib.listToAttrs (
-    map (
-      spec:
-      lib.nameValuePair "lint:spec:${lib.replaceStrings [ "/" ] [ "-" ] (lib.removeSuffix ".qnt" spec)}" {
-        description = "Type check of spec/${spec}";
-        cwd = config.devenv.root;
-        exec = "quint typecheck spec/${spec}";
-      }
-    ) specs
-  );
+  };
 
   # See full reference at https://devenv.sh/reference/options/
 }

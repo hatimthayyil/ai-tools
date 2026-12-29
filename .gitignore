@@ -1,10 +1,6 @@
 # Devenv
 .devenv*
 devenv.local.nix
-devenv.local.yaml
-
-# direnv
-.direnv
 
 # pre-commit
 .pre-commit-config.yaml
@@ -21,9 +17,6 @@ devenv.local.yaml
 /.claude/
 /plugins/claude/.claude-plugin/types/
 /plugins/claude/tsconfig.json
-
-# Python
-__pycache__/
 
 # insta: snapshots awaiting review
 *.snap.new

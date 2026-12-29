@@ -63,14 +63,7 @@ lib.mkIf (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
 
   # kache leaves the C compiler's flags out of its keys for C code and build scripts, so a changed
   # header folder would return an old object. In the salt, a change of these flags refills the cache.
-  #
-  # With a config file it cannot read, kache falls back to its defaults without a word, and those
-  # cache our own packages. The check fails when the file is missing, is not TOML, or lacks the rule.
   enterShell = ''
     export KACHE_KEY_SALT="${salt} $NIX_CFLAGS_COMPILE"
-    if ! ${kache}/bin/kache config get cache.bypass_env >/dev/null; then
-      echo "kache cannot use its config file, $KACHE_CONFIG: builds in this shell are not cached." >&2
-      unset RUSTC_WRAPPER
-    fi
   '';
 }
