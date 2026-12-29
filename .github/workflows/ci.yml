@@ -1,24 +1,128 @@
 name: CI
+
+# Experiment C, not for merging: nx runs the cargo commands of experiment B, only those a change
+# affects, and keeps their results.
 on:
   pull_request:
+
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NX_CACHE_DIRECTORY: ${{ github.workspace }}/.nx/cache
+  NX_WORKSPACE_DATA_DIRECTORY: ${{ github.workspace }}/.nx/workspace-data
+  NX_NO_CLOUD: "true"
+
+defaults:
+  run:
+    shell: nix develop /tmp/ci-shell --command bash -euo pipefail {0}
+
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The branch alone, not merged with main, so that every run measures the same code.
           ref: ${{ github.event.pull_request.head.sha }}
-      - run: |
-          npm install --no-audit --no-fund
-          npm ls nx @nx/devkit
-          time npx nx show projects
-          npx nx show project ai-core --json
-          cp package-lock.json "$RUNNER_TEMP/package-lock.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+          # nx compares two commits.
+          fetch-depth: 0
+
+      - name: Install nx
+        shell: bash
+        run: npm ci --no-audit --no-fund
+      - name: Restore the results of nx
+        id: results
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: lock
-          path: ${{ runner.temp }}/package-lock.json
+          path: .nx
+          key: experiment-c-nx-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: experiment-c-nx-
+      # The branch stands for a main that has nx: a pull request is what follows the last commit
+      # that set the experiment up. That commit itself is checked in full.
+      - name: What the change affects
+        id: plan
+        shell: bash
+        run: |
+          base=$(git log -1 --format=%H --grep='^ci: experiment C')
+          if [ "$base" = "$(git rev-parse HEAD)" ]; then
+            echo "nx=nx run-many" >> "$GITHUB_OUTPUT"
+            echo "work=all" >> "$GITHUB_OUTPUT"
+          else
+            affected=$(npx nx show projects --affected --base="$base" --head=HEAD -t build,test,lint,format,unused | xargs)
+            echo "affected: $affected"
+            echo "nx=nx affected --base=$base --head=HEAD" >> "$GITHUB_OUTPUT"
+            echo "work=$affected" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The toolchain and the tools, from the flake.
+      - if: steps.plan.outputs.work != ''
+        shell: bash
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: steps.plan.outputs.work != ''
+        uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+        with:
+          nix_conf: sandbox-fallback = false
+      - name: Restore the Nix store
+        if: steps.plan.outputs.work != ''
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: experiment-c-nix-${{ hashFiles('flake.nix', 'flake.lock', 'nix/ci-shell.nix') }}
+          gc-max-store-size: 1G
+      - name: Make the shell
+        if: steps.plan.outputs.work != ''
+        shell: bash
+        run: nix develop .#ci --profile /tmp/ci-shell --command true
+
+      # The action drops our own crates and every program from a build folder it knows, so it is
+      # given a folder that does not exist, and the real one as a further directory to keep.
+      - name: Restore the build folder
+        if: steps.plan.outputs.work != ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: experiment-c-cargo
+          cmd-format: nix develop /tmp/ci-shell --command {0}
+          workspaces: . -> target/none
+          cache-directories: target
+          cache-bin: false
+      # A checkout gives every file the present time, and cargo compiles again what is newer than
+      # its build. A file with the content it had in the kept build gets an old time.
+      - name: Give unchanged files an old time
+        if: steps.plan.outputs.work != ''
+        run: |
+          export LC_ALL=C
+          git ls-files -s | sort > "$RUNNER_TEMP/sources"
+          if [ -f target/sources ]; then
+            comm -12 "$RUNNER_TEMP/sources" target/sources | cut -f2 | tr '\n' '\0' |
+              xargs -0 -r touch --no-create --date=2000-01-01
+          fi
+          mkdir -p target
+          cp "$RUNNER_TEMP/sources" target/sources
+
+      - name: Build
+        if: steps.plan.outputs.work != ''
+        run: npx ${{ steps.plan.outputs.nx }} -t build
+      - name: Compile and run the tests
+        if: steps.plan.outputs.work != ''
+        run: npx ${{ steps.plan.outputs.nx }} -t test
+      - name: Clippy
+        if: ${{ !cancelled() && steps.plan.outputs.work != '' }}
+        run: npx ${{ steps.plan.outputs.nx }} -t lint
+      - name: Format and unused dependencies
+        if: ${{ !cancelled() && steps.plan.outputs.work != '' }}
+        run: npx ${{ steps.plan.outputs.nx }} -t format unused
+      - name: Sizes
+        if: ${{ !cancelled() && steps.plan.outputs.work != '' }}
+        run: du -sh target .nx/* node_modules
+      - name: Save the results of nx
+        if: ${{ !cancelled() && steps.plan.outputs.work != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .nx
+          key: ${{ steps.results.outputs.cache-primary-key }}
