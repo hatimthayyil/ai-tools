@@ -2,6 +2,7 @@ use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 use rusqlite::Connection;
@@ -328,4 +329,16 @@ fn a_store_put_in_place_of_a_newer_one_is_refused() {
     fs::remove_file(here.store()).unwrap();
     refuses(&here, "the store has none of them");
     assert!(!here.store().exists());
+}
+
+/// Work that a stop cut off still has the store, and must not add to it under the next server.
+#[test]
+fn the_next_server_waits_until_nothing_uses_the_store() {
+    let here = Place::new();
+    let store = Arc::new(here.open("here").unwrap());
+    let writes = store.clone();
+    drop(store);
+    refuses(&here, "A server already runs");
+    drop(writes);
+    here.open("here").unwrap();
 }

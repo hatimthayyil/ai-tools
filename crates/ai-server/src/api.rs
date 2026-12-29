@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// `GET`: the [`Status`] of the server.
 pub const STATUS: &str = "/v1/status";
 
-/// `POST` with a [`Stop`]: the server stops. It answers with its [`Status`] as soon as it has begun to.
+/// `POST` with a [`Stop`]: the server stops. It answers with its [`Identity`] as soon as it has begun to.
 pub const STOP: &str = "/v1/stop";
 
 /// Which server this is.
@@ -21,6 +21,7 @@ pub struct Status {
     pub data_folder: PathBuf,
     pub process_id: u32,
     pub started: Timestamp,
+    pub store: StoreStatus,
 }
 
 /// Which server is to stop. Another than the one asked refuses with 409, so that who asks the server it
@@ -32,7 +33,7 @@ pub struct Stop {
 
 /// The part of a [`Status`] that every version of the server tells, and so all that a client may read of
 /// one that may be older.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Identity {
     pub version: String,
     /// The file of the program that runs it.
