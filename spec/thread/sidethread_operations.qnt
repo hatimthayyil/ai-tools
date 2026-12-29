@@ -1,9 +1,10 @@
-// The acts on a thread's sidethreads: Start a sidethread and Add a link. Start
-// a sidethread reads the sessions. Both change the thread and no session.
+// The operations on a thread's sidethreads: Start a sidethread and Add a link.
+// Start a sidethread reads the sessions. Both change the thread and no session.
 //
-// Each act has a condition, `can...`, which says when it is possible, and a
-// change, which gives the thread after it. No act ends a sidethread's segment.
-module sidethread_acts {
+// Each operation has a condition, `can...`, which says when it is possible, and
+// a change, which gives the thread after it. No operation ends a sidethread's
+// segment.
+module sidethread_operations {
   import turn.Id from "./turn"
   import turn.Open from "./turn"
   import session.Session from "./session"
@@ -24,8 +25,8 @@ module sidethread_acts {
   //
   // The other item is the sender: the one that the subagent or fork was sent
   // from. Its segment may be of any kind, open or ended, in a deleted branch
-  // too. Before the act the new segment is not there, so every segment of the
-  // thread is another one.
+  // too. Before the operation the new segment is not there, so every segment of
+  // the thread is another one.
   //
   // A turn has at least one item, so a session has an item when it has a turn.
   pure def canStartSidethread(sessions: Set[Session], thread: Thread,

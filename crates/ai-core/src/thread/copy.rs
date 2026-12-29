@@ -9,7 +9,7 @@
 
 use super::{State, Turn};
 
-/// Whether a turn is a whole copy of another. An act makes one by cloning the turn.
+/// Whether a turn is a whole copy of another. An operation makes one by cloning the turn.
 fn is_whole_copy_of(turn: &Turn, other: &Turn) -> bool {
     turn == other
 }

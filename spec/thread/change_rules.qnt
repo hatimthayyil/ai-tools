@@ -1,8 +1,8 @@
-// The rules about change for the trunk and the branches: what one act may do to
-// them. That no id is lost is here too.
+// The rules about change for the trunk and the branches: what one operation may
+// do to them. That no id is lost is here too.
 //
-// Each compares what was there before an act with what is there after it. What
-// every act keeps is kept for good.
+// Each compares what was there before an operation with what is there after it.
+// What every operation keeps is kept for good.
 //
 // Those about sessions, segments, deleted branches and sidethreads are in the
 // files of those names, and those about numbers in `address_rules.qnt`.
@@ -119,12 +119,13 @@ module change_rules {
       now.base == tip(after.trunk) and not(hasOpenSegment(now.stack)),
     })
 
-  // One act changes at most one branch.
+  // One operation changes at most one branch.
   //
   // A branch that changed, came or went is not there, just as it is, both
   // before and after. The thread's branches and its deleted ones are looked at
   // apart, so a branch that went from the one to the other counts too.
-  pure def anActChangesAtMostOneBranch(before: Thread, after: Thread): bool = {
+  pure def anOperationChangesAtMostOneBranch(before: Thread,
+      after: Thread): bool = {
     pure val deletedBefore = asSet(before.deletedBranches)
     pure val deletedAfter = asSet(after.deletedBranches)
     idsOf(Set(

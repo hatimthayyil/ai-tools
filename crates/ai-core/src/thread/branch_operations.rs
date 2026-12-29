@@ -1,5 +1,5 @@
-//! The acts on a thread's branches: Start, Rename, Fold, Land, Delete and Restore. They change the
-//! thread and no session. Fold, Land and Delete read the sessions.
+//! The operations on a thread's branches: Start, Rename, Fold, Land, Delete and Restore. They
+//! change the thread and no session. Fold, Land and Delete read the sessions.
 
 use std::mem;
 

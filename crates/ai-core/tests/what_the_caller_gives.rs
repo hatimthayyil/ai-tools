@@ -1,7 +1,7 @@
-//! What the caller of an act can give, and the specification cannot: a session that is not as the
-//! thread copied it, or is not there, and an id that is taken. The act is refused and nothing
-//! changes, so that nothing is lost or held twice without an error. And the reason that a refusal
-//! gives, as the specification has none.
+//! What the caller of an operation can give, and the specification cannot: a session that is not as
+//! the thread copied it, or is not there, and an id that is taken. The operation is refused and
+//! nothing changes, so that nothing is lost or held twice without an error. And the reason that a
+//! refusal gives, as the specification has none.
 
 use ai_core::thread::{Id, Item, Refused, Sessions, State, Thread};
 
@@ -72,7 +72,7 @@ fn folded_on_a_branch() -> Thread {
     thread
 }
 
-/// Every act that reads session one is refused, for this reason.
+/// Every operation that reads session one is refused, for this reason.
 fn is_refused(thread: &Thread, sessions: &Sessions, reason: Refused) {
     let mut tried = thread.clone();
     let has_open = thread.branches[&BRANCH].stack[0].state == State::Open;
@@ -89,7 +89,7 @@ fn is_refused(thread: &Thread, sessions: &Sessions, reason: Refused) {
         ]
     };
     assert!(
-        refused.iter().all(|act| *act == Err(reason)),
+        refused.iter().all(|operation| *operation == Err(reason)),
         "{refused:?}, and not {reason:?}"
     );
     assert_eq!(tried, *thread);

@@ -1,10 +1,10 @@
-//! The harness's acts on a session: Begin a session, Begin a turn, Add an item and End the turn.
-//! They change sessions, and no thread. We read them from the harness's files; we do not cause
-//! them.
+//! The harness's operations on a session: Begin a session, Begin a turn, Add an item and End the
+//! turn. They change sessions, and no thread. We read them from the harness's files; we do not
+//! cause them.
 //!
-//! Three things are assumed of every harness, and the acts of a thread rest on them: a session
-//! holds only what was said in it, and not what the harness copied into its file from elsewhere;
-//! each turn is ended at some time; and nothing is added to a turn after its end.
+//! Three things are assumed of every harness, and the operations of a thread rest on them: a
+//! session holds only what was said in it, and not what the harness copied into its file from
+//! elsewhere; each turn is ended at some time; and nothing is added to a turn after its end.
 
 use super::{Id, Item, Refused, Session, Sessions, State, Turn};
 
@@ -41,8 +41,8 @@ impl Sessions {
     /// has ended. The turn holds one item.
     ///
     /// The turn's id is refused if another turn of the session has it, and the item's if another
-    /// item has. The other sessions are not looked at: an act of a thread refuses what two of them
-    /// hold.
+    /// item has. The other sessions are not looked at: an operation of a thread refuses what two of
+    /// them hold.
     pub fn begin_turn(&mut self, session_id: Id, turn_id: Id, first: Item) -> Result<(), Refused> {
         self.can_begin_turn(session_id)?;
         let session = self.session_mut(session_id)?;

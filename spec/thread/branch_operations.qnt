@@ -1,10 +1,10 @@
-// The acts on a thread's branches: Start, Rename, Fold, Land, Delete and
+// The operations on a thread's branches: Start, Rename, Fold, Land, Delete and
 // Restore. They change the thread and no session. Fold, Land and Delete read
 // the sessions.
 //
-// Each act has a condition, `can...`, which says when it is possible, and a
-// change, which gives the thread after it.
-module branch_acts {
+// Each operation has a condition, `can...`, which says when it is possible, and
+// a change, which gives the thread after it.
+module branch_operations {
   import turn.Id from "./turn"
   import turn.hasOpenTurn from "./turn"
   import session.Session from "./session"

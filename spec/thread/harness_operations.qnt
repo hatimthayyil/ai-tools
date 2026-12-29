@@ -1,31 +1,31 @@
-// The harness's acts on a session: Begin a session, Begin a turn, Add an item
-// and End the turn. They change sessions, and no thread. We read them from the
-// harness's files; we do not cause them.
+// The harness's operations on a session: Begin a session, Begin a turn, Add an
+// item and End the turn. They change sessions, and no thread. We read them from
+// the harness's files; we do not cause them.
 //
-// Three things are assumed of every harness, and the acts of a thread rest on
-// them: a session holds only what was said in it, and not what the harness
-// copied into its file from elsewhere; each turn is ended at some time; and
-// nothing is added to a turn after its end.
+// Three things are assumed of every harness, and the operations of a thread
+// rest on them: a session holds only what was said in it, and not what the
+// harness copied into its file from elsewhere; each turn is ended at some time;
+// and nothing is added to a turn after its end.
 //
-// The first and the third hold here by the acts themselves:
+// The first and the third hold here by the operations themselves:
 //
 // - A turn and an item come into a session only by Begin a turn and Add an
-//   item, which make them new. No act takes them from another session. The rule
-//   `anItemIsInOneTurn` says so.
-// - Add an item asks that the turn is open, and no act opens a turn again. The
-//   rule `anEndedTurnNeverChanges` says so.
+//   item, which make them new. No operation takes them from another session.
+//   The rule `anItemIsInOneTurn` says so.
+// - Add an item asks that the turn is open, and no operation opens a turn
+//   again. The rule `anEndedTurnNeverChanges` says so.
 //
 // The second stays an assumption. It says that something happens at some time,
-// and a rule can only say what is never so. No act forces a turn to end, and a
-// run may stop before it does. While a turn is open, the branch that has a copy
-// of it can neither fold, land nor be deleted, and nothing opens on it:
+// and a rule can only say what is never so. No operation forces a turn to end,
+// and a run may stop before it does. While a turn is open, the branch that has
+// a copy of it can neither fold, land nor be deleted, and nothing opens on it:
 // `aTurnThatNeverEndsTest` in `walk_test.qnt` shows this. The observation
 // `aTurnEndedThatAFoldWaitedFor` in `machine_changes.qnt` counts the runs in
 // which such a turn does end.
 //
-// Each act has a condition, `can...`, which says when it is possible, and a
-// change, which gives the sessions after it.
-module harness_acts {
+// Each operation has a condition, `can...`, which says when it is possible, and
+// a change, which gives the sessions after it.
+module harness_operations {
   import turn.Ended from "./turn"
   import turn.Id from "./turn"
   import turn.Item from "./turn"

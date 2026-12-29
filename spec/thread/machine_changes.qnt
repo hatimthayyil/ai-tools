@@ -1,5 +1,5 @@
-// Each act by itself, and the cases that show only in what one act does. A rule
-// about change says little if its case never comes.
+// Each operation by itself, and the cases that show only in what one operation
+// does. A rule about change says little if its case never comes.
 //
 // `quint run` counts the runs that reach each observation here. It checks the
 // rules of `machine_rules` too.
@@ -29,10 +29,11 @@ module machine_changes {
     from "./sidethread_change_rules"
   import rule_helpers.idsOf from "./rule_helpers"
   import rule_helpers.turnsOfSessions from "./rule_helpers"
-  // The machine, with `now` and with what was there `before` the last act.
+  // The machine, with `now` and with what was there `before` the last
+  // operation.
   import machine_rules.* from "./machine_rules"
 
-  // One for each act but New thread, which every run begins with.
+  // One for each operation but New thread, which every run begins with.
 
   observation aSessionHasBegun = before.exists(old =>
     now.sessions.size() > old.sessions.size())
@@ -53,8 +54,8 @@ module machine_changes {
   observation aBranchHasStarted = before.exists(old =>
     branchesOf(now.thread).size() > branchesOf(old.thread).size())
 
-  // Whether this holds of some branch, as it was before the last act and as it
-  // is now.
+  // Whether this holds of some branch, as it was before the last operation and
+  // as it is now.
   def someBranch(holds: (Branch, Branch) => bool): bool =
     before.exists(old => branchesInBoth(old.thread, now.thread)
       .exists(((was, is)) => holds(was, is)))
@@ -64,8 +65,8 @@ module machine_changes {
   observation aSegmentHasOpened = someBranch((was, is) =>
     is.stack.length() > was.stack.length())
 
-  // Whether this holds of some segment that was open before the last act, as it
-  // was then and as it is now.
+  // Whether this holds of some segment that was open before the last operation,
+  // as it was then and as it is now.
   def someOpenSegment(holds: (Segment, Segment) => bool): bool =
     before.exists(old => tuples(openSegmentsOf(old.thread),
         asSet(segmentsOf(now.thread)))
@@ -74,12 +75,12 @@ module machine_changes {
   observation aSyncTookSomethingIn = someOpenSegment((was, is) =>
     was.turns != is.turns)
 
-  // The branches that the last act deleted, as they were before it.
+  // The branches that the last operation deleted, as they were before it.
   def newlyDeleted(old: SessionsAndThread): Set[Branch] =
     old.thread.branches.filter(branch =>
       idsOf(asSet(now.thread.deletedBranches)).contains(branch.id))
 
-  // The deleted branches that the last act restored.
+  // The deleted branches that the last operation restored.
   def newlyRestored(old: SessionsAndThread): Set[Branch] =
     asSet(old.thread.deletedBranches).filter(branch =>
       idsOf(now.thread.branches).contains(branch.id))
@@ -98,7 +99,7 @@ module machine_changes {
   observation aBranchWasRestored = before.exists(old =>
     newlyRestored(old) != Set())
 
-  // The sidethreads that the last act started.
+  // The sidethreads that the last operation started.
   def newlyStarted(old: SessionsAndThread): Set[Sidethread] =
     newSidethreads(old.thread, now.thread)
 
@@ -250,7 +251,7 @@ module machine_changes {
   // How a sidethread starts, and goes on.
 
   // Whether this holds of the segment that has the item a new sidethread was
-  // sent from, as it was before the last act.
+  // sent from, as it was before the last operation.
   def someSender(holds: (Segment) => bool): bool = before.exists(old =>
     newlyStarted(old).exists(sidethread =>
       asSet(segmentsOf(old.thread)).exists(segment => holds(segment)

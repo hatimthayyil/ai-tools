@@ -1,7 +1,7 @@
 // The rules about change for segments: what they take in, how they end, and
 // what a session has said when it is closed.
 //
-// Each compares what was there before an act with what is there after it.
+// Each compares what was there before an operation with what is there after it.
 module segment_change_rules {
   import turn.Ended from "./turn"
   import turn.Open from "./turn"
@@ -20,7 +20,7 @@ module segment_change_rules {
   import session_change_rules.grewAtTheEnd from "./session_change_rules"
 
   // The turns of a session that the thread has no copy of, in their order. The
-  // acts do not use this one, so a fault in what they ask is seen here.
+  // operations do not use this one, so a fault in what they ask is seen here.
   pure def turnsWithoutACopy(session: Session, thread: Thread): List[Turn] = {
     pure val copied = idsOf(asSet(turnsOf(segmentsOf(thread))))
     session.turns.select(turn => not(copied.contains(turn.id)))
@@ -73,7 +73,8 @@ module segment_change_rules {
   }
 
   // A segment takes nothing in as it ends: its turns are as they were before
-  // the act. So a sync does not end the segment that it brings up to date.
+  // the operation. So a sync does not end the segment that it brings up to
+  // date.
   pure def aSegmentEndsAsItWas(before: Thread, after: Thread): bool =
     asSet(segmentsOf(before)).filter(old => old.state == Open).forall(old =>
       asSet(segmentsOf(after)).forall(now =>

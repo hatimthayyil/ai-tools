@@ -18,9 +18,9 @@ module machine_rules {
   import machine(MOST_BRANCHES = 2, MOST_SESSIONS = 3) as small
     from "./machine"
 
-  // The sessions and the thread as they were before the last act, for the rules
-  // about change. Empty until the first act. It is no part of the model: the
-  // machine does not know of it, and no act reads it.
+  // The sessions and the thread as they were before the last operation, for the
+  // rules about change. Empty until the first operation. It is no part of the
+  // model: the machine does not know of it, and no operation reads it.
   var before: Set[SessionsAndThread]
 
   val now: SessionsAndThread = small::sessionsAndThread
@@ -101,9 +101,9 @@ module machine_rules {
   invariant noTwoLinksHaveTheSameIds =
     sidethread_rules::noTwoLinksHaveTheSameIds(now.thread)
 
-  // Change of sessions, from before the last act to now.
-  invariant noActChangesBoth = before.forall(old =>
-    session_change_rules::noActChangesBoth(old, now))
+  // Change of sessions, from before the last operation to now.
+  invariant noOperationChangesBoth = before.forall(old =>
+    session_change_rules::noOperationChangesBoth(old, now))
   invariant aSessionKeepsItsHarnessAndKey = before.forall(old =>
     session_change_rules::aSessionKeepsItsHarnessAndKey(
       old.sessions, now.sessions))
@@ -161,8 +161,8 @@ module machine_rules {
     change_rules::aBaseNeverGoesDown(old.thread, now.thread))
   invariant aBaseMovesOnlyToTheTip = before.forall(old =>
     change_rules::aBaseMovesOnlyToTheTip(old.thread, now.thread))
-  invariant anActChangesAtMostOneBranch = before.forall(old =>
-    change_rules::anActChangesAtMostOneBranch(old.thread, now.thread))
+  invariant anOperationChangesAtMostOneBranch = before.forall(old =>
+    change_rules::anOperationChangesAtMostOneBranch(old.thread, now.thread))
   invariant aViewGrowsAtItsEndWhileTheBaseStays = before.forall(old =>
     change_rules::aViewGrowsAtItsEndWhileTheBaseStays(old.thread, now.thread))
 

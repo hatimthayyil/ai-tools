@@ -1,4 +1,4 @@
-// The acts are refused where their conditions do not hold.
+// The operations are refused where their conditions do not hold.
 //
 // Every path begins with three sessions, `one`, `two` and `three`, and two
 // branches, `b0` and `b1`. Each session has said one turn, which is ended:
@@ -28,7 +28,7 @@ module refusal_test {
       .then(endTurn(two))
       .then(endTurn(three))
 
-  // The harness's acts.
+  // The harness's operations.
 
   // One harness session cannot be there twice, under two ids.
   run beginASessionWithATakenKeyTest =
@@ -71,8 +71,8 @@ module refusal_test {
     begin
       .then(endTurn(100).fail())
 
-  // Acts on a branch that is not one of the thread's branches: there is none
-  // with this id, or it is a deleted one.
+  // Operations on a branch that is not one of the thread's branches: there is
+  // none with this id, or it is a deleted one.
 
   run renameWithoutABranchTest = begin.then(renameBranch(100, "x").fail())
   run openWithoutABranchTest = begin.then(openSegment(100, one).fail())

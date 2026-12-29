@@ -4,7 +4,7 @@
 // Every path begins with two sessions, `one` and `two`, and two branches, `b0`
 // and `b1`. Ids are given in order, so each is known: the next one is 5. A turn
 // has one, and its items have the ones after it.
-module segment_acts_test {
+module segment_operations_test {
   import turn.Ended from "./turn"
   import turn.Id from "./turn"
   import turn.Open from "./turn"

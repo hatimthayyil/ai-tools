@@ -1,34 +1,34 @@
 //! A thread: one long conversation and all its work in progress.
 //!
 //! The Rust of `spec/thread/`. Each file but `refused.rs` has the name of the specification's file
-//! that it follows, and each type and act has its definition from there.
+//! that it follows, and each type and operation has its definition from there.
 //!
-//! There are two steps. The harness writes: its acts are methods that change the [`Sessions`]. The
-//! thread copies: its acts are methods that change the [`Thread`], and are given the sessions to
-//! read. So no act changes both.
+//! There are two steps. The harness writes: its operations are methods that change the
+//! [`Sessions`]. The thread copies: its operations are methods that change the [`Thread`], and are
+//! given the sessions to read. So no operation changes both.
 //!
-//! An act's condition is the method `can_…` beside it. An act whose condition does not hold is
-//! [`Refused`]: it changes nothing and says why. An act also refuses an id that is taken; its
-//! condition is not given the id.
+//! An operation's condition is the method `can_…` beside it. An operation whose condition does not
+//! hold is [`Refused`]: it changes nothing and says why. An operation also refuses an id that is
+//! taken; its condition is not given the id.
 //!
 //! The caller gives the ids, and sees to it that no two things have the same one. It reads the
-//! sessions from the harness's files, and must read a turn the same way each time. It gives an act
-//! each session as it is now: Land and Open a segment can shut out what a session has said since it
-//! was read, and there is no error.
+//! sessions from the harness's files, and must read a turn the same way each time. It gives an
+//! operation each session as it is now: Land and Open a segment can shut out what a session has
+//! said since it was read, and there is no error.
 
 mod address;
 mod branch;
-mod branch_acts;
+mod branch_operations;
 mod copy;
-mod harness_acts;
+mod harness_operations;
 mod number;
 mod refused;
 mod segment;
-mod segment_acts;
+mod segment_operations;
 mod session;
 mod sidethread;
-mod sidethread_acts;
-mod thread_acts;
+mod sidethread_operations;
+mod thread_operations;
 mod thread_segments;
 mod trunk;
 mod turn;

@@ -1,8 +1,8 @@
-// The rules about change for sessions: what one act may do to them, and that no
-// act changes them and the thread together.
+// The rules about change for sessions: what one operation may do to them, and
+// that no operation changes them and the thread together.
 //
-// Each compares what was there before an act with what is there after it. What
-// every act keeps is kept for good.
+// Each compares what was there before an operation with what is there after it.
+// What every operation keeps is kept for good.
 module session_change_rules {
   import turn.Ended from "./turn"
   import turn.Turn from "./turn"
@@ -11,12 +11,12 @@ module session_change_rules {
   import list.beginsWith from "./list"
   import rule_helpers.turnsOfSessions from "./rule_helpers"
 
-  // No act changes both the sessions and the thread.
+  // No operation changes both the sessions and the thread.
   //
-  // It does not see an act of the thread that changes a session alone. The
-  // thread's acts cannot do that, as they give back a thread and nothing else.
-  // `aSyncWritesToNoSessionTest` shows it of Sync on the machine.
-  pure def noActChangesBoth(before: SessionsAndThread,
+  // It does not see an operation of the thread that changes a session alone.
+  // The thread's operations cannot do that, as they give back a thread and
+  // nothing else. `aSyncWritesToNoSessionTest` shows it of Sync on the machine.
+  pure def noOperationChangesBoth(before: SessionsAndThread,
       after: SessionsAndThread): bool =
     after.sessions == before.sessions or after.thread == before.thread
 

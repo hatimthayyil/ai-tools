@@ -5,7 +5,7 @@
 // items 6 and 7. Session `two` is a subagent's, and has said turn 8, with item
 // 9: its brief. Session `three` is another subagent's, with turn 10 and item
 // 11. The branch has segment 12.
-module sidethread_acts_test {
+module sidethread_operations_test {
   import turn.Ended from "./turn"
   import turn.Id from "./turn"
   import turn.Open from "./turn"

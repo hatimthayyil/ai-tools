@@ -15,8 +15,8 @@ module copy {
   import list.beginsWith from "./list"
 
   // Whether a turn is a whole copy of another. Its id, its state and all its
-  // items are then the same, so the two are equal as values. An act makes a
-  // whole copy of a turn by taking its value.
+  // items are then the same, so the two are equal as values. An operation makes
+  // a whole copy of a turn by taking its value.
   pure def isWholeCopyOf(turn: Turn, other: Turn): bool = turn == other
 
   // Whether a turn is a copy of another, whole or behind.

@@ -1,4 +1,4 @@
-//! Compares which acts are possible, and tries each act.
+//! Compares which operations are possible, and tries each operation.
 
 use std::{collections::BTreeSet, fmt::Debug};
 
@@ -146,17 +146,17 @@ impl Replay {
         )
     }
 
-    /// Whether an act's condition holds for the same things as in the specification, and the act
-    /// keeps to its condition.
+    /// Whether an operation's condition holds for the same things as in the specification, and the
+    /// operation keeps to its condition.
     fn compare<T: Ord + Debug>(
         &self,
-        act: &str,
+        operation: &str,
         possible: &BTreeSet<T>,
         asked: Vec<T>,
         condition: impl Fn(&SessionsAndThread, &T) -> Done,
         change: impl Fn(&mut SessionsAndThread, &T) -> Done,
     ) -> Result {
-        // Every refused act is tried on this copy.
+        // Every refused operation is tried on this copy.
         let mut unchanged = self.both.clone();
         let mut agreed = 0;
         for its in asked {
@@ -164,7 +164,7 @@ impl Replay {
             let rust = condition(&self.both, &its);
             ensure!(
                 rust.is_ok() == spec,
-                "{act} with {its:?}: the condition gives {rust:?} in Rust, and {spec} in the \
+                "{operation} with {its:?}: the condition gives {rust:?} in Rust, and {spec} in the \
                  specification"
             );
             let done = if spec {
@@ -175,16 +175,16 @@ impl Replay {
             };
             ensure!(
                 done == rust,
-                "{act} with {its:?}: the condition gives {rust:?}, and the act {done:?}"
+                "{operation} with {its:?}: the condition gives {rust:?}, and the operation {done:?}"
             );
         }
         ensure!(
             agreed == possible.len(),
-            "{act} was not asked about with all of {possible:?}"
+            "{operation} was not asked about with all of {possible:?}"
         );
         ensure!(
             unchanged == self.both,
-            "{act}, where it was refused, left {unchanged:#?}"
+            "{operation}, where it was refused, left {unchanged:#?}"
         );
         Ok(())
     }

@@ -2,7 +2,8 @@
 
 use super::{Id, Segment};
 
-/// The ids of two items from two different segments. The acts put the item in the sidethread first.
+/// The ids of two items from two different segments. The operations put the item in the sidethread
+/// first.
 ///
 /// Which of them is first has no meaning. `==` does compare it.
 pub type Link = (Id, Id);

@@ -1,5 +1,6 @@
-//! The acts on a thread's sidethreads: Start a sidethread and Add a link. Start a sidethread reads
-//! the sessions. Both change the thread and no session. No act ends a sidethread's segment.
+//! The operations on a thread's sidethreads: Start a sidethread and Add a link. Start a sidethread
+//! reads the sessions. Both change the thread and no session. No operation ends a sidethread's
+//! segment.
 
 use super::{
     Id, Refused, Segment, Session, Sessions, Sidethread, State, Thread, sidethread::has_link_of,
