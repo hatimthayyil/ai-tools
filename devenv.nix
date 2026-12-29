@@ -31,12 +31,12 @@
     exec = ''
       set -euo pipefail
       cd "$DEVENV_ROOT"
-      out=/hatimthayyil/tmp/cargo-crap-report
-      export CARGO_TARGET_DIR=/hatimthayyil/tmp/ai-tools-cov
+      out="$DEVENV_STATE/crap"
+      export CARGO_TARGET_DIR="$DEVENV_STATE/crap-target"
       mkdir -p "$out"
       cargo llvm-cov nextest --ignore-run-fail --lcov --output-path "$out/lcov.info"
-      cargo crap --lcov "$out/lcov.info" --exclude 'ai/**' --format markdown --output "$out/crap.md"
-      cargo crap --lcov "$out/lcov.info" --exclude 'ai/**' "$@"
+      cargo crap --lcov "$out/lcov.info" --format markdown --output "$out/crap.md"
+      cargo crap --lcov "$out/lcov.info" "$@"
     '';
   };
 
