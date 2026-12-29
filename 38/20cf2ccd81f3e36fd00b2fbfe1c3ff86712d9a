@@ -1,0 +1,31 @@
+.github/workflows/ci.yml
+  s_797172ea9af2c9::t_739cc102f4d2d5 3,13,19-27,29-35,37-45,47-56
+.gitignore
+  s_797172ea9af2c9::t_37f4009b835849 31-34
+crates/ai-core/project.json
+  s_797172ea9af2c9::t_d1a952eee3eccb 1-10
+crates/app-core/project.json
+  s_797172ea9af2c9::t_b44c37aea248d2 1-10
+nx.json
+  s_797172ea9af2c9::t_d68313d7221e76 1-35
+package.json
+  s_797172ea9af2c9::t_997c7543e18c85 1-7
+project.json
+  s_797172ea9af2c9::t_28883989fed8e2 1-28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3820cf2ccd81f3e36fd00b2fbfe1c3ff86712d9a",
+  "prompts": {},
+  "sessions": {
+    "s_797172ea9af2c9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-aca3916e3cdc60227",
+        "model": "unknown"
+      },
+      "human_author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
