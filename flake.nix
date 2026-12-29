@@ -16,13 +16,7 @@
     }:
     let
       inherit (nixpkgs) lib;
-      forAllSystems = lib.genAttrs [
-        "x86_64-linux"
-        "aarch64-linux"
-        "x86_64-darwin"
-        "aarch64-darwin"
-      ];
-      perSystem =
+      perSystem = lib.genAttrs [ "x86_64-linux" "aarch64-darwin" ] (
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
@@ -56,13 +50,12 @@
               ;
             inherit (dev.packages.${system}) quint;
           };
-        };
+        }
+      );
     in
     {
-      packages = forAllSystems (system: (perSystem system).packages);
-
-      checks = forAllSystems (system: (perSystem system).checks);
-
+      packages = lib.mapAttrs (_: outputs: outputs.packages) perSystem;
+      checks = lib.mapAttrs (_: outputs: outputs.checks) perSystem;
       homeModules.default = import ./nix/home.nix self;
     };
 }
