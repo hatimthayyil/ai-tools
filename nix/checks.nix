@@ -5,7 +5,6 @@
   system,
   src,
   common,
-  version,
   cargoArtifacts,
 }:
 let
@@ -13,7 +12,7 @@ let
   tests = craneLib.cargoNextest (
     common
     // {
-      inherit version cargoArtifacts;
+      inherit cargoArtifacts;
       nativeCheckInputs = [
         pkgs.git
         pkgs.cacert
@@ -25,14 +24,13 @@ let
   fmt = craneLib.cargoFmt (
     common
     // {
-      inherit version;
       cargoExtraArgs = "--all";
     }
   );
   clippy = craneLib.cargoClippy (
     common
     // {
-      inherit version cargoArtifacts;
+      inherit cargoArtifacts;
       cargoClippyExtraArgs = "--all-targets -- --deny warnings";
     }
   );
