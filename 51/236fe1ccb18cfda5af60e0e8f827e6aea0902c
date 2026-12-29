@@ -1,0 +1,19 @@
+crates/app-core/src/lib.rs
+  s_e5f629e35634a1::t_8b6553de9b01ba 43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "51236fe1ccb18cfda5af60e0e8f827e6aea0902c",
+  "prompts": {},
+  "sessions": {
+    "s_e5f629e35634a1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "70923797-bc45-41d2-a8e8-e6c74f450e7b",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
