@@ -70,14 +70,13 @@ uuid = { version = "1.28.0", features = ["v4"] }
 [profile.dev]
 debug = "line-tables-only"
 
-# Dependencies are built unoptimised and without debug information, which makes a cold build much
-# cheaper: they are most of it, and some run only at compile time.
+# Dependencies are built without debug information, which makes a cold build much cheaper: they are
+# most of it, and some run only at compile time.
 [profile.dev.package."*"]
-opt-level = 0
 debug = false
 
 # These work while `ai` and its tests run (reading git objects, hashing, compression, pattern search,
-# JSON, dates), so they stay optimised. Chosen by judgement, not by profiling.
+# JSON, dates), so they are optimised. Chosen by judgement, not by profiling.
 [profile.dev.package]
 gix-pack.opt-level = 3
 gix-odb.opt-level = 3
