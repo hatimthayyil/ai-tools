@@ -14,7 +14,6 @@ Options:
   -G, --basic-regexp        basic regexes (the default)
   -E, --extended-regexp     extended regexes
   -F, --fixed-strings       fixed strings, matched literally
-  -P, --perl-regexp         refused: no Perl regexes here
   -i, --ignore-case         ignore case
   -w, --word-regexp         match whole words only
   -n, --line-number         accepted and ignored: every match shows its id
