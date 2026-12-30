@@ -88,7 +88,8 @@ pub struct Config {
     pub note_chars: Option<u64>,
     #[setting(partial(serde(deserialize_with = "source_levels", default)))]
     pub source_levels: Option<u64>,
-    /// Whether `ai memory note` starts the memory's summariser in the background; default true.
+    /// Whether the server writes the memory's summaries by itself after a note, and not only on `ai memory
+    /// build`; default true. The server reads the user's own `ai.toml` alone.
     pub summarise_in_background: Option<bool>,
 }
 
@@ -133,7 +134,7 @@ impl Config {
         }
     }
 
-    /// Whether `ai memory note` starts the memory's summariser in the background:
+    /// Whether the server writes the memory's summaries by itself after a note:
     /// `summarise-in-background`, else true.
     pub fn summarise_in_background(&self) -> bool {
         self.summarise_in_background.unwrap_or(true)

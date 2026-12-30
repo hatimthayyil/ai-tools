@@ -16,8 +16,8 @@ use ai_server::{
 use anyhow::{Context, Result};
 
 use super::{
-    Config, Site,
-    compact::{Job, RETRIES, RETRY, RETRY_MAX, SourceText, Step, summarize},
+    Config,
+    compact::{Job, SourceText, Step, summarize},
     config::Knob,
 };
 use crate::{
@@ -30,10 +30,15 @@ use crate::{
     tree::Coord,
 };
 
+/// The settings that count for the server's summaries: the user's own.
+pub fn settings(homes: &Homes) -> Settings {
+    Settings::find(homes, Path::new("/"))
+}
+
 /// How the server for `homes` has its summaries written.
 pub fn setup(homes: &Homes) -> Setup {
-    let settings = Settings::find(homes, Path::new("/"));
-    let dir = Site(homes.clone()).dir();
+    let settings = settings(homes);
+    let dir = super::dir(homes);
     let of = settings.clone();
     Setup {
         is_automatic: Box::new(move || Ok(Config::read(&of)?.summarise_in_background())),
@@ -44,11 +49,7 @@ pub fn setup(homes: &Homes) -> Setup {
             let backend = config.backend(None, &dir.join(CALLS))?;
             Ok(Arc::new(WithBackend::new(backend, levels, &dir)))
         }),
-        retry: Retry {
-            after: RETRY,
-            longest: RETRY_MAX,
-            tries: RETRIES as u32 + 1,
-        },
+        retry: Retry::default(),
     }
 }
 

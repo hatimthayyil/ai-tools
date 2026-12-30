@@ -1,5 +1,5 @@
-//! The memory as the server gives it. Each command of `ai memory` that reads or adds is a method of
-//! [`Memory`], beside what else is its own.
+//! The memory as the server gives it. Each command of `ai memory` that asks it is a method of [`Memory`],
+//! beside what else is its own.
 
 use std::time::Duration;
 
@@ -11,11 +11,12 @@ use ai_server::{
     client::{Client, Error},
 };
 use anyhow::{Context, Result, anyhow};
+use jiff::Timestamp;
 
 use super::{
     meta::{self, Meta},
+    old::{Files, Site},
     record::{Kind, Message, Place, field, ts_of},
-    view::PLACEHOLDER,
 };
 use crate::{
     summariser::{NODE, Who},
@@ -28,6 +29,20 @@ const LIMIT: Duration = Duration::from_secs(30);
 
 // The server says which notes need a summary, and the summariser how long one is.
 const _: () = assert!(LINE_LENGTH == NODE);
+
+/// What a view shows for a note that needs a summary, which is not written yet.
+pub const PLACEHOLDER: &str = "(not summarised yet: zoom it)";
+
+/// Which notes of the files of ai 0.21 the store lacks.
+pub enum Lacks {
+    Nothing,
+    /// All of them, and it has no other.
+    All,
+    /// Those from this number on. They can still get their numbers.
+    Last(u64),
+    /// Some, and others have their numbers.
+    Apart,
+}
 
 /// The user's memory, asked of a server.
 pub struct Memory<'a> {
@@ -88,6 +103,52 @@ impl<'a> Memory<'a> {
             .context("The server gave the note no number.")
     }
 
+    /// Adds notes of days gone by, each a text and its time, and tells their numbers.
+    pub(super) fn add_dated(&self, notes: &[(&str, Timestamp)]) -> Result<Vec<u64>> {
+        let note = |&(text, time): &(&str, Timestamp)| NewNote {
+            id: NoteId::new(),
+            text: text.to_owned(),
+            writer: Writer::default(),
+            place: api::Place::default(),
+            time: Some(time),
+            origin: None,
+        };
+        let notes = notes.iter().map(note).collect();
+        self.client.add_notes(notes, LIMIT).map_err(plain)
+    }
+
+    /// Which notes in the files at `site` the store lacks. It has them all if it has the last of them. With no
+    /// note in either, a memory still in the ref of an earlier ai is an error.
+    pub(super) fn lacks(&self, site: &Site) -> Result<Lacks> {
+        let Some((last, old)) = site.last_note()? else {
+            if self.outline(None)?.notes == 0 {
+                site.check_ref()?;
+            }
+            return Ok(Lacks::Nothing);
+        };
+        let note = |number: u64| -> Result<Option<Message>> {
+            let run = Run {
+                first: number,
+                count: 1,
+            };
+            Ok(self.messages_of(run)?.pop())
+        };
+        if note(last)?.as_ref() == Some(&old) {
+            return Ok(Lacks::Nothing);
+        }
+        let notes = self.outline(None)?.notes;
+        let Some(newest) = notes.checked_sub(1) else {
+            return Ok(Lacks::All);
+        };
+        let files = Files::open(site)?.context("The memory's files vanished.")?;
+        let snap = files.snapshot()?;
+        let its = snap.messages().get(newest as usize);
+        Ok(match its.is_some() && its == note(newest)?.as_ref() {
+            true => Lacks::Last(notes),
+            false => Lacks::Apart,
+        })
+    }
+
     /// The outline of tree `tree`, or of the current one.
     pub(super) fn outline(&self, tree: Option<u64>) -> Result<Outline> {
         self.client.memory(tree, LIMIT).map_err(plain)
@@ -111,7 +172,7 @@ impl<'a> Memory<'a> {
     }
 
     /// Every note, by number.
-    pub(super) fn messages(&self) -> Result<Vec<Message>> {
+    pub fn messages(&self) -> Result<Vec<Message>> {
         let notes = self.client.notes(LIMIT)?;
         Ok(notes.into_iter().map(message).collect())
     }
@@ -198,6 +259,3 @@ fn message(note: Note) -> Message {
         text: note.text,
     }
 }
-
-#[cfg(test)]
-mod tests;

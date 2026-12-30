@@ -1,5 +1,5 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
@@ -66,8 +66,9 @@ impl Use {
     }
 }
 
-/// Appends `u` to the usage log in `dir` as one line, in one write.
+/// Appends `u` to the usage log in `dir`, which it makes if absent, as one line, in one write.
 pub fn record(dir: &Path, u: &Use) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
     let mut line = serde_json::to_vec(u)?;
     line.push(b'\n');
     OpenOptions::new()

@@ -15,7 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ai_tools::{repo, thread::write};
+use ai_server::{server::Server, summaries::Setup};
+use ai_tools::{repo, settings_file::Homes, thread::write};
 
 /// `ai`, as [`isolated`] runs a program.
 pub fn ai(root: &Path) -> Command {
@@ -61,6 +62,11 @@ pub fn path() -> String {
         env!("CARGO_MANIFEST_DIR"),
         std::env::var("PATH").expect("PATH is set")
     )
+}
+
+/// Starts a server for `homes` in the test's own process. It writes no summary, so none reaches a model.
+pub fn server(homes: &Homes) -> Server {
+    ai_tools::server::start_with(homes, Setup::none()).unwrap()
 }
 
 /// Waits until no commit of `repo`, a user's repository, is queued or being made, up to a

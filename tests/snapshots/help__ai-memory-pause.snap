@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+have ai's server build no summary until `resume`, also after a restart.
+
+Usage: ai memory pause
+
+Options:
+  -h, --help  Print help

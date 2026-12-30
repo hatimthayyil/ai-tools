@@ -3,14 +3,14 @@ use std::{
     fs,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
-    process::{self, Command as Process, ExitCode},
-    time::Instant,
+    process::{Command as Process, ExitCode},
+    time::Duration,
 };
 
 use ai_server::api::{Run, Tree, TreeChange};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use tracing::{info, info_span};
+use jiff::{civil::Date, tz::TimeZone};
 
 use crate::{
     error,
@@ -19,40 +19,47 @@ use crate::{
     index::Asked,
     log,
     memory::{
-        build::told_failure,
-        compact::{Compactor, Event, GaveUp, Options},
+        build::{Build, told_failure},
         config::{Config, Knob, note_limit},
         cover::cover,
-        grep::{Grep, grep},
+        grep::Grep,
         hook::{REMINDED, hook},
-        index::{self, index},
-        meta::{Line, Meta, dash, dated},
+        index,
+        meta::{Meta, dash, dated},
+        old::Site,
         prov::{self, Told},
-        record::{Kind, Message, Node, Place, midnight, ts_of},
-        served::{Memory, origin, who},
-        stats::{Stats, stats},
-        store::{
-            Append, CompleteTree, CopyTree, DropTree, ME, MarkStale, Site, Snapshot, Store, UseTree,
-        },
+        record::{Place, ts_of},
+        served::{Lacks, Memory, origin, who},
+        stats::Stats,
         usage::{self, Tally, Use},
-        view::{Mem, PLACEHOLDER},
-        zoom::zoom,
+        writing,
     },
-    page,
-    progress::{self, About, Level, Mode, Past, Progress},
+    page, progress,
     project::Project,
+    server,
     settings::Settings,
-    summariser::{self, CALLS, MakeBackend, Spend, Who},
+    settings_file::Homes,
+    summariser::{self, Who},
     tell::tell,
     text::plural,
-    tree::{Coord, LEVELS, ancestors, overlapping},
+    tree::{Coord, LEVELS},
 };
 
+/// The memory's command, as messages to the user name it.
+pub const ME: &str = "ai memory";
+
+/// How long a command waits for a server to run.
+const START: Duration = Duration::from_secs(30);
+
 /// The view's opening: what the memory is and how to read it; `{memo}` is [`ME`].
-const HEADER: &str = include_str!("prompts/view.txt");
+pub(super) const HEADER: &str = include_str!("prompts/view.txt");
 
 /// The view's last line; `ai view` moves it after the thread.
 pub const AWAKE: &str = "You are awake.\n";
+
+/// What a view says of a memory without notes; `{memo}` is [`ME`].
+pub(super) const NO_NOTES: &str =
+    "The memory holds no notes yet. Write the first with: {memo} note \"<one line>\"\n";
 
 const TEMPLATE: &str = "\
 ## Memory
@@ -101,7 +108,7 @@ subagent. Don't run {memo}.`";
 #[command(
     name = "memory",
     about = "A permanent, append-only memory for AI agents.",
-    after_help = "The memories live in ~/ai/memory, files your git repository ~/ai keeps the history of, with this machine's logs in ~/.ai/memory."
+    after_help = "The memories live in the store of ai's server, in ~/.ai. This machine's logs of them are in ~/.ai/memory."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -133,17 +140,23 @@ enum Command {
         text: String,
     },
     #[command(
-        about = "build every summary that can be built now, with Claude Code.",
-        after_help = "It builds the tree being built (see `tree rebuild`), else the current one. It \
-                      prints its plan first: per level of the tree, the summaries it holds, those \
-                      written and those to write, with the calls, cost and time that takes at the \
-                      average of past calls. On a terminal it then shows a bar per level; off one, \
-                      a line per summary. The full record is in summarise.log."
+        about = "have ai's server build every summary that can be built now, and wait for it.",
+        after_help = "It builds the tree being built (see `tree rebuild`), else the current one. The server \
+                      also does so by itself after a note. It prints its plan first: per level of the \
+                      tree, the summaries it holds, those written and those to write, with the calls, \
+                      cost and time that takes at the average of past calls. On a terminal it then shows \
+                      a bar per level; off one, a line per summary. The full record is in summarise.log. \
+                      What writes them is [summariser] in your ~/.ai/ai.toml alone; a project's does not \
+                      count."
     )]
     Build {
         #[arg(long, help = "print the plan only; call no model and store nothing")]
         dry_run: bool,
     },
+    #[command(about = "have ai's server build no summary until `resume`, also after a restart.")]
+    Pause,
+    #[command(about = "end a pause. A note or `build` then starts the server's next summary.")]
+    Resume,
     #[command(
         about = "list the memory's trees, or change them: rebuild, reroll, use, drop, diff.",
         after_help = "The current tree is what view, zoom and grep read. A rebuild writes into \
@@ -279,6 +292,8 @@ impl Command {
                 "build",
                 dry_run.then(|| "--dry-run".into()).into_iter().collect(),
             ),
+            Command::Pause => ("pause", Vec::new()),
+            Command::Resume => ("resume", Vec::new()),
             Command::Tree { cmd } => ("tree", cmd.as_ref().map(TreeCmd::typed).unwrap_or_default()),
             Command::Grep(g) => ("grep", g.typed()),
             Command::Index(a) => ("index", a.args()),
@@ -298,19 +313,14 @@ impl Command {
     }
 }
 
-/// How commands reach the compactor's model, stdin and stdout; tests swap in their own.
+/// How commands reach their settings, stdin and stdout; tests swap in their own.
 pub struct Runtime {
-    pub backend: Box<MakeBackend>,
     /// Whether stdout is a terminal, where views print whole.
     pub terminal: bool,
     /// Whether stderr is a terminal, where `build` draws its bars.
     pub bars: bool,
-    /// The compactor's options.
-    pub opts: Options,
     /// What `[memory]` in `ai.toml` sets, read by the commands that use it.
     pub config: Box<dyn Fn() -> Result<Config>>,
-    /// What `ai.toml` sets for the summariser, which `backend` makes, read by `build` alone.
-    pub summariser: Box<dyn Fn() -> Result<summariser::Config>>,
     pub stdin: Box<dyn Fn() -> io::Result<String>>,
     /// Where paged output is saved for `ai page`.
     pub views: Box<dyn Fn() -> Result<PathBuf>>,
@@ -322,12 +332,9 @@ pub struct Runtime {
 impl Default for Runtime {
     fn default() -> Runtime {
         Runtime {
-            backend: summariser::Config::default().maker(),
             terminal: false,
             bars: false,
-            opts: Options::default(),
             config: Box::new(|| Ok(Config::default())),
-            summariser: Box::new(|| Ok(summariser::Config::default())),
             stdin: Box::new(|| io::read_to_string(io::stdin())),
             views: Box::new(page::cache),
             who: Box::new(prov::env_who),
@@ -363,40 +370,34 @@ impl Cli {
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = std::env::current_dir().context("Cannot read the current directory.")?;
         let grep = matches!(self.command, Some(Command::Grep(_)));
-        let run = |site: Site| {
-            let settings = Settings::find(&site.0, &cwd);
-            let (memory, summariser, backend) = (settings.clone(), settings.clone(), settings);
+        let run = |homes: Homes| {
+            let settings = Settings::find(&homes, &cwd);
             let rt = Runtime {
-                backend: Box::new(move |calls| {
-                    summariser::Config::read(&backend)?.backend(None, calls)
-                }),
                 terminal: io::stdout().is_terminal(),
                 bars: progress::terminal(),
-                config: Box::new(move || Config::read(&memory)),
-                summariser: Box::new(move || summariser::Config::read(&summariser)),
+                config: Box::new(move || Config::read(&settings)),
                 ..Runtime::default()
             };
-            self.run_with(&site, &mut io::stdout().lock(), &rt)
+            self.run_with(&homes, &mut io::stdout().lock(), &rt)
         };
-        match Site::user().and_then(run) {
+        match Homes::user().and_then(run) {
             Err(e) if grep => Err(e.context(Trouble)),
             r => r,
         }
     }
 
-    pub fn run_with(self, site: &Site, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
+    /// Runs against the memory of the server for `homes`.
+    pub fn run_with(self, homes: &Homes, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
         let command = self.command.unwrap_or(Command::View {
             whole: false,
             tree: None,
             meta: Meta::default(),
         });
-        let s = Store::open(site)?;
         let cwd = std::env::current_dir().ok();
+        let dir = super::dir(homes);
         let mut place = cwd.as_deref().map(prov::place).unwrap_or_default();
         if let (Command::Note { .. }, Some(cwd)) = (&command, &cwd) {
-            place.project = Project::find(&site.0, cwd)?
-                .map(|p| p.id)
-                .unwrap_or_default();
+            place.project = Project::find(homes, cwd)?.map(|p| p.id).unwrap_or_default();
         }
         let Told { mut who, several } = (rt.who)();
         let noted = matches!(command, Command::Note { .. });
@@ -404,11 +405,11 @@ impl Cli {
         let mut out = Tally::new(out);
         let quiet = matches!(command, Command::PromptHook);
         let r = match command {
-            Command::PromptHook => hook(&mut out, (rt.stdin)(), s.dir(), &mut who).map(|rule| {
+            Command::PromptHook => hook(&mut out, (rt.stdin)(), &dir, &mut who).map(|rule| {
                 args.extend(rule.into_iter().flat_map(|r| [REMINDED.into(), r.into()]));
                 ExitCode::SUCCESS
             }),
-            c => c.run(&s, &mut out, rt, &place, &who),
+            c => c.run(homes, &mut out, rt, &place, &who),
         };
         // A note is saved whoever wrote it. One whose writer the environment leaves untold is
         // saved too, and says so.
@@ -421,7 +422,7 @@ impl Cli {
             Ok(_) => Some("exit 1".into()),
             Err(e) => Some(error::line(e)),
         };
-        let _ = usage::record(s.dir(), &Use::new(cmd, args, &place, &who, &out, error));
+        let _ = usage::record(&dir, &Use::new(cmd, args, &place, &who, &out, error));
         if quiet { Ok(ExitCode::SUCCESS) } else { r }
     }
 }
@@ -429,32 +430,88 @@ impl Cli {
 impl Command {
     fn run(
         self,
-        s: &Store,
+        homes: &Homes,
         out: &mut dyn Write,
         rt: &Runtime,
         place: &Place,
         who: &Who,
     ) -> Result<ExitCode> {
+        if let Command::Config = self {
+            return config(out, &(rt.config)()?, homes);
+        }
+        let client = server::client(homes, START)?;
+        let memory = Memory::of(&client);
+        let is_adding = matches!(self, Command::Note { .. } | Command::Import { .. });
+        old_notes(homes, &memory, is_adding)?;
+        let views = || (rt.views)();
         match self {
-            Command::PromptHook => unreachable!(),
+            Command::PromptHook | Command::Config => unreachable!("they need no server"),
             Command::View { whole, tree, meta } => {
-                view(s, out, rt, whole || rt.terminal, tree, &meta)
+                let lines = (rt.config)()?.get(Knob::ViewLines);
+                memory.view(out, lines, tree, &meta, whole || rt.terminal, &views()?)
             }
-            Command::Note { text } => note(s, out, &text, rt, place, who),
-            Command::Build { dry_run } => match dry_run {
-                true => plan(s, out, rt),
-                false => build(s, out, rt),
+            Command::Note { text } => {
+                let target = (rt.config)()?.get(Knob::NoteChars);
+                memory.note(out, &text, target, place, who)
+            }
+            Command::Build { dry_run } => memory.build(
+                out,
+                &Build {
+                    summariser: summariser::Config::read(&writing::settings(homes))?,
+                    dir: &super::dir(homes),
+                    is_dry_run: dry_run,
+                    bars: rt.bars,
+                },
+            ),
+            Command::Pause => memory.pause(out),
+            Command::Resume => memory.resume(out),
+            Command::Tree { cmd } => match cmd {
+                None => memory.tree_list(out),
+                Some(TreeCmd::Rebuild { range }) => memory.tree_rebuild(out, range.as_deref()),
+                Some(TreeCmd::Reroll { id }) => memory.tree_reroll(out, &id),
+                Some(TreeCmd::Use { n }) => memory.tree_use(out, n),
+                Some(TreeCmd::Drop { n }) => memory.tree_drop(out, n),
+                Some(TreeCmd::Diff { a, b }) => memory.tree_diff(out, a, b),
             },
-            Command::Tree { cmd } => tree(s, out, cmd),
-            Command::Grep(g) => grep(s, out, &g, rt.terminal, &(rt.views)()?),
-            Command::Index(a) => index(&s.snapshot()?, out, &a, rt.terminal, &(rt.views)()?),
-            Command::Zoom { id, tree, meta } => zoom_cmd(&read_tree(s, tree)?, out, &id, rt, &meta),
-            Command::Show { id } => show(&s.snapshot()?, out, &id),
-            Command::Config => config(out, &(rt.config)()?),
-            Command::Import { file } => import(s, out, &file),
-            Command::Stats(st) => stats(&s.snapshot()?, s.dir(), out, &st),
+            Command::Grep(g) => memory.grep(out, &g, rt.terminal, &views()?),
+            Command::Index(a) => memory.index(out, &a, rt.terminal, &views()?),
+            Command::Zoom { id, tree, meta } => {
+                memory.zoom(out, &id, tree, &meta, rt.terminal, &views()?)
+            }
+            Command::Show { id } => memory.show(out, &id),
+            Command::Import { file } => memory.import(out, &file),
+            Command::Stats(st) => memory.stats(&super::dir(homes), out, &st),
         }
     }
+}
+
+/// Looks for notes that ai 0.21 left in files and that are not in the store. While the store has no note at
+/// all, that is an error, as a read would show an empty memory. Else a read tells of them, and one that
+/// `is_adding` is refused, as a new note would take the number of one in the files.
+fn old_notes(homes: &Homes, memory: &Memory, is_adding: bool) -> Result<()> {
+    let site = Site(homes.clone());
+    match memory.lacks(&site)? {
+        Lacks::Nothing => {}
+        Lacks::All => bail!(
+            "Your memory is still in {site}, where ai 0.21 kept it, and not in the store of ai's server. To \
+             take it there, run: ai convert"
+        ),
+        Lacks::Last(shared) if is_adding => bail!(
+            "{site} has notes, from number {shared} on, that the store lacks, and a note now would take the \
+             number of one of them. Nothing was noted. Run this first: ai convert"
+        ),
+        Lacks::Last(shared) => tell(format!(
+            "{site} has notes, from number {shared} on, that this does not have. To add them, run: ai convert"
+        )),
+        Lacks::Apart if is_adding => bail!(
+            "{site} has notes of an earlier ai that the store lacks. Nothing was noted. `ai convert` says what \
+             to do first."
+        ),
+        Lacks::Apart => tell(format!(
+            "{site} has notes of an earlier ai that this does not have. `ai convert` says what to do."
+        )),
+    }
+    Ok(())
 }
 
 /// A printed line id, `id+n` or a bare `id` for one message, that names a line within `t` messages.
@@ -494,102 +551,6 @@ pub fn instructions(cfg: &Config) -> String {
         .replace("{chars}", &cfg.get(Knob::NoteChars).to_string())
 }
 
-/// The memory's view: whole when `whole`, else in parts read on with `ai page`.
-fn view(
-    s: &Store,
-    out: &mut dyn Write,
-    rt: &Runtime,
-    whole: bool,
-    tree: Option<u64>,
-    meta: &Meta,
-) -> Result<ExitCode> {
-    let text = view_text(
-        &read_tree(s, tree)?,
-        (rt.config)()?.get(Knob::ViewLines),
-        meta,
-    )?;
-    let command = format!("{ME} view{}", meta.flags());
-    page::print(out, &(rt.views)()?, &command, &text, whole)?;
-    Ok(ExitCode::SUCCESS)
-}
-
-/// The memory as it is now, reading tree `n` if given, else the current one.
-fn read_tree(s: &Store, n: Option<u64>) -> Result<Snapshot<'_>> {
-    let snap = s.snapshot()?;
-    match n {
-        Some(n) => snap.tree(n),
-        None => Ok(snap),
-    }
-}
-
-/// The view's opening, its `n` lines under their date headers, then [`AWAKE`].
-pub fn view_text(snap: &Snapshot, n: u64, meta: &Meta) -> Result<String> {
-    let t = snap.log_len()?;
-    if t == 0 {
-        return Ok(format!(
-            "The memory holds no notes yet. Write the first with: {ME} note \"<one line>\"\n{AWAKE}"
-        ));
-    }
-    let mut lines = Vec::new();
-    for c in cover(t, n) {
-        view_lines(snap, c, meta, &mut lines)?;
-    }
-    let mut text = HEADER.replace("{memo}", ME) + "\n";
-    text.extend(dated(&lines).into_iter().map(|l| l + "\n"));
-    text += AWAKE;
-    Ok(text)
-}
-
-/// Line `c`, or its halves' lines while its summary is not built; tool calls have none.
-fn view_lines(snap: &Snapshot, c: Coord, meta: &Meta, out: &mut Vec<Line>) -> Result<()> {
-    let text = match snap.node(c)? {
-        Some(n) if n.text.is_empty() => return Ok(()),
-        Some(n) => n.text,
-        None if c.l == 0 => PLACEHOLDER.into(),
-        None => {
-            for k in c.children() {
-                view_lines(snap, k, meta, out)?;
-            }
-            return Ok(());
-        }
-    };
-    out.push(meta.line_at(snap, c, &text)?);
-    Ok(())
-}
-
-fn note(
-    s: &Store,
-    out: &mut dyn Write,
-    text: &str,
-    rt: &Runtime,
-    place: &Place,
-    who: &Who,
-) -> Result<ExitCode> {
-    let config = (rt.config)()?;
-    let text = check(text, config.get(Knob::NoteChars))?;
-    let m = Message {
-        place: place.clone(),
-        who: who.clone(),
-        ..Message::new(Kind::Note, text)
-    };
-    let (i, _, _) = Append {
-        msg: "note".into(),
-        items: vec![m],
-    }
-    .apply(s)?;
-    writeln!(out, "Saved as {i}.")?;
-    // The note is saved whatever happens to its summariser, so a problem is only told.
-    if config.summarise_in_background()
-        && let Err(e) = summarise_later(s, rt)
-    {
-        tell(format!(
-            "No summariser started, so summaries stay out of date until this is fixed: {}",
-            error::line(&e)
-        ));
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
 impl Memory<'_> {
     /// `ai memory note`: adds `text`, which `who` writes at `place`, and tells its number. `target` is
     /// the length a note aims for.
@@ -618,6 +579,49 @@ impl Memory<'_> {
         Ok(ExitCode::SUCCESS)
     }
 
+    /// `ai memory import`: adds the notes in `file`, a day and a text on each line. As they are of days gone by,
+    /// none begins a summary.
+    pub fn import(&self, out: &mut dyn Write, file: &Path) -> Result<ExitCode> {
+        let Ok(src) = String::from_utf8(fs::read(file).at(file)?) else {
+            bail!(
+                "{} is not UTF-8 text. Convert it, then import again.",
+                pretty(file)
+            );
+        };
+        let mut last = String::new();
+        let mut notes = Vec::new();
+        for (i, line) in (1..).zip(src.lines()) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (date, text) = line.split_once(' ').unwrap_or((line, ""));
+            if !is_iso_date(date) {
+                bail!("line {i}: expected 'YYYY-MM-DD <text>', got: {line}");
+            }
+            let Ok(day) = date.parse::<Date>() else {
+                bail!("line {i}: {date} is not a real date.");
+            };
+            if *date < *last {
+                bail!("line {i}: date {date} precedes the previous line's ({last}).");
+            }
+            let text = text.trim();
+            if text.is_empty() {
+                bail!("line {i}: no text.");
+            }
+            last = date.to_string();
+            notes.push((text, day.to_zoned(TimeZone::UTC)?.timestamp()));
+        }
+        if notes.is_empty() {
+            bail!("{} has no notes.", file.display());
+        }
+        let numbers = self.add_dated(&notes)?;
+        let (first, last) = (numbers.first(), numbers.last());
+        let (first, last) = first.zip(last).context("The server gave no numbers.")?;
+        let k = plural(notes.len() as u64, "note");
+        writeln!(out, "Imported {k}, {first} to {last}.")?;
+        Ok(ExitCode::SUCCESS)
+    }
+
     /// `ai memory view`: [`Memory::view_text`], whole when `whole`, else in parts, saved in `views` and
     /// read on with `ai page`.
     pub fn view(
@@ -641,9 +645,7 @@ impl Memory<'_> {
     pub fn view_text(&self, n: u64, tree: Option<u64>, meta: &Meta) -> Result<String> {
         let outline = self.outline(tree)?;
         if outline.notes == 0 {
-            return Ok(format!(
-                "The memory holds no notes yet. Write the first with: {ME} note \"<one line>\"\n{AWAKE}"
-            ));
+            return Ok(NO_NOTES.replace("{memo}", ME) + AWAKE);
         }
         let unwritten: HashSet<Run> = outline.unwritten.into_iter().collect();
         let mut coords = Vec::new();
@@ -831,243 +833,6 @@ impl Memory<'_> {
     }
 }
 
-/// Starts the summariser in the background if a node can be built now and the settings make one.
-fn summarise_later(s: &Store, rt: &Runtime) -> Result<()> {
-    if pending(s)? && summariser::usable((rt.summariser)()).is_some() {
-        spawn_summariser("memory", s.dir(), |c| s.site().name_to(c))?;
-    }
-    Ok(())
-}
-
-/// The compactor's lock is taken: another summariser is building, and will see the new messages.
-const BUSY: &str = "A compactor is already running; it will build these too.";
-
-/// Whether a node can be built now in the tree `build` writes.
-fn pending(s: &Store) -> Result<bool> {
-    let mem = Mem::load(&s.working()?)?;
-    Ok(!mem.due(|_| false, 1).is_empty())
-}
-
-/// What `build` shows its progress about: what it does, with what, and the past calls to
-/// estimate from.
-fn about(s: &Store, summariser: &summariser::Config) -> Result<About> {
-    let log = s.dir().join(log::SUMMARISE_LOG);
-    let title = match s.working()?.state().building {
-        Some(n) => format!("Rebuilding tree {n}"),
-        None => "Building memory".into(),
-    };
-    Ok(About {
-        title,
-        unit: "summary",
-        covers: |l| plural(1 << l, "message"),
-        first_bar: 1,
-        model: summariser.model(),
-        jobs: summariser.jobs(),
-        past: Past::read(&log, |id| Coord::parse(id).map(|(_, n)| n.trailing_zeros()))?,
-        log,
-    })
-}
-
-/// Each level of a tree over `t` messages, lowest first, with `built(l)` of its nodes built.
-fn tree_levels(t: u64, built: impl Fn(u32) -> u64) -> Vec<Level> {
-    (0..u64::BITS)
-        .take_while(|&l| 1u64 << l <= t)
-        .map(|l| {
-            let (lines, written) = (t >> l, built(l));
-            Level {
-                lines,
-                written,
-                left: lines.saturating_sub(written),
-            }
-        })
-        .collect()
-}
-
-/// The levels of `m`'s tree, with the summaries that are fresh written.
-fn mem_levels(m: &Mem) -> Vec<Level> {
-    tree_levels(m.t(), |l| m.fresh_at(l))
-}
-
-/// `build --dry-run`: the plan of `build`, and nothing else.
-fn plan(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
-    let summariser = (rt.summariser)()?;
-    let levels = mem_levels(&Mem::load(&s.working()?)?);
-    let about = about(s, &summariser)?;
-    let progress = Progress::new(&mut *out, Mode::Plain, about);
-    if !progress.plan(&levels)? {
-        drop(progress);
-        writeln!(out, "Nothing to build.")?;
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-/// Builds every node that is due in the tree being built, else the current one. A run that gives
-/// up leaves what it has not built pending. Shows its plan, then its progress, then what it did.
-fn build(s: &Store, out: &mut dyn Write, rt: &Runtime) -> Result<ExitCode> {
-    let summariser = (rt.summariser)()?;
-    let _log = log::init(&s.dir().join(log::SUMMARISE_LOG))?;
-    let _span = info_span!(
-        "summarise",
-        pid = process::id(),
-        model = %summariser.model(),
-        dir = ?pretty(s.dir())
-    )
-    .entered();
-    let start = Instant::now();
-    info!("start");
-    CompleteTree.apply(s)?;
-    let mode = match rt.bars {
-        true => Mode::Bars,
-        false => Mode::Plain,
-    };
-    let progress = Progress::new(&mut *out, mode, about(s, &summariser)?);
-    let mut spent = Spend::default();
-    let mut ran = Rounds::default();
-    let r = rounds(s, &progress, rt, &mut spent, &mut ran);
-    let Err(e) = r else {
-        let planned = progress.planned();
-        match planned {
-            true => progress.end(None, spent)?,
-            false => drop(progress),
-        }
-        if ran.busy {
-            writeln!(out, "{BUSY}")?;
-        } else if !planned {
-            writeln!(out, "Nothing to build.")?;
-        }
-        if let Some(b) = s.working()?.state().building
-            && !ran.busy
-            && !pending(s)?
-        {
-            writeln!(
-                out,
-                "Tree {b} is built: `ai memory tree use {b}` makes it current."
-            )?;
-        }
-        let (built, secs) = (ran.built, log::secs(start.elapsed()));
-        summariser::spend!(info, spent, { built, secs }, "end");
-        return Ok(ExitCode::SUCCESS);
-    };
-    let Some(g) = e.downcast_ref::<GaveUp>() else {
-        summariser::spend!(error, spent, { error = error::line(&e) }, "failed");
-        return Err(e);
-    };
-    summariser::spend!(error, spent, { node = %g.node, tries = g.tries, error = g.error }, "gave up");
-    progress.gave_up(&g.node, g.tries, &g.error)?;
-    progress.end(None, spent)?;
-    writeln!(
-        out,
-        "{g}. It stays pending; the summariser after the next note tries again."
-    )?;
-    Ok(ExitCode::FAILURE)
-}
-
-/// What compactor rounds did: the nodes the model built, and whether they stopped at another
-/// compactor's lock.
-#[derive(Default)]
-struct Rounds {
-    built: u64,
-    busy: bool,
-}
-
-/// Compactor rounds with the runtime's options, and the levels `ai.toml` sets, until nothing is
-/// due or another compactor holds the lock, shown on `progress` and counted into `ran`. What their requests took goes into `spent`, failed or not.
-fn rounds(
-    s: &Store,
-    progress: &Progress,
-    rt: &Runtime,
-    spent: &mut Spend,
-    ran: &mut Rounds,
-) -> Result<()> {
-    while pending(s)? {
-        // The lock comes first: making the backend may run a key's command, which a build that
-        // finds another at work has no use for.
-        let Some(lock) = s.try_lock()? else {
-            info!("busy: another compactor holds the lock; exiting");
-            ran.busy = true;
-            return Ok(());
-        };
-        let backend = (rt.backend)(&s.dir().join(CALLS))?;
-        let opts = Options {
-            levels: (rt.config)()?.get(Knob::SourceLevels),
-            ..rt.opts
-        };
-        round(
-            Compactor::locked(s, backend, opts, lock)?,
-            progress,
-            rt,
-            spent,
-            ran,
-        )?;
-    }
-    Ok(())
-}
-
-/// `tree`: lists the trees, or changes them.
-fn tree(s: &Store, out: &mut dyn Write, cmd: Option<TreeCmd>) -> Result<ExitCode> {
-    match cmd {
-        None => list(s, out)?,
-        Some(TreeCmd::Rebuild { range }) => rebuild(s, out, range.as_deref())?,
-        Some(TreeCmd::Reroll { id }) => reroll(s, out, &id)?,
-        Some(TreeCmd::Use { n }) => use_tree(s, out, n)?,
-        Some(TreeCmd::Drop { n }) => drop_tree(s, out, n)?,
-        Some(TreeCmd::Diff { a, b }) => diff(s, out, a, b)?,
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-/// Every tree the memory holds, the current one, the tree being built and the saved ones; for
-/// the one being built, what it still needs.
-fn list(s: &Store, out: &mut dyn Write) -> Result<()> {
-    let st = s.snapshot()?.state();
-    for n in 1..=st.last {
-        let snap = s.snapshot()?;
-        if n != st.current && !snap.has_tree(n)? {
-            continue;
-        }
-        if n == st.current {
-            writeln!(out, "tree {n} current")?;
-        } else if st.building == Some(n) {
-            let mem = Mem::load(&snap.tree(n)?)?;
-            let due = mem.due(|_| false, usize::MAX).len();
-            writeln!(
-                out,
-                "tree {n} building: {} stale, {due} to build",
-                mem.stale_count()
-            )?;
-        } else {
-            writeln!(out, "tree {n} saved")?;
-        }
-    }
-    Ok(())
-}
-
-/// The tree being built: the one started already, completed first if a crash left it short,
-/// else a copy of the current tree.
-fn building(s: &Store) -> Result<u64> {
-    let st = s.snapshot()?.state();
-    let n = match st.building {
-        Some(n) => n,
-        None => CopyTree { from: st.current }.apply(s)?,
-    };
-    CompleteTree.apply(s)?;
-    Ok(n)
-}
-
-/// Reports the tree being built after a change to it: what it still needs.
-fn report_building(s: &Store, out: &mut dyn Write) -> Result<()> {
-    let w = s.working()?;
-    let n = w.number();
-    let mem = Mem::load(&w)?;
-    writeln!(
-        out,
-        "Tree {n} is being built: {} stale, {} to build. Run `ai memory build`, then `ai memory tree use {n}`.",
-        mem.stale_count(),
-        mem.due(|_| false, usize::MAX).len()
-    )?;
-    Ok(())
-}
-
 /// The notes a `tree rebuild` argument names, `[a, b)`: `a..b`, or the notes under a line id.
 fn span(arg: &str, t: u64) -> Result<(u64, u64)> {
     let Some((a, b)) = arg.split_once("..") else {
@@ -1085,239 +850,6 @@ fn span(arg: &str, t: u64) -> Result<(u64, u64)> {
     Ok((a, b))
 }
 
-/// `tree rebuild`: marks stale, in the tree being built, the summaries above the notes it names.
-fn rebuild(s: &Store, out: &mut dyn Write, arg: Option<&str>) -> Result<()> {
-    let t = s.snapshot()?.log_len()?;
-    let (a, b) = match arg {
-        Some(arg) => span(arg, t)?,
-        None => (0, t),
-    };
-    if t == 0 {
-        bail!("No notes yet to rebuild.");
-    }
-    building(s)?;
-    MarkStale {
-        nodes: overlapping(a, b, t),
-    }
-    .apply(s)?;
-    report_building(s, out)
-}
-
-/// `tree reroll`: marks one summary stale, and the summaries above it, keeping the ones below.
-fn reroll(s: &Store, out: &mut dyn Write, id: &str) -> Result<()> {
-    let t = s.snapshot()?.log_len()?;
-    let c = line_id(id, t)?;
-    if c.l == 0 {
-        bail!("{id} is a note, which is never rebuilt. Name a summary, like 2184+8.");
-    }
-    building(s)?;
-    if s.working()?.node(c)?.is_none() {
-        bail!("Summary {id} is not built yet: run `ai memory build` first.");
-    }
-    let nodes: Vec<Coord> = std::iter::once(c).chain(ancestors(c, t)).collect();
-    MarkStale { nodes }.apply(s)?;
-    report_building(s, out)
-}
-
-/// `tree use`: makes tree `n` current, stale or not. A tree being built is left as it is.
-fn use_tree(s: &Store, out: &mut dyn Write, n: u64) -> Result<()> {
-    if n == s.snapshot()?.state().current {
-        writeln!(out, "Tree {n} is already current.")?;
-        return Ok(());
-    }
-    s.snapshot()?.tree(n)?;
-    UseTree { tree: n }.apply(s)?;
-    writeln!(out, "Tree {n} is current.")?;
-    let w = s.snapshot()?.tree(n)?;
-    let mem = Mem::load(&w)?;
-    let (stale, due) = (mem.stale_count(), mem.due(|_| false, usize::MAX).len());
-    if stale > 0 || due > 0 {
-        writeln!(
-            out,
-            "Tree {n} is not built: {stale} stale, {due} to build. Run `ai memory build`."
-        )?;
-    }
-    Ok(())
-}
-
-/// `tree drop`: drops tree `n`; the tree being built is cancelled.
-fn drop_tree(s: &Store, out: &mut dyn Write, n: u64) -> Result<()> {
-    let snap = s.snapshot()?;
-    let st = snap.state();
-    if n == st.current {
-        bail!("Tree {n} is current: make another tree current before dropping it.");
-    }
-    if !snap.has_tree(n)? {
-        bail!("No tree {n}.");
-    }
-    DropTree { tree: n }.apply(s)?;
-    match st.building == Some(n) {
-        true => writeln!(out, "Cancelled the rebuild in tree {n}.")?,
-        false => writeln!(out, "Dropped tree {n}.")?,
-    }
-    Ok(())
-}
-
-/// `tree diff`: the summaries whose text differs between trees `a` and `b`.
-fn diff(s: &Store, out: &mut dyn Write, a: u64, b: u64) -> Result<()> {
-    let (sa, sb) = (s.snapshot()?.tree(a)?, s.snapshot()?.tree(b)?);
-    let t = sa.log_len()?;
-    let text = |level: &[Option<Node>], i: usize| {
-        level
-            .get(i)
-            .and_then(|n| n.as_ref())
-            .map(|n| n.text.clone())
-    };
-    let mut any = false;
-    for l in 0..LEVELS {
-        if 1u64 << l > t {
-            break;
-        }
-        let (la, lb) = (sa.level(l)?, sb.level(l)?);
-        for i in 0..la.len().max(lb.len()) {
-            let (ta, tb) = (text(&la, i), text(&lb, i));
-            if ta == tb {
-                continue;
-            }
-            any = true;
-            writeln!(out, "{}", Coord::new(l, i as u64))?;
-            writeln!(
-                out,
-                "  tree {a}: {}",
-                ta.as_deref().unwrap_or("(not built)")
-            )?;
-            writeln!(
-                out,
-                "  tree {b}: {}",
-                tb.as_deref().unwrap_or("(not built)")
-            )?;
-        }
-    }
-    if !any {
-        writeln!(out, "No summaries differ.")?;
-    }
-    Ok(())
-}
-
-/// Runs `c` until nothing is due on the latest snapshot, showing on `progress` the plan, the
-/// nodes it writes and its calls, then lets its lock go; counts what the model built into
-/// `ran`, and what its requests took into `spent`.
-fn round(
-    mut c: Compactor,
-    progress: &Progress,
-    rt: &Runtime,
-    spent: &mut Spend,
-    ran: &mut Rounds,
-) -> Result<()> {
-    let tries = rt.opts.retries + 1;
-    let r = report(&mut c, progress, tries).and_then(|()| c.run(|c| report(c, progress, tries)));
-    let shown = report(&mut c, progress, tries);
-    *spent += c.spent();
-    r?;
-    shown?;
-    ran.built += c.built();
-    Ok(())
-}
-
-/// Shows on `progress` where `c` stands, its plan first, and what happened to nodes since last
-/// asked; a node is tried `tries` times at most.
-fn report(c: &mut Compactor, progress: &Progress, tries: usize) -> Result<()> {
-    let levels = mem_levels(c.mem());
-    progress.plan(&levels)?;
-    for e in c.take_events() {
-        match e {
-            Event::Built {
-                node,
-                took,
-                chars,
-                cost,
-            } => progress.built(node.l, &node, took, chars, cost)?,
-            Event::Joined(node) => progress.joined(node.l, &node)?,
-            Event::Failed {
-                node,
-                error,
-                next,
-                wait,
-                cost,
-            } => progress.retry(&node, &error, (next, tries), wait, cost)?,
-        }
-    }
-    let (running, waiting) = c.calls();
-    let at = |cs: Vec<Coord>| cs.into_iter().map(|c| c.l).collect::<Vec<u32>>();
-    progress.update(&levels, &at(running), &at(waiting))
-}
-
-fn config(out: &mut dyn Write, cfg: &Config) -> Result<ExitCode> {
-    for k in Knob::ALL {
-        let note = match cfg.overridden(k) {
-            Some(_) => format!(" (default {})", k.default()),
-            None => String::new(),
-        };
-        writeln!(out, "{:<13} {:<7} {}{note}", k.key(), cfg.get(k), k.what())?;
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-/// What line `id` of `s` opens into: whole on a terminal, else in parts read on with `ai page`.
-fn zoom_cmd(
-    s: &Snapshot,
-    out: &mut dyn Write,
-    id: &str,
-    rt: &Runtime,
-    meta: &Meta,
-) -> Result<ExitCode> {
-    let c = line_id(id, s.log_len()?)?;
-    let Some(text) = zoom(s, c.id(), c.n(), meta)? else {
-        bail!("No line {c}.");
-    };
-    let command = format!("{ME} zoom {c}{}", meta.flags());
-    page::print(out, &(rt.views)()?, &command, &text, rt.terminal)?;
-    Ok(ExitCode::SUCCESS)
-}
-
-fn show(s: &Snapshot, out: &mut dyn Write, id: &str) -> Result<ExitCode> {
-    let c = line_id(id, s.log_len()?)?;
-    let (fields, text): (Vec<(&str, String)>, String) = if c.l == 0 {
-        let m = s.message(c.i)?;
-        let (p, w) = (m.place, m.who);
-        (
-            vec![
-                ("ts", m.ts),
-                ("kind", m.kind.name().into()),
-                ("origin", m.origin),
-                ("repo", p.repo),
-                ("project", p.project),
-                ("head", p.head),
-                ("branch", p.branch),
-                ("agent", w.agent),
-                ("model", w.model),
-                ("session", w.session),
-            ],
-            m.text,
-        )
-    } else {
-        let Some(n) = s.node(c)? else {
-            bail!("{c} is not summarised yet. Run: {ME} zoom {c}");
-        };
-        (
-            vec![
-                ("ts", n.ts),
-                ("origin", n.origin),
-                ("agent", n.who.agent),
-                ("model", n.who.model),
-                ("session", n.who.session),
-            ],
-            n.text,
-        )
-    };
-    writeln!(out, "{c}")?;
-    for (k, v) in fields {
-        writeln!(out, "{k:<8}{}", dash(&v))?;
-    }
-    writeln!(out, "text    {text}")?;
-    Ok(ExitCode::SUCCESS)
-}
-
 fn is_iso_date(d: &str) -> bool {
     d.len() == 10
         && d.bytes().enumerate().all(|(i, b)| {
@@ -1329,59 +861,26 @@ fn is_iso_date(d: &str) -> bool {
         })
 }
 
-fn import(s: &Store, out: &mut dyn Write, file: &Path) -> Result<ExitCode> {
-    let Ok(src) = String::from_utf8(fs::read(file).at(file)?) else {
-        bail!(
-            "{} is not UTF-8 text. Convert it, then import again.",
-            pretty(file)
-        );
+/// The sizes, as `cfg` has them. How many levels a summary's writer is shown is for the server, which reads the
+/// user's own `ai.toml` alone.
+fn config(out: &mut dyn Write, cfg: &Config, homes: &Homes) -> Result<ExitCode> {
+    let cfg = Config {
+        source_levels: Config::read(&writing::settings(homes))?.source_levels,
+        ..cfg.clone()
     };
-    let mut last = String::new();
-    let mut items = Vec::new();
-    for (i, line) in (1..).zip(src.lines()) {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let (date, text) = line.split_once(' ').unwrap_or((line, ""));
-        if !is_iso_date(date) {
-            bail!("line {i}: expected 'YYYY-MM-DD <text>', got: {line}");
-        }
-        let Ok(day) = date.parse::<jiff::civil::Date>() else {
-            bail!("line {i}: {date} is not a real date.");
+    for k in Knob::ALL {
+        let note = match cfg.overridden(k) {
+            Some(_) => format!(" (default {})", k.default()),
+            None => String::new(),
         };
-        if *date < *last {
-            bail!("line {i}: date {date} precedes the previous line's ({last}).");
-        }
-        let text = text.trim();
-        if text.is_empty() {
-            bail!("line {i}: no text.");
-        }
-        last = date.to_string();
-        items.push(Message {
-            ts: midnight(day),
-            ..Message::new(Kind::Note, text)
-        });
+        writeln!(out, "{:<13} {:<7} {}{note}", k.key(), cfg.get(k), k.what())?;
     }
-    if items.is_empty() {
-        bail!("{} has no notes.", file.display());
-    }
-    let k = items.len() as u64;
-    let (base, _, _) = Append {
-        msg: "import".into(),
-        items,
-    }
-    .apply(s)?;
-    writeln!(
-        out,
-        "Imported {}, {base} to {}.",
-        plural(k, "note"),
-        base + k - 1
-    )?;
     Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]

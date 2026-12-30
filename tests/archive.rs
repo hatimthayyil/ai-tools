@@ -18,7 +18,7 @@ use ai_server::{
     },
     server::Server,
 };
-use ai_tools::{server, settings_file::Homes};
+use ai_tools::settings_file::Homes;
 use common::ok;
 use tempfile::TempDir;
 
@@ -52,7 +52,7 @@ impl Place {
             harness: "claude".to_owned(),
             key: "the/key".to_owned(),
         });
-        let server = server::start(&homes).unwrap();
+        let server = common::server(&homes);
         let client = Client::new(&homes.machine).unwrap();
         let begun = vec![Operation::Harness(begun)];
         client.operate(begun, LIMIT).unwrap();
@@ -70,7 +70,7 @@ impl Place {
 
     fn restart(&mut self) {
         self.server.take().unwrap().stop().unwrap();
-        self.server = Some(server::start(&self.homes()).unwrap());
+        self.server = Some(common::server(&self.homes()));
     }
 
     /// The file of the harness.
