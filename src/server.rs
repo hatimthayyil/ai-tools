@@ -102,6 +102,17 @@ fn connect(homes: &Homes) -> Result<Client> {
     Client::new(&homes.machine).context("Cannot start a client of the server")
 }
 
+/// The client of the server that runs for `homes`; an error where none does. Unlike [`client()`], it
+/// starts none and installs no service, for a command that runs by itself.
+pub fn client_of_running(homes: &Homes) -> Result<Client> {
+    let client = connect(homes)?;
+    // Looked up first, because a request would start a server where a service manager listens.
+    match client.holder()? {
+        Some(_) => Ok(client),
+        None => Err(told(Error::NoServer(homes.machine.clone()), None)),
+    }
+}
+
 /// The service of the server for `homes`; `None` where `AI_HOME` says where they are, as the service
 /// looks in the user's home alone.
 fn service(homes: &Homes) -> Option<Service> {
