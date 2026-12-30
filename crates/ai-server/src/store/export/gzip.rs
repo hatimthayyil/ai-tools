@@ -22,7 +22,8 @@ const HEADER: [u8; 16] = [0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 255, 8, 0, b'a', b'i'
 /// The bytes of the length that follows it.
 const LENGTH: usize = 4;
 
-fn member(text: &[u8]) -> io::Result<Vec<u8>> {
+/// `text` as one member.
+pub fn member(text: &[u8]) -> io::Result<Vec<u8>> {
     let field = [&HEADER[12..], &[0; LENGTH]].concat();
     let mut member = GzBuilder::new()
         .extra(field)

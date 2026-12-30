@@ -7,8 +7,11 @@ Write every record of ai's store to its export, compressed, and print where.
 Usage: ai export [OPTIONS]
 
 Options:
-      --text <FOLDER>  write the records to FOLDER too, as plain text: a file for each device, a
-                       line for each record
+      --text <FOLDER>  write all to FOLDER too, as plain text: the records, a file for each device
+                       and a line for each; and in sessions/ the archived session files, as their
+                       harnesses wrote them
+      --all-versions   with --text, write the earlier versions of the session files too, which a
+                       harness changed
   -h, --help           Print help
 
 The folder is ~/.ai/export, or folder under [snapshots] in ~/.ai/ai.toml. Only what is new is added.

@@ -19,6 +19,9 @@ gzip. Neither reading them nor rebuilding the database needs `ai`.
 
 `ai export --text <folder>` writes all of them to a folder as plain text.
 
+What harnesses wrote is not all here. The records of the kind `block` say which session files, and which
+bytes of them, are in the folder `archive` of the data folder, `~/.ai`. Keep that folder with this one.
+
 ## A record
 
 A line is a JSON object in UTF-8:

@@ -13,6 +13,8 @@ pub enum Record<C = String> {
     Device(Device),
     /// What a harness wrote. Each of its operations is a kind of its own.
     Harness(Wrote<HarnessOperation<C>>),
+    /// Bytes that the archive has.
+    Block(super::block::Block),
     Operation(Operation),
     Placement(Placement),
 }
@@ -108,6 +110,7 @@ impl<C: DeserializeOwned> Record<C> {
             "turn" => wrote(body, HarnessOperation::BeginTurn)?,
             "item" => wrote(body, HarnessOperation::AddItem)?,
             "turn-end" => wrote(body, HarnessOperation::EndTurn)?,
+            "block" => Record::Block(of(body)?),
             "operation" => Record::Operation(of(body)?),
             "placement" => Record::Placement(of(body)?),
             _ => bail!("This ai knows no record of the kind '{kind}'. Update ai."),
@@ -144,6 +147,7 @@ impl Record {
         }
         Ok(match self {
             Record::Device(device) => ("device", serde_json::to_string(device)?),
+            Record::Block(block) => ("block", serde_json::to_string(block)?),
             Record::Operation(operation) => ("operation", serde_json::to_string(operation)?),
             Record::Placement(placement) => ("placement", serde_json::to_string(placement)?),
             Record::Harness(Wrote {

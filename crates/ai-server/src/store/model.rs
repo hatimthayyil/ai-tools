@@ -39,6 +39,7 @@ pub struct Model {
     devices: Vec<Device>,
     sessions: Sessions,
     threads: BTreeMap<Id, Thread>,
+    pub archived: super::block::Archived,
     /// How many operations are in the log.
     placed: u64,
 }
@@ -183,6 +184,7 @@ impl Model {
                 knows(rules)?;
                 self.harness(&wrote, at)
             }
+            Record::Block(block) => self.archive(&block, at),
             Record::Operation(operation) => {
                 knows(operation.rules)?;
                 ensure!(
@@ -230,11 +232,12 @@ impl Model {
     /// The device and the sequence number of the record that made the thing with this id.
     pub fn record_of(&self, id: impl Into<AnyId>) -> Option<(&str, u64)> {
         let Id(number) = self.ids.known(id)?;
-        let At {
-            device,
-            sequence_number,
-        } = self.ids.known[number as usize].at;
-        Some((&self.devices[device as usize].id, sequence_number))
+        Some(self.name_of(self.ids.known[number as usize].at))
+    }
+
+    /// The device and the sequence number of the record at `at`.
+    pub fn name_of(&self, at: At) -> (&str, u64) {
+        (&self.devices[at.device as usize].id, at.sequence_number)
     }
 
     /// Whether the turn is one of the session's, and has ended.
@@ -246,6 +249,15 @@ impl Model {
             let mut turns = turns.iter().rev();
             turns.any(|its| Some(its.id) == turn && its.state == State::Ended)
         })
+    }
+
+    /// Takes in a block of the archive, which the record at `at` lists. Refused, it says why.
+    pub fn archive(&mut self, block: &super::block::Block, at: At) -> Result<(), String> {
+        let session = block.passage.span.file.session;
+        if self.ids.known(session).is_none() {
+            return Err(format!("there is no session {session}"));
+        }
+        self.archived.take_in(block, at)
     }
 
     /// Does what a harness did, which the record at `at` says. Refused, it changes nothing and says why.
@@ -405,6 +417,12 @@ impl Model {
                 words.collect::<Vec<_>>().join(" ")
             }
         }
+    }
+
+    /// The harness of a session, and the harness's own id of it.
+    pub fn harness_of(&self, session: api::SessionId) -> Option<(&str, &str)> {
+        let session = self.sessions.get(self.ids.known(session)?)?;
+        Some((&session.harness, &session.key))
     }
 
     pub fn threads(&self) -> Vec<ThreadId> {

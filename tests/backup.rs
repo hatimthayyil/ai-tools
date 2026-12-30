@@ -19,8 +19,11 @@ use std::{
 };
 
 use ai_server::{
-    api::{HarnessOperation, Item, ItemId, NewSession, NewTurn, Operation, SessionId, TurnId},
-    client::Client,
+    api::{
+        HarnessOperation, Item, ItemId, NewSession, NewTurn, Operation, SessionFile, SessionId,
+        TurnId,
+    },
+    client::{Client, Compared},
 };
 use ai_tools::{backup::host, file::sha256};
 use common::{isolated, ok, stderr, stdout};
@@ -283,7 +286,7 @@ impl Drop for Server {
 }
 
 /// Adds a session to the store, whose one item is `content`.
-fn add_to_store(m: &Machine, content: &str) {
+fn add_to_store(m: &Machine, content: &str) -> SessionId {
     let session = SessionId::new();
     let begin = HarnessOperation::BeginSession(NewSession {
         id: session,
@@ -301,6 +304,21 @@ fn add_to_store(m: &Machine, content: &str) {
     let operations = [begin, turn].map(Operation::Harness).to_vec();
     let client = Client::new(&m.ai()).unwrap();
     client.operate(operations, Duration::from_secs(30)).unwrap();
+    session
+}
+
+/// Adds a file of the session to the archive, and gives the block that holds it.
+fn add_to_archive(m: &Machine, session: SessionId) -> PathBuf {
+    let transcript = m.root.join("s.jsonl");
+    append(&transcript, "archived\n");
+    let (file, limit) = (SessionFile::of(session), Duration::from_secs(30));
+    let client = Client::new(&m.ai()).unwrap();
+    client
+        .archive(&file, &transcript, Compared::End, limit)
+        .unwrap();
+    let archive = ai_server::archive_path(&m.ai());
+    let mut blocks = fs::read_dir(archive.join(session.to_string())).unwrap();
+    blocks.next().unwrap().unwrap().path()
 }
 
 /// What the newest snapshot of the backup holds of the store's export: the text of its one device.
@@ -320,9 +338,12 @@ fn exported(m: &Machine) -> String {
 fn a_backup_holds_the_store_up_to_that_moment_and_not_its_database() {
     let m = Machine::new();
     let _server = Server::start(&m);
-    add_to_store(&m, "added after the snapshot");
+    let session = add_to_store(&m, "added after the snapshot");
+    let block = add_to_archive(&m, session);
     ok(&m.backup(&["run"]));
     assert!(exported(&m).contains("added after the snapshot"));
+    let held = ok_bytes(&m.dump(&m.repo(), &m.key(), &block));
+    assert_eq!(held, fs::read(block).unwrap());
     let listed = ok(&m.restic(&m.repo(), &m.key(), &["ls", "latest"]));
     assert!(!listed.contains("store.db"), "{listed}");
 
@@ -330,6 +351,7 @@ fn a_backup_holds_the_store_up_to_that_moment_and_not_its_database() {
     assert_eq!(out, "Nothing changed since the last snapshot.\n");
     let status = ok(&m.backup(&["status"]));
     assert!(status.contains("  ~/.ai/export\n"), "{status}");
+    assert!(status.contains("  ~/.ai/archive\n"), "{status}");
 }
 
 #[test]
@@ -400,22 +422,32 @@ fn what_is_wrong_with_the_export_keeps_no_transcript_out_of_a_backup() {
     }
 }
 
+/// And so is an archive.
 #[test]
 fn a_store_and_export_that_are_both_gone_are_told_of_once_a_backup_held_them() {
     let m = Machine::new();
     append(&m.claude().join("s.jsonl"), "x\n");
     ok(&m.backup(&["run"]));
     let server = Server::start(&m);
+    let session = add_to_store(&m, "of a session");
+    add_to_archive(&m, session);
     ok(&m.backup(&["run"]));
+    let is_told_until_the_note_goes = |gone: &str, note: &str| {
+        for _ in 0..2 {
+            let e = failed(&m.backup(&["run"]));
+            assert!(e.contains(gone), "{e}");
+        }
+        fs::remove_file(m.ai().join(note)).unwrap();
+        ok(&m.backup(&["run"]));
+    };
+    fs::remove_dir_all(ai_server::archive_path(&m.ai())).unwrap();
+    let gone = "The archive of session files is gone from ~/.ai/archive";
+    is_told_until_the_note_goes(gone, "backup-archive");
+
     drop(server);
     fs::remove_file(m.ai().join("store.db")).unwrap();
     fs::remove_dir_all(m.ai().join("export")).unwrap();
-    for _ in 0..2 {
-        let e = failed(&m.backup(&["run"]));
-        assert!(e.contains("The store of ai is gone from ~/.ai"), "{e}");
-    }
-    fs::remove_file(m.ai().join("backup-export")).unwrap();
-    ok(&m.backup(&["run"]));
+    is_told_until_the_note_goes("The store of ai is gone from ~/.ai", "backup-export");
 }
 
 #[test]
