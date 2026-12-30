@@ -42,26 +42,62 @@ in
         timing=$out/timing
         mkdir -p $timing
         mark() { echo "$EPOCHREALTIME $1" | tee -a $timing/marks; }
+        keep() { cp target/cargo-timings/cargo-timing.html $timing/compile-$1.html || ls -R target; }
         tests() {
-          mark "$1 start"
+          local name=$1
+          shift
+          mark "$name start"
           cargo nextest run --cargo-profile release --no-fail-fast \
-            --tool-config-file timing:${junit} || echo "$1 FAILED"
-          mark "$1 end"
-          cp target/nextest/default/junit.xml $timing/junit-$1.xml
+            --tool-config-file timing:${junit} "$@" || echo "$name FAILED"
+          mark "$name end"
+          cp target/nextest/default/junit.xml $timing/junit-$name.xml
         }
+        # Compiles the test programs from the state the check starts from: the dependencies alone.
+        compile() {
+          local name=$1
+          shift
+          rm -rf target
+          inheritCargoArtifacts
+          mark "$name start"
+          cargo nextest run --cargo-profile release --no-run --timings "$@" || echo "$name FAILED"
+          mark "$name end"
+          keep $name
+        }
+        cheap=${restic-cheap}/bin
         mark "check start"
       '';
       # Everything below comes after the real check has ended.
       postCheck = ''
         mark "check end"
         cp target/nextest/default/junit.xml $timing/junit-check.xml
-        cp target/cargo-timings/cargo-timing.html $timing/compile-check.html || ls -R target/cargo-timings
-        ls -l target/release/deps | grep -v '\.\(d\|rmeta\|rlib\|so\)$' >$timing/binaries
+        keep check
 
-        # The same test programs again, with the cheap restic and with the real one.
-        (PATH=${restic-cheap}/bin:$PATH; command -v restic; tests cheap-1)
-        tests real-2
-        (PATH=${restic-cheap}/bin:$PATH; tests cheap-2)
+        # The same test programs again, with the cheap restic.
+        (PATH=$cheap:$PATH; tests cheap-1)
+
+        # Our own crates less optimised, on the same optimised dependencies.
+        for level in 0 1; do
+          own=()
+          for crate in ai-tools ai-core ai-server app-core; do
+            own+=(--config "profile.release.package.$crate.opt-level=$level")
+          done
+          compile opt$level-compile "''${own[@]}"
+          tests opt$level-real "''${own[@]}"
+          (PATH=$cheap:$PATH; tests opt$level-cheap "''${own[@]}")
+        done
+
+        # The files of tests/ as one program instead of 22. Compiled only: the names of the
+        # snapshots change with the module's path.
+        cp Cargo.toml ../Cargo.toml.kept
+        for t in tests/*.rs; do
+          echo "#[path = \"$(basename $t)\"] mod $(basename $t .rs);"
+        done >../all.rs
+        mv ../all.rs tests/all.rs
+        sed -i '0,/^\[package\]$/s//[package]\nautotests = false/' Cargo.toml
+        printf '\n[[test]]\nname = "all"\npath = "tests/all.rs"\n' >>Cargo.toml
+        compile one-program
+        mv ../Cargo.toml.kept Cargo.toml
+        rm tests/all.rs
 
         # What the package compiles, first and alone, then what is left for the tests.
         rm -rf target
@@ -69,10 +105,10 @@ in
         mark "package-first start"
         cargo build --release --locked --timings
         mark "package-first package-done"
-        cp target/cargo-timings/cargo-timing.html $timing/compile-package.html || ls -R target/cargo-timings
+        keep package
         cargo nextest run --cargo-profile release --no-run --timings
         mark "package-first end"
-        cp target/cargo-timings/cargo-timing.html $timing/compile-after-package.html || ls -R target/cargo-timings
+        keep after-package
       '';
     }
   );
