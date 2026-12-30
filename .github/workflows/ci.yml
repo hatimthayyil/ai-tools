@@ -1,25 +1,26 @@
 name: CI
 
-# Only the tip is checked: a commit inside a branch may fail its tests.
+# The trial of crate2nix: each push runs the same commit in both designs, three times each, because
+# GitHub's runners differ in speed. SCENARIO "cold" restores no cache, and its first crate2nix run
+# saves the one that later pushes restore.
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new push to a pull request makes the run before it pointless. On main each push has a group of
-# its own: in one group, GitHub cancels a waiting run when a newer push arrives.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.sha }}
+
+env:
+  SCENARIO: cold
 
 jobs:
-  # Linux only. ai does not compile on macOS yet, and a job that always fails makes every pull
-  # request look red.
-  check:
+  crane:
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -31,16 +32,14 @@ jobs:
       - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
         with:
           nix_conf: sandbox-fallback = false
-      # The key names the files that decide the dependencies' build.
-      - id: cache
+      # The cache of main, which has the same dependencies. It is only read.
+      - name: Restore the Nix store
+        if: ${{ env.SCENARIO != 'cold' }}
         uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: nix-x86_64-linux-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          primary-key: nix-x86_64-linux-a5616d09ced04cf3ec0194a3435a64bd061c4cd0f95a9e2c2681e650cfdc6c98
           restore-prefixes-first-match: nix-x86_64-linux-
-      # The slow part that rarely changes: the crates ai depends on, and quint, which the tests run.
-      # The link keeps them when the save step collects garbage.
-      - id: dependencies
-        name: Build the dependencies
+      - name: Build the dependencies
         run: >
           nix build
           .#packages.x86_64-linux.default.cargoArtifacts
@@ -49,7 +48,6 @@ jobs:
           --print-build-logs
           --max-jobs 1
           --out-link "$RUNNER_TEMP/dependencies"
-      # One build at a time, because each uses every core. --keep-going shows every failure.
       - name: Build the package and the checks
         run: >
           nix build
@@ -62,10 +60,66 @@ jobs:
           --print-build-logs
           --max-jobs 1
           --no-link
-      # A step of its own, so that a failed check does not lose the dependencies. GitHub keeps 10 GB
-      # of caches for a repository, and a 5 GB store takes about 2 GB of it.
-      - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && steps.cache.outputs.hit-primary-key != 'true' }}
+
+  crate2nix:
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+        with:
+          nix_conf: sandbox-fallback = false
+      - name: Restore the Nix store
+        if: ${{ env.SCENARIO != 'cold' }}
+        uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: trial-crate2nix-1
+          fail-on: primary-key.miss
+      # Most crates keep one core busy, so several are built at a time.
+      - name: Build the dependencies
+        id: dependencies
+        run: >
+          nix build
+          .#legacyPackages.x86_64-linux.perCrate.dependencies
+          dev#packages.x86_64-linux.quint
+          --inputs-from .
+          --print-build-logs
+          --max-jobs auto
+          --out-link "$RUNNER_TEMP/dependencies"
+      # rustfmt and cargo-machete read the sources alone, so crane's checks stay.
+      - name: Build the package and the checks
+        run: >
+          nix build
+          .#legacyPackages.x86_64-linux.perCrate.package
+          .#legacyPackages.x86_64-linux.perCrate.checks.ai-core-{clippy,clippyTests,tests}
+          .#legacyPackages.x86_64-linux.perCrate.checks.ai-tools-{clippy,clippyTests,tests}
+          .#legacyPackages.x86_64-linux.perCrate.checks.app-core-{clippy,clippyTests,tests}
+          .#checks.x86_64-linux.fmt
+          .#checks.x86_64-linux.machete
+          --keep-going
+          --print-build-logs
+          --max-jobs auto
+          --out-link "$RUNNER_TEMP/checks"
+      - name: Record when each path was built
+        if: ${{ !cancelled() }}
+        run: |
+          nix path-info --all --json > "$RUNNER_TEMP/paths.json"
+          du -sh /nix/store
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paths-${{ matrix.run }}
+          path: ${{ runner.temp }}/paths.json
+      - name: Save the Nix store
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && env.SCENARIO == 'cold' && matrix.run == 1 }}
         uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: ${{ steps.cache.outputs.primary-key }}
+          primary-key: trial-crate2nix-1
           gc-max-store-size: 5G
