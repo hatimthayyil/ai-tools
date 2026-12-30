@@ -14,6 +14,9 @@ pub struct NotAnId {
     kind: &'static str,
 }
 
+/// Set apart for the names of things of other stores. Any other value would do, but it must never change.
+const OTHERS: Uuid = Uuid::from_u128(0x2f0a8a4e_6a0b_4c55_9d0e_1c5b7f3a9d42);
+
 /// For each kind of thing, the type of its id. Its text is a TypeID: the kind, `_`, and a UUID.
 macro_rules! ids {
     ($($name:ident $kind:ident $prefix:literal)*) => {
@@ -31,6 +34,12 @@ macro_rules! ids {
             pub struct $name(Uuid);
 
             impl $name {
+                /// The id of a thing that has none, as another store kept it. `name` is all that tells it
+                /// apart there, so the same thing has the same id each time.
+                pub fn of(name: &str) -> Self {
+                    Self(Uuid::new_v5(&OTHERS, name.as_bytes()))
+                }
+
                 /// An id that no other thing has. Whoever makes a thing gives it its id.
                 #[expect(clippy::new_without_default, reason = "each call gives another")]
                 pub fn new() -> Self {

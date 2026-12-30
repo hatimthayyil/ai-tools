@@ -66,6 +66,7 @@ impl<'a> Memory<'a> {
                 branch: place.branch,
             },
             time: None,
+            origin: None,
         };
         let numbers = self.client.add_notes(vec![note], LIMIT).map_err(|e| {
             let what = match e {
@@ -161,6 +162,12 @@ fn plain(e: Error) -> anyhow::Error {
     }
 }
 
+/// Where a note or summary was first written: the store that it was brought from, or the device that added
+/// it.
+pub(super) fn origin(of: Option<String>, device: &str) -> String {
+    of.unwrap_or_else(|| short(device))
+}
+
 /// The short form of a device's id, by which the commands name it: enough to tell a user's devices apart.
 pub(super) fn short(device: &str) -> String {
     let id = device.strip_prefix("device_").unwrap_or(device);
@@ -180,7 +187,7 @@ fn message(note: Note) -> Message {
     Message {
         ts: ts_of(note.time),
         kind: Kind::Note,
-        origin: short(&note.device),
+        origin: origin(note.origin, &note.device),
         place: Place {
             repo: field(&note.place.repo),
             project: field(&note.place.project),

@@ -172,6 +172,7 @@ fn new_note(m: &Message) -> NewNote {
             branch: place.branch,
         },
         time: Some(ts.to_zoned(jiff::tz::TimeZone::UTC).unwrap().timestamp()),
+        origin: None,
     }
 }
 

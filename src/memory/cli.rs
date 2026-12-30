@@ -29,7 +29,7 @@ use crate::{
         meta::{Line, Meta, dash, dated},
         prov::{self, Told},
         record::{Kind, Message, Node, Place, midnight, ts_of},
-        served::{Memory, short, who},
+        served::{Memory, origin, who},
         stats::{Stats, stats},
         store::{
             Append, CompleteTree, CopyTree, DropTree, ME, MarkStale, Site, Snapshot, Store, UseTree,
@@ -670,7 +670,10 @@ impl Memory<'_> {
     /// `ai memory tree`: every tree, and for the one being built what it still needs.
     pub fn tree_list(&self, out: &mut dyn Write) -> Result<ExitCode> {
         let trees = self.trees()?;
-        for Tree { number, stale, due } in trees.trees {
+        for Tree {
+            number, stale, due, ..
+        } in trees.trees
+        {
             if number == trees.current {
                 writeln!(out, "tree {number} current")?;
             } else if trees.building == Some(number) {
@@ -807,7 +810,7 @@ impl Memory<'_> {
                     bail!("{c} is not summarised yet. Run: {ME} zoom {c}");
                 };
                 let (ts, origin, writer) = match line.summary {
-                    Some(s) => (ts_of(s.time), short(&s.device), who(s.writer)),
+                    Some(s) => (ts_of(s.time), origin(s.origin, &s.device), who(s.writer)),
                     None => (note.ts, note.origin, Who::default()),
                 };
                 fields = vec![("ts", ts), ("origin", origin)];

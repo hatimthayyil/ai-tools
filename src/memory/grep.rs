@@ -9,7 +9,7 @@ use crate::{
     memory::{
         meta::{Line, Meta},
         record::{Kind, Message, midnight, ts_of},
-        served::{Memory, short, who},
+        served::{Memory, origin, who},
         store::{ME, Store},
     },
     page,
@@ -287,7 +287,10 @@ impl Memory<'_> {
                 let Some(text) = line.text else { continue };
                 let of = &messages[c.id() as usize..c.end() as usize];
                 let (time, origin, writer) = match line.summary {
-                    Some(summary) => (summary.time, short(&summary.device), who(summary.writer)),
+                    Some(summary) => {
+                        let origin = origin(summary.origin, &summary.device);
+                        (summary.time, origin, who(summary.writer))
+                    }
                     // Two texts that fit on one line have no writer of their own.
                     None => (
                         line.last_time,

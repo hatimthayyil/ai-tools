@@ -28,6 +28,7 @@ fn note(text: impl Into<String>) -> NewNote {
         writer: Writer::default(),
         place: Place::default(),
         time: None,
+        origin: None,
     }
 }
 
@@ -79,6 +80,10 @@ fn notes_of_several_clients_each_have_a_number_that_stays() {
     };
     let refused = client.add_notes(vec![note("with it"), other], LIMIT);
     assert!(matches!(refused, Err(Error::Refused { .. })), "{refused:?}");
+    // A note of another has come first.
+    client
+        .add_notes_from(60, vec![note("late")], LIMIT)
+        .unwrap_err();
 
     let all = || {
         let runs =
