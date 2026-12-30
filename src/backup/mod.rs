@@ -2,7 +2,8 @@
 //! as a program.
 //!
 //! A run backs up each harness's folders ([`harness::HARNESSES`], under each harness's default
-//! folder), the export of ai's store and the folders `[backup] extra-folders` names, each where it
+//! folder), the export of ai's store, the archive of session files that the export's records point into
+//! ([`ai_server::archive_path`]) and the folders `[backup] extra-folders` names, each where it
 //! really sits, into the local repository as one snapshot of this machine ([`host`]). The server first
 //! brings the export up to date ([`export`]); the store's database, which the server writes, is no part
 //! of a backup. A harness's database, and each database of a folder of them, goes in as a copy made
@@ -80,6 +81,8 @@ const STARTED: &str = "backup-started";
 /// The folder of the export that a backup holds, in `~/.ai`. By it a store that was lost is told from one
 /// that never was.
 const EXPORTED: &str = "backup-export";
+/// The folder of the archive that a backup holds, in `~/.ai`, for the same reason.
+const ARCHIVED: &str = "backup-archive";
 
 /// How long a run waits for the server to say how it is.
 const STATUS_LIMIT: Duration = Duration::from_secs(15);
@@ -192,8 +195,8 @@ enum Origin {
 }
 
 /// Everything to back up: each harness's places under its default folder, in [`HARNESSES`]
-/// order, then the store's `export`, then the folders the settings name. No environment variable
-/// counts, so the service and a command run from any shell back up the same folders.
+/// order, then the store's `export` and its archive, then the folders the settings name. No environment
+/// variable counts, so the service and a command run from any shell back up the same folders.
 fn places(homes: &Homes, cfg: &Config, export: Option<&Path>) -> Vec<Place> {
     let harnesses = HARNESSES.iter().flat_map(|h| {
         h.places.iter().map(|&(kind, rel)| Place {
@@ -207,12 +210,23 @@ fn places(homes: &Homes, cfg: &Config, export: Option<&Path>) -> Vec<Place> {
         kind: Kind::Plain,
         origin: Origin::Store,
     });
+    // The export is up to date and held before restic starts, and a block is in the archive before its
+    // record is made. So every block that the export lists is there.
+    let archive = Place {
+        path: ai_server::archive_path(&homes.machine),
+        kind: Kind::Plain,
+        origin: Origin::Store,
+    };
     let named = cfg.extra_folders.iter().map(|f| Place {
         path: f.clone(),
         kind: Kind::Plain,
         origin: Origin::Settings,
     });
-    harnesses.chain(export).chain(named).collect()
+    harnesses
+        .chain(export)
+        .chain([archive])
+        .chain(named)
+        .collect()
 }
 
 /// Where `p` really sits, its links resolved; `None` if it does not exist.
@@ -413,7 +427,7 @@ fn export(homes: &Homes, problems: &mut Vec<String>) -> Export {
         problems,
     );
     if has_store == Some(false) && there.is_none() {
-        if is_missing && let Some(Some(lost)) = noted(exported(homes), problems) {
+        if is_missing && let Some(Some(lost)) = noted(held(homes, EXPORTED), problems) {
             problems.push(format!(
                 "The store of ai is gone from {}, and so is its export in {lost}. Earlier backups hold \
                  the export: restore it with restic, and rebuild the store as its README.md says. If you \
@@ -435,12 +449,20 @@ fn export(homes: &Homes, problems: &mut Vec<String>) -> Export {
         Ok((client, folder, held)) => {
             // An update looks at the end of the export alone.
             let status = client.status(STATUS_LIMIT).map_err(Into::into);
-            if let Some(failure) =
-                noted(status, problems).and_then(|status| status.store.snapshot.failure)
-            {
+            let store = noted(status, problems).map(|status| status.store);
+            let (snapshot, archive) = store
+                .map(|store| (store.snapshot.failure, store.archive.failure))
+                .unwrap_or_default();
+            if let Some(failure) = snapshot {
                 problems.push(format!(
                     "The server's last snapshot of the store failed, so the export in this backup may be \
                      damaged: {failure}"
+                ));
+            }
+            if let Some(failure) = archive {
+                problems.push(format!(
+                    "The server's last check of the archive of session files failed, so the archive in \
+                     this backup may be damaged: {failure}"
                 ));
             }
             Export {
@@ -471,9 +493,10 @@ fn noted<T>(result: Result<T>, problems: &mut Vec<String>) -> Option<T> {
     result.map_err(|e| problems.push(error::line(&e))).ok()
 }
 
-/// The folder of the export that an earlier backup holds, as [`EXPORTED`] says; `None` where none does.
-fn exported(homes: &Homes) -> Result<Option<String>> {
-    let file = homes.machine.join(EXPORTED);
+/// The folder that an earlier backup holds, as the file `note` says, which is [`EXPORTED`] or
+/// [`ARCHIVED`]; `None` where none does.
+fn held(homes: &Homes, note: &str) -> Result<Option<String>> {
+    let file = homes.machine.join(note);
     match fs::read_to_string(&file) {
         Ok(folder) => Ok(Some(folder.trim_end().to_owned())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -481,16 +504,27 @@ fn exported(homes: &Homes) -> Result<Option<String>> {
     }
 }
 
-/// Notes that a backup holds the export in `folder`.
-fn note_exported(homes: &Homes, folder: &Path) -> Result<()> {
+/// Notes in the file `note` that a backup holds `folder`.
+fn note_held(homes: &Homes, note: &str, folder: &Path) -> Result<()> {
     let folder = pretty(folder);
-    if exported(homes)?.as_ref() != Some(&folder) {
-        file::replace(
-            &homes.machine.join(EXPORTED),
-            format!("{folder}\n").as_bytes(),
-        )?;
+    if held(homes, note)?.as_ref() != Some(&folder) {
+        file::replace(&homes.machine.join(note), format!("{folder}\n").as_bytes())?;
     }
     Ok(())
+}
+
+/// Tells if the archive is gone that an earlier backup holds.
+fn look_for_archive(homes: &Homes, problems: &mut Vec<String>) {
+    let archive = ai_server::archive_path(&homes.machine);
+    if noted(real(&archive), problems) == Some(None)
+        && let Some(Some(lost)) = noted(held(homes, ARCHIVED), problems)
+    {
+        problems.push(format!(
+            "The archive of session files is gone from {lost}. Earlier backups hold it: restore it with \
+             restic. If you removed it, delete {}.",
+            pretty(&homes.machine.join(ARCHIVED))
+        ));
+    }
 }
 
 /// The real paths a run backs up, the databases among the places copied first into the staging
@@ -611,6 +645,7 @@ fn attempt(homes: &Homes, state: &mut State, cut: bool, out: &mut dyn Write) -> 
         }
     }
     let export = export(homes, &mut problems);
+    look_for_archive(homes, &mut problems);
     let paths = gather(homes, &cfg, export.folder.as_deref(), &mut problems)?;
     if paths.is_empty() {
         writeln!(
@@ -645,7 +680,11 @@ fn attempt(homes: &Homes, state: &mut State, cut: bool, out: &mut dyn Write) -> 
     if let Some(folder) = &export.folder
         && real(folder)?.is_some_and(|folder| paths.contains(&folder))
     {
-        noted(note_exported(homes, folder), &mut problems);
+        noted(note_held(homes, EXPORTED, folder), &mut problems);
+    }
+    let archive = ai_server::archive_path(&homes.machine);
+    if real(&archive)?.is_some_and(|archive| paths.contains(&archive)) {
+        noted(note_held(homes, ARCHIVED, &archive), &mut problems);
     }
     drop(export);
     if let Some(r) = &cfg.remote {
