@@ -50,7 +50,7 @@ impl Thread {
             return Ok(());
         };
         let session = self.read_session(sessions, open.session_id)?;
-        if *open != self.as_sync_would_make_it(open, session) {
+        if !self.is_as_sync_would_make_it(open, session) {
             return Err(Refused::SegmentIsBehind(open.id));
         }
         if has_open_turn(&open.turns) {

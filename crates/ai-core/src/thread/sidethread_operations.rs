@@ -19,7 +19,7 @@ impl Thread {
             return Err(Refused::SessionHasItsPlace(session_id));
         }
         first_item_of(session)?;
-        if !self.item_ids().any(|id| id == sender_id) {
+        if !self.copied.has_item(sender_id) {
             return Err(Refused::NoOtherItem(sender_id));
         }
         Ok(())
@@ -58,6 +58,7 @@ impl Thread {
             },
             links: vec![(first_item_of(session)?, sender_id)],
         };
+        self.copied.add(session_id, &sidethread.segment.turns);
         self.sidethreads.insert(sidethread_id, sidethread);
         Ok(())
     }
@@ -76,7 +77,7 @@ impl Thread {
         if !has(inside_id) {
             return Err(Refused::NotInTheSidethread(inside_id));
         }
-        if has(outside_id) || !self.item_ids().any(|id| id == outside_id) {
+        if has(outside_id) || !self.copied.has_item(outside_id) {
             return Err(Refused::NoOtherItem(outside_id));
         }
         if has_link_of(self.sidethreads.values(), inside_id, outside_id) {

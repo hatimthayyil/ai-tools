@@ -42,7 +42,11 @@ impl Session {
 /// a thread is given it to read. So whoever reads a harness's files repeats here what the harness
 /// did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Sessions(pub(super) BTreeMap<Id, Session>);
+pub struct Sessions {
+    pub(super) by_id: BTreeMap<Id, Session>,
+    /// The keys of the sessions of each harness.
+    pub(super) keys: BTreeMap<Harness, BTreeSet<String>>,
+}
 
 impl Sessions {
     pub fn new() -> Self {
@@ -50,10 +54,10 @@ impl Sessions {
     }
 
     pub fn get(&self, id: Id) -> Option<&Session> {
-        self.0.get(&id)
+        self.by_id.get(&id)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Session> {
-        self.0.values()
+        self.by_id.values()
     }
 }

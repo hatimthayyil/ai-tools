@@ -21,8 +21,3 @@ pub(super) fn is_copy_of(turn: &Turn, other: &Turn) -> bool {
         && other.items.starts_with(&turn.items)
         && (is_whole_copy_of(turn, other) || turn.state == State::Open)
 }
-
-/// Whether some turns have a copy of this one among them. The id says so.
-pub(super) fn have_a_copy_of<'a>(turns: impl IntoIterator<Item = &'a Turn>, other: &Turn) -> bool {
-    turns.into_iter().any(|turn| turn.id == other.id)
-}
