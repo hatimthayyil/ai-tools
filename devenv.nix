@@ -19,9 +19,6 @@
     (pkgs.callPackage ./nix/likec4.nix { })
   ];
 
-  # The compiler cache.
-  imports = [ ./nix/kache.nix ];
-
   # https://devenv.sh/languages/
   # languages.rust comes from dev/envs/rust (devenv.yaml).
 
