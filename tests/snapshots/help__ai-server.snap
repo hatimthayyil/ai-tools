@@ -1,0 +1,18 @@
+---
+source: tests/help.rs
+expression: help
+---
+The server that is to own ai's store: run it here, or ask it which it is.
+
+Usage: ai server <COMMAND>
+
+Commands:
+  run        run the server here, until Ctrl-C or SIGTERM.
+  status     which server runs; exits 1 when none does.
+  stop       ask the server to stop, and wait until it has.
+  install    have systemd run the server from login on, and start it now.
+  uninstall  stop the server that systemd runs, and remove its units.
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help

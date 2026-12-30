@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+which server runs; exits 1 when none does.
+
+Usage: ai server status
+
+Options:
+  -h, --help  Print help

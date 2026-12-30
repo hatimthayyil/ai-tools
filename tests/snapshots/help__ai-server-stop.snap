@@ -1,0 +1,14 @@
+---
+source: tests/help.rs
+expression: help
+---
+ask the server to stop, and wait until it has.
+
+Usage: ai server stop
+
+Options:
+  -h, --help  Print help
+
+It ends once the requests it has are answered, 10 seconds later at most. Under its service, the next
+command that asks it something starts it again. A server that has the data folder but does not
+answer gets SIGTERM.

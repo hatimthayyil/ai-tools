@@ -87,6 +87,8 @@ enum Command {
         after_help = "It lists the projects and threads of ~/ai, prints an address, and answers there until Ctrl-C ends it. A click on a thread opens it at its newest part, up to 250 messages, replies and runs of tool calls. The list is read once, at the start, and a thread when a page first opens it: what changes in ~/ai after that shows once ai app is started again, and in a thread once its page is loaded again. It writes nothing.\n\nThe address holds a secret, new at each start, which lets in the browser that opens it. Copy it into the address bar: a link to it on a web page is refused. The browser stays let in until it is closed or the server ends."
     )]
     App(ai_tools::app::Cli),
+    #[command(about = "The server that is to own ai's store: run it here, or ask it which it is.")]
+    Server(ai_tools::server::Cli),
     #[command(
         about = "Print a part of a long output, as the part before it names it: ai page 17:2."
     )]
@@ -133,13 +135,16 @@ fn main() -> ExitCode {
     // With COMPLETE set, the shell asks for the candidates of a Tab press: print them and exit.
     // Nothing may write to stdout before this.
     CompleteEnv::with_factory(Cli::command).complete();
-    if let Err(e) = signal::clean_up_on_termination() {
+    let cli = Cli::parse();
+    // The server first finishes its requests: these handlers would end it before that.
+    let stops_itself =
+        matches!(&cli.command, Some(Command::Server(server)) if server.handles_termination());
+    if !stops_itself && let Err(e) = signal::clean_up_on_termination() {
         eprintln!(
             "Cannot handle termination, so ai may leave a git lock or a program it started \
              behind: {e}"
         );
     }
-    let cli = Cli::parse();
     // Without `--notices`, clap gives a command: `arg_required_else_help` answers a bare `ai`.
     // With it, a command is left unrun, as `--version` leaves one.
     let result = match cli.command {
@@ -151,6 +156,7 @@ fn main() -> ExitCode {
             Command::Resume(cli) => cli.exec(),
             Command::View(cli) => cli.exec(),
             Command::App(cli) => cli.exec(),
+            Command::Server(cli) => cli.exec(),
             Command::Page(cli) => cli.exec(),
             Command::Init(cli) => cli.exec(),
             Command::Commit(cli) => cli.exec(),
