@@ -1,0 +1,18 @@
+// Every program started on the runner, and every one that ended with the CPU time it used itself.
+// E <boot ns> <pid> <ppid> <args...>     X <boot ns> <pid> <user ns> <system ns> <name>
+BEGIN { printf("B %llu %s\n", nsecs, strftime("%s.%f", nsecs)); }
+
+tracepoint:syscalls:sys_enter_execve
+{
+  printf("E %llu %d %d %s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n", nsecs, pid,
+    curtask->real_parent->tgid,
+    str(args.argv[0]), str(args.argv[1]), str(args.argv[2]), str(args.argv[3]), str(args.argv[4]),
+    str(args.argv[5]), str(args.argv[6]), str(args.argv[7]), str(args.argv[8]));
+}
+
+// Called once for a process, when its last thread ends.
+kprobe:acct_process
+{
+  printf("X %llu %d %llu %llu %s\n", nsecs, pid,
+    curtask->signal->pacct.ac_utime, curtask->signal->pacct.ac_stime, comm);
+}
