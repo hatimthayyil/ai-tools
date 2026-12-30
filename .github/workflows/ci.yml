@@ -13,15 +13,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.sha }}
 
 env:
-  SCENARIO: 2-root-j1
+  SCENARIO: 6-crane-seed
 
 jobs:
   crane:
-    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
-        run: [1, 2, 3]
+        run: [1]
         # "auto" builds the package, the tests and clippy at the same time, as crate2nix does.
         max-jobs: [1]
     runs-on: ubuntu-latest
@@ -62,9 +61,15 @@ jobs:
           --keep-going
           --print-build-logs
           --max-jobs ${{ matrix.max-jobs }}
-          --no-link
+          --out-link "$RUNNER_TEMP/checks"
+      - name: Save the Nix store
+        uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: trial-crane-1
+          gc-max-store-size: 5G
 
   crate2nix:
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -108,7 +113,7 @@ jobs:
           .#checks.x86_64-linux.machete
           --keep-going
           --print-build-logs
-          --max-jobs 1
+          --max-jobs auto
           --out-link "$RUNNER_TEMP/checks"
       - name: Record when each path was built
         if: ${{ !cancelled() }}
