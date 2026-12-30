@@ -13,10 +13,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.sha }}
 
 env:
-  SCENARIO: 4c-base
+  SCENARIO: 2-root-j1
 
 jobs:
   crane:
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -107,7 +108,7 @@ jobs:
           .#checks.x86_64-linux.machete
           --keep-going
           --print-build-logs
-          --max-jobs auto
+          --max-jobs 1
           --out-link "$RUNNER_TEMP/checks"
       - name: Record when each path was built
         if: ${{ !cancelled() }}

@@ -10540,10 +10540,10 @@ let
       };
       "proc-macro2" = rec {
         crateName = "proc-macro2";
-        version = "1.0.113";
+        version = "1.0.107";
         edition = "2021";
         readme = "README.md";
-        sha256 = "0agjpvhsxyqq7kldkv3fvq84y6qks24whbcnxc48z42bxv4jix80";
+        sha256 = "1nb6ly8kp65f724kj73ippc7lvydss24sm2vagk6qpklpg4pwplq";
         hasBuildScript = true;
         authors = [
           "David Tolnay <dtolnay@gmail.com>"
