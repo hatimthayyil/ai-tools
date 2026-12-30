@@ -75,6 +75,10 @@ in
         # The same test programs again, with the cheap restic.
         (PATH=$cheap:$PATH; tests cheap-1)
 
+        # Six tests at a time instead of four: some of them mostly wait.
+        tests six-real --test-threads 6
+        (PATH=$cheap:$PATH; tests six-cheap --test-threads 6)
+
         # Our own crates less optimised, on the same optimised dependencies.
         for level in 0 1; do
           own=()
