@@ -1,0 +1,54 @@
+name: Generate Cargo.nix
+
+# crate2nix is compiled here, so that no developer needs it. A dependency change needs a new Cargo.nix:
+# push the new Cargo.lock and take Cargo.nix from the run's artifact.
+on:
+  push:
+    branches: [experiment/ci-d-crate2nix]
+    paths: [.github/workflows/generate.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # One entry a line: a name, and the crate and version that it changes in Cargo.lock.
+      VARIANTS: |
+        base
+        leaf tracing-subscriber 0.3.24
+        middle serde 1.0.230
+        base-crate proc-macro2 1.0.113
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+        with:
+          nix_conf: sandbox-fallback = false
+      - name: Generate
+        run: |
+          rev=$(jq -r '.nodes.crate2nix.locked.rev' flake.lock)
+          nix build "github:nix-community/crate2nix/$rev" --out-link "$RUNNER_TEMP/crate2nix"
+          nixpkgs=$(jq -r '.nodes.nixpkgs.locked.rev' flake.lock)
+          nix build "github:NixOS/nixpkgs/$nixpkgs#cargo" --out-link "$RUNNER_TEMP/cargo"
+          export PATH="$RUNNER_TEMP/crate2nix/bin:$RUNNER_TEMP/cargo/bin:$PATH"
+          mkdir "$RUNNER_TEMP/generated"
+          while read -r name crate version; do
+            [ -n "$name" ] || continue
+            git checkout --quiet -- Cargo.lock
+            [ -z "$crate" ] || cargo update --package "$crate" --precise "$version"
+            time crate2nix generate --no-embed-lib --no-crate2nix-lib-default
+            out="$RUNNER_TEMP/generated/$name"
+            mkdir "$out"
+            cp Cargo.lock Cargo.nix "$out"
+            [ ! -e crate-hashes.json ] || cp crate-hashes.json "$out"
+            git diff --stat -- Cargo.lock
+          done <<< "$VARIANTS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: generated
+          path: ${{ runner.temp }}/generated

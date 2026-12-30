@@ -3,6 +3,11 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     crane.url = "github:ipetkov/crane";
     dev.url = "github:hatimthayyil/dev";
+    # Its Nix files alone: its flake brings nine inputs that a build does not use.
+    crate2nix = {
+      url = "github:nix-community/crate2nix/416d230c";
+      flake = false;
+    };
   };
 
   outputs =
