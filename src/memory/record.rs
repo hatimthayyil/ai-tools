@@ -118,6 +118,11 @@ pub fn now() -> String {
     ts(jiff::Timestamp::now().to_zoned(TimeZone::UTC).datetime())
 }
 
+/// `time` as a time stamp.
+pub fn ts_of(time: jiff::Timestamp) -> String {
+    ts(time.to_zoned(TimeZone::UTC).datetime())
+}
+
 fn ts(dt: DateTime) -> String {
     dt.strftime(TS).to_string()
 }

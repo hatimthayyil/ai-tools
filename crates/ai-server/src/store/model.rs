@@ -1,5 +1,5 @@
-//! The sessions and threads of the store in memory, as `ai_core::thread` defines them. They are worked
-//! out from the records and kept nowhere else.
+//! What the records add up to, in memory: the sessions and threads, as `ai_core::thread` defines them,
+//! and the user's memory. It is worked out from them and kept nowhere else.
 //!
 //! `ai_core` numbers things for itself. Here each permanent id has such a number, given in the order of
 //! the records, so a model that is read again from them has the same.
@@ -19,6 +19,7 @@ use rusqlite::Connection;
 use serde::de::IgnoredAny;
 
 use super::{
+    memory::{Memory, MemoryRecord},
     reached,
     record::{Operation, Record, Wrote},
 };
@@ -42,6 +43,7 @@ pub struct Model {
     pub archived: super::block::Archived,
     /// How many operations are in the log.
     placed: u64,
+    pub memory: Memory,
 }
 
 #[derive(Debug, PartialEq)]
@@ -122,6 +124,8 @@ enum Why {
         turn: Id,
         session: Id,
     },
+    /// In the memory's own words.
+    Memory(String),
 }
 
 impl From<Refused> for Why {
@@ -203,6 +207,7 @@ impl Model {
                 );
                 self.thread(&operation.into(), at).map(|_| ())
             }
+            Record::Memory(record) => self.remember(record, at),
         };
         done.map_err(anyhow::Error::msg)
     }
@@ -302,6 +307,17 @@ impl Model {
         let place = self.placed;
         self.placed += 1;
         Ok(place)
+    }
+
+    /// Takes in what a record of the user's memory says, which is at `at`. Refused, it changes nothing and
+    /// says why.
+    pub fn remember(&mut self, record: MemoryRecord, at: At) -> Result<(), String> {
+        self.try_to(|model| {
+            if let Some(id) = record.makes() {
+                model.ids.make(id, at)?;
+            }
+            model.memory.take_in(record).map_err(Why::Memory)
+        })
     }
 
     fn on_thread(&mut self, thread: ThreadId, operation: &OnThread, at: At) -> Result<(), Why> {
@@ -407,6 +423,7 @@ impl Model {
                 id(turn),
                 id(session)
             ),
+            Why::Memory(why) => why,
             // Its sentences name things by their numbers, and hold no other number.
             Why::Rule(refused) => {
                 let text = refused.to_string();

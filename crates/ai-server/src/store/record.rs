@@ -6,7 +6,10 @@ use ai_core::thread::RULES_VERSION;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use super::memory::MemoryRecord;
 use crate::api::{HarnessOperation, Item, OnThread, OperationId, ThreadId, ThreadOperation};
+
+const MISMATCH: &str = "Its body is not as its kind says";
 
 /// `C` is how the content of an item is held.
 pub enum Record<C = String> {
@@ -17,6 +20,8 @@ pub enum Record<C = String> {
     Block(super::block::Block),
     Operation(Operation),
     Placement(Placement),
+    /// One of the user's memory, which has kinds of its own.
+    Memory(MemoryRecord),
 }
 
 /// Something that a harness did, in a record of its kind.
@@ -96,7 +101,7 @@ impl From<Operation> for ThreadOperation {
 impl<C: DeserializeOwned> Record<C> {
     pub fn read(kind: &str, body: &str) -> Result<Record<C>> {
         fn of<T: DeserializeOwned>(body: &str) -> Result<T> {
-            serde_json::from_str(body).context("Its body is not as its kind says")
+            serde_json::from_str(body).context(MISMATCH)
         }
         fn wrote<T: DeserializeOwned, C>(
             body: &str,
@@ -113,7 +118,10 @@ impl<C: DeserializeOwned> Record<C> {
             "block" => Record::Block(of(body)?),
             "operation" => Record::Operation(of(body)?),
             "placement" => Record::Placement(of(body)?),
-            _ => bail!("This ai knows no record of the kind '{kind}'. Update ai."),
+            _ => match MemoryRecord::read(kind, body).context(MISMATCH)? {
+                Some(record) => Record::Memory(record),
+                None => bail!("This ai knows no record of the kind '{kind}'. Update ai."),
+            },
         })
     }
 }
@@ -150,6 +158,7 @@ impl Record {
             Record::Block(block) => ("block", serde_json::to_string(block)?),
             Record::Operation(operation) => ("operation", serde_json::to_string(operation)?),
             Record::Placement(placement) => ("placement", serde_json::to_string(placement)?),
+            Record::Memory(record) => record.write()?,
             Record::Harness(Wrote {
                 rules,
                 wrote: operation,

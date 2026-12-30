@@ -8,13 +8,14 @@ use crate::{
     grep::{self, Around, Pattern, Shown, passages},
     memory::{
         meta::{Line, Meta},
-        record::{Kind, Message, midnight},
+        record::{Kind, Message, midnight, ts_of},
+        served::{Memory, short, who},
         store::{ME, Store},
     },
     page,
     summariser::Who,
     text::{excerpt, plural, word},
-    tree::Coord,
+    tree::{Coord, LEVELS},
 };
 
 #[derive(Args, Debug)]
@@ -246,8 +247,102 @@ pub fn grep(
     Ok(ExitCode::SUCCESS)
 }
 
+impl Memory<'_> {
+    /// `ai memory grep`: the matches, newest first: all of them when `whole`, else in parts newest
+    /// first, saved in `views` and read on with `ai page`.
+    pub fn grep(
+        &self,
+        out: &mut dyn Write,
+        g: &Grep,
+        whole: bool,
+        views: &Path,
+    ) -> Result<ExitCode> {
+        let pat = g.pat.regex()?;
+        let since = g.since.map(midnight).unwrap_or_default();
+        let messages = self.messages()?;
+        let mut units: Vec<Unit> = Vec::new();
+
+        let mut around = Around::new(&g.shown);
+        for (i, m) in (0..).zip(&messages) {
+            if g.admits_message(&since, m) && pat.is_match(&m.text) {
+                let (first, mut lines) = around.hit(i);
+                lines.push(detail(i, m, &g.meta, Some(&pat)));
+                units.push(Unit::new(Coord::leaf(i), Some((first, i + 1)), lines));
+            } else if let Some(l) = around.miss(i, || detail(i, m, &g.meta, None))
+                && let Some(u) = units.last_mut()
+            {
+                u.extend(i, l);
+            }
+        }
+
+        if g.tree && !g.message_only() {
+            let end = messages.len() as u64;
+            let levels = (1..LEVELS).take_while(|l| 1 << l <= end);
+            let coords: Vec<Coord> = levels
+                .flat_map(|l| (0..end >> l).map(move |i| Coord::new(l, i)))
+                .collect();
+            let lines = self.lines(None, &coords)?;
+            for (c, line) in coords.into_iter().zip(lines) {
+                let Some(line) = line else { continue };
+                let Some(text) = line.text else { continue };
+                let of = &messages[c.id() as usize..c.end() as usize];
+                let (time, origin, writer) = match line.summary {
+                    Some(summary) => (summary.time, short(&summary.device), who(summary.writer)),
+                    // Two texts that fit on one line have no writer of their own.
+                    None => (
+                        line.last_time,
+                        of[of.len() - 1].origin.clone(),
+                        Who::default(),
+                    ),
+                };
+                if g.admits(&since, &ts_of(time), &origin, &writer) && pat.is_match(&text) {
+                    units.push(Unit::new(c, None, vec![g.meta.line(c, of, &text)]));
+                }
+            }
+        }
+
+        let hits = units.len() as u64;
+        if hits == 0 {
+            return grep::no_match(out);
+        }
+        let n = g.shown.kept(units.len());
+        if g.shown.count {
+            writeln!(out, "{}.", plural(n as u64, "match"))?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        units.sort_unstable_by_key(Unit::key);
+        let kept = &units[units.len() - n..];
+        let sizes: Vec<u64> = kept.iter().map(|u| u.size).collect();
+        let context = g.shown.context();
+        let render = |shown: Range<usize>| {
+            // With context, matches whose messages adjoin form one passage, read in order; the
+            // passages run newest first.
+            let adjoin =
+                |a: &Unit, b: &Unit| a.span.zip(b.span).is_some_and(|((_, e), (s, _))| s == e);
+            let passages = passages(&kept[shown], context, adjoin);
+            let (mut text, mut last) = (String::new(), None);
+            for (k, run) in passages.iter().rev().enumerate() {
+                if context && k > 0 {
+                    text += "--\n";
+                }
+                for l in run.iter().flat_map(|u| &u.lines) {
+                    if last.is_none_or(|p: &Line| p.day != l.day) {
+                        text += &format!("{}\n", l.day);
+                    }
+                    text += &format!("{}\n", l.text);
+                    last = Some(l);
+                }
+            }
+            text
+        };
+        page::search(out, views, &g.command(), &sizes, hits, whole, render)?;
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]

@@ -1,5 +1,6 @@
 //! What the server answers. Each area has a file, whose `routes` [`router`] takes in.
 
+mod memory;
 mod status;
 mod store;
 mod threads;
@@ -13,7 +14,10 @@ use jiff::Timestamp;
 use serde::Serialize;
 use tokio::sync::Notify;
 
-use crate::api::{Failure, Identity};
+use crate::{
+    api::{Failure, Identity},
+    summaries::Summaries,
+};
 
 /// What the routes share.
 pub struct Shared {
@@ -21,12 +25,14 @@ pub struct Shared {
     pub data_folder: PathBuf,
     pub started: Timestamp,
     pub store: crate::store::Shared,
+    pub summaries: Summaries,
     /// Told when a client asks the server to stop.
     pub stop: Arc<Notify>,
 }
 
 pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
+        .merge(memory::routes())
         .merge(status::routes())
         .merge(store::routes())
         .merge(threads::routes())

@@ -96,6 +96,9 @@ ids! {
     SegmentId Segment "segment"
     SidethreadId Sidethread "sidethread"
     OperationId Operation "operation"
+    NoteId Note "note"
+    SummaryId Summary "summary"
+    TreeId Tree "tree"
 }
 
 /// The id of a thing of any kind.

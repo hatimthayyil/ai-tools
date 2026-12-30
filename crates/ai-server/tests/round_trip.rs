@@ -24,7 +24,13 @@ fn a_client_writes_and_reads_threads_and_has_them_exported() {
         folder: export.clone(),
         every: Duration::from_secs(24 * 60 * 60),
     };
-    let server = server::start(folder.path(), "1.0.0", snapshots).unwrap();
+    let server = server::start(
+        folder.path(),
+        "1.0.0",
+        snapshots,
+        ai_server::summaries::Setup::none(),
+    )
+    .unwrap();
     let client = Client::new(folder.path()).unwrap();
 
     let (thread, branch) = (ThreadId::new(), BranchId::new());

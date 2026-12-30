@@ -5,10 +5,12 @@
 //! store's format, so a store is never made twice in one format with different schemas: a change to
 //! the file takes a new [`FORMAT`].
 //!
-//! `record` is what the records say. `model` is the sessions and threads that they add up to, in memory.
+//! `record` is what the records say. `model` is the sessions and threads that they add up to, in memory,
+//! and `memory` the notes, which it has too.
 
 pub mod block;
 pub mod export;
+mod memory;
 mod model;
 pub mod place;
 mod record;
@@ -30,6 +32,7 @@ use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Statement, TransactionBehavior,
 };
 
+pub use self::memory::Due;
 use self::{
     export::{Schedule, Snapshots},
     model::{At, Model},
@@ -393,6 +396,11 @@ impl Shared {
             archive,
             store,
         })
+    }
+
+    /// The store itself, for a thread that may wait for the disk.
+    pub fn store(&self) -> Arc<Store> {
+        self.store.clone()
     }
 
     pub async fn status(&self) -> Result<StoreStatus> {

@@ -6,6 +6,7 @@ use crate::{
     index::{Answer, Asked, Index, Names, Note, told},
     memory::{
         record::Message,
+        served::Memory,
         store::{ME, Snapshot},
     },
     page,
@@ -91,6 +92,42 @@ fn answer<'a>(
     match Coord::parse(&asked.what) {
         Some((first, n)) => index.span(first as usize, n as usize, asked.limit()),
         None => index.word(&asked.what, asked.limit()),
+    }
+}
+
+impl Memory<'_> {
+    /// `ai memory index`: what the index of the notes says to `asked`: whole when `whole`, else in
+    /// parts, saved in `views` and read on with `ai page`.
+    pub fn index(
+        &self,
+        out: &mut dyn Write,
+        asked: &Asked,
+        whole: bool,
+        views: &Path,
+    ) -> Result<ExitCode> {
+        let messages = self.messages()?;
+        // The names of the repositories the notes were written in: "quilts" is no form of "quilt".
+        let repos = (messages.iter())
+            .filter_map(|m| m.place.repo.rsplit('/').next())
+            .map(str::to_lowercase)
+            .collect();
+        let names = Names {
+            ai: ME,
+            pick: String::new(),
+            store: "memory".into(),
+            note: "note",
+            beside: "with",
+            turns: None,
+            id: &|n| n.to_string(),
+            elsewhere: &|_| false,
+        };
+        let answer = answer(&messages, asked, |notes| Index::new(notes, repos));
+        let text = told(&answer, &asked.what, &names)?;
+        let args: String = (asked.args().iter())
+            .map(|a| format!(" {}", word(a)))
+            .collect();
+        page::print(out, views, &format!("{ME} index{args}"), &text, whole)?;
+        Ok(ExitCode::SUCCESS)
     }
 }
 
