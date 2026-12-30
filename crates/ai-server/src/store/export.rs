@@ -156,6 +156,20 @@ struct Snapshot {
     reached: BTreeMap<String, u64>,
 }
 
+/// How much of what the export holds is compared with the store before more is added.
+#[derive(Clone, Copy)]
+enum Compared {
+    Whole,
+    /// The last member of each file, and what was cut off after it.
+    End,
+}
+
+/// The number of a line of the export.
+#[derive(Deserialize)]
+struct Numbered {
+    sequence_number: u64,
+}
+
 /// Writes the export of a store to a folder.
 pub struct Exporter {
     store: PathBuf,
@@ -228,10 +242,7 @@ impl Exporter {
     }
 
     fn bring_up_to_date(&self) -> Result<Export> {
-        let mut db = reader(&self.store)?;
-        // All that takes long here is between the steps of a query, and this ends it with an error.
-        let stop = self.stop.clone();
-        db.progress_handler(STEPS, Some(move || stop.is_told()))?;
+        let mut db = self.reader()?;
         self.look_for_damage(&*db.transaction()?)?;
 
         let _held = self.hold()?;
@@ -240,18 +251,7 @@ impl Exporter {
         let view = db.transaction()?;
         let reached = reached(&view)?;
         let time = Timestamp::now();
-        let records = records(&self.folder);
-        make_folder(&records)?;
-        let strays = strays(&records, &reached)?;
-        put(&self.folder.join("README.md"), README)?;
-        let rebuild = format!(".bail on\nBEGIN;\n\n{SCHEMA}{IMPORT}{LOAD}\nCOMMIT;\n");
-        put(&self.folder.join("rebuild.sql"), &rebuild)?;
-        for device in reached.keys() {
-            let path = records.join(format!("{device}{SUFFIX}"));
-            append(&view, device, &path)
-                .with_context(|| format!("Cannot add to {}", path.display()))?;
-        }
-
+        let strays = self.add(&view, &reached, Compared::Whole)?;
         let snapshots = snapshots(&self.folder);
         make_folder(&snapshots)?;
         let snapshot = serde_json::to_string(&Snapshot { time, reached })? + "\n";
@@ -261,6 +261,64 @@ impl Exporter {
             time,
             strays,
         })
+    }
+
+    /// Adds to the export what it lacks, without a snapshot. It compares only the end of the export with
+    /// the store and looks for no damage, so that it can be asked for often; the next snapshot does both.
+    /// An export that has no snapshot yet gets one.
+    pub fn update(&self) -> Result<Export> {
+        if let Some(damage) = self.damage.get() {
+            bail!(damage.clone());
+        }
+        if self.last(Timestamp::now())?.is_none() {
+            return self.take();
+        }
+        self.add_new()
+            .with_context(|| format!("Cannot add to {}", self.folder.display()))
+    }
+
+    fn add_new(&self) -> Result<Export> {
+        let mut db = self.reader()?;
+        let _held = self.hold()?;
+        let view = db.transaction()?;
+        let reached = reached(&view)?;
+        let time = Timestamp::now();
+        Ok(Export {
+            folder: self.folder.clone(),
+            time,
+            strays: self.add(&view, &reached, Compared::End)?,
+        })
+    }
+
+    /// A connection to the store that is cut off, with an error, when this is told to stop: all that takes
+    /// long here is between the steps of a query.
+    fn reader(&self) -> Result<Connection> {
+        let mut db = reader(&self.store)?;
+        let stop = self.stop.clone();
+        db.progress_handler(STEPS, Some(move || stop.is_told()))?;
+        Ok(db)
+    }
+
+    /// Adds to the export, which is held, what `view` has and it lacks. Gives the files in the folder of
+    /// records that are of no export.
+    fn add(
+        &self,
+        view: &Connection,
+        reached: &BTreeMap<String, u64>,
+        compared: Compared,
+    ) -> Result<Vec<PathBuf>> {
+        let records = records(&self.folder);
+        make_folder(&records)?;
+        let strays = strays(&records, reached)?;
+        put(&self.folder.join("README.md"), README)?;
+        let rebuild = format!(".bail on\nBEGIN;\n\n{SCHEMA}{IMPORT}{LOAD}\nCOMMIT;\n");
+        put(&self.folder.join("rebuild.sql"), &rebuild)?;
+        for device in reached.keys() {
+            let path = records.join(format!("{device}{SUFFIX}"));
+            append(view, device, &path, compared)
+                .with_context(|| format!("Cannot add to {}", path.display()))?;
+        }
+        Ok(strays)
     }
 
     /// Fails if the store is damaged, and has it take no more records, also after a restart.
@@ -340,10 +398,6 @@ impl Exporter {
 ///
 /// It reads the end of each file. That the rest is alike is for a snapshot to see, and so is damage.
 pub fn refuse_older_store(folder: &Path, reached: &BTreeMap<String, u64>) -> Result<()> {
-    #[derive(Deserialize)]
-    struct Numbered {
-        sequence_number: u64,
-    }
     for path in files(&records(folder))? {
         let Some(device) = device_of(&path) else {
             continue;
@@ -374,16 +428,16 @@ pub fn refuse_older_store(folder: &Path, reached: &BTreeMap<String, u64>) -> Res
     Ok(())
 }
 
-/// Adds the records of `device` that the file at `path` does not have yet, after seeing that those it
-/// has are the store's. A member that was cut off gives way to a whole one.
-fn append(db: &Connection, device: &str, path: &Path) -> Result<()> {
+/// Adds the records of `device` that the file at `path` does not have yet, after seeing that those of it
+/// that are `compared` are the store's. A member that was cut off gives way to a whole one.
+fn append(db: &Connection, device: &str, path: &Path, compared: Compared) -> Result<()> {
     let file = OpenOptions::new()
         .read(true)
         .append(true)
         .create(true)
         .mode(0o600)
         .open(path)?;
-    let (end, next) = compare(db, device, &file)?;
+    let (end, next) = compare(db, device, &file, compared)?;
     if file.metadata()?.len() > end {
         file.set_len(end)?;
     }
@@ -397,15 +451,25 @@ fn append(db: &Connection, device: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Sees that all that `file` holds is the store's. Gives where the last whole member of the file ends, and
-/// the number of the first record that is not in one.
-fn compare(db: &Connection, device: &str, file: &File) -> Result<(u64, u64)> {
-    let mut there = gzip::Reader::new(file, 0)?;
+/// Sees that what `file` holds, as much of it as is `compared`, is the store's. Gives where the last whole
+/// member of the file ends, and the number of the first record that is not in one.
+fn compare(db: &Connection, device: &str, file: &File, compared: Compared) -> Result<(u64, u64)> {
+    // Also where all is compared, as reading the text does not tell of a wrong length.
+    let last = gzip::last_member(file).context("It is damaged")?;
+    let from = match compared {
+        Compared::Whole => 0,
+        Compared::End => last,
+    };
+    let first = match from {
+        0 => 0,
+        from => first_number(file, from).context("It is damaged at its end")?,
+    };
+    let mut there = gzip::Reader::new(file, from)?;
     let mut held = Vec::new();
     // Where in the text the next line begins.
     let mut at = 0;
-    let mut first_open = 0;
-    let ended = each_line(db, device, 0, |sequence_number, line| {
+    let mut first_open = first;
+    let ended = each_line(db, device, first, |sequence_number, line| {
         held.clear();
         (&mut there)
             .take(line.len() as u64)
@@ -441,6 +505,13 @@ fn compare(db: &Connection, device: &str, file: &File) -> Result<(u64, u64)> {
         }
     }
     Ok((there.whole().in_file, first_open))
+}
+
+/// The number of the first record in the member of `file` that begins at `at`.
+fn first_number(file: &File, at: u64) -> Result<u64> {
+    let mut line = Vec::new();
+    BufReader::new(gzip::Reader::new(file, at)?).read_until(b'\n', &mut line)?;
+    Ok(serde_json::from_slice::<Numbered>(&line)?.sequence_number)
 }
 
 /// Gives `each` the records of `device` from the number `first` on, as lines of the export, until it says
@@ -533,12 +604,27 @@ pub fn write_text(export: &Path, to: &Path) -> Result<()> {
 }
 
 /// Keeps the export in `folder` from being written to as long as what it gives is held.
-fn hold_to_read(folder: &Path) -> Result<File> {
+pub fn hold_to_read(folder: &Path) -> Result<File> {
     let mark = folder.join(MARK);
     let cannot = || format!("Cannot lock {}", mark.display());
     let file = File::open(&mark).with_context(cannot)?;
     file.lock_shared().with_context(cannot)?;
     Ok(file)
+}
+
+/// [`hold_to_read`] without waiting: `None` while the export is written to, or where there is none.
+pub fn try_hold_to_read(folder: &Path) -> Result<Option<File>> {
+    let mark = folder.join(MARK);
+    let cannot = || format!("Cannot lock {}", mark.display());
+    let file = match File::open(&mark) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file.with_context(cannot)?,
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e).with_context(cannot),
+    }
 }
 
 /// What is in the folder of records and is no file of a device's. Refuses the file of a device that the

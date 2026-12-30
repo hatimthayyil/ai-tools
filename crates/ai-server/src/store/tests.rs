@@ -254,6 +254,7 @@ fn a_store_rebuilt_from_its_export_is_equal_and_the_export_only_grows() {
     }
 }
 
+/// By an update too, which compares only the end of the export, and so must find that end.
 #[test]
 fn a_cut_off_export_is_completed_and_one_that_differs_is_refused() {
     let here = Place::new();
@@ -261,59 +262,84 @@ fn a_cut_off_export_is_completed_and_one_that_differs_is_refused() {
     let export = Exporter::of(&store, here.export());
     let file = here.records_of(&store.device);
     add(&store, &["a", "b"]);
-    export.take().unwrap();
+    export.update().unwrap();
     let first = fs::read(&file).unwrap();
     add(&store, &["c", "d"]);
-    export.take().unwrap();
+    export.update().unwrap();
     let whole = fs::read(&file).unwrap();
     let text = gzip("-dc", &whole);
 
     // The lengths near an end of a member, where its header and its checksum are, and some between.
     let near = |end: usize, length: usize| end.abs_diff(length) < 24;
-    let lengths = (0..whole.len()).filter(|length| {
+    let lengths = (0..=whole.len()).filter(|length| {
         length % 11 == 0
             || [0, first.len(), whole.len()]
                 .iter()
                 .any(|end| near(*end, *length))
     });
-    for length in lengths {
-        let cut = OpenOptions::new().write(true).open(&file).unwrap();
-        cut.set_len(length as u64).unwrap();
-        // It is no older store that lacks what was cut off.
-        super::export::refuse_older_store(
-            &here.export(),
-            &super::reached(&here.connect()).unwrap(),
-        )
-        .unwrap();
-        export.take().unwrap();
-        let completed = fs::read(&file).unwrap();
-        // In this process: while one is started, it can hold the locks of other tests.
-        let mut held = Vec::new();
-        MultiGzDecoder::new(&*completed)
-            .read_to_end(&mut held)
+    for is_update in [true, false] {
+        for length in lengths.clone() {
+            let cut = OpenOptions::new().write(true).open(&file).unwrap();
+            cut.set_len(length as u64).unwrap();
+            // It is no older store that lacks what was cut off.
+            super::export::refuse_older_store(
+                &here.export(),
+                &super::reached(&here.connect()).unwrap(),
+            )
             .unwrap();
-        assert_eq!(held, text, "cut to {length} bytes");
-        if length >= first.len() {
-            assert!(completed.starts_with(&first), "cut to {length} bytes");
+            match is_update {
+                true => export.update().unwrap(),
+                false => export.take().unwrap(),
+            };
+            let completed = fs::read(&file).unwrap();
+            // In this process: while one is started, it can hold the locks of other tests.
+            let mut held = Vec::new();
+            MultiGzDecoder::new(&*completed)
+                .read_to_end(&mut held)
+                .unwrap();
+            assert_eq!(held, text, "cut to {length} bytes");
+            if length >= first.len() {
+                assert_eq!(completed, whole, "cut to {length} bytes");
+            }
+            fs::write(&file, &whole).unwrap();
         }
-        fs::write(&file, &whole).unwrap();
+        if is_update {
+            // That of the first, as an export without a snapshot gets one.
+            let snapshots = fs::read_dir(here.export().join("snapshots")).unwrap();
+            assert_eq!(snapshots.count(), 1);
+            assert_eq!(records(&rebuilt(&here)), records(&here.connect()));
+        }
     }
 
-    let other = String::from_utf8(text)
-        .unwrap()
-        .replacen("after", "under", 1);
-    let other = gzip("-c", other.as_bytes());
+    let changed = |bytes: &[u8], from: &str, to: &str| {
+        let text = String::from_utf8(gzip("-dc", bytes)).unwrap();
+        gzip("-c", text.replacen(from, to, 1).as_bytes())
+    };
+    let other = changed(&whole, "after", "under");
     fs::write(&file, &other).unwrap();
     let refused = format!("{:#}", export.take().unwrap_err());
     assert!(refused.contains("Record 0 is not in it"), "{refused}");
     assert_eq!(fs::read(&file).unwrap(), other);
+    let other = [&first[..], &changed(&whole[first.len()..], "turn", "tern")].concat();
+    fs::write(&file, &other).unwrap();
+    export.update().unwrap_err();
+    assert_eq!(fs::read(&file).unwrap(), other);
 
-    let mut damaged = whole;
+    let mut damaged = whole.clone();
     let middle = first.len() / 2;
     damaged[middle] ^= 1;
     fs::write(&file, &damaged).unwrap();
     export.take().unwrap_err();
     assert_eq!(fs::read(&file).unwrap(), damaged);
+
+    // A wrong length in the header of a member, which its checksum does not cover, stops no server.
+    let mut damaged = whole;
+    damaged[16..20].fill(0);
+    fs::write(&file, &damaged).unwrap();
+    export.take().unwrap_err();
+    export.update().unwrap_err();
+    drop(store);
+    here.open("here").unwrap();
 }
 
 #[test]

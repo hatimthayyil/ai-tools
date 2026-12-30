@@ -384,6 +384,12 @@ impl Shared {
         self.with(move |_| exporter.take()).await
     }
 
+    /// Adds to the export what it lacks.
+    pub async fn update_export(&self) -> Result<api::Export> {
+        let exporter = self.snapshots.exporter();
+        self.with(move |_| exporter.update()).await
+    }
+
     pub async fn with<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Store) -> Result<T> + Send + 'static,
@@ -393,6 +399,11 @@ impl Shared {
             .await
             .context("The server failed while it used the store")?
     }
+}
+
+/// Whether `data_folder` has a store.
+pub fn exists(data_folder: &Path) -> io::Result<bool> {
+    path(data_folder).try_exists()
 }
 
 pub fn path(data_folder: &Path) -> PathBuf {
