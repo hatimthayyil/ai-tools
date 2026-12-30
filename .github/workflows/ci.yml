@@ -13,7 +13,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.sha }}
 
 env:
-  SCENARIO: 4b-middle
+  SCENARIO: 4c-base
 
 jobs:
   crane:
