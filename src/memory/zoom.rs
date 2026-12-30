@@ -48,12 +48,13 @@ pub fn zoom(s: &Snapshot, id: u64, n: u64, meta: &Meta) -> Result<Option<String>
 }
 
 impl Memory<'_> {
-    /// `ai memory zoom <id>`: what line `id` opens into, as [`zoom`] tells it, whole when `whole`,
-    /// else in parts, saved in `views` and read on with `ai page`.
+    /// `ai memory zoom <id>`: what line `id` opens into, as [`zoom`] tells it, in tree `tree` or in the
+    /// current one; whole when `whole`, else in parts, saved in `views` and read on with `ai page`.
     pub fn zoom(
         &self,
         out: &mut dyn Write,
         id: &str,
+        tree: Option<u64>,
         meta: &Meta,
         whole: bool,
         views: &Path,
@@ -69,7 +70,7 @@ impl Memory<'_> {
                 let l = c.l.saturating_sub(2);
                 let under = (c.id() >> l..c.end() >> l).map(|i| Coord::new(l, i));
                 let coords: Vec<Coord> = [c].into_iter().chain(under).collect();
-                let lines = self.lines(&coords)?.into_iter();
+                let lines = self.lines(tree, &coords)?.into_iter();
                 // A line without a text is not built, and neither is one over it.
                 let built = lines.map(|line| line.filter(|line| line.text.is_some()));
                 let lines: Option<Vec<_>> = built.collect();

@@ -9,7 +9,7 @@ use crate::{
     memory::{
         meta::{Line, Meta},
         record::{Kind, Message, midnight, ts_of},
-        served::Memory,
+        served::{Memory, short, who},
         store::{ME, Store},
     },
     page,
@@ -281,15 +281,21 @@ impl Memory<'_> {
             let coords: Vec<Coord> = levels
                 .flat_map(|l| (0..end >> l).map(move |i| Coord::new(l, i)))
                 .collect();
-            let lines = self.lines(&coords)?;
+            let lines = self.lines(None, &coords)?;
             for (c, line) in coords.into_iter().zip(lines) {
-                let Some((line, text)) = line.and_then(|l| Some((l.last_time, l.text?))) else {
-                    continue;
-                };
+                let Some(line) = line else { continue };
+                let Some(text) = line.text else { continue };
                 let of = &messages[c.id() as usize..c.end() as usize];
-                // Two texts that fit on one line have no writer of their own.
-                let origin = &of[of.len() - 1].origin;
-                if g.admits(&since, &ts_of(line), origin, &Who::default()) && pat.is_match(&text) {
+                let (time, origin, writer) = match line.summary {
+                    Some(summary) => (summary.time, short(&summary.device), who(summary.writer)),
+                    // Two texts that fit on one line have no writer of their own.
+                    None => (
+                        line.last_time,
+                        of[of.len() - 1].origin.clone(),
+                        Who::default(),
+                    ),
+                };
+                if g.admits(&since, &ts_of(time), &origin, &writer) && pat.is_match(&text) {
                     units.push(Unit::new(c, None, vec![g.meta.line(c, of, &text)]));
                 }
             }

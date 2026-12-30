@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use ai_server::api::Run;
+use ai_server::api::{Run, Tree, TreeChange};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use tracing::{info, info_span};
@@ -19,6 +19,7 @@ use crate::{
     index::Asked,
     log,
     memory::{
+        build::told_failure,
         compact::{Compactor, Event, GaveUp, Options},
         config::{Config, Knob, note_limit},
         cover::cover,
@@ -28,7 +29,7 @@ use crate::{
         meta::{Line, Meta, dash, dated},
         prov::{self, Told},
         record::{Kind, Message, Node, Place, midnight, ts_of},
-        served::Memory,
+        served::{Memory, short, who},
         stats::{Stats, stats},
         store::{
             Append, CompleteTree, CopyTree, DropTree, ME, MarkStale, Site, Snapshot, Store, UseTree,
@@ -602,6 +603,18 @@ impl Memory<'_> {
     ) -> Result<ExitCode> {
         let number = self.add(check(text, target)?, place, who)?;
         writeln!(out, "Saved as {number}.")?;
+        // The note is saved whatever becomes of its summary, so a problem is only told.
+        match self.summarising(None).map(|now| now.failure) {
+            Ok(None) => {}
+            Ok(Some(failure)) => tell(format!(
+                "Summaries are out of date. {}",
+                told_failure(&failure).trim_end()
+            )),
+            Err(e) => tell(format!(
+                "It cannot be told whether summaries are written: {}",
+                error::line(&e)
+            )),
+        }
         Ok(ExitCode::SUCCESS)
     }
 
@@ -611,19 +624,22 @@ impl Memory<'_> {
         &self,
         out: &mut dyn Write,
         lines: u64,
+        tree: Option<u64>,
         meta: &Meta,
         whole: bool,
         views: &Path,
     ) -> Result<ExitCode> {
         let command = format!("{ME} view{}", meta.flags());
-        page::print(out, views, &command, &self.view_text(lines, meta)?, whole)?;
+        let text = self.view_text(lines, tree, meta)?;
+        page::print(out, views, &command, &text, whole)?;
         Ok(ExitCode::SUCCESS)
     }
 
-    /// The view's opening, its `n` lines under their date headers, then [`AWAKE`]. In place of a line
-    /// whose summary is not written it has the lines of its halves.
-    pub fn view_text(&self, n: u64, meta: &Meta) -> Result<String> {
-        let outline = self.outline()?;
+    /// The view's opening, its `n` lines under their date headers, then [`AWAKE`]. The lines are those of
+    /// tree `tree`, or of the current one. In place of a line whose summary is not written it has the lines
+    /// of its halves.
+    pub fn view_text(&self, n: u64, tree: Option<u64>, meta: &Meta) -> Result<String> {
+        let outline = self.outline(tree)?;
         if outline.notes == 0 {
             return Ok(format!(
                 "The memory holds no notes yet. Write the first with: {ME} note \"<one line>\"\n{AWAKE}"
@@ -639,7 +655,9 @@ impl Memory<'_> {
                 false => coords.push(c),
             }
         }
-        let lines: Option<Vec<_>> = self.lines(&coords)?.into_iter().collect();
+        // Of the same tree, also if another became the current one meanwhile.
+        let lines = self.lines(Some(outline.tree), &coords)?;
+        let lines: Option<Vec<_>> = lines.into_iter().collect();
         let lines = lines.context("The server has no line for some of the notes it told of.")?;
         let lines: Vec<_> = coords.into_iter().zip(lines).collect();
         let mut text = HEADER.replace("{memo}", ME) + "\n";
@@ -649,40 +667,158 @@ impl Memory<'_> {
         Ok(text)
     }
 
+    /// `ai memory tree`: every tree, and for the one being built what it still needs.
+    pub fn tree_list(&self, out: &mut dyn Write) -> Result<ExitCode> {
+        let trees = self.trees()?;
+        for Tree { number, stale, due } in trees.trees {
+            if number == trees.current {
+                writeln!(out, "tree {number} current")?;
+            } else if trees.building == Some(number) {
+                writeln!(out, "tree {number} building: {stale} stale, {due} to build")?;
+            } else {
+                writeln!(out, "tree {number} saved")?;
+            }
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// `ai memory tree rebuild`: has the summaries over the notes that `range` names written again, or
+    /// all of them.
+    pub fn tree_rebuild(&self, out: &mut dyn Write, range: Option<&str>) -> Result<ExitCode> {
+        let t = self.outline(None)?.notes;
+        let (a, b) = match range {
+            Some(range) => span(range, t)?,
+            None => (0, t),
+        };
+        if t == 0 {
+            bail!("No notes yet to rebuild.");
+        }
+        let (first, count) = (a, b - a);
+        self.rewrite(out, TreeChange::RewriteOver(Run { first, count }))
+    }
+
+    /// `ai memory tree reroll <id>`: has one summary written again, and those that are made from it.
+    pub fn tree_reroll(&self, out: &mut dyn Write, id: &str) -> Result<ExitCode> {
+        let c = line_id(id, u64::MAX)?;
+        if c.l == 0 {
+            bail!("{id} is a note, which is never rebuilt. Name a summary, like 2184+8.");
+        }
+        self.rewrite(out, TreeChange::RewriteSummary(c.into()))
+    }
+
+    fn rewrite(&self, out: &mut dyn Write, change: TreeChange) -> Result<ExitCode> {
+        let trees = self.change_tree(change)?;
+        let n = trees.building.context("The server builds no tree.")?;
+        let tree = trees.trees.into_iter().find(|tree| tree.number == n);
+        let Tree { stale, due, .. } = tree.context("The server does not tell of the tree.")?;
+        writeln!(
+            out,
+            "Tree {n} is being built: {stale} stale, {due} to build. Run `ai memory build`, then `ai memory tree use {n}`."
+        )?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// `ai memory tree use <n>`: makes tree `n` current, stale or not.
+    pub fn tree_use(&self, out: &mut dyn Write, n: u64) -> Result<ExitCode> {
+        if self.trees()?.current == n {
+            writeln!(out, "Tree {n} is already current.")?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        let trees = self.change_tree(TreeChange::Use(n))?;
+        writeln!(out, "Tree {n} is current.")?;
+        let tree = trees.trees.into_iter().find(|tree| tree.number == n);
+        if let Some(Tree { stale, due, .. }) = tree
+            && (stale > 0 || due > 0)
+        {
+            writeln!(
+                out,
+                "Tree {n} is not built: {stale} stale, {due} to build. Run `ai memory build`."
+            )?;
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// `ai memory tree drop <n>`: drops tree `n`; the one being built is cancelled.
+    pub fn tree_drop(&self, out: &mut dyn Write, n: u64) -> Result<ExitCode> {
+        let was_built = self.trees()?.building == Some(n);
+        self.change_tree(TreeChange::Drop(n))?;
+        match was_built {
+            true => writeln!(out, "Cancelled the rebuild in tree {n}.")?,
+            false => writeln!(out, "Dropped tree {n}.")?,
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// `ai memory tree diff <a> <b>`: the lines whose text differs between trees `a` and `b`.
+    pub fn tree_diff(&self, out: &mut dyn Write, a: u64, b: u64) -> Result<ExitCode> {
+        let t = self.outline(Some(a))?.notes;
+        let coords: Vec<Coord> = (0..LEVELS)
+            .take_while(|l| 1 << l <= t)
+            .flat_map(|l| (0..t >> l).map(move |i| Coord::new(l, i)))
+            .collect();
+        let of = |tree| self.lines(Some(tree), &coords);
+        let mut any = false;
+        for ((c, a_line), b_line) in coords.iter().zip(of(a)?).zip(of(b)?) {
+            let [a_text, b_text] = [a_line, b_line].map(|line| line.and_then(|line| line.text));
+            if a_text == b_text {
+                continue;
+            }
+            any = true;
+            writeln!(out, "{c}")?;
+            for (tree, text) in [(a, a_text), (b, b_text)] {
+                writeln!(
+                    out,
+                    "  tree {tree}: {}",
+                    text.as_deref().unwrap_or("(not built)")
+                )?;
+            }
+        }
+        if !any {
+            writeln!(out, "No summaries differ.")?;
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+
     /// `ai memory show <id>`: where a note or a line came from.
     pub fn show(&self, out: &mut dyn Write, id: &str) -> Result<ExitCode> {
         let c = line_id(id, u64::MAX)?;
-        let line = self.lines(&[c])?.pop().flatten();
+        let line = self.lines(None, &[c])?.pop().flatten();
         let line = line.with_context(|| format!("No line {id}."))?;
         // Two texts that fit on one line became one with the last note under them.
         let note = self.messages_of(Coord::leaf(c.end() - 1))?.pop();
         let note = note.with_context(|| format!("No line {id}."))?;
-        let mut fields = vec![("ts", ts_of(line.last_time))];
-        let text = match c.l {
+        let mut fields;
+        let (writer, text) = match c.l {
             0 => {
-                let (p, w) = (note.place, note.who);
-                fields.extend([
+                let p = note.place;
+                fields = vec![
+                    ("ts", note.ts),
                     ("kind", note.kind.name().into()),
                     ("origin", note.origin),
                     ("repo", p.repo),
                     ("project", p.project),
                     ("head", p.head),
                     ("branch", p.branch),
-                    ("agent", w.agent),
-                    ("model", w.model),
-                    ("session", w.session),
-                ]);
-                note.text
+                ];
+                (note.who, note.text)
             }
             _ => {
                 let Some(text) = line.text else {
                     bail!("{c} is not summarised yet. Run: {ME} zoom {c}");
                 };
-                fields.push(("origin", note.origin));
-                fields.extend(["agent", "model", "session"].map(|k| (k, String::new())));
-                text
+                let (ts, origin, writer) = match line.summary {
+                    Some(s) => (ts_of(s.time), short(&s.device), who(s.writer)),
+                    None => (note.ts, note.origin, Who::default()),
+                };
+                fields = vec![("ts", ts), ("origin", origin)];
+                (writer, text)
             }
         };
+        fields.extend([
+            ("agent", writer.agent),
+            ("model", writer.model),
+            ("session", writer.session),
+        ]);
         writeln!(out, "{c}")?;
         for (k, v) in fields {
             writeln!(out, "{k:<8}{}", dash(&v))?;

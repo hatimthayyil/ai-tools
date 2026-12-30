@@ -1,6 +1,7 @@
 //! `ai memory`: the user's memory, an append-only store of notes that every thread of every
 //! project reads, with a tree of summaries over the notes that a view rolls up to one read.
 
+mod build;
 mod cli;
 mod compact;
 mod config;
@@ -16,8 +17,10 @@ mod stats;
 mod store;
 mod usage;
 mod view;
+mod writing;
 mod zoom;
 
+pub use build::{Build, told};
 pub use cli::{AWAKE, Cli, Runtime, instructions, spawn_summariser};
 pub use compact::{
     COMPACT, Compactor, Event, GaveUp, Job, Options, RETRIES, RETRY, RETRY_MAX, SourceText, Step,
@@ -34,4 +37,5 @@ pub use store::{
     REF, STATE, Site, Snapshot, State, Store, TREES, UseTree,
 };
 pub use view::{HIDDEN, Mem, PLACEHOLDER};
+pub use writing::{WithBackend, setup};
 pub use zoom::zoom;

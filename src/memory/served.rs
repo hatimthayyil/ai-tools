@@ -4,10 +4,13 @@
 use std::time::Duration;
 
 use ai_server::{
-    api::{self, LINE_LENGTH, Line, NewNote, Note, NoteId, Outline, Run, Writer},
+    api::{
+        self, LINE_LENGTH, Line, NewNote, Note, NoteId, Outline, Request, Run, Summarising,
+        TreeChange, Trees, Writer,
+    },
     client::{Client, Error},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 
 use super::{
     meta::{self, Meta},
@@ -84,8 +87,26 @@ impl<'a> Memory<'a> {
             .context("The server gave the note no number.")
     }
 
-    pub(super) fn outline(&self) -> Result<Outline> {
-        Ok(self.client.memory(LIMIT)?)
+    /// The outline of tree `tree`, or of the current one.
+    pub(super) fn outline(&self, tree: Option<u64>) -> Result<Outline> {
+        self.client.memory(tree, LIMIT).map_err(plain)
+    }
+
+    pub(super) fn trees(&self) -> Result<Trees> {
+        self.client.trees(LIMIT).map_err(plain)
+    }
+
+    pub(super) fn change_tree(&self, change: TreeChange) -> Result<Trees> {
+        self.client.change_tree(change, LIMIT).map_err(plain)
+    }
+
+    /// How the writing of summaries goes, with the events from number `from` on, or without any.
+    pub(super) fn summarising(&self, from: Option<u64>) -> Result<Summarising> {
+        self.client.summarising(from, LIMIT).map_err(plain)
+    }
+
+    pub(super) fn ask(&self, request: Request) -> Result<Summarising> {
+        self.client.ask_for_summaries(request, LIMIT).map_err(plain)
     }
 
     /// Every note, by number.
@@ -100,10 +121,11 @@ impl<'a> Memory<'a> {
         Ok(notes.into_iter().map(message).collect())
     }
 
-    /// The line of each of `coords`; `None` for one beyond the last note.
-    pub(super) fn lines(&self, coords: &[Coord]) -> Result<Vec<Option<Line>>> {
+    /// The line of each of `coords` in tree `tree`, or in the current one; `None` for one beyond the last
+    /// note.
+    pub(super) fn lines(&self, tree: Option<u64>, coords: &[Coord]) -> Result<Vec<Option<Line>>> {
         let runs = coords.iter().map(|&c| c.into()).collect();
-        Ok(self.client.lines(runs, LIMIT)?)
+        self.client.lines(tree, runs, LIMIT).map_err(plain)
     }
 
     /// `lines` as they are printed, each with the head that `meta` gives it.
