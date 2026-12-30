@@ -40,4 +40,3 @@ pub use self::{
 
 /// The core of one page. `Core::new()` makes it, and [`Event::Start`] starts it.
 pub type Core = crux_core::Core<App>;
-// A comment.
