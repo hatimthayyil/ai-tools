@@ -19,27 +19,37 @@ concurrency:
 jobs:
   # Linux only. ai does not compile on macOS yet, and a job that always fails makes every pull
   # request look red.
-  check:
+  #
+  # The tests take most of a run, so they have a job of their own beside the rest. Each job restores
+  # the same cache. When it is out of date, both build the dependencies at the same time. That costs
+  # a second runner for about five minutes and makes the run no longer; a job before these two
+  # would make every run longer.
+  tests:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Ubuntu withholds the namespaces that Nix's sandbox needs. A build without the sandbox fails.
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+      - &sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - &nix
+        uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
         with:
           nix_conf: sandbox-fallback = false
       # The key names the files that decide the dependencies' build.
-      - id: cache
+      - &restore
+        id: cache
         uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
           primary-key: nix-x86_64-linux-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
           restore-prefixes-first-match: nix-x86_64-linux-
       # The slow part that rarely changes: the crates ai depends on, and quint, which the tests run.
       # The link keeps them when the save step collects garbage.
-      - id: dependencies
+      - &dependencies
+        id: dependencies
         name: Build the dependencies
         run: >
           nix build
@@ -49,12 +59,28 @@ jobs:
           --print-build-logs
           --max-jobs 1
           --out-link "$RUNNER_TEMP/dependencies"
+      - name: Build and run the tests
+        run: >
+          nix build
+          .#checks.x86_64-linux.tests
+          --print-build-logs
+          --max-jobs 1
+          --no-link
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *sandbox
+      - *nix
+      - *restore
+      - *dependencies
       # One build at a time, because each uses every core. --keep-going shows every failure.
-      - name: Build the package and the checks
+      - name: Build the package and the other checks
         run: >
           nix build
           .#packages.x86_64-linux.default
-          .#checks.x86_64-linux.tests
           .#checks.x86_64-linux.clippy
           .#checks.x86_64-linux.fmt
           .#checks.x86_64-linux.machete
@@ -62,10 +88,21 @@ jobs:
           --print-build-logs
           --max-jobs 1
           --no-link
-      # A step of its own, so that a failed check does not lose the dependencies. GitHub keeps 10 GB
-      # of caches for a repository, and a 5 GB store takes about 2 GB of it.
+      # Only this job saves, because it ends first and so has the time. A step of its own, so that a
+      # failed check does not lose the dependencies. GitHub keeps 10 GB of caches for a repository,
+      # and a 5 GB store takes about 2 GB of it.
       - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && steps.cache.outputs.hit-primary-key != 'true' }}
         uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
           primary-key: ${{ steps.cache.outputs.primary-key }}
           gc-max-store-size: 5G
+
+  # The ruleset on main requires this check by name. It runs even when a job above failed or was
+  # cancelled: GitHub would otherwise skip it, and count a skipped check as passed.
+  check:
+    if: ${{ always() }}
+    needs: [tests, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.tests.result }} ${{ needs.package.result }}" = "success success"
