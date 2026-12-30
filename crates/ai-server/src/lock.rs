@@ -1,9 +1,9 @@
 //! The lock that keeps a data folder to one server.
 //!
-//! A server holds it from before it opens anything in the folder until its process ends, however that
-//! ends. The file stays: were it removed, a server waiting to lock it would hold a file that the next
-//! one does not see. It names the process of the server that locked it last, the PID namespace that the
-//! process id is of, and whether that one has begun to stop.
+//! A server holds it from before it opens anything in the folder until nothing of it uses the store any
+//! more, or its process ends, however that ends. The file stays: were it removed, a server waiting to
+//! lock it would hold a file that the next one does not see. It names the process of the server that
+//! locked it last, the PID namespace that the process id is of, and whether that one has begun to stop.
 
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -154,4 +154,22 @@ pub fn wait_for_release(data_folder: &Path, process_id: u32, limit: Duration) ->
         sleep(POLL);
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn a_dropped_lock_is_free_though_a_forked_process_has_its_file() {
+        let folder = TempDir::new().unwrap();
+        let lock = take(folder.path()).unwrap();
+        // The same open file, as a forked process has it.
+        let _forked = lock.file.try_clone().unwrap();
+        assert!(holder(folder.path()).unwrap().is_some());
+        drop(lock);
+        assert_eq!(holder(folder.path()).unwrap(), None);
+    }
 }

@@ -30,18 +30,26 @@ dependencies = [
 name = "ai-server"
 version = "0.0.0"
 dependencies = [
+ "ai-core",
  "anyhow",
  "axum",
+ "flate2",
  "http-body-util",
  "hyper",
  "hyper-util",
  "jiff",
  "libc",
  "listenfd",
+ "mti",
+ "quint-connect",
+ "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

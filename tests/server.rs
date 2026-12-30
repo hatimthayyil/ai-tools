@@ -19,7 +19,7 @@ use std::{
 };
 
 use ai_server::service::{SERVICE, SOCKET, Service};
-use ai_tools::{server::client_of, settings_file::Homes};
+use ai_tools::{server::client_of, settings_file::Homes, snapshots};
 use tempfile::TempDir;
 
 mod common;
@@ -96,6 +96,8 @@ fn a_second_server_is_refused_and_the_first_still_answers() {
         status.contains(&format!("Process: {}\n", server.0.id())),
         "{status}"
     );
+    assert!(status.contains("Device: device_"), "{status}");
+    assert!(status.contains("Records: 1\n"), "{status}");
     let mode = fs::metadata(socket(tmp.path())).unwrap().permissions();
     assert_eq!(mode.mode() & 0o777, 0o600, "others can open the socket");
 }
@@ -247,7 +249,8 @@ fn a_command_replaces_an_older_server_and_installs_the_service_until_it_is_unins
     // The older server runs in this process.
     let service = service(tmp.path(), std::process::id(), &this.path);
 
-    let older = ai_server::server::start(&homes.machine, "0.0.1").unwrap();
+    let snapshots = snapshots::load(&homes).unwrap();
+    let older = ai_server::server::start(&homes.machine, "0.0.1", snapshots).unwrap();
 
     let mut notice = Vec::new();
     let client = client_of(&homes, &this, Some(&service), LIMIT, &mut notice).unwrap();

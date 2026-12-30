@@ -27,6 +27,7 @@ use crate::{
     file::{self, AtPath, pretty},
     pid::Process,
     settings_file::{HOME_VAR, Homes},
+    snapshots,
 };
 
 /// The version of this `ai`.
@@ -92,7 +93,7 @@ fn is_same_program(a: &Path, b: &Path) -> bool {
 
 /// Starts the server for `homes` in this process, as [`server::start`] says.
 pub fn start(homes: &Homes) -> Result<Server> {
-    server::start(&homes.machine, VERSION)
+    server::start(&homes.machine, VERSION, snapshots::load(homes)?)
 }
 
 /// The client of the server for `homes`. The data folder is `~/.ai`, not `~/ai`, which git carries

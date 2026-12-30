@@ -1,8 +1,14 @@
 //! The server's process: one for each data folder, from its start to a clean stop.
 
 use std::{
-    env, fs, io, mem::MaybeUninit, os::unix::net::UnixListener as StdListener, path::Path,
-    pin::pin, ptr, sync::Arc, time::Duration,
+    env, fs, io,
+    mem::MaybeUninit,
+    os::unix::net::UnixListener as StdListener,
+    path::{Path, PathBuf},
+    pin::pin,
+    process, ptr,
+    sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -17,10 +23,12 @@ use tokio::{
 };
 
 use crate::{
-    api::Status,
-    lock::{self, Lock},
+    Snapshots,
+    api::Identity,
+    lock,
     routes::{self, Shared},
     socket,
+    store::{self, Store, place},
 };
 
 /// How long a server that stops goes on for the requests in flight. It is to outlast a write to the
@@ -40,9 +48,14 @@ const CUT_OFF: Duration = Duration::from_secs(1);
 ///
 /// The process must have no handler of its own for those signals: it would run as well. This changes the
 /// environment, so no other thread may run yet.
-pub fn run(data_folder: &Path, version: &str, ready: impl FnOnce() -> Result<()>) -> Result<()> {
+pub fn run(
+    data_folder: &Path,
+    version: &str,
+    snapshots: Snapshots,
+    ready: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let passed = socket::passed(&socket::path(data_folder))?;
-    let server = start_on(passed, data_folder, version)?;
+    let server = start_on(passed, data_folder, version, snapshots)?;
     let signals = {
         let _entered = server.runtime().enter();
         StopSignals::new().context("Cannot handle signals")?
@@ -56,28 +69,34 @@ pub fn run(data_folder: &Path, version: &str, ready: impl FnOnce() -> Result<()>
 /// takes no new connection and answers the requests in flight; one that is not answered within
 /// [`FINISHING`] is cut off, which is an error.
 ///
-/// `version` is that of `ai`.
+/// `version` is that of `ai`. `snapshots` says where the store is written out as text, and how often.
 ///
 /// A process may run servers for several data folders. Neither this nor what the [`Server`] does may be
 /// called inside a tokio runtime.
-pub fn start(data_folder: &Path, version: &str) -> Result<Server> {
-    start_on(None, data_folder, version)
+pub fn start(data_folder: &Path, version: &str, snapshots: Snapshots) -> Result<Server> {
+    start_on(None, data_folder, version, snapshots)
 }
 
 /// Starts a server on the socket `passed` to this process, else on one of its own.
-fn start_on(passed: Option<StdListener>, data_folder: &Path, version: &str) -> Result<Server> {
+fn start_on(
+    passed: Option<StdListener>,
+    data_folder: &Path,
+    version: &str,
+    snapshots: Snapshots,
+) -> Result<Server> {
     fs::create_dir_all(data_folder)
         .with_context(|| format!("Cannot make {}", data_folder.display()))?;
-    let lock = lock::take(data_folder)?;
-    let status = Status {
-        version: version.to_owned(),
-        program: env::current_exe().context("Cannot find this program")?,
-        data_folder: data_folder.to_path_buf(),
-        process_id: std::process::id(),
-        started: Timestamp::now(),
-    };
+    let store = Store::open(data_folder, &place::of(data_folder)?, &snapshots.folder)?;
     let shared = Shared {
-        status,
+        identity: Identity {
+            version: version.to_owned(),
+            program: env::current_exe().context("Cannot find this program")?,
+            process_id: process::id(),
+        },
+        data_folder: data_folder.to_path_buf(),
+        started: Timestamp::now(),
+        store: store::Shared::new(store, snapshots)
+            .context("Cannot start the thread that takes snapshots")?,
         stop: Arc::new(Notify::new()),
     };
     let runtime = Builder::new_multi_thread()
@@ -92,10 +111,11 @@ fn start_on(passed: Option<StdListener>, data_folder: &Path, version: &str) -> R
         }
     };
     let stop = shared.stop.clone();
-    let serving = runtime.spawn(serve(lock, listener, Arc::new(shared)));
+    let serving = runtime.spawn(serve(listener, Arc::new(shared)));
     Ok(Server {
         running: Some((runtime, serving)),
         stop,
+        data_folder: data_folder.to_path_buf(),
     })
 }
 
@@ -105,11 +125,13 @@ pub struct Server {
     running: Option<(Runtime, JoinHandle<Result<()>>)>,
     /// Tells it to stop.
     stop: Arc<Notify>,
+    data_folder: PathBuf,
 }
 
 impl Server {
     /// Has it stop, and returns once it has ended. It has let go of its data folder then, so another may
-    /// start for it. It is no error that a client had it stop before.
+    /// start for it. It is an error if work that was cut off still has the folder, and none that a client
+    /// had it stop before.
     pub fn stop(mut self) -> Result<()> {
         self.end()
     }
@@ -121,7 +143,16 @@ impl Server {
         self.stop.notify_one();
         let ended = runtime.block_on(serving);
         runtime.shutdown_timeout(CUT_OFF);
-        ended.context("The server failed")?
+        ended.context("The server failed")??;
+        // A write whose client gave up can go on after the last request was answered.
+        let holder = lock::holder(&self.data_folder)?;
+        if holder.is_some_and(|holder| holder.process_id == process::id()) {
+            bail!(
+                "The server stopped, but a write that it cut off still has {}.",
+                self.data_folder.display()
+            );
+        }
+        Ok(())
     }
 
     /// Waits until it has ended, and has it stop at the first of `signals`.
@@ -156,9 +187,9 @@ impl Drop for Server {
     }
 }
 
-/// Serves until told to stop, then until the requests in flight are answered. The lock is the first
-/// argument, and so is let go of last.
-async fn serve(_lock: Lock, listener: UnixListener, shared: Arc<Shared>) -> Result<()> {
+/// Serves until told to stop, then until the requests in flight are answered. The store has the lock of
+/// the data folder, so a write that is cut off here keeps the next server out until it is done.
+async fn serve(listener: UnixListener, shared: Arc<Shared>) -> Result<()> {
     let (stop, stopped) = oneshot::channel::<()>();
     let mut serving = pin!(
         axum::serve(listener, routes::router(shared.clone()))
@@ -172,7 +203,7 @@ async fn serve(_lock: Lock, listener: UnixListener, shared: Arc<Shared>) -> Resu
         () = shared.stop.notified() => {}
     }
     // Only what others are told depends on it, not the stop.
-    if let Err(e) = lock::note_stopping(&shared.status.data_folder) {
+    if let Err(e) = lock::note_stopping(&shared.data_folder) {
         eprintln!("Cannot note in the lock that the server stops: {e}");
     }
     drop(stop);

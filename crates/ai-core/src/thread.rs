@@ -55,6 +55,10 @@ pub use self::{
     turn::{Id, Item, State, Turn},
 };
 
+/// The version of the rules: of what the operations here do, and when they are refused. A record of an
+/// operation carries it. It goes up when an operation that is given the same may end otherwise.
+pub const RULES_VERSION: u32 = 1;
+
 /// An id, a trunk, a set of branches, an ordered list of deleted branches, and a set of sidethreads.
 /// No two of its branches and deleted branches have the same count. No two of its sidethreads have
 /// the same count. The segments of a thread are those of its trunk, of the stacks of its branches

@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 
 use super::{VERSION, connect, install, service, stop, told};
-use crate::{file::pretty, settings_file::Homes};
+use crate::{file::pretty, settings_file::Homes, snapshots};
 
 /// `ai server`.
 #[derive(Args)]
@@ -51,28 +51,45 @@ impl Cli {
         let data_folder = &homes.machine;
         let mut out = io::stdout();
         match self.command {
-            Command::Run => ai_server::server::run(data_folder, VERSION, || {
-                writeln!(
-                    out,
-                    "ai server {VERSION} for {}, process {}, listens on {}.",
-                    pretty(data_folder),
-                    std::process::id(),
-                    pretty(&ai_server::socket_path(data_folder)),
-                )?;
-                Ok(())
-            })?,
+            Command::Run => {
+                ai_server::server::run(data_folder, VERSION, snapshots::load(&homes)?, || {
+                    writeln!(
+                        out,
+                        "ai server {VERSION} for {}, process {}, listens on {}.",
+                        pretty(data_folder),
+                        std::process::id(),
+                        pretty(&ai_server::socket_path(data_folder)),
+                    )?;
+                    Ok(())
+                })?
+            }
             Command::Status => {
                 let status = connect(&homes)?
                     .status(super::ANSWER)
                     .map_err(|e| told(e, service(&homes).as_ref()))?;
                 writeln!(
                     out,
-                    "Version: {}\nData folder: {}\nProcess: {}\nStarted: {:.0}",
+                    "Version: {}\nData folder: {}\nProcess: {}\nStarted: {:.0}\nDevice: {}\nRecords: {}",
                     status.version,
                     pretty(&status.data_folder),
                     status.process_id,
                     status.started,
+                    status.store.device,
+                    status.store.records,
                 )?;
+                let snapshot = status.store.snapshot;
+                if let Some(last) = snapshot.last {
+                    writeln!(out, "Last snapshot: {last:.0}")?;
+                }
+                if let Some(failure) = snapshot.failure {
+                    writeln!(out, "The snapshot failed: {failure}")?;
+                }
+                for stray in snapshot.strays {
+                    writeln!(out, "Not a file of the export: {}", pretty(&stray))?;
+                }
+                if let Some(damage) = status.store.damage {
+                    writeln!(out, "No records are added. {damage}")?;
+                }
             }
             Command::Stop => match stop(&connect(&homes)?)? {
                 Some(stopped) => writeln!(

@@ -13,6 +13,7 @@
     pkgs.cargo-machete
     pkgs.git-cliff
     pkgs.restic
+    pkgs.sqlite
     pkgs.mermaid-cli
     (pkgs.callPackage ./nix/plantuml.nix { })
     (pkgs.callPackage ./nix/likec4.nix { })

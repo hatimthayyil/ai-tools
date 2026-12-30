@@ -1,53 +1,67 @@
-//! What the server answers.
+//! What the server answers. Each area has a file, whose `routes` [`router`] takes in.
 
-use std::sync::Arc;
+mod status;
+mod store;
+mod threads;
 
-use axum::{
-    Json, Router,
-    extract::State,
-    http::StatusCode,
-    routing::{get, post},
-};
+use std::{path::PathBuf, str::FromStr, sync::Arc};
+
+use axum::{Json, Router, http::StatusCode};
+use jiff::Timestamp;
+use serde::Serialize;
 use tokio::sync::Notify;
 
-use crate::api::{self, Failure, Status, Stop};
+use crate::api::{Failure, Identity};
 
 /// What the routes share.
 pub struct Shared {
-    pub status: Status,
+    pub identity: Identity,
+    pub data_folder: PathBuf,
+    pub started: Timestamp,
+    pub store: crate::store::Shared,
     /// Told when a client asks the server to stop.
     pub stop: Arc<Notify>,
 }
 
 pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
-        .route(api::STATUS, get(status))
-        .route(api::STOP, post(stop))
+        .merge(status::routes())
+        .merge(store::routes())
+        .merge(threads::routes())
         .fallback(missing)
         .with_state(shared)
 }
 
-async fn status(State(shared): State<Arc<Shared>>) -> Json<Status> {
-    Json(shared.status.clone())
+/// An answer that is not a success.
+type Failed = (StatusCode, Json<Failure>);
+
+fn failure(status: StatusCode, error: impl ToString) -> Failed {
+    let error = error.to_string();
+    (status, Json(Failure { error }))
 }
 
-async fn stop(
-    State(shared): State<Arc<Shared>>,
-    Json(asked): Json<Stop>,
-) -> Result<(StatusCode, Json<Status>), (StatusCode, Json<Failure>)> {
-    let status = shared.status.clone();
-    if asked.process_id != status.process_id {
-        let error = format!(
-            "Process {} is not this server, which is process {}.",
-            asked.process_id, status.process_id
-        );
-        return Err((StatusCode::CONFLICT, Json(Failure { error })));
-    }
-    shared.stop.notify_one();
-    Ok((StatusCode::ACCEPTED, Json(status)))
+/// The server could not do what it was asked.
+fn failed(error: anyhow::Error) -> Failed {
+    failure(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}"))
 }
 
-async fn missing() -> (StatusCode, Json<Failure>) {
-    let error = "The server has nothing at this path.".to_owned();
-    (StatusCode::NOT_FOUND, Json(Failure { error }))
+type Answer<T> = Result<Json<T>, Failed>;
+
+fn found<T: Serialize>(found: Option<T>, what: impl FnOnce() -> String) -> Answer<T> {
+    found
+        .map(Json)
+        .ok_or_else(|| failure(StatusCode::NOT_FOUND, what()))
+}
+
+/// What a part of the path says.
+fn read<T: FromStr<Err: ToString>>(text: &str) -> Result<T, Failed> {
+    text.parse()
+        .map_err(|e: T::Err| failure(StatusCode::BAD_REQUEST, e))
+}
+
+async fn missing() -> Failed {
+    failure(
+        StatusCode::NOT_FOUND,
+        "The server has nothing at this path.",
+    )
 }
