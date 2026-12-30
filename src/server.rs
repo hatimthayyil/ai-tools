@@ -16,6 +16,7 @@ use ai_server::{
     client::{Client, Error},
     server::{self, FINISHING, Server},
     service::{SERVICE, Service},
+    summaries::Setup,
 };
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -25,6 +26,7 @@ pub use self::{
 };
 use crate::{
     file::{self, AtPath, pretty},
+    memory,
     pid::Process,
     settings_file::{HOME_VAR, Homes},
     snapshots,
@@ -93,7 +95,12 @@ fn is_same_program(a: &Path, b: &Path) -> bool {
 
 /// Starts the server for `homes` in this process, as [`server::start`] says.
 pub fn start(homes: &Homes) -> Result<Server> {
-    server::start(&homes.machine, VERSION, snapshots::load(homes)?)
+    start_with(homes, memory::setup(homes))
+}
+
+/// [`start`], with `summaries` in place of the summariser that the user's settings name.
+pub fn start_with(homes: &Homes, summaries: Setup) -> Result<Server> {
+    server::start(&homes.machine, VERSION, snapshots::load(homes)?, summaries)
 }
 
 /// The client of the server for `homes`. The data folder is `~/.ai`, not `~/ai`, which git carries

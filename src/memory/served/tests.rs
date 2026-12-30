@@ -432,4 +432,10 @@ fn a_note_tells_that_the_summariser_failed() {
     let told = told.expect("a note after the failure tells");
     assert!(told.starts_with("Summaries are out of date."), "{told}");
     assert!(told.contains("no such model"), "{told}");
+
+    let status = crate::memory::told(&client.summarising(None, super::LIMIT).unwrap());
+    assert!(status.contains(" to write\n"), "{status}");
+    assert!(status.contains("no such model"), "{status}");
+    let again = "It is tried again after the next note, or by `ai memory build`.\n";
+    assert!(status.ends_with(again), "{status}");
 }

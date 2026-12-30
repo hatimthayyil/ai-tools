@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 
 use super::{VERSION, connect, install, service, stop, told};
-use crate::{file::pretty, settings_file::Homes, snapshots};
+use crate::{file::pretty, memory, settings_file::Homes, snapshots};
 
 /// `ai server`.
 #[derive(Args)]
@@ -52,7 +52,8 @@ impl Cli {
         let mut out = io::stdout();
         match self.command {
             Command::Run => {
-                ai_server::server::run(data_folder, VERSION, snapshots::load(&homes)?, || {
+                let (snapshots, summaries) = (snapshots::load(&homes)?, memory::setup(&homes));
+                ai_server::server::run(data_folder, VERSION, snapshots, summaries, || {
                     writeln!(
                         out,
                         "ai server {VERSION} for {}, process {}, listens on {}.",
@@ -64,7 +65,8 @@ impl Cli {
                 })?
             }
             Command::Status => {
-                let status = connect(&homes)?
+                let client = connect(&homes)?;
+                let status = client
                     .status(super::ANSWER)
                     .map_err(|e| told(e, service(&homes).as_ref()))?;
                 writeln!(
@@ -97,6 +99,8 @@ impl Cli {
                 if let Some(damage) = status.store.damage {
                     writeln!(out, "No records are added. {damage}")?;
                 }
+                let summaries = client.summarising(None, super::ANSWER)?;
+                out.write_all(memory::told(&summaries).as_bytes())?;
             }
             Command::Stop => match stop(&connect(&homes)?)? {
                 Some(stopped) => writeln!(
