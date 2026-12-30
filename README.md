@@ -196,5 +196,3 @@ Each command's `--help` has the detail.
 ## Licence
 
 [Apache-2.0](LICENSE). The word tables built into `ai` are made from others' data, and Datastar is its authors', on the terms in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
-
-A line.

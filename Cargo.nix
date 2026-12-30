@@ -16398,10 +16398,10 @@ let
       };
       "tracing-subscriber" = rec {
         crateName = "tracing-subscriber";
-        version = "0.3.23";
+        version = "0.3.24";
         edition = "2018";
         readme = "README.md";
-        sha256 = "06fkr0qhggvrs861d7f74pn3i3a10h5jsp4n70jj9ys5b675fzyb";
+        sha256 = "04y2g18l15vvrfjcr6rahrcdx5nbh3npr46hl01yyrzwydpav64y";
         authors = [
           "Eliza Weisman <eliza@buoyant.io>"
           "David Barsky <me@davidbarsky.com>"
