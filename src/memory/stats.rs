@@ -9,6 +9,7 @@ use crate::{
         hook::{PERIODIC, REMINDED},
         meta::{dash, date},
         record::{Kind, midnight},
+        served::Memory,
         store::Snapshot,
         usage::{self, Use},
     },
@@ -239,4 +240,86 @@ pub fn stats(s: &Snapshot, dir: &Path, out: &mut dyn Write, st: &Stats) -> Resul
         writeln!(out, "Failed: {}.", failed.join(", "))?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+impl Memory<'_> {
+    /// `ai memory stats`: how often agents noted and read. The reads are of the usage log in `dir`.
+    pub fn stats(&self, dir: &Path, out: &mut dyn Write, st: &Stats) -> Result<ExitCode> {
+        let since = match st.since {
+            Some(d) => d,
+            None => jiff::Timestamp::now()
+                .to_zoned(TimeZone::UTC)
+                .date()
+                .checked_sub((DAYS - 1).days())?,
+        };
+        let from = midnight(since);
+        let cmd = |name: &str| CMDS.iter().position(|c| *c == name);
+        let mut calls = Vec::new();
+        for m in self.messages()? {
+            if m.ts >= from {
+                calls.push(Call {
+                    ts: m.ts,
+                    cmd: 1,
+                    agent: dash(&m.who.agent).into(),
+                    repo: dash(&m.place.repo).into(),
+                    session: dash(&m.who.session).into(),
+                });
+            }
+        }
+        let mut failed = Counts::default();
+        let (mut hooked, mut reminded, mut periodic) = (0, 0, 0);
+        for u in usage::read(dir)?.into_iter().filter(|u| u.ts >= from) {
+            if u.cmd == "prompt-hook" && u.ok {
+                let has = |a: &str| u64::from(u.args.iter().any(|x| x == a));
+                hooked += 1;
+                reminded += has(REMINDED);
+                periodic += has(PERIODIC);
+            }
+            let Some(i) = cmd(&u.cmd) else { continue };
+            let Use {
+                ts,
+                ok,
+                agent,
+                repo,
+                session,
+                ..
+            } = u;
+            if !ok {
+                failed[i] += 1;
+            } else if i != 1 {
+                calls.push(Call {
+                    ts,
+                    cmd: i,
+                    agent,
+                    repo,
+                    session,
+                });
+            }
+        }
+        calls.sort_by(|a, b| a.ts.cmp(&b.ts));
+        writeln!(out, "Since {since}, UTC.")?;
+        if calls.is_empty() && failed.iter().all(|&n| n == 0) {
+            writeln!(out, "No calls.")?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        table(out, st.by, &rows(&calls, |c| c.key(st.by)))?;
+        sessions(out, &calls)?;
+        if hooked > 0 {
+            writeln!(
+                out,
+                "{} hooked, {reminded} reminded ({periodic} periodic).",
+                plural(hooked, "prompt")
+            )?;
+        }
+        let failed: Vec<String> = CMDS
+            .iter()
+            .zip(failed)
+            .filter(|(_, n)| *n > 0)
+            .map(|(c, n)| plural(n, c))
+            .collect();
+        if !failed.is_empty() {
+            writeln!(out, "Failed: {}.", failed.join(", "))?;
+        }
+        Ok(ExitCode::SUCCESS)
+    }
 }

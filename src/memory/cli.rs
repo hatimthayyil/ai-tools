@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -6,6 +7,7 @@ use std::{
     time::Instant,
 };
 
+use ai_server::api::Run;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use tracing::{info, info_span};
@@ -25,7 +27,8 @@ use crate::{
         index::{self, index},
         meta::{Line, Meta, dash, dated},
         prov::{self, Told},
-        record::{Kind, Message, Node, Place, midnight},
+        record::{Kind, Message, Node, Place, midnight, ts_of},
+        served::Memory,
         stats::{Stats, stats},
         store::{
             Append, CompleteTree, CopyTree, DropTree, ME, MarkStale, Site, Snapshot, Store, UseTree,
@@ -584,6 +587,109 @@ fn note(
         ));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+impl Memory<'_> {
+    /// `ai memory note`: adds `text`, which `who` writes at `place`, and tells its number. `target` is
+    /// the length a note aims for.
+    pub fn note(
+        &self,
+        out: &mut dyn Write,
+        text: &str,
+        target: u64,
+        place: &Place,
+        who: &Who,
+    ) -> Result<ExitCode> {
+        let number = self.add(check(text, target)?, place, who)?;
+        writeln!(out, "Saved as {number}.")?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// `ai memory view`: [`Memory::view_text`], whole when `whole`, else in parts, saved in `views` and
+    /// read on with `ai page`.
+    pub fn view(
+        &self,
+        out: &mut dyn Write,
+        lines: u64,
+        meta: &Meta,
+        whole: bool,
+        views: &Path,
+    ) -> Result<ExitCode> {
+        let command = format!("{ME} view{}", meta.flags());
+        page::print(out, views, &command, &self.view_text(lines, meta)?, whole)?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// The view's opening, its `n` lines under their date headers, then [`AWAKE`]. In place of a line
+    /// whose summary is not written it has the lines of its halves.
+    pub fn view_text(&self, n: u64, meta: &Meta) -> Result<String> {
+        let outline = self.outline()?;
+        if outline.notes == 0 {
+            return Ok(format!(
+                "The memory holds no notes yet. Write the first with: {ME} note \"<one line>\"\n{AWAKE}"
+            ));
+        }
+        let unwritten: HashSet<Run> = outline.unwritten.into_iter().collect();
+        let mut coords = Vec::new();
+        let mut left = cover(outline.notes, n);
+        left.reverse();
+        while let Some(c) = left.pop() {
+            match c.l > 0 && unwritten.contains(&c.into()) {
+                true => left.extend(c.children().into_iter().rev()),
+                false => coords.push(c),
+            }
+        }
+        let lines: Option<Vec<_>> = self.lines(&coords)?.into_iter().collect();
+        let lines = lines.context("The server has no line for some of the notes it told of.")?;
+        let lines: Vec<_> = coords.into_iter().zip(lines).collect();
+        let mut text = HEADER.replace("{memo}", ME) + "\n";
+        let lines = dated(&self.printed(&lines, meta)?);
+        text.extend(lines.into_iter().map(|l| l + "\n"));
+        text += AWAKE;
+        Ok(text)
+    }
+
+    /// `ai memory show <id>`: where a note or a line came from.
+    pub fn show(&self, out: &mut dyn Write, id: &str) -> Result<ExitCode> {
+        let c = line_id(id, u64::MAX)?;
+        let line = self.lines(&[c])?.pop().flatten();
+        let line = line.with_context(|| format!("No line {id}."))?;
+        // Two texts that fit on one line became one with the last note under them.
+        let note = self.messages_of(Coord::leaf(c.end() - 1))?.pop();
+        let note = note.with_context(|| format!("No line {id}."))?;
+        let mut fields = vec![("ts", ts_of(line.last_time))];
+        let text = match c.l {
+            0 => {
+                let (p, w) = (note.place, note.who);
+                fields.extend([
+                    ("kind", note.kind.name().into()),
+                    ("origin", note.origin),
+                    ("repo", p.repo),
+                    ("project", p.project),
+                    ("head", p.head),
+                    ("branch", p.branch),
+                    ("agent", w.agent),
+                    ("model", w.model),
+                    ("session", w.session),
+                ]);
+                note.text
+            }
+            _ => {
+                let Some(text) = line.text else {
+                    bail!("{c} is not summarised yet. Run: {ME} zoom {c}");
+                };
+                fields.push(("origin", note.origin));
+                fields.extend(["agent", "model", "session"].map(|k| (k, String::new())));
+                text
+            }
+        };
+        writeln!(out, "{c}")?;
+        for (k, v) in fields {
+            writeln!(out, "{k:<8}{}", dash(&v))?;
+        }
+        writeln!(out, "text    {text}")?;
+        Ok(ExitCode::SUCCESS)
+    }
 }
 
 /// Starts the summariser in the background if a node can be built now and the settings make one.

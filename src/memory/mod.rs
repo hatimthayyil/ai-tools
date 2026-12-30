@@ -11,6 +11,7 @@ mod index;
 mod meta;
 pub mod prov;
 mod record;
+mod served;
 mod stats;
 mod store;
 mod usage;
@@ -27,6 +28,7 @@ pub use cover::cover;
 pub use hook::{LONG_PROMPT, REMIND_EVERY, REMINDER};
 pub use meta::{Field, Meta};
 pub use record::{Kind, Message, Node, Place, now, valid_ts};
+pub use served::Memory;
 pub use store::{
     Append, Built, CompleteTree, CopyTree, DropTree, Import, Init, ME, MarkStale, NOTES, PutNode,
     REF, STATE, Site, Snapshot, State, Store, TREES, UseTree,
