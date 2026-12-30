@@ -67,6 +67,8 @@ jobs:
             echo "work=$affected" >> "$GITHUB_OUTPUT"
           fi
 
+      - shell: bash
+        run: lscpu | grep "Model name"
       # The toolchain and the tools, from the flake.
       - if: steps.plan.outputs.work != ''
         shell: bash
