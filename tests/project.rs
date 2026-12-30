@@ -126,7 +126,7 @@ fn init_makes_a_project_only_where_one_can_be() {
         line(&home),
         "Project: skipped, as this is your home directory."
     );
-    assert!(s.homes().repo.join("memory").is_dir());
+    assert!(ai_tools::memory::dir(&s.homes()).is_dir());
     assert_eq!(
         line(&s.user()),
         "Project: skipped, as ~/.ai holds ai's own files."
@@ -471,7 +471,7 @@ fn a_store_ai_0_17_kept_is_refused_by_the_commands_that_open_it_alone() {
             "{args:?}: {e}"
         );
     }
-    // The init set up the memory before its project step refused.
+    let _server = common::server(&s.homes());
     let view = s.ai(&s.work(), &["memory", "view"]);
     ok(&view);
     let warned = String::from_utf8(view.stderr).unwrap();
