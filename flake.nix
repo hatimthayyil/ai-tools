@@ -16,6 +16,7 @@
       nixpkgs,
       crane,
       dev,
+      crate2nix,
     }:
     let
       inherit (nixpkgs) lib;
@@ -38,6 +39,7 @@
               cargoArtifacts
               ;
           };
+          inherit (dev.packages.${system}) quint;
         in
         {
           packages = {
@@ -50,8 +52,18 @@
               craneLib
               common
               cargoArtifacts
+              quint
               ;
-            inherit (dev.packages.${system}) quint;
+          };
+          # The same package and checks, one derivation for each crate.
+          perCrate = import ./nix/crate2nix.nix {
+            inherit
+              lib
+              pkgs
+              crate2nix
+              quint
+              ai
+              ;
           };
         }
       );
@@ -59,6 +71,7 @@
     {
       packages = lib.mapAttrs (_: outputs: outputs.packages) perSystem;
       checks = lib.mapAttrs (_: outputs: outputs.checks) perSystem;
+      legacyPackages = lib.mapAttrs (_: outputs: { inherit (outputs) perCrate; }) perSystem;
       homeModules.default = import ./nix/home.nix self;
     };
 }
