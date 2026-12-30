@@ -17,6 +17,28 @@ let
       fileset = lib.fileset.unions files;
     };
 
+  # crate2nix runs the tests of a crate with a `workspaceMember` in the root of its source. cargo runs
+  # them in the crate's folder, and they name ../../spec from there.
+  runIn =
+    folder:
+    pkgs.makeSetupHook { name = "run-tests-in-the-crate"; } (
+      pkgs.writeText "run-tests-in-the-crate.sh" ''
+        enterCrate() { cd ${folder}; }
+        preCheckHooks+=(enterCrate)
+      ''
+    );
+  # A crate whose tests read spec/.
+  withSpec = folder: {
+    test.build = {
+      src = source [
+        (root + "/${folder}")
+        ../spec
+      ];
+      workspaceMember = folder;
+    };
+    test.run."*".inputs = [ (runIn folder) ];
+  };
+
   cargoNix = pkgs.callPackage ../Cargo.nix {
     crate2nixLib = {
       cargoNixLib = import "${crate2nix}/crate2nix/templates/nix/crate2nix/lib.nix";
@@ -60,6 +82,8 @@ let
           ../tools/convert
           ../THIRD-PARTY-NOTICES.txt
         ];
+        # Tests copy their fixtures and write to the copies. From the store the copies are read-only.
+        test.manifestDirInStore = false;
         test.build = {
           src = lib.mkForce (source [
             ../Cargo.toml
@@ -75,20 +99,8 @@ let
           env.CARGO_TARGET_TMPDIR = "/tmp/cargo-target-tmp";
         };
       };
-      crates.ai-core.test.build = {
-        src = source [
-          ../crates/ai-core
-          ../spec
-        ];
-        workspaceMember = "crates/ai-core";
-      };
-      crates.app-core.test.build = {
-        src = source [
-          ../crates/app-core
-          ../spec
-        ];
-        workspaceMember = "crates/app-core";
-      };
+      crates.ai-core = withSpec "crates/ai-core";
+      crates.app-core = withSpec "crates/app-core";
     };
   };
 
