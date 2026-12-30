@@ -1,5 +1,6 @@
 //! The client: how a command of `ai` asks the server. The methods of each area are in a file of its own.
 
+mod memory;
 mod status;
 mod store;
 mod threads;

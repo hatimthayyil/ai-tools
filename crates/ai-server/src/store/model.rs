@@ -1,5 +1,5 @@
-//! The sessions and threads of the store in memory, as `ai_core::thread` defines them. They are worked
-//! out from the records and kept nowhere else.
+//! What the records add up to, in memory: the sessions and threads, as `ai_core::thread` defines them,
+//! and the user's memory. It is worked out from them and kept nowhere else.
 //!
 //! `ai_core` numbers things for itself. Here each permanent id has such a number, given in the order of
 //! the records, so a model that is read again from them has the same.
@@ -19,8 +19,9 @@ use rusqlite::Connection;
 use serde::de::IgnoredAny;
 
 use super::{
+    memory::Memory,
     reached,
-    record::{Operation, Record, Wrote},
+    record::{Note, Operation, Record, Wrote},
 };
 use crate::api::{self, AnyId, HarnessOperation, OnThread, ThreadId, ThreadOperation};
 
@@ -42,6 +43,7 @@ pub struct Model {
     pub archived: super::block::Archived,
     /// How many operations are in the log.
     placed: u64,
+    pub memory: Memory,
 }
 
 #[derive(Debug, PartialEq)]
@@ -203,6 +205,7 @@ impl Model {
                 );
                 self.thread(&operation.into(), at).map(|_| ())
             }
+            Record::Note(note) => self.note(note, at),
         };
         done.map_err(anyhow::Error::msg)
     }
@@ -302,6 +305,15 @@ impl Model {
         let place = self.placed;
         self.placed += 1;
         Ok(place)
+    }
+
+    /// Adds a note to the memory, which the record at `at` says. Refused, it changes nothing and says why.
+    pub fn note(&mut self, note: Note, at: At) -> Result<(), String> {
+        self.try_to(|model| {
+            model.ids.make(note.id, at)?;
+            model.memory.add(note);
+            Ok(())
+        })
     }
 
     fn on_thread(&mut self, thread: ThreadId, operation: &OnThread, at: At) -> Result<(), Why> {

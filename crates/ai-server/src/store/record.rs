@@ -4,9 +4,12 @@ use std::collections::BTreeMap;
 
 use ai_core::thread::RULES_VERSION;
 use anyhow::{Context, Result, bail};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::api::{HarnessOperation, Item, OnThread, OperationId, ThreadId, ThreadOperation};
+use crate::api::{
+    HarnessOperation, Item, NoteId, OnThread, OperationId, Place, ThreadId, ThreadOperation, Writer,
+};
 
 /// `C` is how the content of an item is held.
 pub enum Record<C = String> {
@@ -17,6 +20,7 @@ pub enum Record<C = String> {
     Block(super::block::Block),
     Operation(Operation),
     Placement(Placement),
+    Note(Note),
 }
 
 /// Something that a harness did, in a record of its kind.
@@ -67,6 +71,20 @@ pub struct Placement {
     pub place: u64,
 }
 
+/// A note of the user's memory. Its number is how many notes are recorded before it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    pub id: NoteId,
+    /// When it was written. Its record is later than that where it is brought from another store.
+    pub time: Timestamp,
+    pub text: String,
+    #[serde(default)]
+    pub writer: Writer,
+    #[serde(default)]
+    pub place: Place,
+}
+
 impl Operation {
     pub fn of(operation: &ThreadOperation) -> Operation {
         let ThreadOperation {
@@ -113,6 +131,7 @@ impl<C: DeserializeOwned> Record<C> {
             "block" => Record::Block(of(body)?),
             "operation" => Record::Operation(of(body)?),
             "placement" => Record::Placement(of(body)?),
+            "note" => Record::Note(of(body)?),
             _ => bail!("This ai knows no record of the kind '{kind}'. Update ai."),
         })
     }
@@ -150,6 +169,7 @@ impl Record {
             Record::Block(block) => ("block", serde_json::to_string(block)?),
             Record::Operation(operation) => ("operation", serde_json::to_string(operation)?),
             Record::Placement(placement) => ("placement", serde_json::to_string(placement)?),
+            Record::Note(note) => ("note", serde_json::to_string(note)?),
             Record::Harness(Wrote {
                 rules,
                 wrote: operation,

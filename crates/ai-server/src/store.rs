@@ -5,10 +5,12 @@
 //! store's format, so a store is never made twice in one format with different schemas: a change to
 //! the file takes a new [`FORMAT`].
 //!
-//! `record` is what the records say. `model` is the sessions and threads that they add up to, in memory.
+//! `record` is what the records say. `model` is the sessions and threads that they add up to, in memory,
+//! and `memory` the notes, which it has too.
 
 pub mod block;
 pub mod export;
+mod memory;
 mod model;
 pub mod place;
 mod record;

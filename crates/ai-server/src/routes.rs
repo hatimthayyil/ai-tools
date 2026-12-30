@@ -1,5 +1,6 @@
 //! What the server answers. Each area has a file, whose `routes` [`router`] takes in.
 
+mod memory;
 mod status;
 mod store;
 mod threads;
@@ -27,6 +28,7 @@ pub struct Shared {
 
 pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
+        .merge(memory::routes())
         .merge(status::routes())
         .merge(store::routes())
         .merge(threads::routes())
