@@ -37,6 +37,12 @@ jobs:
       - name: Install nx
         shell: bash
         run: npm ci --no-audit --no-fund
+      # nx uses only the results that a machine with the same id recorded, and runners differ in it.
+      - name: Give every runner the same machine id
+        shell: bash
+        run: |
+          cat /etc/machine-id; ls -l /var/lib/dbus/machine-id
+          echo 0123456789abcdef0123456789abcdef | sudo tee /etc/machine-id
       - name: Restore the results of nx
         id: results
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -61,10 +67,6 @@ jobs:
             echo "work=$affected" >> "$GITHUB_OUTPUT"
           fi
 
-      - shell: bash
-        run: lscpu | grep "Model name"
-      - shell: bash
-        run: lscpu | grep "Model name"
       # The toolchain and the tools, from the flake.
       - if: steps.plan.outputs.work != ''
         shell: bash

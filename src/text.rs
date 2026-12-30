@@ -86,4 +86,3 @@ mod tests {
         assert!(head.starts_with("xxx") && head.ends_with('…'));
     }
 }
-// A comment, to time a change of the root library: 2La.
