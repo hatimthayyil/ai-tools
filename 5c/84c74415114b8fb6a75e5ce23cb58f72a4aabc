@@ -1,0 +1,21 @@
+.github/workflows/ci.yml
+  s_e5f629e35634a1::t_01a5a8417bc680 64-65
+README.md
+  s_e5f629e35634a1::t_a3ff01ecc3ccb8 199-200
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5c84c74415114b8fb6a75e5ce23cb58f72a4aabc",
+  "prompts": {},
+  "sessions": {
+    "s_e5f629e35634a1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "70923797-bc45-41d2-a8e8-e6c74f450e7b",
+        "model": "unknown"
+      },
+      "human_author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}

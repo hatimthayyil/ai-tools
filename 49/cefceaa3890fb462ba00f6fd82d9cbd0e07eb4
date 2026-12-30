@@ -1,0 +1,16 @@
+.github/workflows/ci.yml
+  h_3b956d4cad68d1 70-71
+src/text.rs
+  h_3b956d4cad68d1 89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "49cefceaa3890fb462ba00f6fd82d9cbd0e07eb4",
+  "prompts": {},
+  "humans": {
+    "h_3b956d4cad68d1": {
+      "author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}

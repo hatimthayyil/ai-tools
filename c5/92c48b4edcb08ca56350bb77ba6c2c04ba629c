@@ -1,0 +1,23 @@
+.github/workflows/ci.yml
+  s_0f62ba9e699844::t_3fcad21d97f374 3,11-16,26-31,35-36,38-47,49-85
+flake.nix
+  s_0f62ba9e699844::t_25a019e5d8a1f7 51-54,61
+nix/ci-shell.nix
+  s_0f62ba9e699844::t_f90fcc6285429a 1-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c592c48b4edcb08ca56350bb77ba6c2c04ba629c",
+  "prompts": {},
+  "sessions": {
+    "s_0f62ba9e699844": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ec0c7c2f-1f1f-4ee8-bad3-5b6fe86e0fe1",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
