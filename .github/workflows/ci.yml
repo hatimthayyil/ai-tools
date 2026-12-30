@@ -13,15 +13,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.sha }}
 
 env:
-  SCENARIO: cold
+  SCENARIO: 2-root
 
 jobs:
   crane:
-    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
         run: [1, 2, 3]
+        # "auto" builds the package, the tests and clippy at the same time, as crate2nix does.
+        max-jobs: [1, auto]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -59,7 +60,7 @@ jobs:
           .#checks.x86_64-linux.machete
           --keep-going
           --print-build-logs
-          --max-jobs 1
+          --max-jobs ${{ matrix.max-jobs }}
           --no-link
 
   crate2nix:

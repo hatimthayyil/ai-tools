@@ -97,3 +97,4 @@ mod tests {
         assert!(head.starts_with("xxx") && head.ends_with('…'));
     }
 }
+// A comment.
