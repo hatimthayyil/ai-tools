@@ -1,10 +1,15 @@
 //! `ai memory index` and `ai thread index` as they are run: what they print, and what they refuse.
 
-use std::{fs, path::Path, process::Output, thread};
+use std::{fs, path::Path, process::Output, thread, time::Duration};
 
+use ai_server::{
+    api::{NewNote, NoteId, Place, Writer},
+    client::Client,
+    server::Server,
+};
 use ai_tools::{
     index::{Index, Names, Note, told},
-    memory::{Append, Kind, Message, Place, Site, Store},
+    memory::{Memory, Message},
     project::Project,
     settings_file::Homes,
     thread::Store as Threads,
@@ -15,6 +20,9 @@ use tempfile::TempDir;
 mod common;
 
 use common::{ai, ok, stderr, stdout};
+
+/// How long to wait for a server's answer.
+const LIMIT: Duration = Duration::from_secs(30);
 
 /// Notes invented for these tests, on pottery.
 const POTTERY: &[&str] = &[
@@ -29,7 +37,11 @@ const POTTERY: &[&str] = &[
 ];
 
 /// A test's temporary directory, with the user's home in it.
-struct Root(TempDir);
+struct Root {
+    /// Of the memory, where the test has one. It goes before the directory that it is for.
+    _server: Option<Server>,
+    tmp: TempDir,
+}
 
 /// Before the directory goes, waits for every process that runs of `ai` in it started to end.
 impl Drop for Root {
@@ -40,7 +52,7 @@ impl Drop for Root {
 
 impl Root {
     fn path(&self) -> &Path {
-        self.0.path()
+        self.tmp.path()
     }
 }
 
@@ -54,17 +66,14 @@ fn home() -> Root {
     home_with(&notes)
 }
 
-/// A home whose memory holds `notes`. It starts no summariser when a note is saved.
+/// A home whose memory holds `notes`.
 fn home_with(notes: &[String]) -> Root {
-    let tmp = Root(TempDir::new().unwrap());
+    let tmp = TempDir::new().unwrap();
+    let tmp = Root {
+        _server: Some(common::server(&Homes::at(&tmp.path().join("home")))),
+        tmp,
+    };
     let root = tmp.path();
-    fs::create_dir_all(root.join("home/.ai")).unwrap();
-    fs::write(
-        root.join("home/.ai/ai.toml"),
-        "[memory]\nsummarise-in-background = false\n",
-    )
-    .unwrap();
-    ok(&ai(root).arg("init").output().unwrap());
     let dated = notes.iter().map(|n| format!("2031-05-02 {n}\n"));
     let seed = root.join("seed.txt");
     fs::write(&seed, dated.collect::<String>()).unwrap();
@@ -338,12 +347,8 @@ fn of_kiln(messages: &[Message]) -> String {
 fn answer_is_of_one_moment_of_the_run() {
     let tmp = home();
     let root = tmp.path();
-    let messages = || {
-        let store = Store::open(&Site(Homes::at(&root.join("home")))).unwrap();
-        let snap = store.snapshot().unwrap();
-        let n = snap.log_len().unwrap();
-        (0..n).map(|i| snap.message(i).unwrap()).collect::<Vec<_>>()
-    };
+    let client = Client::new(&Homes::at(&root.join("home")).machine).unwrap();
+    let messages = || Memory::of(&client).messages().unwrap();
     let (mut seen, mut added) = (Vec::new(), 0);
     thread::scope(|s| {
         let writer = s.spawn(|| {
@@ -392,7 +397,10 @@ fn what_is_neither_a_word_nor_notes_that_there_are_is_refused() {
 /// pottery, the last with a long report; the others are on an allotment. Words that are only in tool
 /// calls and their output are "stoker" and "embers".
 fn project(both: bool) -> Root {
-    let tmp = Root(TempDir::new().unwrap());
+    let tmp = Root {
+        _server: None,
+        tmp: TempDir::new().unwrap(),
+    };
     let root = tmp.path();
     let (homes, repo) = (Homes::at(&root.join("home")), root.join("repo"));
     fs::create_dir_all(&repo).unwrap();
@@ -688,20 +696,20 @@ fn a_projects_name_is_a_form_of_no_word() {
         .unwrap();
     let thread = |w: &str| thread_index(root, &["-t", "names", w]);
 
-    ok(&ai(root).arg("init").output().unwrap());
-    let notes = Append {
-        msg: "note".into(),
-        items: said
-            .map(|s| Message {
-                place: Place {
-                    repo: "example.org/someone/Bowls".into(),
-                    ..Place::default()
-                },
-                ..Message::new(Kind::Note, s)
-            })
-            .into(),
-    };
-    notes.apply(&Store::open(&Site(homes)).unwrap()).unwrap();
+    let _server = common::server(&homes);
+    let notes = said.map(|s| NewNote {
+        id: NoteId::new(),
+        text: s.into(),
+        writer: Writer::default(),
+        place: Place {
+            repo: "example.org/someone/Bowls".into(),
+            ..Place::default()
+        },
+        time: None,
+        origin: None,
+    });
+    let client = Client::new(&homes.machine).unwrap();
+    client.add_notes(notes.into(), LIMIT).unwrap();
     let memory = |w: &str| index(root, &[w]);
 
     let (four, two) = ("\nkilns: 4 notes (kiln, kilns)\n", "\nbowls: 2 notes\n");

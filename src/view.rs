@@ -11,11 +11,12 @@ use clap_complete::ArgValueCandidates;
 
 use crate::{
     memory::{
-        self, Site,
+        self,
         prov::{self, Told},
     },
     page,
     settings::Settings,
+    settings_file::Homes,
     summariser::Who,
     thread,
 };
@@ -43,22 +44,22 @@ impl Cli {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let terminal = io::stdout().is_terminal();
         let out = &mut io::stdout().lock();
-        self.run(&Site::user()?, &cwd, out, terminal, || prov::env_who().who)
+        self.run(&Homes::user()?, &cwd, out, terminal, || prov::env_who().who)
     }
 
-    /// Runs against the memory at `memory` and the threads in its homes, in `cwd`, printing to
+    /// Runs against the memory of the server for `homes` and the threads in them, in `cwd`, printing to
     /// `out`; whole on a `terminal`. The memory records its read as run by the agent, model
     /// and session `who` gives.
     pub fn run(
         self,
-        memory: &Site,
+        homes: &Homes,
         cwd: &Path,
         out: &mut dyn Write,
         terminal: bool,
         who: impl Fn() -> Who + 'static,
     ) -> Result<ExitCode> {
-        let thread = thread::thread_view(&memory.0, cwd, self.thread, self.session)?;
-        let settings = Settings::find(&memory.0, cwd);
+        let thread = thread::thread_view(homes, cwd, self.thread, self.session)?;
+        let settings = Settings::find(homes, cwd);
         let rt = memory::Runtime {
             config: Box::new(move || memory::Config::read(&settings)),
             who: Box::new(move || Told {
@@ -68,7 +69,7 @@ impl Cli {
             ..memory::Runtime::default()
         };
         let mut text = b"# Memory\n\n".to_vec();
-        let woke = memory::Cli::view_whole().run_with(memory, &mut text, &rt)?;
+        let woke = memory::Cli::view_whole().run_with(homes, &mut text, &rt)?;
         if woke != ExitCode::SUCCESS {
             out.write_all(&text)?;
             return Ok(woke);

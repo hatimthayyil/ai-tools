@@ -1,0 +1,104 @@
+---
+source: tests/thread_cli.rs
+expression: trace.now()
+---
+=== .ai/ai.toml
+[thread]
+summarise-in-background = false
+
+[memory]
+summarise-in-background = false
+
+[summariser]
+jobs = 1
+=== .ai/notes/
+=== .ai/notes/.git/
+=== .ai/notes/.git/ai-commit.lock
+=== .ai/notes/.git/ai-notes-summarise.lock
+=== .ai/notes/.git/ai-notes.lock
+=== .ai/notes/.git/calls/
+=== .ai/notes/.git/calls/[UUID].jsonl
+=== .ai/notes/.git/calls/[UUID].jsonl
+=== .ai/notes/.git/calls/[UUID].jsonl
+=== .ai/notes/.git/config
+[core]
+	filemode = true
+	bare = false
+	logallrefupdates = true
+	ignorecase = false
+	precomposeunicode = false
+	repositoryformatversion = 0
+	fsync = all
+=== .ai/notes/.git/summarise.log
+=== .ai/notes/physics/
+=== .ai/notes/physics/_summary.md
+---
+hash: 29a77584035b0a0252fdaaf1f402a50bc9386d16
+---
+a scope
+
+a gist
+=== .ai/notes/physics/gr/
+=== .ai/notes/physics/gr/[STAMP 2]--light-bends-near-mass.md
+---
+confidence: verified
+links: [[STAMP 1]]
+---
+# Light bends near mass
+
+Light bends near a mass.
+=== .ai/notes/physics/gr/[STAMP 3]--mass-curves-spacetime.md
+---
+confidence: verified
+---
+# Mass curves spacetime
+
+Mass curves spacetime around it.
+=== .ai/notes/physics/gr/_summary.md
+---
+hash: 3013f5fcd183d9c46363241ad6d5132f00bda4c3
+---
+a scope
+
+a gist
+=== .ai/notes/physics/qm/
+=== .ai/notes/physics/qm/[STAMP 1]--decoherence-explains-collapse.md
+---
+confidence: verified
+---
+# Decoherence explains collapse
+
+Decoherence explains apparent collapse.
+=== .ai/notes/physics/qm/_summary.md
+---
+hash: acc004cb93af61168c7be2e2d226e890b274807f
+---
+a scope
+
+a gist
+=== git log of .ai/notes
+summary physics
+
+A	physics/_summary.md
+summary physics.qm
+
+A	physics/qm/_summary.md
+summary physics.gr
+
+A	physics/gr/_summary.md
+link [STAMP 2] [STAMP 1]
+
+M	physics/gr/[STAMP 2]--light-bends-near-mass.md
+mv [STAMP 2] physics.gr
+
+A	physics/gr/[STAMP 2]--light-bends-near-mass.md
+D	physics/qm/[STAMP 2]--light-bends-near-mass.md
+add physics.gr
+
+A	physics/gr/[STAMP 3]--mass-curves-spacetime.md
+add physics.qm
+
+A	physics/qm/[STAMP 2]--light-bends-near-mass.md
+add physics.qm
+
+A	physics/qm/[STAMP 1]--decoherence-explains-collapse.md

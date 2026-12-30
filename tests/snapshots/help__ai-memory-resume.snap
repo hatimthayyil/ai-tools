@@ -1,0 +1,10 @@
+---
+source: tests/help.rs
+expression: help
+---
+end a pause. A note or `build` then starts the server's next summary.
+
+Usage: ai memory resume
+
+Options:
+  -h, --help  Print help

@@ -5,16 +5,17 @@ use std::{
     fmt::Write as _, io::Write, path::Path, process::ExitCode, thread::sleep, time::Duration,
 };
 
-use ai_server::api::{
-    self, Outcome, Request, Run, Spent, Summarising, SummaryEvent, SummaryFailure,
+use ai_server::{
+    api::{self, Outcome, Request, Run, Spent, Summarising, SummaryEvent, SummaryFailure},
+    summaries::Retry,
 };
 use anyhow::{Result, bail};
 
-use super::{served::Memory, store::ME};
+use super::{cli::ME, served::Memory};
 use crate::{
     log,
     progress::{About, Level, Mode, Past, Progress},
-    summariser::{Spend, Usage},
+    summariser::{self, Spend, Usage},
     text::plural,
     tree::Coord,
 };
@@ -24,9 +25,8 @@ const LOOK: Duration = Duration::from_millis(200);
 
 /// What a build says of itself, beside what the server tells.
 pub struct Build<'a> {
-    /// The model that writes the summaries, and how many it writes at once.
-    pub model: String,
-    pub jobs: usize,
+    /// The settings of the summariser, as the server reads them.
+    pub summariser: summariser::Config,
     /// Where the summariser logs its calls.
     pub dir: &'a Path,
     /// Print the plan only.
@@ -45,14 +45,16 @@ impl Memory<'_> {
             false => Mode::Plain,
         };
         let progress = Progress::new(&mut *out, mode, about(&before, build)?);
-        progress.plan(&levels(&before))?;
         if build.is_dry_run {
+            progress.plan(&levels(&before))?;
             if !progress.planned() {
                 drop(progress);
                 writeln!(out, "Nothing to build.")?;
             }
             return Ok(ExitCode::SUCCESS);
         }
+        // The first events count from here.
+        progress.update(&levels(&before), &[], &[])?;
         self.ask(Request::Write)?;
         let (mut from, mut spent) = (before.next_event, Spend::default());
         let end = loop {
@@ -189,8 +191,8 @@ fn about(now: &Summarising, build: &Build) -> Result<About> {
         unit: "summary",
         covers: |l| plural(1 << l, "message"),
         first_bar: 1,
-        model: build.model.clone(),
-        jobs: build.jobs,
+        model: build.summariser.model(),
+        jobs: build.summariser.jobs(),
         past: Past::read(&log, |id| Coord::parse(id).map(|(_, n)| n.trailing_zeros()))?,
         log,
     })
@@ -214,7 +216,7 @@ fn show(progress: &Progress, event: &SummaryEvent) -> Result<()> {
             next_try_after: Some(wait),
         } => {
             let wait = Duration::try_from_secs_f64(*wait)?;
-            let of = super::RETRIES + 1;
+            let of = Retry::default().tries as usize;
             progress.retry(&run, error, (*tries as usize + 1, of), wait, cost)
         }
     }

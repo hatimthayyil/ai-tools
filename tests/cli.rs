@@ -1,17 +1,19 @@
 use std::{
+    cell::OnceCell,
     collections::BTreeMap,
     fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
+use ai_server::{client::Client, server::Server};
 use ai_tools::{
-    memory::{Message, Site, Store},
+    memory::{Memory, Message},
     settings_file::Homes,
     summariser::Who,
-    tree::Coord,
 };
 use common::{committed, isolated, stderr, stdout};
 use tempfile::TempDir;
@@ -19,6 +21,8 @@ use tempfile::TempDir;
 mod common;
 
 struct Sandbox {
+    /// Of the memory, once a test asks for it. It goes before the folder that it is for.
+    server: OnceCell<Server>,
     tmp: TempDir,
 }
 
@@ -29,11 +33,24 @@ impl Drop for Sandbox {
     }
 }
 
+/// A server that is a process of its own. It is killed when this goes.
+struct Apart(Child);
+
+impl Drop for Apart {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 impl Sandbox {
     fn new() -> Sandbox {
         let tmp = TempDir::new().unwrap();
         fs::create_dir(tmp.path().join("home")).unwrap();
-        Sandbox { tmp }
+        Sandbox {
+            server: OnceCell::new(),
+            tmp,
+        }
     }
 
     fn path(&self) -> &Path {
@@ -66,6 +83,37 @@ impl Sandbox {
         self.cmd(self.path()).args(args).output().unwrap()
     }
 
+    /// Starts a server for the memory in this sandbox's home. It writes no summary.
+    fn serve(&self) {
+        let server = common::server(&self.homes());
+        assert!(self.server.set(server).is_ok(), "it runs already");
+    }
+
+    /// Starts `ai server run` as a process of its own, whose `PATH` is `path`.
+    fn serve_apart(&self, path: &str) -> Apart {
+        let mut run = self.bin(self.path());
+        run.args(["server", "run"]).env("PATH", path);
+        let mut child = run.stdout(Stdio::piped()).spawn().unwrap();
+        let mut said = String::new();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        out.read_line(&mut said).unwrap();
+        assert!(said.contains("listens on"), "{said:?}");
+        Apart(child)
+    }
+
+    /// What `ai memory args` gives once it `is_done`, run again and again up to 20 seconds.
+    fn until(&self, args: &[&str], is_done: impl Fn(&Output) -> bool) -> Output {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let r = self.ai(args);
+            if is_done(&r) {
+                return r;
+            }
+            assert!(Instant::now() < deadline, "{}{}", stdout(&r), stderr(&r));
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Runs `ai init` in the sandbox, which is no project, off a terminal: it sets up the memory
     /// alone.
     fn init(&self) -> Output {
@@ -84,16 +132,21 @@ impl Sandbox {
         stdout(&r).trim_end().to_string()
     }
 
+    /// Enters a rule, which is committed to `~/ai` in the background.
+    fn rule(&self, name: &str) {
+        let r = self
+            .bin(self.path())
+            .args(["rule", "add", name, "--act", "commit"])
+            .args(["--hukm", "wajib", "--says", "Say what it does."])
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", stderr(&r));
+    }
+
+    /// Every note of the server's memory.
     fn memories(&self) -> Vec<Message> {
-        let st = Store::open(&self.user()).unwrap();
-        let snap = st.snapshot().unwrap();
-        let mut out = Vec::new();
-        snap.scan(u64::MAX, |_, m| {
-            out.push(m);
-            Ok(())
-        })
-        .unwrap();
-        out
+        let client = Client::new(&self.homes().machine).unwrap();
+        Memory::of(&client).messages().unwrap()
     }
 
     /// Installs `body` as a bash `claude` in `bin/` and returns a `PATH` that finds it first.
@@ -126,19 +179,13 @@ impl Sandbox {
         self.path().join("home")
     }
 
-    /// The user's memory in this sandbox's home.
-    fn user(&self) -> Site {
-        Site(Homes::at(&self.home()))
+    fn homes(&self) -> Homes {
+        Homes::at(&self.home())
     }
 
-    /// The folder of the memory's record, `~/ai/memory`.
-    fn record(&self) -> PathBuf {
-        self.user().root()
-    }
-
-    /// The directory of this machine's files of the memory, `~/.ai/memory`.
+    /// The directory of this machine's logs of the memory, `~/.ai/memory`.
     fn machine(&self) -> PathBuf {
-        self.user().dir()
+        ai_tools::memory::dir(&self.homes())
     }
 
     /// Runs git on the user's repository, `~/ai`.
@@ -184,9 +231,9 @@ impl Sandbox {
 }
 
 #[test]
-fn the_first_command_on_a_new_machine_makes_no_memory_and_init_makes_the_users_repository() {
+fn without_a_server_a_memory_command_says_so_and_init_prints_the_instructions_once() {
     let s = Sandbox::new();
-    let (repo, machine) = (s.home().join("ai"), s.home().join(".ai/memory"));
+    let repo = s.home().join("ai");
     for args in [&["note", "a fact"][..], &["view"], &["grep", "fact"]] {
         let r = s.ai(args);
         // A grep exits 2 on an error, as grep does.
@@ -194,16 +241,16 @@ fn the_first_command_on_a_new_machine_makes_no_memory_and_init_makes_the_users_r
         assert_eq!(r.status.code(), Some(status), "{args:?}");
         assert_eq!(
             stderr(&r),
-            "No memory at ~/ai/memory.\nTo create one, run: ai init\n"
+            "No server runs for ~/.ai. `ai server run` starts one.\n"
         );
     }
-    assert!(!repo.exists() && !machine.exists());
+    assert!(!repo.exists());
 
     let r = s.init();
     assert!(r.status.success(), "{}", stderr(&r));
     let out = stdout(&r);
     let (memory, rest) = out.split_once("\n\n").unwrap();
-    assert_eq!(memory, "Memory: created ~/ai/memory.");
+    assert_eq!(memory, "Memory: set up.");
     let (block, steps) = rest.rsplit_once("\n\n").unwrap();
     assert!(
         block.starts_with(
@@ -227,15 +274,8 @@ fn the_first_command_on_a_new_machine_makes_no_memory_and_init_makes_the_users_r
         "no harness is written"
     );
     assert_eq!(s.user_git(&["rev-parse", "--is-bare-repository"]), "false");
-    assert_eq!(s.names(&repo.join("memory")), ["format"]);
-    assert_eq!(
-        fs::read_to_string(repo.join("memory/format")).unwrap(),
-        "4\n"
-    );
-    let r = s.ai(&["view"]);
-    assert!(r.status.success() && stdout(&r).contains("The memory holds no notes yet"));
     let r = s.init();
-    assert!(stdout(&r).starts_with("Memory: ~/ai/memory, 0 messages.\n"));
+    assert!(stdout(&r).starts_with("Memory: set up already.\n"));
     assert!(
         !stdout(&r).contains("## Memory"),
         "the block is printed once"
@@ -262,7 +302,7 @@ fn a_later_step_that_fails_still_prints_the_new_memorys_instructions() {
     let out = stdout(&r);
     assert!(
         out.starts_with(
-            "Memory: created ~/ai/memory.\n\nPaste this at the top of your agent's AGENTS.md (or \
+            "Memory: set up.\n\nPaste this at the top of your agent's AGENTS.md (or \
              CLAUDE.md):\n\n## Memory\n"
         ),
         "{out}"
@@ -298,7 +338,7 @@ fn an_output_that_cannot_be_written_stops_no_step() {
         "{}",
         stderr(&r)
     );
-    assert!(s.home().join("ai/memory/format").is_file());
+    assert!(s.home().join("ai/.git").is_dir());
     assert_eq!(
         fs::read_to_string(s.home().join(".ai/ai.toml")).unwrap(),
         "[thread]\nharness = \"claude\"\n"
@@ -331,187 +371,6 @@ fn init_refuses_before_any_step_what_it_can() {
     assert!(!s.home().join("ai").exists());
 }
 
-#[test]
-fn a_memory_from_another_machine_is_taken_up_by_init_alone() {
-    let s = Sandbox::new();
-    let machine = s.home().join(".ai/memory");
-    assert!(s.init().status.success());
-    assert!(s.ai(&["note", "from elsewhere"]).status.success());
-    s.committed();
-    let origin = fs::read_to_string(machine.join("origin")).unwrap();
-    fs::remove_dir_all(&machine).unwrap();
-
-    for args in [&["view"][..], &["note", "from here"]] {
-        let r = s.ai(args);
-        assert_eq!(r.status.code(), Some(1), "{args:?}");
-        assert!(stderr(&r).starts_with("No memory at ~/ai/memory.\n"));
-    }
-    assert!(!machine.exists());
-
-    let r = s.init();
-    assert!(stdout(&r).starts_with("Memory: ~/ai/memory, 1 message, set up on this machine.\n"));
-    assert!(
-        stdout(&r).contains("## Memory"),
-        "the block is printed again"
-    );
-    assert_eq!(stdout(&s.ai(&["note", "from here"])), "Saved as 1.\n");
-    assert!(stdout(&s.ai(&["view"])).contains("from elsewhere"));
-    assert_ne!(fs::read_to_string(machine.join("origin")).unwrap(), origin);
-}
-
-#[test]
-fn the_users_memory_is_files_of_the_users_repository_and_this_machines_files_stay_out_of_it() {
-    let s = Sandbox::new();
-    let (repo, machine) = (s.home().join("ai"), s.home().join(".ai/memory"));
-    s.user_toml("[memory]\nsummarise-in-background = false\n");
-    assert!(s.init().status.success());
-    let path = s.fake_claude(FAKE_CLAUDE);
-    for i in 0..2 {
-        let r = s.ai(&["note", &format!("note {i} {}", "z".repeat(250))]);
-        assert_eq!(stdout(&r), format!("Saved as {i}.\n"));
-    }
-    let r = s
-        .cmd(s.path())
-        .arg("build")
-        .env("PATH", &path)
-        .output()
-        .unwrap();
-    assert!(r.status.success(), "{}", stderr(&r));
-    let usage = || fs::read_to_string(machine.join("usage.jsonl")).unwrap();
-    s.committed();
-
-    let summary = Store::open(&s.user())
-        .unwrap()
-        .snapshot()
-        .unwrap()
-        .node(Coord::new(1, 0))
-        .unwrap();
-    assert_eq!(summary.unwrap().text, "a fake summary");
-    assert_eq!(s.names(&repo), [".git", "memory"]);
-    assert_eq!(
-        s.names(&repo.join("memory")),
-        ["format", "notes.jsonl", "trees"]
-    );
-    assert_eq!(
-        s.user_git(&["ls-tree", "-r", "--name-only", "HEAD"]),
-        "memory/format\nmemory/notes.jsonl\nmemory/trees/1.jsonl"
-    );
-    for file in ["notes.jsonl", "trees/1.jsonl"] {
-        let committed = s.user_git(&["show", &format!("HEAD:memory/{file}")]);
-        let on_disk = fs::read_to_string(repo.join("memory").join(file)).unwrap();
-        assert_eq!(committed, on_disk.trim_end(), "{file}");
-    }
-    assert_eq!(s.user_git(&["status", "--porcelain"]), "");
-    assert_eq!(
-        s.user_git(&["for-each-ref", "--format=%(refname)", "refs/ai"]),
-        ""
-    );
-
-    assert_eq!(
-        s.names(&machine),
-        [
-            "calls",
-            "compact.lock",
-            "origin",
-            "summarise.log",
-            "usage.jsonl",
-            "write.lock"
-        ]
-    );
-    let origin = fs::read_to_string(machine.join("origin")).unwrap();
-    assert_eq!(Store::open(&s.user()).unwrap().origin(), origin.trim());
-    assert!(usage().contains("\"cmd\":\"note\""));
-}
-
-#[test]
-fn every_write_of_the_users_memory_is_committed_beside_the_repositorys_own_commits() {
-    let s = Sandbox::new();
-    let repo = s.home().join("ai");
-    fs::create_dir_all(repo.join("projects/p")).unwrap();
-    s.git(&repo, &["init", "-q"]);
-    fs::write(repo.join("projects/p/id"), "p\n").unwrap();
-    s.user_git(&["add", "."]);
-    s.user_git(&["commit", "-q", "-m", "a thread"]);
-
-    let r = s.ai(&["note", "before init"]);
-    assert!(stderr(&r).starts_with("No memory at ~/ai/memory.\nTo create one, run: ai init\n"));
-    assert!(!s.home().join(".ai/memory").exists());
-    assert!(stdout(&s.init()).starts_with("Memory: created ~/ai/memory.\n"));
-    s.committed();
-    let seed = s.path().join("seed.txt");
-    fs::write(&seed, "2020-01-01 an imported memory\n").unwrap();
-    assert!(s.ai(&["import", seed.to_str().unwrap()]).status.success());
-    s.committed();
-    assert_eq!(stdout(&s.ai(&["note", "a noted memory"])), "Saved as 1.\n");
-    s.committed();
-    s.user_git(&["gc", "-q", "--prune=now"]);
-    for args in [&["view"][..], &["build"], &["grep", "memory"]] {
-        assert!(s.ai(args).status.success(), "{args:?}");
-    }
-    s.committed();
-
-    common::snapshot!(s.user_git(&["log", "--format=%s|%cn <%ce>"]));
-    assert_eq!(
-        s.user_git(&["ls-tree", "-r", "--name-only", "HEAD"]),
-        "memory/format\nmemory/notes.jsonl\nmemory/trees/1.jsonl\nprojects/p/id"
-    );
-    assert_eq!(s.user_git(&["status", "--porcelain"]), "");
-    s.user_git(&["fsck", "--strict"]);
-}
-
-#[test]
-fn memories_written_while_the_users_repository_runs_its_gc_lose_nothing() {
-    let s = Sandbox::new();
-    s.user_toml("[memory]\nsummarise-in-background = false\n");
-    let repo = s.home().join("ai");
-    s.git(s.path(), &["init", "-q", repo.to_str().unwrap()]);
-    assert!(s.init().status.success());
-    assert_eq!(stdout(&s.ai(&["note", "the first"])), "Saved as 0.\n");
-    let p = 16;
-    let mut kids: Vec<_> = (0..p)
-        .map(|i| {
-            s.cmd(s.path())
-                .args(["note", &format!("parallel note {i}")])
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap()
-        })
-        .collect();
-    let mut gcs = 0;
-    while kids.iter_mut().any(|k| k.try_wait().unwrap().is_none()) || gcs < 3 {
-        s.user_git(&["gc", "-q"]);
-        gcs += 1;
-    }
-    for k in kids {
-        let r = k.wait_with_output().unwrap();
-        assert!(r.status.success(), "{}", stderr(&r));
-    }
-    s.committed();
-    let mut texts = Vec::new();
-    Store::open(&s.user())
-        .unwrap()
-        .snapshot()
-        .unwrap()
-        .scan(u64::MAX, |_, m| {
-            texts.push(m.text);
-            Ok(())
-        })
-        .unwrap();
-    texts.sort();
-    let mut want: Vec<_> = (0..p).map(|i| format!("parallel note {i}")).collect();
-    want.push("the first".into());
-    want.sort();
-    assert_eq!(texts, want);
-    let notes = fs::read_to_string(repo.join("memory/notes.jsonl")).unwrap();
-    assert_eq!(
-        s.user_git(&["show", "HEAD:memory/notes.jsonl"]),
-        notes.trim_end()
-    );
-    assert_eq!(s.user_git(&["status", "--porcelain"]), "");
-    s.user_git(&["fsck", "--strict"]);
-}
-
 /// What the user's repository says to a commit by hand.
 const REFUSED: &str = "~/ai is committed by ai, not by hand.\n";
 
@@ -519,7 +378,7 @@ const REFUSED: &str = "~/ai is committed by ai, not by hand.\n";
 fn the_users_repository_refuses_a_commit_or_a_merge_commit_by_hand() {
     let s = Sandbox::new();
     assert!(s.init().status.success());
-    assert_eq!(stdout(&s.ai(&["note", "the first"])), "Saved as 0.\n");
+    s.rule("first");
     s.committed();
     s.refused(&["commit", "-q", "--allow-empty", "-m", "by hand"]);
     let side = s.user_git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "side"]);
@@ -534,17 +393,17 @@ fn a_users_repository_without_the_guard_gets_it_back_from_ais_next_commit() {
     s.committed();
     s.user_git(&["config", "--remove-section", "hook.ai-guard"]);
     s.user_git(&["commit", "-q", "--allow-empty", "-m", "by hand"]);
-    assert_eq!(stdout(&s.ai(&["note", "the first"])), "Saved as 0.\n");
+    s.rule("first");
     s.committed();
     s.refused(&["commit", "-q", "--allow-empty", "-m", "by hand again"]);
     assert_eq!(
         s.user_git(&["log", "--format=%s"]),
-        "memory: note\nby hand\nmemory: init"
+        "rule: add first\nby hand"
     );
 }
 
 /// The user's own git config signs every commit with a program that fails, runs hooks that fail
-/// and ignores the memory's notes. None of it reaches ai's commit, which takes only its identity
+/// and ignores the rule book. None of it reaches ai's commit, which takes only its identity
 /// from there.
 #[test]
 fn of_the_users_own_git_config_ais_commit_takes_only_the_identity() {
@@ -567,7 +426,7 @@ fn of_the_users_own_git_config_ais_commit_takes_only_the_identity() {
         fs::set_permissions(hooks.join(hook), fs::Permissions::from_mode(0o755)).unwrap();
     }
     fs::create_dir_all(s.home().join(".config/git")).unwrap();
-    fs::write(s.home().join(".config/git/ignore"), "notes.jsonl\n").unwrap();
+    fs::write(s.home().join(".config/git/ignore"), "book.toml\n").unwrap();
     let config = format!(
         "[user]\n\tname = Their Name\n\temail = they@example.org\n[commit]\n\tgpgSign = true\n\
          [gpg]\n\tprogram = false\n[core]\n\thooksPath = {}\n",
@@ -577,18 +436,16 @@ fn of_the_users_own_git_config_ais_commit_takes_only_the_identity() {
 
     assert!(s.init().status.success());
     s.committed();
-    assert_eq!(stdout(&s.ai(&["note", "the first"])), "Saved as 0.\n");
+    s.rule("first");
     s.committed();
     let who = "Their Name <they@example.org>";
     assert_eq!(
         s.user_git(&["log", "--format=%s|%an <%ae>|%cn <%ce>|%G?"]),
-        format!("memory: note|{who}|{who}|N\nmemory: init|{who}|{who}|N")
+        format!("rule: add first|{who}|{who}|N")
     );
-    assert_eq!(
-        s.user_git(&["show", "HEAD:memory/notes.jsonl"])
-            .lines()
-            .count(),
-        1
+    assert!(
+        s.user_git(&["show", "HEAD:rule/book.toml"])
+            .contains("first")
     );
     assert!(!ran.exists(), "a hook of the user's ran");
 
@@ -601,11 +458,11 @@ fn of_the_users_own_git_config_ais_commit_takes_only_the_identity() {
 /// One that ai's commit meets there is refused before it moves HEAD, so HEAD keeps ai's commit;
 /// ai's next commit stages its folders again over the index that commit left.
 #[test]
-fn a_commit_by_hand_racing_ais_is_refused_and_head_keeps_every_note() {
+fn a_commit_by_hand_racing_ais_is_refused_and_head_keeps_every_write() {
     let s = Sandbox::new();
     let repo = s.home().join("ai");
     assert!(s.init().status.success());
-    assert_eq!(stdout(&s.ai(&["note", "the first"])), "Saved as 0.\n");
+    s.rule("first");
     s.committed();
 
     // git runs core.fsmonitor's command once it has read the index, before it locks it: the
@@ -637,7 +494,7 @@ fn a_commit_by_hand_racing_ais_is_refused_and_head_keeps_every_note() {
         assert!(Instant::now() < deadline, "git never read the index");
         thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(stdout(&s.ai(&["note", "the second"])), "Saved as 1.\n");
+    s.rule("second");
     s.committed();
     let head = s.user_git(&["rev-parse", "HEAD"]);
     fs::write(&go, "").unwrap();
@@ -645,28 +502,21 @@ fn a_commit_by_hand_racing_ais_is_refused_and_head_keeps_every_note() {
     assert!(!out.status.success());
     assert_eq!(stderr(&out), REFUSED);
     assert_eq!(s.user_git(&["rev-parse", "HEAD"]), head);
-    let committed = s.user_git(&["show", "HEAD:memory/notes.jsonl"]);
-    assert_eq!(committed.lines().count(), 2, "{committed}");
+    let committed = || s.user_git(&["show", "HEAD:rule/book.toml"]);
+    assert!(committed().contains("second"), "{}", committed());
 
-    assert_eq!(stdout(&s.ai(&["note", "the third"])), "Saved as 2.\n");
+    s.rule("third");
     s.committed();
-    let notes = fs::read_to_string(repo.join("memory/notes.jsonl")).unwrap();
-    assert_eq!(notes.lines().count(), 3);
-    assert_eq!(
-        s.user_git(&["show", "HEAD:memory/notes.jsonl"]),
-        notes.trim_end()
-    );
+    let book = fs::read_to_string(repo.join("rule/book.toml")).unwrap();
+    assert!(book.contains("third"));
+    assert_eq!(committed(), book.trim_end());
     assert_eq!(s.user_git(&["status", "--porcelain"]), "");
 }
 
 #[test]
 fn exit_codes_and_streams() {
     let s = Sandbox::new();
-    let r = s.ai(&["view"]);
-    assert_eq!(r.status.code(), Some(1));
-    assert!(stderr(&r).contains("No memory at") && stderr(&r).contains("ai init"));
-    assert_eq!(s.names(&s.home()), Vec::<String>::new());
-
+    s.serve();
     assert!(s.init().status.success());
     let r = s.ai(&["view"]);
     assert!(r.status.success() && stdout(&r).contains("The memory holds no notes yet"));
@@ -679,48 +529,12 @@ fn exit_codes_and_streams() {
     assert!(!s.ai(&["frobnicate"]).status.success());
 }
 
-#[test]
-fn parallel_processes_lose_nothing() {
-    let s = Sandbox::new();
-    assert!(s.init().status.success());
-    s.user_toml("[memory]\nsummarise-in-background = false\n");
-    let p = 16;
-    let kids: Vec<_> = (0..p)
-        .map(|i| {
-            s.cmd(s.path())
-                .args(["note", &format!("parallel note {i}")])
-                .stdout(Stdio::null())
-                .spawn()
-                .unwrap()
-        })
-        .collect();
-    for mut k in kids {
-        assert!(k.wait().unwrap().success());
-    }
-    let all = s.memories();
-    let mut texts: Vec<_> = all.iter().map(|m| m.text.clone()).collect();
-    texts.sort();
-    let mut want: Vec<_> = (0..p).map(|i| format!("parallel note {i}")).collect();
-    want.sort();
-    assert_eq!(texts, want);
-    assert!(all.windows(2).all(|w| w[0].ts <= w[1].ts));
-    let notes = fs::read_to_string(s.record().join("notes.jsonl")).unwrap();
-    let numbers: Vec<u64> = notes
-        .lines()
-        .map(|l| {
-            serde_json::from_str::<serde_json::Value>(l).unwrap()["n"]
-                .as_u64()
-                .unwrap()
-        })
-        .collect();
-    assert_eq!(numbers, (0..p as u64).collect::<Vec<_>>());
-}
-
 /// Claude Code sets `AI_AGENT` in the commands it runs, so a Codex session started inside one of
 /// its sessions inherits it with the session's id.
 #[test]
 fn a_note_in_a_session_of_two_harnesses_is_saved_with_a_warning_and_no_agent() {
     let s = Sandbox::new();
+    s.serve();
     assert!(s.init().status.success());
     let both = |args: &[&str]| {
         s.cmd(s.path())
@@ -759,6 +573,7 @@ fn a_note_in_a_session_of_two_harnesses_is_saved_with_a_warning_and_no_agent() {
 #[test]
 fn provenance_comes_from_the_cwd_and_env() {
     let s = Sandbox::new();
+    s.serve();
     assert!(s.init().status.success());
     let work = s.path().join("work");
     let sub = work.join("deep/er");
@@ -933,6 +748,7 @@ fn listing(root: &Path, skip: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
 #[test]
 fn nothing_is_written_outside_the_memory() {
     let s = Sandbox::new();
+    s.serve();
     let work = s.path().join("work");
     fs::create_dir(&work).unwrap();
     s.git(&work, &["init", "-q"]);
@@ -966,18 +782,14 @@ fn nothing_is_written_outside_the_memory() {
     s.committed();
     assert_eq!(listing(s.path(), &s.home()), before);
     assert_eq!(s.names(&s.home()), [".ai", "ai"]);
-    assert_eq!(s.names(&s.home().join(".ai")), ["memory"]);
-    assert_eq!(s.names(&s.home().join("ai")), [".git", "memory"]);
-    assert_eq!(s.names(&s.record()), ["format", "notes.jsonl", "trees"]);
-    assert_eq!(
-        s.names(&s.machine()),
-        ["origin", "usage.jsonl", "write.lock"]
-    );
+    assert_eq!(s.names(&s.home().join("ai")), [".git"]);
+    assert_eq!(s.names(&s.machine()), ["usage.jsonl"]);
 }
 
 #[test]
 fn a_broken_setting_stops_only_the_commands_that_read_it() {
     let s = Sandbox::new();
+    s.serve();
     assert!(s.init().status.success());
     assert!(s.ai(&["note", "a first note"]).status.success());
     let works = |args: &[&str]| {
@@ -1022,6 +834,7 @@ fn a_broken_setting_stops_only_the_commands_that_read_it() {
 #[test]
 fn an_error_on_a_piped_stderr_has_no_escape_codes() {
     let s = Sandbox::new();
+    s.serve();
     assert!(s.init().status.success());
     s.user_toml("[memory\n");
     let r = s
@@ -1039,6 +852,7 @@ fn an_error_on_a_piped_stderr_has_no_escape_codes() {
 #[test]
 fn a_projects_ai_toml_overrides_the_users_key_by_key() {
     let s = Sandbox::new();
+    s.serve();
     assert!(s.init().status.success());
     s.user_toml("[memory]\nnote-chars = 100\n\n[memory.view]\nlines = 50\n");
     let work = s.path().join("work");
@@ -1089,6 +903,7 @@ fn ai_home_moves_the_memory_the_threads_the_notes_and_the_settings_together() {
         assert!(r.status.success(), "{args:?}: {}", stderr(&r));
         stdout(&r)
     };
+    let _server = common::server(&Homes::at(&moved));
     s.git(&work, &["init", "-q"]);
     ai(&["init", "--harness", "claude"]);
     assert_eq!(ai(&["memory", "note", "a moved note"]), "Saved as 0.\n");
@@ -1099,26 +914,16 @@ fn ai_home_moves_the_memory_the_threads_the_notes_and_the_settings_together() {
     let repo = moved.join("ai");
     committed(&repo);
 
-    assert_eq!(s.names(&repo), [".git", "memory", "projects"]);
-    assert_eq!(s.names(&moved.join(".ai")), ["ai.toml", "memory", "notes"]);
+    assert_eq!(s.names(&repo), [".git", "projects"]);
+    assert!(ai(&["memory", "view"]).contains("a moved note"));
     assert_eq!(
         fs::read_to_string(moved.join(".ai/ai.toml")).unwrap(),
         "[thread]\nsummarise-in-background = false\nharness = \"claude\"\n\n[memory.view]\nlines = 50\n",
         "the harness is written into the moved home's settings"
     );
     assert!(repo.join("projects/work/threads/dev").is_dir());
-    let notes = fs::read_to_string(repo.join("memory/notes.jsonl")).unwrap();
-    assert!(notes.contains("a moved note"), "{notes}");
-    assert_eq!(
-        s.git(&repo, &["show", "HEAD:memory/notes.jsonl"]),
-        notes.trim_end()
-    );
     let log = s.git(&repo, &["log", "--format=%s"]);
-    // The commit of the memory's init can carry the note too, leaving the note's own ask nothing.
-    assert!(
-        log.contains("memory: ") && log.contains("ai thread new dev"),
-        "{log}"
-    );
+    assert!(log.contains("ai thread new dev"), "{log}");
     assert_eq!(
         s.git(&moved.join(".ai/notes"), &["log", "--format=%s"]),
         "add a.b"
@@ -1129,6 +934,7 @@ fn ai_home_moves_the_memory_the_threads_the_notes_and_the_settings_together() {
 #[test]
 fn without_ai_home_the_stores_and_the_settings_are_in_home() {
     let s = Sandbox::new();
+    s.serve();
     s.user_toml("[memory.view]\nlines = 50\n");
     let moved = s.path().join("moved");
     fs::create_dir_all(moved.join(".ai")).unwrap();
@@ -1152,18 +958,8 @@ fn without_ai_home_the_stores_and_the_settings_are_in_home() {
     assert!(run(false, &["config"]).starts_with("view.lines    50 "));
     run(true, &["init"]);
     assert!(run(true, &["config"]).starts_with("view.lines    60 "));
-    s.committed();
-    committed(&moved.join("ai"));
-
-    assert_eq!(s.names(&s.home()), [".ai", "ai"]);
-    assert_eq!(s.names(&s.home().join(".ai")), ["ai.toml", "memory"]);
-    let notes = fs::read_to_string(s.record().join("notes.jsonl")).unwrap();
-    assert!(notes.contains("at home"), "{notes}");
-    assert_eq!(
-        s.names(&moved.join("ai/memory")),
-        ["format"],
-        "the note stays at home"
-    );
+    assert_eq!(s.memories()[0].text, "at home");
+    assert!(!moved.join(".ai/store.db").exists());
 }
 
 #[test]
@@ -1238,6 +1034,7 @@ fn usage(s: &Sandbox) -> Vec<serde_json::Value> {
 #[test]
 fn every_command_logs_one_usage_line() {
     let s = Sandbox::new();
+    s.serve();
     assert!(s.init().status.success());
     assert!(!s.machine().join("usage.jsonl").exists());
     let work = s.path().join("work");
@@ -1346,6 +1143,7 @@ fn every_command_logs_one_usage_line() {
 #[test]
 fn grep_reads_patterns_and_flags_as_gnu_grep() {
     let s = Sandbox::new();
+    s.serve();
     assert!(s.init().status.success());
     for n in [
         "alpha one",
@@ -1433,6 +1231,7 @@ fn grep_reads_patterns_and_flags_as_gnu_grep() {
 #[test]
 fn parallel_reads_log_whole_lines() {
     let s = Sandbox::new();
+    s.serve();
     assert!(s.init().status.success());
     assert!(s.ai(&["note", "one memory"]).status.success());
     let p = 16;
@@ -1457,6 +1256,7 @@ fn parallel_reads_log_whole_lines() {
 #[test]
 fn an_unwritable_usage_log_fails_nothing() {
     let s = Sandbox::new();
+    s.serve();
     assert!(s.init().status.success());
     fs::create_dir(s.machine().join("usage.jsonl")).unwrap();
     let r = s.ai(&["note", "still saved"]);
@@ -1468,6 +1268,7 @@ fn an_unwritable_usage_log_fails_nothing() {
 #[test]
 fn a_closed_pipe_is_quiet() {
     let s = Sandbox::new();
+    s.serve();
     s.init();
     let seed = s.path().join("seed.txt");
     let lines: String = (0..5000)
@@ -1512,11 +1313,14 @@ fn a_closed_pipe_is_quiet_for_every_command() {
 fn the_api_backend_without_its_key_fails_before_building() {
     let s = Sandbox::new();
     s.user_toml("[memory]\nsummarise-in-background = false\n");
+    let _server = s.serve_apart(&common::path());
     assert!(s.init().status.success());
     for i in 0..2 {
         s.ai(&["note", &format!("note {i} {}", "z".repeat(250))]);
     }
-    s.user_toml("[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n");
+    s.user_toml(
+        "[memory]\nsummarise-in-background = false\n\n[summariser]\nbackend = \"api\"\nmodel = \"deepseek/deepseek-flash\"\n",
+    );
     let r = s.cmd(s.path()).arg("build").output().unwrap();
     assert!(!r.status.success());
     assert!(
@@ -1524,14 +1328,7 @@ fn the_api_backend_without_its_key_fails_before_building() {
         "{}",
         stderr(&r)
     );
-    let st = Store::open(&s.user()).unwrap();
-    assert!(
-        st.snapshot()
-            .unwrap()
-            .node(Coord::new(1, 0))
-            .unwrap()
-            .is_none()
-    );
+    assert!(stderr(&s.ai(&["show", "0+2"])).contains("not summarised yet"));
 }
 
 /// A fake `claude`: answers every stream-json message with a fixed result.
@@ -1540,168 +1337,117 @@ const FAKE_CLAUDE: &str = "while read -r line; do
 done
 ";
 
+/// The whole way from a note to its summary, with the server as its own process and `claude` as a program.
 #[test]
 fn a_note_is_summarised_in_the_background() {
     let s = Sandbox::new();
-    assert!(s.init().status.success());
     let path = s.fake_claude(FAKE_CLAUDE);
+    let _server = s.serve_apart(&path);
     for i in 0..2 {
-        let r = s
-            .cmd(s.path())
-            .args(["note", &format!("note {i} {}", "z".repeat(250))])
-            .env("PATH", &path)
-            .output()
-            .unwrap();
-        assert!(r.status.success(), "{}", stderr(&r));
-        assert_eq!(stdout(&r), format!("Saved as {i}.\n"));
-    }
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let st = Store::open(&s.user()).unwrap();
-        if let Some(n) = st.snapshot().unwrap().node(Coord::new(1, 0)).unwrap() {
-            assert_eq!(
-                (
-                    n.text.as_str(),
-                    n.who.agent.as_str(),
-                    n.who.model.as_str(),
-                    n.who.session.as_str(),
-                    n.origin.as_str()
-                ),
-                (
-                    "a fake summary",
-                    "claude-code",
-                    "sonnet",
-                    "fake-sess",
-                    st.origin()
-                )
-            );
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "no summariser: {}",
-            fs::read_to_string(s.machine().join("summarise.log")).unwrap_or_default()
+        let r = s.ai(&["note", &format!("note {i} {}", "z".repeat(250))]);
+        assert_eq!(
+            (stdout(&r), stderr(&r)),
+            (format!("Saved as {i}.\n"), String::new())
         );
-        thread::sleep(Duration::from_millis(50));
     }
-    let r = s
-        .cmd(s.path())
-        .arg("build")
-        .env("PATH", &path)
-        .output()
-        .unwrap();
-    let out = stdout(&r);
-    assert!(
-        out == "Nothing to build.\n" || out.starts_with("A compactor is already running"),
-        "{out}"
-    );
+    let show = s.until(&["show", "0+2"], |r| r.status.success());
+    for said in [
+        "\nagent   claude-code\nmodel   sonnet\nsession fake-sess\n",
+        "\ntext    a fake summary\n",
+    ] {
+        assert!(stdout(&show).contains(said), "{}", stdout(&show));
+    }
+    assert_eq!(stdout(&s.ai(&["build"])), "Nothing to build.\n");
 }
 
 #[test]
 fn a_note_tells_of_a_summariser_that_cannot_start() {
     let s = Sandbox::new();
-    assert!(s.init().status.success());
-    let note = |i: usize| {
-        s.cmd(s.path())
-            .args(["note", &format!("note {i} {}", "z".repeat(250))])
-            .output()
-            .unwrap()
-    };
-    s.ai(&["note", &format!("note 0 {}", "z".repeat(250))]);
-    for (i, (toml, says)) in [
-        (
-            "[summariser]\nbackend = \"api\"\nmodel = \"sonnet\"\n",
-            "names no provider",
-        ),
-        ("[summariser]\nnosuch = 1\n", "unknown field `nosuch`"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let i = i + 1;
-        s.user_toml(toml);
-        let r = note(i);
-        assert!(r.status.success(), "{}", stderr(&r));
-        assert_eq!(stdout(&r), format!("Saved as {i}.\n"));
-        let err = stderr(&r);
-        assert!(
-            err.starts_with(
-                "No summariser started, so summaries stay out of date until this is fixed: "
-            ),
-            "{err}"
-        );
-        assert!(err.contains(says), "{err}");
-    }
-    assert!(!s.machine().join("summarise.log").exists());
+    s.user_toml("[summariser]\nbackend = \"api\"\nmodel = \"sonnet\"\n");
+    let _server = s.serve_apart(&common::path());
+    let note = ["note", &"z".repeat(300)];
+    let r = s.until(&note, |r| !stderr(r).is_empty());
+    assert!(r.status.success() && stdout(&r).starts_with("Saved as "));
+    let err = stderr(&r);
+    assert!(err.starts_with("Summaries are out of date. "), "{err}");
+    assert!(err.contains("names no provider"), "{err}");
     let r = s.ai(&["view"]);
     assert!(r.status.success());
     assert_eq!(stderr(&r), "");
 }
 
+/// A note that took the number of one in the old files would keep those from ever getting theirs, and an empty
+/// view would hide them.
 #[test]
-fn a_build_that_finds_another_at_work_runs_no_key_s_command() {
+fn while_the_old_files_have_notes_that_the_store_lacks_none_is_added() {
     let s = Sandbox::new();
-    s.user_toml("[memory]\nsummarise-in-background = false\n");
-    assert!(s.init().status.success());
-    for i in 0..2 {
-        s.ai(&["note", &format!("note {i} {}", "z".repeat(250))]);
+    s.serve();
+    let old = s.home().join("ai/memory");
+    fs::create_dir_all(&old).unwrap();
+    s.git(&s.home(), &["init", "-q", "ai"]);
+    fs::write(old.join("format"), "4\n").unwrap();
+    let line = |n: usize| {
+        format!(
+            "{{\"n\":{n},\"ts\":\"20260101T00000{n}Z\",\"kind\":\"note\",\"origin\":\"OLD\",\"text\":\"old {n} {}\"}}\n",
+            "x".repeat(300)
+        )
+    };
+    let leaf = |n: usize| {
+        format!(
+            "{{\"op\":\"put\",\"l\":0,\"i\":{n},\"ts\":\"20260101T000000Z\",\"origin\":\"OLD\",\"text\":\"old {n} {}\"}}\n",
+            "x".repeat(300)
+        )
+    };
+    let write = |notes: usize| {
+        fs::create_dir_all(old.join("trees")).unwrap();
+        fs::write(
+            old.join("notes.jsonl"),
+            (0..notes).map(line).collect::<String>(),
+        )
+        .unwrap();
+        fs::write(
+            old.join("trees/1.jsonl"),
+            (0..notes).map(leaf).collect::<String>(),
+        )
+        .unwrap();
+    };
+    let convert = || {
+        let r = s.bin(s.path()).arg("convert").output().unwrap();
+        assert!(r.status.success(), "{}", stderr(&r));
+    };
+    write(1);
+    for args in [&["note", "new"][..], &["view"]] {
+        let r = s.ai(args);
+        assert_eq!(r.status.code(), Some(1), "{args:?}");
+        assert!(stderr(&r).ends_with("run: ai convert\n"), "{}", stderr(&r));
     }
-    let ran = s.path().join("ran");
-    s.user_toml(&format!(
-        "[summariser]\nbackend = \"api\"\nmodel = \"heabsy/qwen38\"\n\n[summariser.key-commands]\nheabsy = \"touch '{}'; exit 1\"\n",
-        ran.display()
-    ));
-    let lock = Store::open(&s.user()).unwrap().try_lock().unwrap();
-    assert!(lock.is_some());
-    let r = s.ai(&["build"]);
-    assert!(r.status.success(), "{}", stderr(&r));
-    assert!(
-        stdout(&r).contains("A compactor is already running"),
-        "{}",
-        stdout(&r)
-    );
-    assert!(!ran.exists(), "the key's command ran behind another build");
-    drop(lock);
-
-    let r = s.ai(&["build"]);
-    assert!(!r.status.success());
-    assert!(
-        stderr(&r).contains("` failed: exit status: 1."),
+    convert();
+    // An old ai noted once more.
+    write(2);
+    let r = s.ai(&["note", "new"]);
+    assert_eq!(
+        (r.status.code(), s.memories().len()),
+        (Some(1), 1),
         "{}",
         stderr(&r)
     );
-    assert!(ran.exists());
-}
-
-#[test]
-fn a_record_of_another_format_is_refused_before_any_write() {
-    let s = Sandbox::new();
-    assert!(s.init().status.success());
-    assert!(s.ai(&["note", "written by this ai"]).status.success());
-    let notes = fs::read(s.record().join("notes.jsonl")).unwrap();
-    for (format, said) in [
-        (
-            "5",
-            "This memory store is format 5; this ai reads up to 4. Upgrade ai.\n",
-        ),
-        (
-            "3",
-            "This memory store is format 3, which this ai does not read.\n",
-        ),
-    ] {
-        fs::write(s.record().join("format"), format!("{format}\n")).unwrap();
-        for args in [&["note", "x"][..], &["view"], &["build"], &["show", "0"]] {
-            let r = s.ai(args);
-            assert_eq!(
-                (r.status.success(), stderr(&r).as_str()),
-                (false, said),
-                "{args:?}"
-            );
-        }
-        let r = s.init();
-        assert_eq!((r.status.success(), stderr(&r).as_str()), (false, said));
-        assert_eq!(fs::read(s.record().join("notes.jsonl")).unwrap(), notes);
-    }
+    let r = s.ai(&["view"]);
+    assert!(
+        r.status.success() && stderr(&r).contains("from number 1 on"),
+        "{}",
+        stderr(&r)
+    );
+    convert();
+    let r = s.ai(&["note", "new"]);
+    assert_eq!(
+        (stdout(&r), stderr(&r)),
+        ("Saved as 2.\n".to_owned(), String::new())
+    );
+    // The number of its next is taken by now.
+    write(3);
+    let r = s.ai(&["note", "newer"]);
+    assert_eq!((r.status.code(), s.memories().len()), (Some(1), 3));
+    assert!(stderr(&r).contains("`ai convert` says"), "{}", stderr(&r));
 }
 
 /// A fake `claude` writing summaries: a scope line, a blank line, a gist.

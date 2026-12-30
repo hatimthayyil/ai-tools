@@ -6,14 +6,16 @@ Threads run in Claude Code for now. A Codex or Pi session can be attached to a t
 
 `ai` keeps its data in two folders:
 
-- `~/ai` holds the memory, the threads and each project's private settings, as plain files in a git repository. `ai` makes the commits and does not push them.
-- `~/.ai` holds what belongs to this machine: your settings in `ai.toml`, logs, and the backup with its encryption key.
+- `~/ai` holds the threads and each project's private settings, as plain files in a git repository. `ai` makes the commits and does not push them.
+- `~/.ai` holds the memory, in a database that `ai`'s server alone opens, and what belongs to this machine: your settings in `ai.toml`, logs, and the backup with its encryption key.
 
 ## Features
 
 ### Memory
 
 `ai memory` is one memory shared by every agent in every project. An agent records what it learns with `ai memory note`. Older notes are folded into a tree of summaries, so `ai memory view` prints the whole memory as one short page. Any line of that page opens into the notes it was made from, and `ai memory grep` searches every note.
+
+The memory is kept by `ai server`, which runs in the background. The first command that needs it installs it as a systemd user service; without systemd, start it with `ai server run`. It also writes the summaries. `ai server status` tells how far it is, and `ai memory pause` and `ai memory resume` stop it and let it go on.
 
 Given a word, `ai memory index` lists keywords: the words found in the same notes more often than chance would have it. Given a span, such as `2048+128` for the 128 notes from note 2048 on, it lists the words distinctive of those notes. For a word that no note has, it suggests words that are spelled much like it or contain it. `-m` sets how many it lists. Unlike `grep`, it counts whole words, ignores case, and joins the forms of a word, such as `license` and `licensed`.
 
@@ -87,7 +89,7 @@ In a session attached to a thread, the plugin turns off Claude Code's automatic 
 
 ## First steps
 
-1. In the top directory of a project, a git checkout, run `ai init`. It creates your memory, asks which harness (the program your agent runs in) threads start in, and makes the directory a project by writing an `ai.toml` there.
+1. In the top directory of a project, a git checkout, run `ai init`. It makes `~/ai`, asks which harness (the program your agent runs in) threads start in, and makes the directory a project by writing an `ai.toml` there.
 
 2. The first time, `ai init` also prints a block of instructions. Paste it at the top of your agent's `AGENTS.md` or `CLAUDE.md`; `~/.claude/CLAUDE.md` covers Claude Code in every project. It tells the agent how to read the memory and what to note.
 
@@ -128,7 +130,7 @@ Claude Code, started by `ai resume`, keeps its temporary files in the project's 
 
 ```sh
 # Set up: run it in each project's top directory, a git checkout
-ai init                        # your memory, the harness threads start in (it asks, or --harness claude), this project
+ai init                        # ~/ai, the harness threads start in (it asks, or --harness claude), this project
 
 # Memory
 ai memory note "<text>"        # record one short line

@@ -4,11 +4,7 @@ use anyhow::Result;
 
 use crate::{
     index::{Answer, Asked, Index, Names, Note, told},
-    memory::{
-        record::Message,
-        served::Memory,
-        store::{ME, Snapshot},
-    },
+    memory::{cli::ME, record::Message, served::Memory},
     page,
     text::word,
     tree::Coord,
@@ -31,49 +27,6 @@ For a word that is not written, there are suggestions. Nearest first: the words 
 The index counts whole words. It leaves out numbers, hashes, dates, and unbroken runs of more than 100 letters. grep also matches inside longer words, so it can find more notes than the index counts. Everything is counted from the notes on each run.
 
 Exit status: 0 for an answer, also when the word is not written. 1 for an id that the memory does not have, for what is not one word, and when the notes cannot be read.";
-
-/// Prints what the index of the messages of `s` says to `asked`: whole when `whole`, else in
-/// parts, saved in `views` and read on with `ai page`.
-pub fn index(
-    s: &Snapshot,
-    out: &mut dyn Write,
-    asked: &Asked,
-    whole: bool,
-    views: &Path,
-) -> Result<ExitCode> {
-    let messages = messages(s)?;
-    // The names of the repositories the notes were written in: "quilts" is no form of "quilt".
-    let repos = (messages.iter())
-        .filter_map(|m| m.place.repo.rsplit('/').next())
-        .map(str::to_lowercase)
-        .collect();
-    let names = Names {
-        ai: ME,
-        pick: String::new(),
-        store: "memory".into(),
-        note: "note",
-        beside: "with",
-        turns: None,
-        id: &|n| n.to_string(),
-        elsewhere: &|_| false,
-    };
-    let answer = answer(&messages, asked, |notes| Index::new(notes, repos));
-    let text = told(&answer, &asked.what, &names)?;
-    let args: String = (asked.args().iter())
-        .map(|a| format!(" {}", word(a)))
-        .collect();
-    page::print(out, views, &format!("{ME} index{args}"), &text, whole)?;
-    Ok(ExitCode::SUCCESS)
-}
-
-fn messages(s: &Snapshot) -> Result<Vec<Message>> {
-    let mut messages = Vec::new();
-    s.scan(s.log_len()?, |_, m| {
-        messages.push(m);
-        Ok(())
-    })?;
-    Ok(messages)
-}
 
 /// What the index of `messages` says to `asked`. Each is a note of one piece, and `made` makes the
 /// index of the notes.

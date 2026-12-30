@@ -9,7 +9,9 @@ Usage: ai memory [COMMAND]
 Commands:
   view    read your memory: print the view (the default).
   note    record one memory: one short line.
-  build   build every summary that can be built now, with Claude Code.
+  build   have ai's server build every summary that can be built now, and wait for it.
+  pause   have ai's server build no summary until `resume`, also after a restart.
+  resume  end a pause. A note or `build` then starts the server's next summary.
   tree    list the memory's trees, or change them: rebuild, reroll, use, drop, diff.
   grep    search every message ever recorded, newest first.
   index   list the words found with a word, or that set a run of notes apart: what to search for.
@@ -23,5 +25,5 @@ Commands:
 Options:
   -h, --help  Print help
 
-The memories live in ~/ai/memory, files your git repository ~/ai keeps the history of, with this
-machine's logs in ~/.ai/memory.
+The memories live in the store of ai's server, in ~/.ai. This machine's logs of them are in
+~/.ai/memory.
