@@ -32,6 +32,7 @@ use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Statement, TransactionBehavior,
 };
 
+pub use self::memory::Due;
 use self::{
     export::{Schedule, Snapshots},
     model::{At, Model},
@@ -395,6 +396,11 @@ impl Shared {
             archive,
             store,
         })
+    }
+
+    /// The store itself, for a thread that may wait for the disk.
+    pub fn store(&self) -> Arc<Store> {
+        self.store.clone()
     }
 
     pub async fn status(&self) -> Result<StoreStatus> {

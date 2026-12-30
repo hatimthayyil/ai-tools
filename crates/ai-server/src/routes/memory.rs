@@ -7,8 +7,11 @@ use axum::{
     routing::{get, post},
 };
 
-use super::{Answer, Shared, failed, failure, read};
-use crate::api::{self, Added, Lines, NewNotes, Notes, Outline, Run, Runs};
+use super::{Answer, Failed, Shared, failed, failure, found, read};
+use crate::api::{
+    self, Added, Lines, NewNotes, Notes, Outline, Request, Run, Runs, Summarising, TreeChange,
+    Trees,
+};
 
 pub fn routes() -> Router<Arc<Shared>> {
     Router::new()
@@ -16,13 +19,40 @@ pub fn routes() -> Router<Arc<Shared>> {
         .route(api::NOTES, get(notes).post(add_notes))
         .route(&format!("{}/{{run}}", api::NOTES), get(notes_of))
         .route(api::LINES, post(lines))
+        .route(api::TREES, get(trees).post(change_tree))
+        .route(&format!("{}/{{tree}}", api::TREES), get(outline_of))
+        .route(api::SUMMARIES, get(summarising).post(ask))
+        .route(&format!("{}/{{from}}", api::SUMMARIES), get(followed))
         // Notes and runs can be any number, and only programs of the user's own ask.
         .layer(DefaultBodyLimit::disable())
 }
 
+/// What the store refused, in a sentence.
+fn refused(why: String) -> Failed {
+    let mut rest = why.chars();
+    let first = rest.next().into_iter().flat_map(char::to_uppercase);
+    let error: String = first.chain(rest).chain(['.']).collect();
+    failure(StatusCode::CONFLICT, error)
+}
+
 async fn outline(State(shared): State<Arc<Shared>>) -> Answer<Outline> {
-    let outline = shared.store.with(|store| store.memory()).await;
-    outline.map(Json).map_err(failed)
+    outline_in(&shared, None).await
+}
+
+async fn outline_of(
+    State(shared): State<Arc<Shared>>,
+    Path(tree): Path<String>,
+) -> Answer<Outline> {
+    outline_in(&shared, Some(read(&tree)?)).await
+}
+
+async fn outline_in(shared: &Shared, tree: Option<u64>) -> Answer<Outline> {
+    let outline = shared.store.with(move |store| store.memory(tree)).await;
+    found(outline.map_err(failed)?, || no_tree(tree))
+}
+
+fn no_tree(tree: Option<u64>) -> String {
+    format!("No tree {}.", tree.unwrap_or_default())
 }
 
 async fn notes(State(shared): State<Arc<Shared>>) -> Answer<Notes> {
@@ -41,16 +71,64 @@ async fn add_notes(
     Json(NewNotes { notes }): Json<NewNotes>,
 ) -> Answer<Added> {
     let added = shared.store.with(move |store| store.add_notes(notes)).await;
-    match added.map_err(failed)? {
-        Ok(numbers) => Ok(Json(Added { numbers })),
-        Err(refused) => Err(failure(StatusCode::CONFLICT, refused)),
-    }
+    let numbers = added.map_err(failed)?.map_err(refused)?;
+    shared.summaries.tell();
+    Ok(Json(Added { numbers }))
 }
 
 async fn lines(
     State(shared): State<Arc<Shared>>,
-    Json(Runs { runs }): Json<Runs>,
+    Json(Runs { tree, runs }): Json<Runs>,
 ) -> Answer<Lines> {
-    let lines = shared.store.with(move |store| store.lines(&runs)).await;
-    lines.map(|lines| Json(Lines { lines })).map_err(failed)
+    let lines = shared
+        .store
+        .with(move |store| store.lines(tree, &runs))
+        .await;
+    found(lines.map_err(failed)?.map(|lines| Lines { lines }), || {
+        no_tree(tree)
+    })
+}
+
+async fn trees(State(shared): State<Arc<Shared>>) -> Answer<Trees> {
+    let trees = shared.store.with(|store| store.trees()).await;
+    trees.map(Json).map_err(failed)
+}
+
+async fn change_tree(
+    State(shared): State<Arc<Shared>>,
+    Json(change): Json<TreeChange>,
+) -> Answer<Trees> {
+    let changed = shared
+        .store
+        .with(move |store| store.change_tree(change))
+        .await;
+    let trees = changed.map_err(failed)?.map_err(refused)?;
+    Ok(Json(trees))
+}
+
+async fn summarising(State(shared): State<Arc<Shared>>) -> Answer<Summarising> {
+    // With no events.
+    status(shared, u64::MAX).await
+}
+
+async fn followed(
+    State(shared): State<Arc<Shared>>,
+    Path(from): Path<String>,
+) -> Answer<Summarising> {
+    status(shared, read(&from)?).await
+}
+
+async fn ask(
+    State(shared): State<Arc<Shared>>,
+    Json(request): Json<Request>,
+) -> Answer<Summarising> {
+    let asked = shared.summaries.ask(request);
+    asked.map_err(failed)?.map_err(refused)?;
+    status(shared, u64::MAX).await
+}
+
+async fn status(shared: Arc<Shared>, from: u64) -> Answer<Summarising> {
+    let of = shared.clone();
+    let status = shared.store.with(move |_| of.summaries.status(from)).await;
+    status.map(Json).map_err(failed)
 }

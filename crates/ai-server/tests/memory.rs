@@ -7,6 +7,7 @@ use ai_server::{
     api::{NewNote, NoteId, Place, Run, Writer},
     client::{Client, Error},
     server::{self, Server},
+    summaries::Setup,
 };
 use tempfile::TempDir;
 
@@ -17,7 +18,7 @@ fn start(folder: &Path) -> Server {
         folder: folder.join("export"),
         every: Duration::from_secs(60 * 60),
     };
-    server::start(folder, "1.0.0", snapshots).unwrap()
+    server::start(folder, "1.0.0", snapshots, Setup::none()).unwrap()
 }
 
 fn note(text: impl Into<String>) -> NewNote {
@@ -83,9 +84,9 @@ fn notes_of_several_clients_each_have_a_number_that_stays() {
         let runs =
             (0..7).flat_map(|power| (0..61 >> power).map(move |at| (at << power, 1 << power)));
         let runs = runs.map(|(first, count)| Run { first, count }).collect();
-        let lines = client.lines(runs, LIMIT).unwrap();
+        let lines = client.lines(None, runs, LIMIT).unwrap();
         (
-            client.memory(LIMIT).unwrap(),
+            client.memory(None, LIMIT).unwrap(),
             client.notes(LIMIT).unwrap(),
             lines,
         )

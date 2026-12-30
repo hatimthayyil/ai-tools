@@ -1,13 +1,18 @@
-//! The user's memory: notes, which every thread of every project reads, and the lines that show them.
+//! The user's memory: notes, which every thread of every project reads, the summaries of them, and the
+//! lines that show both.
+
+mod summary;
+mod tree;
 
 use std::{fmt, str::FromStr};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+pub use self::{summary::*, tree::*};
 use super::NoteId;
 
-/// `GET`: the [`Outline`] of the memory.
+/// `GET`: the [`Outline`] of the memory, in its current tree. Under it, `/trees/<n>` is that in tree n.
 pub const MEMORY: &str = "/v1/memory";
 
 /// `POST` with [`NewNotes`]: adds them all and answers with [`Added`], or adds none and answers with 409.
@@ -115,11 +120,13 @@ pub struct Added {
     pub numbers: Vec<u64>,
 }
 
-/// How far the memory goes.
+/// How far the memory goes, in one tree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outline {
     /// How many notes there are. They are numbered from 0.
     pub notes: u64,
+    /// The number of the tree.
+    pub tree: u64,
     /// The runs whose [`Line`] has no text yet.
     pub unwritten: Vec<Run>,
 }
@@ -147,6 +154,9 @@ pub struct Note {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Runs {
+    /// The number of the tree whose lines they are; `None` for the current one.
+    #[serde(default)]
+    pub tree: Option<u64>,
     pub runs: Vec<Run>,
 }
 
@@ -158,12 +168,24 @@ pub struct Lines {
     pub lines: Vec<Option<Line>>,
 }
 
+/// Who wrote a summary, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Written {
+    pub writer: Writer,
+    pub time: Timestamp,
+    /// The device that added it.
+    pub device: String,
+}
+
 /// One line that stands for a run of notes in a view.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
-    /// The text of the note, or those of the run's two halves, one after the other, where that is no longer
-    /// than [`LINE_LENGTH`]. A longer one takes a summary in its place, and is `None` until that is written.
+    /// The text of its summary. Without one, that of the note, or those of the run's two halves, one after
+    /// the other, where that is no longer than [`LINE_LENGTH`]. `None` where it needs a summary that is not
+    /// written yet.
     pub text: Option<String>,
+    /// Where its text comes from, if that is a summary.
+    pub summary: Option<Written>,
     /// When the first note of the run was written, and the last.
     pub first_time: Timestamp,
     pub last_time: Timestamp,

@@ -19,9 +19,9 @@ use rusqlite::Connection;
 use serde::de::IgnoredAny;
 
 use super::{
-    memory::Memory,
+    memory::{Memory, MemoryRecord},
     reached,
-    record::{Note, Operation, Record, Wrote},
+    record::{Operation, Record, Wrote},
 };
 use crate::api::{self, AnyId, HarnessOperation, OnThread, ThreadId, ThreadOperation};
 
@@ -124,6 +124,8 @@ enum Why {
         turn: Id,
         session: Id,
     },
+    /// In the memory's own words.
+    Memory(String),
 }
 
 impl From<Refused> for Why {
@@ -205,7 +207,7 @@ impl Model {
                 );
                 self.thread(&operation.into(), at).map(|_| ())
             }
-            Record::Note(note) => self.note(note, at),
+            Record::Memory(record) => self.remember(record, at),
         };
         done.map_err(anyhow::Error::msg)
     }
@@ -307,12 +309,14 @@ impl Model {
         Ok(place)
     }
 
-    /// Adds a note to the memory, which the record at `at` says. Refused, it changes nothing and says why.
-    pub fn note(&mut self, note: Note, at: At) -> Result<(), String> {
+    /// Takes in what a record of the user's memory says, which is at `at`. Refused, it changes nothing and
+    /// says why.
+    pub fn remember(&mut self, record: MemoryRecord, at: At) -> Result<(), String> {
         self.try_to(|model| {
-            model.ids.make(note.id, at)?;
-            model.memory.add(note);
-            Ok(())
+            if let Some(id) = record.makes() {
+                model.ids.make(id, at)?;
+            }
+            model.memory.take_in(record).map_err(Why::Memory)
         })
     }
 
@@ -419,6 +423,7 @@ impl Model {
                 id(turn),
                 id(session)
             ),
+            Why::Memory(why) => why,
             // Its sentences name things by their numbers, and hold no other number.
             Why::Rule(refused) => {
                 let text = refused.to_string();

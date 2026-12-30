@@ -1,11 +1,18 @@
 use std::time::Duration;
 
 use super::{Client, Error};
-use crate::api::{self, Added, Line, Lines, NewNote, NewNotes, Note, Notes, Outline, Run, Runs};
+use crate::api::{
+    self, Added, Line, Lines, NewNote, NewNotes, Note, Notes, Outline, Request, Run, Runs,
+    Summarising, TreeChange, Trees,
+};
 
 impl Client {
-    pub fn memory(&self, limit: Duration) -> Result<Outline, Error> {
-        self.get(api::MEMORY, limit)
+    /// The outline of the memory in a tree, or in the current one.
+    pub fn memory(&self, tree: Option<u64>, limit: Duration) -> Result<Outline, Error> {
+        match tree {
+            Some(tree) => self.get(&format!("{}/{tree}", api::TREES), limit),
+            None => self.get(api::MEMORY, limit),
+        }
     }
 
     /// Adds notes to the memory, all or none, and tells their numbers. One that was added before keeps
@@ -27,9 +34,40 @@ impl Client {
         Ok(notes)
     }
 
-    /// The line of each of `runs`; `None` for a run that has none.
-    pub fn lines(&self, runs: Vec<Run>, limit: Duration) -> Result<Vec<Option<Line>>, Error> {
-        let Lines { lines } = self.post(api::LINES, &Runs { runs }, limit)?;
+    /// The line of each of `runs` in a tree, or in the current one; `None` for a run that has none.
+    pub fn lines(
+        &self,
+        tree: Option<u64>,
+        runs: Vec<Run>,
+        limit: Duration,
+    ) -> Result<Vec<Option<Line>>, Error> {
+        let Lines { lines } = self.post(api::LINES, &Runs { tree, runs }, limit)?;
         Ok(lines)
+    }
+
+    pub fn trees(&self, limit: Duration) -> Result<Trees, Error> {
+        self.get(api::TREES, limit)
+    }
+
+    /// Changes the trees, and tells them as they are then.
+    pub fn change_tree(&self, change: TreeChange, limit: Duration) -> Result<Trees, Error> {
+        self.post(api::TREES, &change, limit)
+    }
+
+    /// How the writing of summaries goes, with the events from number `from` on, or without any.
+    pub fn summarising(&self, from: Option<u64>, limit: Duration) -> Result<Summarising, Error> {
+        match from {
+            Some(from) => self.get(&format!("{}/{from}", api::SUMMARIES), limit),
+            None => self.get(api::SUMMARIES, limit),
+        }
+    }
+
+    /// Asks for summaries to be written, or for that to be paused or to go on.
+    pub fn ask_for_summaries(
+        &self,
+        request: Request,
+        limit: Duration,
+    ) -> Result<Summarising, Error> {
+        self.post(api::SUMMARIES, &request, limit)
     }
 }
