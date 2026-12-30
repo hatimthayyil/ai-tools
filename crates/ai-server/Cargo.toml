@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 ai-core = { path = "../ai-core" }
 anyhow = "1.0.104"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 flate2 = "1.1.10"
 http-body-util = "0.1.5"
 # The client is hyper's own, one connection a request. reqwest would do, but it readies TLS, which

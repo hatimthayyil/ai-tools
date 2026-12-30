@@ -4,6 +4,8 @@ mod status;
 mod store;
 mod threads;
 
+mod archive;
+
 use std::{path::PathBuf, str::FromStr, sync::Arc};
 
 use axum::{Json, Router, http::StatusCode};
@@ -28,6 +30,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .merge(status::routes())
         .merge(store::routes())
         .merge(threads::routes())
+        .merge(archive::routes())
         .fallback(missing)
         .with_state(shared)
 }

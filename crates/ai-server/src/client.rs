@@ -4,6 +4,10 @@ mod status;
 mod store;
 mod threads;
 
+mod archive;
+
+pub use self::archive::{Archived, Compared};
+
 use std::{
     io,
     path::{Path, PathBuf},
@@ -21,7 +25,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::{net::UnixStream, runtime::Runtime, time::timeout};
 
 use crate::{
-    api::Failure,
+    api::{Failure, Passage},
     lock::{self, Holder},
     socket,
 };
@@ -67,6 +71,17 @@ pub enum Error {
         #[source]
         cause: io::Error,
     },
+    #[error("Cannot read {file} to archive it")]
+    FileUnreadable {
+        file: PathBuf,
+        #[source]
+        cause: io::Error,
+    },
+    #[error(
+        "The archive has other bytes at {} of version {} of a file of {}.",
+        .0.span.from, .0.span.version, .0.span.file.session
+    )]
+    OtherBytes(Passage),
     #[error("The server's answer cannot be read")]
     Unreadable(#[source] serde_json::Error),
 }
@@ -120,11 +135,23 @@ impl Client {
         body: Vec<u8>,
         limit: Duration,
     ) -> Result<(StatusCode, Bytes), Error> {
+        self.exchange_as("application/json", method, path, body, limit)
+    }
+
+    /// [`Self::exchange`] with a body of another type than JSON.
+    fn exchange_as(
+        &self,
+        content_type: &str,
+        method: Method,
+        path: &str,
+        body: Vec<u8>,
+        limit: Duration,
+    ) -> Result<(StatusCode, Bytes), Error> {
         let request = Request::builder()
             .method(method)
             .uri(path)
             .header(HOST, "ai")
-            .header(CONTENT_TYPE, "application/json")
+            .header(CONTENT_TYPE, content_type)
             .body(Full::new(Bytes::from(body)))
             .expect("ids and addresses can stand in a path as they are");
         self.runtime
@@ -186,13 +213,18 @@ fn json(body: &impl Serialize) -> Vec<u8> {
 /// What an answer says, or the failure that it tells of.
 fn read<T: DeserializeOwned>(status: StatusCode, body: &[u8]) -> Result<T, Error> {
     if !status.is_success() {
-        return Err(Error::Refused {
-            status,
-            message: match serde_json::from_slice::<Failure>(body) {
-                Ok(failure) => failure.error,
-                Err(_) => String::from_utf8_lossy(body).into_owned(),
-            },
-        });
+        return Err(refused(status, body));
     }
     serde_json::from_slice(body).map_err(Error::Unreadable)
+}
+
+/// The failure that an answer tells of.
+fn refused(status: StatusCode, body: &[u8]) -> Error {
+    Error::Refused {
+        status,
+        message: match serde_json::from_slice::<Failure>(body) {
+            Ok(failure) => failure.error,
+            Err(_) => String::from_utf8_lossy(body).into_owned(),
+        },
+    }
 }
