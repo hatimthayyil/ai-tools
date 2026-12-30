@@ -4,6 +4,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -17,14 +18,14 @@ use ai_server::{
     summaries::{Retry, Setup},
 };
 use ai_tools::{
-    file,
-    memory::{Append, Import, Kind, Message, Node, Site, State, Store},
-    repo, server,
+    memory::{Kind, Message, Node, old::State},
+    server,
     settings_file::Homes,
     summariser::Who,
     tree::Coord,
 };
 use anyhow::{Result, anyhow};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{
@@ -40,8 +41,6 @@ struct Case {
     /// How many times the server began to call a model.
     calls: Arc<AtomicUsize>,
     homes: Homes,
-    /// Held, so that no program is started to commit the files.
-    _committer: file::Lock,
     _server: Server,
     _folder: TempDir,
 }
@@ -91,17 +90,43 @@ fn note(number: u64) -> Message {
     }
 }
 
+/// The memory's files, as ai 0.21 wrote them.
+fn write_files(homes: &Homes, trees: &BTreeMap<u64, BTreeMap<Coord, Node>>, state: &State) {
+    let root = homes.repo.join("memory");
+    fs::create_dir_all(root.join("trees")).unwrap();
+    fs::write(root.join("format"), "4\n").unwrap();
+    write_lines(&root.join("notes.jsonl"), (0..NOTES).map(note_line));
+    for (number, tree) in trees {
+        let put = |(c, node): (&Coord, &Node)| {
+            json!({
+                "op": "put", "l": c.l, "i": c.i, "ts": node.ts, "origin": node.origin,
+                "agent": node.who.agent, "stale": node.stale, "text": node.text,
+            })
+        };
+        let path = root.join(format!("trees/{number}.jsonl"));
+        write_lines(&path, tree.iter().map(put));
+    }
+    let state = json!({"current": state.current, "building": state.building, "last": state.last});
+    fs::write(root.join("state"), state.to_string()).unwrap();
+}
+
+fn note_line(number: u64) -> Value {
+    let note = note(number);
+    json!({
+        "n": number, "ts": note.ts, "kind": "note", "origin": note.origin, "agent": note.who.agent,
+        "text": note.text,
+    })
+}
+
+fn write_lines(path: &Path, lines: impl Iterator<Item = Value>) {
+    let lines = lines.map(|line| format!("{line}\n"));
+    fs::write(path, lines.collect::<String>()).unwrap();
+}
+
 fn case(trees: BTreeMap<u64, BTreeMap<Coord, Node>>, state: State) -> Case {
     let folder = TempDir::new().unwrap();
     let homes = Homes::at(folder.path());
-    let notes = (0..NOTES).map(note).collect();
-    let import = Import {
-        notes,
-        trees,
-        state,
-    };
-    import.apply(&Site(homes.clone())).unwrap();
-    let committer = repo::git_dir(&homes.repo).join("ai-committer.lock");
+    write_files(&homes, &trees, &state);
     let calls = Arc::new(AtomicUsize::new(0));
     let its = calls.clone();
     let summaries = Setup {
@@ -113,7 +138,6 @@ fn case(trees: BTreeMap<u64, BTreeMap<Coord, Node>>, state: State) -> Case {
         retry: Retry::default(),
     };
     Case {
-        _committer: file::lock(&committer).unwrap(),
         client: Client::new(&homes.machine).unwrap(),
         _server: server::start_with(&homes, summaries).unwrap(),
         calls,
@@ -208,12 +232,8 @@ fn a_second_run_adds_nothing_but_the_notes_that_came_since() {
     case.convert().unwrap();
     assert_eq!((case.told(), case.records()), (told, records));
 
-    let store = Store::open(&Site(case.homes.clone())).unwrap();
-    let late = Append {
-        msg: "late".to_owned(),
-        items: vec![note(9)],
-    };
-    late.apply(&store).unwrap();
+    let notes = case.homes.repo.join("memory/notes.jsonl");
+    write_lines(&notes, (0..=NOTES).map(note_line));
     case.convert().unwrap();
     assert_eq!(case.told().0.len(), 10);
     assert_eq!(case.records(), records + 1);

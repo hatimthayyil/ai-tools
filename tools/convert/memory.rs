@@ -1,16 +1,17 @@
 //! The user's memory: from the files of format 4 in `~/ai/memory` to the store.
 
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
 
 use ai_server::{
     api::{self, NewNote, NewSummary, NoteId, SummaryId, TreeChange, TreeId, Trees, Writer},
     client::{Client, Error},
 };
 use ai_tools::{
-    file::{self, pretty},
+    file::{self, AtPath, pretty},
     memory::{
-        Field, Kind, Memory, Message, Meta, Node, Place, Site, Snapshot, State, Store, WRITE_LOCK,
-        ts_of, view_text, zoom,
+        Field, Kind, Memory, Message, Meta, Node, Place,
+        old::{self, Site, Snapshot, State, WRITE_LOCK, view_text, zoom},
+        ts_of,
     },
     settings_file::Homes,
     snapshots,
@@ -28,7 +29,7 @@ type Tree = BTreeMap<Coord, Node>;
 
 /// The memory in the files. While this is held, no ai adds to them.
 pub struct Files {
-    store: Store,
+    files: old::Files,
     notes: Vec<Message>,
     /// Those that are not dropped, by number.
     trees: BTreeMap<u64, Tree>,
@@ -57,19 +58,18 @@ pub struct Outcome {
 }
 
 impl Files {
-    /// The memory in the files of `homes`; `None` if it holds no notes.
+    /// The memory in the files of `homes`; `None` if there are none, or no notes in them.
     pub fn open(homes: &Homes) -> Result<Option<Files>> {
-        let store = Store::open(&Site(homes.clone()))?;
+        let Some(store) = old::Files::open(&Site(homes.clone()))? else {
+            return Ok(None);
+        };
+        fs::create_dir_all(store.dir()).at(store.dir())?;
         let writes = file::lock(&store.dir().join(WRITE_LOCK))?;
         let summaries = store.try_lock()?.context(
             "A summariser of an earlier ai is writing to the memory. Run this again once it has ended.",
         )?;
         let snap = store.snapshot()?;
-        let mut notes = Vec::new();
-        snap.scan(snap.log_len()?, |_, note| {
-            notes.push(note);
-            Ok(())
-        })?;
+        let notes = snap.messages().to_vec();
         if let Some(at) = notes.iter().position(|note| note.kind != Kind::Note) {
             bail!(
                 "Message {at} is no note but of the kind '{}', which the store has no place for.",
@@ -89,18 +89,18 @@ impl Files {
             state,
             _writes: writes,
             _summaries: summaries,
-            store,
+            files: store,
         };
         Ok((!files.notes.is_empty()).then_some(files))
     }
 
     pub fn folder(&self) -> PathBuf {
-        self.store.site().root()
+        self.files.site().root()
     }
 
     /// What to do where the store has notes that are not from the files.
     fn not_empty(&self) -> Result<String> {
-        let homes = &self.store.site().0;
+        let homes = &self.files.site().0;
         let export = snapshots::load(homes)?.folder;
         Ok(format!(
             "The store has notes that are not from {}, and they have the numbers of those. Nothing was added. \
@@ -225,9 +225,9 @@ pub fn notes_there(files: &Files, client: &Client) -> Result<usize> {
         Some(0) => bail!(files.not_empty()?),
         Some(shared) => bail!(
             "The store has the first {} of {}, and then notes of its own. The {} that the files have from \
-             number {shared} on cannot get their numbers there. Nothing was added. To keep them, write each \
-             again with `ai memory note`, take them out of notes.jsonl there, the lines from number {shared} on, and \
-             run this again.",
+             number {shared} on cannot get their numbers there. Nothing was added. To keep them, move the \
+             lines from number {shared} on out of notes.jsonl there, run this again, and then write each again \
+             with `ai memory note`.",
             plural(shared as u64, "note"),
             pretty(&files.folder()),
             plural((files.notes.len() - shared) as u64, "note"),
@@ -415,7 +415,7 @@ fn prove(files: &Files, client: &Client) -> Result<u64> {
     if client.memory(None, LIMIT)?.notes > files.notes.len() as u64 {
         return Ok(0);
     }
-    let snap = files.store.snapshot()?;
+    let snap = files.files.snapshot()?;
     let memory = Memory::of(client);
     let detailed = Meta {
         time: true,
