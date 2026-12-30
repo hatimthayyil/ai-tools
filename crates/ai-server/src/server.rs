@@ -29,6 +29,7 @@ use crate::{
     routes::{self, Shared},
     socket,
     store::{self, Store, place},
+    summaries::{Setup, Summaries},
 };
 
 /// How long a server that stops goes on for the requests in flight. It is to outlast a write to the
@@ -52,10 +53,11 @@ pub fn run(
     data_folder: &Path,
     version: &str,
     snapshots: Snapshots,
+    summaries: Setup,
     ready: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let passed = socket::passed(&socket::path(data_folder))?;
-    let server = start_on(passed, data_folder, version, snapshots)?;
+    let server = start_on(passed, data_folder, version, snapshots, summaries)?;
     let signals = {
         let _entered = server.runtime().enter();
         StopSignals::new().context("Cannot handle signals")?
@@ -70,11 +72,17 @@ pub fn run(
 /// [`FINISHING`] is cut off, which is an error.
 ///
 /// `version` is that of `ai`. `snapshots` says where the store is written out as text, and how often.
+/// `summaries` says what writes the summaries of the memory, and when.
 ///
 /// A process may run servers for several data folders. Neither this nor what the [`Server`] does may be
 /// called inside a tokio runtime.
-pub fn start(data_folder: &Path, version: &str, snapshots: Snapshots) -> Result<Server> {
-    start_on(None, data_folder, version, snapshots)
+pub fn start(
+    data_folder: &Path,
+    version: &str,
+    snapshots: Snapshots,
+    summaries: Setup,
+) -> Result<Server> {
+    start_on(None, data_folder, version, snapshots, summaries)
 }
 
 /// Starts a server on the socket `passed` to this process, else on one of its own.
@@ -83,10 +91,13 @@ fn start_on(
     data_folder: &Path,
     version: &str,
     snapshots: Snapshots,
+    summaries: Setup,
 ) -> Result<Server> {
     fs::create_dir_all(data_folder)
         .with_context(|| format!("Cannot make {}", data_folder.display()))?;
     let store = Store::open(data_folder, &place::of(data_folder)?, &snapshots.folder)?;
+    let store = store::Shared::new(store, snapshots)
+        .context("Cannot start the thread that takes snapshots")?;
     let shared = Shared {
         identity: Identity {
             version: version.to_owned(),
@@ -95,8 +106,9 @@ fn start_on(
         },
         data_folder: data_folder.to_path_buf(),
         started: Timestamp::now(),
-        store: store::Shared::new(store, snapshots)
-            .context("Cannot start the thread that takes snapshots")?,
+        summaries: Summaries::start(summaries, store.store(), data_folder)
+            .context("Cannot start the thread that has summaries written")?,
+        store,
         stop: Arc::new(Notify::new()),
     };
     let runtime = Builder::new_multi_thread()

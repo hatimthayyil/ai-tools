@@ -14,7 +14,10 @@ use jiff::Timestamp;
 use serde::Serialize;
 use tokio::sync::Notify;
 
-use crate::api::{Failure, Identity};
+use crate::{
+    api::{Failure, Identity},
+    summaries::Summaries,
+};
 
 /// What the routes share.
 pub struct Shared {
@@ -22,6 +25,7 @@ pub struct Shared {
     pub data_folder: PathBuf,
     pub started: Timestamp,
     pub store: crate::store::Shared,
+    pub summaries: Summaries,
     /// Told when a client asks the server to stop.
     pub stop: Arc<Notify>,
 }

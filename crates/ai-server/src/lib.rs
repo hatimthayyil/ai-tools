@@ -15,6 +15,7 @@ pub mod server;
 pub mod service;
 mod socket;
 mod store;
+pub mod summaries;
 
 pub use archive::path as archive_path;
 pub use socket::path as socket_path;
