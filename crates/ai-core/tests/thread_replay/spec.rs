@@ -214,12 +214,12 @@ impl From<Sidethread> for thread::Sidethread {
 
 impl From<Thread> for thread::Thread {
     fn from(thread: Thread) -> Self {
-        Self {
-            id: Id(thread.id),
-            trunk: all(thread.trunk),
-            branches: by_id(thread.branches, |branch: &thread::Branch| branch.id),
-            deleted_branches: all(thread.deleted_branches),
-            sidethreads: by_id(thread.sidethreads, |its: &thread::Sidethread| its.id),
-        }
+        Self::of_parts(
+            Id(thread.id),
+            all(thread.trunk),
+            by_id(thread.branches, |branch: &thread::Branch| branch.id),
+            all(thread.deleted_branches),
+            by_id(thread.sidethreads, |its: &thread::Sidethread| its.id),
+        )
     }
 }

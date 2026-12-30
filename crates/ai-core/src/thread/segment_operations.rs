@@ -1,10 +1,7 @@
 //! The operations that take in what the harness wrote: Open a segment and Sync. They read the
 //! sessions and change the thread.
 
-use super::{
-    Id, Refused, Segment, Sessions, State, Thread, branch::open_segment_of,
-    thread_segments::copies_of_the_rest,
-};
+use super::{Id, Refused, Segment, Sessions, State, Thread, Turn, branch::open_segment_of};
 
 impl Thread {
     pub fn can_open_segment(
@@ -71,9 +68,12 @@ impl Thread {
             id: segment_id,
             session_id,
             state: State::Open,
-            turns: copies_of_the_rest(session, self.segments()),
+            turns: copies(self.turns_outside(session, None)),
         };
-        self.branch_mut(branch_id)?.stack.push(segment);
+        let branch = self.branches.get_mut(&branch_id);
+        let branch = branch.ok_or(Refused::NoBranch(branch_id))?;
+        self.copied.add(session_id, &segment.turns);
+        branch.stack.push(segment);
         Ok(())
     }
 
@@ -92,8 +92,20 @@ impl Thread {
         self.can_sync(sessions, segment_id)?;
         let open = self.open_segment_by_id(segment_id)?;
         let session = self.read_session(sessions, open.session_id)?;
-        let synced = self.as_sync_would_make_it(open, session);
-        *self.open_segment_by_id_mut(segment_id)? = synced;
+        let turns = self.turns_outside(session, Some(segment_id));
+        // It has the first of them already. Only what the session has added is copied.
+        let pairs = open.turns.iter().zip(&turns);
+        let whole = pairs.take_while(|(copy, turn)| copy == *turn).count();
+        let new = copies(turns.into_iter().skip(whole));
+        let (open, copied) = self.open_segment_by_id_mut(segment_id)?;
+        copied.add(session.id, &new);
+        open.turns.truncate(whole);
+        open.turns.extend(new);
         Ok(())
     }
+}
+
+/// Whole copies of some turns.
+fn copies<'a>(turns: impl IntoIterator<Item = &'a Turn>) -> Vec<Turn> {
+    turns.into_iter().cloned().collect()
 }

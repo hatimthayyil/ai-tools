@@ -4,10 +4,8 @@
 use std::collections::HashSet;
 
 use super::{
-    Branch, Id, Item, Refused, Segment, Session, Sessions, State, Thread, Turn,
-    copy::{have_a_copy_of, is_copy_of},
-    segment::turns_of,
-    segments_of_trunk,
+    Branch, Id, Item, Refused, Segment, Session, Sessions, State, Thread, Turn, copied::Copied,
+    copy::is_copy_of, segment::turns_of, segments_of_trunk,
 };
 
 impl Thread {
@@ -28,10 +26,16 @@ impl Thread {
             .chain(of_sidethreads)
     }
 
+    /// The segments of the thread that name the session with this id, in the order in which they were
+    /// opened.
+    fn segments_of(&self, session_id: Id) -> impl Iterator<Item = &Segment> {
+        self.segments()
+            .filter(move |segment| segment.session_id == session_id)
+    }
+
     /// Whether some segment of the thread names the session with this id.
     pub(super) fn is_session_named(&self, session_id: Id) -> bool {
-        self.segments()
-            .any(|segment| segment.session_id == session_id)
+        self.segments_of(session_id).next().is_some()
     }
 
     /// The session with this id, for an operation to read. Every operation that reads a session
@@ -49,26 +53,18 @@ impl Thread {
         id: Id,
     ) -> Result<&'s Session, Refused> {
         let session = sessions.get(id).ok_or(Refused::NoSession(id))?;
-        let (named, others): (Vec<&Segment>, Vec<&Segment>) = self
-            .segments()
-            .partition(|segment| segment.session_id == id);
         let mut turns = session.turns.iter();
-        for copy in turns_of(named) {
+        for copy in turns_of(self.segments_of(id)) {
             if !turns.next().is_some_and(|turn| is_copy_of(copy, turn)) {
                 return Err(Refused::SessionHasChanged(id));
             }
         }
-        let items_of_others: HashSet<Id> = others
-            .iter()
-            .copied()
-            .flat_map(item_ids_of_segment)
-            .collect();
         for turn in &session.turns {
-            if have_a_copy_of(turns_of(others.iter().copied()), turn) {
+            if self.copied.has_turn_of_another(id, turn.id) {
                 return Err(Refused::TurnIsInTwoSessions(turn.id));
             }
-            let is_theirs = |item: &&Item| items_of_others.contains(&item.id);
-            if let Some(item) = turn.items.iter().find(is_theirs) {
+            let is_of_another = |item: &&Item| self.copied.has_item_of_another(id, item.id);
+            if let Some(item) = turn.items.iter().find(is_of_another) {
                 return Err(Refused::ItemIsInTwoSessions(item.id));
             }
         }
@@ -77,17 +73,34 @@ impl Thread {
 
     /// Whether every turn of a session has a copy in the thread.
     pub(super) fn is_all_in(&self, session: &Session) -> bool {
-        let is_in = |turn| have_a_copy_of(turns_of(self.segments()), turn);
-        session.turns.iter().all(is_in)
+        session
+            .turns
+            .iter()
+            .all(|turn| self.copied.has_turn(turn.id))
     }
 
-    /// An open segment of the thread, of this session, as Sync would make it.
-    pub(super) fn as_sync_would_make_it(&self, open: &Segment, session: &Session) -> Segment {
-        let others = self.segments().filter(|other| other.id != open.id);
-        Segment {
-            turns: copies_of_the_rest(session, others),
-            ..open.clone()
-        }
+    /// The turns of a session that no segment of the thread has a copy of, but for the segment with
+    /// this id if one is given. They are in the session's order.
+    ///
+    /// The session is one that [`Self::read_session`] gave, so no segment of another session has any of
+    /// its turns.
+    pub(super) fn turns_outside<'s>(
+        &self,
+        session: &'s Session,
+        but_for: Option<Id>,
+    ) -> Vec<&'s Turn> {
+        let named = self.segments_of(session.id);
+        let others = named.filter(|segment| Some(segment.id) != but_for);
+        let copies: HashSet<Id> = turns_of(others).map(|turn| turn.id).collect();
+        let is_outside = |turn: &&Turn| !copies.contains(&turn.id);
+        session.turns.iter().filter(is_outside).collect()
+    }
+
+    /// Whether an open segment of the thread, of this session, is as Sync would make it.
+    pub(super) fn is_as_sync_would_make_it(&self, open: &Segment, session: &Session) -> bool {
+        open.turns
+            .iter()
+            .eq(self.turns_outside(session, Some(open.id)))
     }
 
     /// Whether no segment of the thread has this id, so that a new one can have it.
@@ -111,8 +124,12 @@ impl Thread {
     }
 
     /// The same, to be changed where it is: in the stack of one of the branches, or in one of the
-    /// sidethreads. The trunk and the deleted branches have no open segment.
-    pub(super) fn open_segment_by_id_mut(&mut self, id: Id) -> Result<&mut Segment, Refused> {
+    /// sidethreads. The trunk and the deleted branches have no open segment. The index comes with it,
+    /// to be changed too.
+    pub(super) fn open_segment_by_id_mut(
+        &mut self,
+        id: Id,
+    ) -> Result<(&mut Segment, &mut Copied), Refused> {
         let on_stacks = self
             .branches
             .values_mut()
@@ -124,24 +141,9 @@ impl Thread {
         on_stacks
             .chain(of_sidethreads)
             .find(|segment| segment.id == id && segment.state == State::Open)
+            .map(|open| (open, &mut self.copied))
             .ok_or(Refused::NoOpenSegment(id))
     }
-
-    /// The ids of the items of the thread, in all its segments.
-    pub(super) fn item_ids(&self) -> impl Iterator<Item = Id> {
-        self.segments().flat_map(item_ids_of_segment)
-    }
-}
-
-/// Whole copies of the turns of a session that none of these segments has a copy of, in the
-/// session's order.
-pub(super) fn copies_of_the_rest<'a>(
-    session: &Session,
-    segments: impl Iterator<Item = &'a Segment>,
-) -> Vec<Turn> {
-    let copies: Vec<&Turn> = turns_of(segments).collect();
-    let is_outside = |turn: &&Turn| !have_a_copy_of(copies.iter().copied(), turn);
-    session.turns.iter().filter(is_outside).cloned().collect()
 }
 
 /// The ids of the items of a segment, in all its turns.
