@@ -40,7 +40,7 @@ use crate::{
 /// The memory's command, as messages to the user name it.
 pub const ME: &str = "ai memory";
 /// The ref of the user's repository holding a memory as commits, of format 3 or older, which
-/// this ai does not read: `ai convert` makes the record from it.
+/// this ai does not read: `ai convert` of ai 0.21 makes the record from it.
 pub const REF: &str = "refs/ai/memory";
 /// The format of the record this ai reads and writes.
 const FORMAT: u32 = 4;
@@ -54,7 +54,7 @@ const ORIGIN: &str = "origin";
 /// The compactor's lock file.
 const LOCK: &str = "compact.lock";
 /// The lock file every write to the record holds.
-const WRITE_LOCK: &str = "write.lock";
+pub const WRITE_LOCK: &str = "write.lock";
 /// In the record: every note, one line each, numbered by its place.
 pub const NOTES: &str = "notes.jsonl";
 /// In the record: the folder of the trees, each in `<n>.jsonl`.
@@ -156,7 +156,7 @@ impl Site {
         if git::tip(&repo, REF)?.is_some() {
             bail!(
                 "Your memory is still in {REF} of {}, where an earlier ai kept it; this ai keeps \
-                 it in {}. To move it there, run: ai convert",
+                 it in {}. To move it there, run the `ai convert` of ai 0.21.",
                 pretty(&homes.repo),
                 pretty(&self.root())
             );
@@ -1526,7 +1526,7 @@ mod tests {
         fs::write(&r, format!("{}\n", "1".repeat(40))).unwrap();
         let refused = format!(
             "Your memory is still in refs/ai/memory of {}, where an earlier ai kept it; this ai \
-             keeps it in {}. To move it there, run: ai convert",
+             keeps it in {}. To move it there, run the `ai convert` of ai 0.21.",
             pretty(&homes.repo),
             pretty(&site.root())
         );

@@ -321,7 +321,7 @@ impl Project {
         {
             tell(format!(
                 "This project's private settings in {} are not read until they are converted: \
-                 run `{CONVERTER} {}`.",
+                 run `{CONVERTER} {}` of ai 0.21.",
                 pretty(&old.join(FILE)),
                 pretty(&self.home)
             ));
@@ -334,7 +334,7 @@ impl Project {
         match self.unconverted(homes)? {
             Some(old) => bail!(
                 "This project's threads and private settings are still in {}, where ai 0.17 kept \
-                 them. Convert them to {} with `{CONVERTER} {}`.",
+                 them. Convert them to {} with `{CONVERTER} {}` of ai 0.21.",
                 pretty(&old),
                 pretty(&homes.repo.join(PROJECTS)),
                 pretty(&self.home)
@@ -428,7 +428,8 @@ const PRIVATE: &str = ".ai/";
 /// The temporary files of a project's sessions, in its [home](Project::home).
 const TMP: &str = ".ai/tmp";
 
-/// The command that converts what ai 0.17 kept in [`OLD_STORE`] to the project's folder of `~/ai`.
+/// The command of ai 0.21 that converts what ai 0.17 kept in [`OLD_STORE`] to the project's folder of
+/// `~/ai`.
 pub const CONVERTER: &str = "ai convert";
 
 /// `name` if it can name a project's folder: letters, digits, `-` and `_`. No dot, since a

@@ -115,7 +115,7 @@ enum Command {
     #[command(about = "Git through GitButler's but, in plain text for agents: ai git status.")]
     Git(ai_tools::vcs::Cli),
     #[command(
-        about = "Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's threads and settings."
+        about = "Convert what ai 0.21 kept as files to the store of ai's server: your memory."
     )]
     Convert(convert::Cli),
     #[command(about = "Print a completion script for a shell: ai completions bash.")]

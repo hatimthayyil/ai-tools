@@ -2,31 +2,27 @@
 source: tests/help.rs
 expression: help
 ---
-Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's threads and
-settings.
+Convert what ai 0.21 kept as files to the store of ai's server: your memory.
 
-Usage: ai convert [OPTIONS] [DIR]...
-
-Arguments:
-  [DIR]...  each project's directory, or one inside it; the current directory if none
+Usage: ai convert [OPTIONS]
 
 Options:
-      --dry-run  build and check each conversion in a temporary directory, change nothing, and tell
-                 what would happen
+      --dry-run  convert into a temporary store only, and tell whether all of it is the same there
   -h, --help     Print help
 
-Every run first converts your memory from refs/ai/memory of ~/ai, where ai 0.19 kept it, to files in
-~/ai/memory, and commits them: the ref and its commits stay as they are, and this machine's files of
-the memory stay in ~/.ai/memory. It converts only a memory of format 3, and once ~/ai/memory holds
-notes, takes it as converted.
+It reads your memory from the files in ~/ai/memory, format 4, which ai 0.21 writes, and adds it to
+the store of ai's server in ~/.ai. The files stay as they are.
 
-Every run then moves each project's threads from agents/ to threads/ of its folder of ~/ai, and
-commits them, and this machine's files for them from ~/.ai/agents to ~/.ai/projects, waiting for a
-summariser still writing them. A thread whose name threads/ already holds stops the move, and
-nothing moves.
+Every note keeps its number, text and time, and every tree its summaries. No model is called.
+Afterwards it reads all of it back, and compares it with the files, and what ai memory view and zoom
+print from each. It does all this in a temporary store first, and leaves yours alone if anything
+differs there.
 
-Run it once per project on each machine, with the project's sessions closed. With no DIR it converts
-the current directory's project, and given one DIR it says what it found there. `ai convert
-~/code/*/` converts every project there, telling of each, and counts in one closing line the
-directories that hold no project or nothing to convert. It never changes or removes .ai/local: once
-you have checked the conversion, the threads there are no longer read and are yours to delete.
+While it runs the server writes no summaries.
+
+Run it before any note is written to the server: a store that has other notes in place of these is
+left alone, and it says what to do. Run it again if it was cut short: it goes on from there, and
+adds nothing twice. Run again after it finished, it adds what the files have gained, and changes no
+tree.
+
+What an ai before 0.21 kept, ai 0.21 converts first: install that version and run its ai convert.

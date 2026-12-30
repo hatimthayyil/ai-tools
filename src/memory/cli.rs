@@ -523,7 +523,7 @@ fn read_tree(s: &Store, n: Option<u64>) -> Result<Snapshot<'_>> {
 }
 
 /// The view's opening, its `n` lines under their date headers, then [`AWAKE`].
-fn view_text(snap: &Snapshot, n: u64, meta: &Meta) -> Result<String> {
+pub fn view_text(snap: &Snapshot, n: u64, meta: &Meta) -> Result<String> {
     let t = snap.log_len()?;
     if t == 0 {
         return Ok(format!(

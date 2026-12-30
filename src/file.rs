@@ -92,17 +92,6 @@ pub fn lock(p: &Path) -> Result<Lock> {
     Ok(Lock(f))
 }
 
-/// The lock on the file `p`, waiting for it; `None` with no file there. It makes no file.
-pub fn lock_existing(p: &Path) -> Result<Option<Lock>> {
-    let f = match File::open(p) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).at(p),
-    };
-    f.lock().at(p)?;
-    Ok(Some(Lock(f)))
-}
-
 /// Whether another process holds the lock on the file `p`; `false` with no file there. It makes
 /// no file, and takes a free lock for an instant only.
 pub fn held(p: &Path) -> Result<bool> {
@@ -310,19 +299,6 @@ mod tests {
             assert!(held == a || held == b);
             assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
         }
-    }
-
-    #[test]
-    fn lock_existing_makes_no_file_and_takes_the_lock_of_one_there() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let p = tmp.path().join("x.lock");
-        assert!(lock_existing(&p).unwrap().is_none());
-        assert!(!p.exists());
-        fs::write(&p, "").unwrap();
-        let held = lock_existing(&p).unwrap().unwrap();
-        assert!(try_lock(&p).unwrap().is_none());
-        drop(held);
-        assert!(try_lock(&p).unwrap().is_some());
     }
 
     #[test]
