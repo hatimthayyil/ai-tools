@@ -7,7 +7,7 @@
 //! The export only grows. A snapshot brings it up to date and notes, with the date, how far each
 //! device's records reached.
 
-mod gzip;
+pub mod gzip;
 
 use std::{
     collections::BTreeMap,
@@ -44,7 +44,7 @@ const NAME: &str = "%Y%m%dT%H%M%SZ.json";
 
 /// How often the server looks whether a snapshot is due. It cannot sleep until then: a sleeping computer
 /// stops the clock that sleep goes by.
-const LOOK: Duration = Duration::from_secs(60);
+pub const LOOK: Duration = Duration::from_secs(60);
 /// After how many steps of SQLite's an [`Exporter`] looks whether it is to stop.
 const STEPS: i32 = 1000;
 /// How long the server waits after a snapshot failed.
@@ -113,19 +113,19 @@ impl Drop for Schedule {
 
 /// Tells an [`Exporter`] to stop, whether it works or waits.
 #[derive(Default)]
-struct Stop {
+pub struct Stop {
     is_told: Mutex<bool>,
     told: Condvar,
 }
 
 impl Stop {
-    fn tell(&self) {
+    pub fn tell(&self) {
         *self.is_told.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.told.notify_all();
     }
 
     /// Waits for `time`, or until it is told, and says whether it is.
-    fn wait(&self, time: Duration) -> bool {
+    pub fn wait(&self, time: Duration) -> bool {
         let is_told = self.is_told.lock().unwrap_or_else(PoisonError::into_inner);
         let waited = self
             .told
@@ -133,7 +133,7 @@ impl Stop {
         *waited.unwrap_or_else(PoisonError::into_inner).0
     }
 
-    fn is_told(&self) -> bool {
+    pub fn is_told(&self) -> bool {
         self.wait(Duration::ZERO)
     }
 }

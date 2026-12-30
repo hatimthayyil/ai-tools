@@ -7,6 +7,7 @@
 //!
 //! `record` is what the records say. `model` is the sessions and threads that they add up to, in memory.
 
+pub mod block;
 pub mod export;
 mod model;
 pub mod place;
@@ -36,9 +37,10 @@ use self::{
 };
 use crate::{
     api::{
-        self, AnyId, HarnessOperation, Item, ItemId, Operation, Refusal, SnapshotStatus,
-        StoreStatus, ThreadId,
+        self, AnyId, ArchiveStatus, HarnessOperation, Item, ItemId, Operation, Refusal,
+        SnapshotStatus, StoreStatus, ThreadId,
     },
+    archive::{Archive, Checks},
     lock::{self, Lock},
 };
 
@@ -135,6 +137,7 @@ impl Store {
                 .map(|last| last + 1)
                 .sum(),
             snapshot,
+            archive: ArchiveStatus::default(),
             damage: self.damage.get().cloned(),
         })
     }
@@ -145,11 +148,17 @@ impl Store {
         self.change(|change| do_and_record(change, operations))
     }
 
+    /// Fails if the store was found damaged.
+    pub fn takes_records(&self) -> Result<()> {
+        match self.damage.get() {
+            Some(damage) => bail!("{damage}. It takes no more records."),
+            None => Ok(()),
+        }
+    }
+
     /// Does `work`, which changes the model and records that. If it fails, neither is changed.
     fn change<T>(&self, work: impl FnOnce(&mut Change) -> Result<T>) -> Result<T> {
-        if let Some(damage) = self.damage.get() {
-            bail!("{damage}. It takes no more records.");
-        }
+        self.takes_records()?;
         let mut db = self.db.lock().map_err(failed)?;
         let mut held = self.model.write().map_err(failed)?;
         let mut model = match held.take() {
@@ -362,20 +371,39 @@ fn failed<T>(_: PoisonError<T>) -> anyhow::Error {
 pub struct Shared {
     // It goes before the store: its thread has ended then.
     snapshots: Schedule,
+    // So does this.
+    checks: Checks,
+    archive: Arc<Archive>,
     store: Arc<Store>,
 }
 
 impl Shared {
     pub fn new(store: Store, snapshots: Snapshots) -> io::Result<Shared> {
+        let every = snapshots.every;
+        let snapshots = snapshots.start(&store)?;
+        let store = Arc::new(store);
+        let folder = store
+            .path
+            .parent()
+            .expect("the store is in its data folder");
+        let archive = Arc::new(Archive::of(folder));
         Ok(Shared {
-            snapshots: snapshots.start(&store)?,
-            store: Arc::new(store),
+            snapshots,
+            checks: Checks::start(archive.clone(), store.clone(), every)?,
+            archive,
+            store,
         })
     }
 
     pub async fn status(&self) -> Result<StoreStatus> {
         let snapshot = self.snapshots.status();
-        self.with(move |store| store.status(snapshot)).await
+        let archive = self.checks.status();
+        let status = self.with(move |store| store.status(snapshot)).await?;
+        Ok(StoreStatus { archive, ..status })
+    }
+
+    pub fn archive(&self) -> Arc<Archive> {
+        self.archive.clone()
     }
 
     /// Brings the export up to date now.

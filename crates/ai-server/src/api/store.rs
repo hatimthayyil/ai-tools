@@ -20,6 +20,8 @@ pub struct StoreStatus {
     /// How many records it holds, of every device.
     pub records: u64,
     pub snapshot: SnapshotStatus,
+    #[serde(default)]
+    pub archive: ArchiveStatus,
     /// Why it takes no more records, once a snapshot found it damaged.
     pub damage: Option<String>,
 }
@@ -33,6 +35,15 @@ pub struct SnapshotStatus {
     pub failure: Option<String>,
     /// Files in the export's folder of records that the export did not make.
     pub strays: Vec<PathBuf>,
+}
+
+/// How the checks of the archive go, which compare all that it has with the records of the store.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ArchiveStatus {
+    /// When the last one found all of it as it should be.
+    pub last: Option<Timestamp>,
+    /// What the latest one found wrong, or why it could not be made.
+    pub failure: Option<String>,
 }
 
 /// The complete export of the store, up to date.

@@ -87,6 +87,13 @@ impl Cli {
                 for stray in snapshot.strays {
                     writeln!(out, "Not a file of the export: {}", pretty(&stray))?;
                 }
+                let archive = status.store.archive;
+                if let Some(last) = archive.last {
+                    writeln!(out, "Archive last checked: {last:.0}")?;
+                }
+                if let Some(failure) = archive.failure {
+                    writeln!(out, "The check of the archive failed: {failure}")?;
+                }
                 if let Some(damage) = status.store.damage {
                     writeln!(out, "No records are added. {damage}")?;
                 }
