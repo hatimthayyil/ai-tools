@@ -16,4 +16,9 @@ mod socket;
 mod store;
 
 pub use socket::path as socket_path;
-pub use store::export::{Snapshots, write_text};
+pub use store::{
+    exists as store_exists,
+    export::{
+        Snapshots, hold_to_read as hold_export, try_hold_to_read as try_hold_export, write_text,
+    },
+};

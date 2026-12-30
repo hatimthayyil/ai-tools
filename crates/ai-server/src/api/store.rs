@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 /// `POST`: brings the export up to date, and answers with the [`Export`].
 pub const EXPORT: &str = "/v1/export";
 
+/// `POST`: adds to the export what the store has and it lacks, without a snapshot, and answers with the
+/// [`Export`]. It is for those who ask often.
+pub const UPDATE_EXPORT: &str = "/v1/export/update";
+
 /// The store of a server.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StoreStatus {

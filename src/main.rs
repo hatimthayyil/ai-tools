@@ -109,7 +109,7 @@ enum Command {
     )]
     Commit(ai_tools::thread::Commit),
     #[command(
-        about = "Back up every harness's transcripts with restic: a local repository, and a remote one if set."
+        about = "Back up every harness's transcripts and ai's store with restic: a local repository, and a remote one if set."
     )]
     Backup(ai_tools::backup::Cli),
     #[command(about = "Git through GitButler's but, in plain text for agents: ai git status.")]

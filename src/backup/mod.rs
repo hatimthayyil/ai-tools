@@ -1,11 +1,13 @@
-//! `ai backup`: every harness's transcripts backed up with restic, which `ai` runs as a program.
+//! `ai backup`: every harness's transcripts and ai's own store backed up with restic, which `ai` runs
+//! as a program.
 //!
 //! A run backs up each harness's folders ([`harness::HARNESSES`], under each harness's default
-//! folder) and the folders `[backup] extra-folders` names, each where it really sits, into the
-//! local repository as one snapshot of this machine ([`host`]). A harness's database, and each
-//! database of a folder of them, goes in as a copy made first ([`db`]), never as the file its
-//! harness is writing. With `[backup.remote]`, the run then copies every snapshot the remote
-//! repository lacks into it. Nothing is ever forgotten or pruned.
+//! folder), the export of ai's store and the folders `[backup] extra-folders` names, each where it
+//! really sits, into the local repository as one snapshot of this machine ([`host`]). The server first
+//! brings the export up to date ([`export`]); the store's database, which the server writes, is no part
+//! of a backup. A harness's database, and each database of a folder of them, goes in as a copy made
+//! first ([`db`]), never as the file its harness is writing. With `[backup.remote]`, the run then copies
+//! every snapshot the remote repository lacks into it. Nothing is ever forgotten or pruned.
 //!
 //! What a reader took of a harness's file is read back from the file while it still holds it,
 //! else from the repositories ([`read`]); `ai thread backup` tells where the bytes every thread
@@ -29,7 +31,7 @@ use std::{
     collections::BTreeSet,
     convert::Infallible,
     ffi::CStr,
-    fs,
+    fs::{self, File},
     io::{self, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -53,7 +55,9 @@ use crate::{
     command::{self, LIMIT},
     error,
     file::{self, AtPath, human, pretty},
+    server,
     settings_file::Homes,
+    snapshots,
 };
 
 /// The lock a run holds, and a check, in `~/.ai`.
@@ -73,6 +77,17 @@ const STATE: &str = "backup.json";
 /// backs up nothing.
 const STARTED: &str = "backup-started";
 
+/// The folder of the export that a backup holds, in `~/.ai`. By it a store that was lost is told from one
+/// that never was.
+const EXPORTED: &str = "backup-export";
+
+/// How long a run waits for the server to say how it is.
+const STATUS_LIMIT: Duration = Duration::from_secs(15);
+/// How long a run waits for the export to be brought up to date. What was added since the last run takes a
+/// moment. The first export of a large store may take longer; the server then goes on with it, and a
+/// later run finds it done.
+const EXPORT_LIMIT: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Args)]
 pub struct Cli {
     #[command(subcommand)]
@@ -81,7 +96,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "back up what every harness wrote since the last run, once.")]
+    #[command(about = "back up what every harness and ai's store wrote since the last run, once.")]
     Run,
     #[command(about = "run again and again, [backup] every apart; its service runs this.")]
     Watch,
@@ -164,27 +179,40 @@ struct Place {
     /// Where its harness or the settings name it.
     path: PathBuf,
     kind: Kind,
-    /// Whether `[backup] extra-folders` names it.
-    named: bool,
+    origin: Origin,
+}
+
+/// Whose a [`Place`] is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Harness,
+    Store,
+    /// `[backup] extra-folders` names it.
+    Settings,
 }
 
 /// Everything to back up: each harness's places under its default folder, in [`HARNESSES`]
-/// order, then the folders the settings name. No environment variable counts, so the service
-/// and a command run from any shell back up the same folders.
-fn places(homes: &Homes, cfg: &Config) -> Vec<Place> {
+/// order, then the store's `export`, then the folders the settings name. No environment variable
+/// counts, so the service and a command run from any shell back up the same folders.
+fn places(homes: &Homes, cfg: &Config, export: Option<&Path>) -> Vec<Place> {
     let harnesses = HARNESSES.iter().flat_map(|h| {
         h.places.iter().map(|&(kind, rel)| Place {
             path: homes.home.join(h.default).join(rel),
             kind,
-            named: false,
+            origin: Origin::Harness,
         })
+    });
+    let export = export.map(|folder| Place {
+        path: folder.to_path_buf(),
+        kind: Kind::Plain,
+        origin: Origin::Store,
     });
     let named = cfg.extra_folders.iter().map(|f| Place {
         path: f.clone(),
         kind: Kind::Plain,
-        named: true,
+        origin: Origin::Settings,
     });
-    harnesses.chain(named).collect()
+    harnesses.chain(export).chain(named).collect()
 }
 
 /// Where `p` really sits, its links resolved; `None` if it does not exist.
@@ -360,16 +388,127 @@ fn make_key(homes: &Homes, cfg: &Config, state: &State, key: &Path, how: &str) -
     Ok(())
 }
 
+/// The export of the store, for a run to back up.
+#[derive(Default)]
+struct Export {
+    folder: Option<PathBuf>,
+    /// Keeps the server from writing to it.
+    _held: Option<File>,
+}
+
+/// Has the server, if one runs, bring the export of the store up to date. A run starts no server and
+/// installs no service, as it may come by itself, before the user has chosen to have one.
+///
+/// What goes wrong goes to `problems`, and the export is backed up as it is. Where there is neither a
+/// store nor an export of one, and never was, there is nothing to back up.
+fn export(homes: &Homes, problems: &mut Vec<String>) -> Export {
+    let named = noted(snapshots::load(homes), problems).map(|snapshots| snapshots.folder);
+    let there = named
+        .as_deref()
+        .and_then(|folder| noted(real(folder), problems));
+    let is_missing = there == Some(None);
+    let there = there.flatten();
+    let has_store = noted(
+        ai_server::store_exists(&homes.machine).at(&homes.machine),
+        problems,
+    );
+    if has_store == Some(false) && there.is_none() {
+        if is_missing && let Some(Some(lost)) = noted(exported(homes), problems) {
+            problems.push(format!(
+                "The store of ai is gone from {}, and so is its export in {lost}. Earlier backups hold \
+                 the export: restore it with restic, and rebuild the store as its README.md says. If you \
+                 removed both, delete {}.",
+                pretty(&homes.machine),
+                pretty(&homes.machine.join(EXPORTED))
+            ));
+        }
+        return Export::default();
+    }
+    let updated = || -> Result<_> {
+        let client = server::client_of_running(homes)?;
+        // A server that started before the settings changed still writes to the folder they named then.
+        let folder = client.update_export(EXPORT_LIMIT)?.folder;
+        let held = ai_server::hold_export(&folder)?;
+        Ok((client, folder, held))
+    };
+    match updated() {
+        Ok((client, folder, held)) => {
+            // An update looks at the end of the export alone.
+            let status = client.status(STATUS_LIMIT).map_err(Into::into);
+            if let Some(failure) =
+                noted(status, problems).and_then(|status| status.store.snapshot.failure)
+            {
+                problems.push(format!(
+                    "The server's last snapshot of the store failed, so the export in this backup may be \
+                     damaged: {failure}"
+                ));
+            }
+            Export {
+                folder: Some(folder),
+                _held: Some(held),
+            }
+        }
+        Err(e) => {
+            problems.push(format!(
+                "The backup lacks what ai's store added since its last export, which could not be brought \
+                 up to date: {}",
+                error::line(&e)
+            ));
+            // A server that is still writing may leave the backup half of what it adds.
+            let held = there
+                .as_deref()
+                .and_then(|folder| noted(ai_server::try_hold_export(folder), problems));
+            Export {
+                folder: there,
+                _held: held.flatten(),
+            }
+        }
+    }
+}
+
+/// What `result` gives; its error goes to `problems`.
+fn noted<T>(result: Result<T>, problems: &mut Vec<String>) -> Option<T> {
+    result.map_err(|e| problems.push(error::line(&e))).ok()
+}
+
+/// The folder of the export that an earlier backup holds, as [`EXPORTED`] says; `None` where none does.
+fn exported(homes: &Homes) -> Result<Option<String>> {
+    let file = homes.machine.join(EXPORTED);
+    match fs::read_to_string(&file) {
+        Ok(folder) => Ok(Some(folder.trim_end().to_owned())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).at(&file),
+    }
+}
+
+/// Notes that a backup holds the export in `folder`.
+fn note_exported(homes: &Homes, folder: &Path) -> Result<()> {
+    let folder = pretty(folder);
+    if exported(homes)?.as_ref() != Some(&folder) {
+        file::replace(
+            &homes.machine.join(EXPORTED),
+            format!("{folder}\n").as_bytes(),
+        )?;
+    }
+    Ok(())
+}
+
 /// The real paths a run backs up, the databases among the places copied first into the staging
-/// folder, which is one of the paths. A named folder that is missing, a folder of databases that
-/// can't be listed and a database that can't be copied go to `problems`, and the rest goes on.
-fn gather(homes: &Homes, cfg: &Config, problems: &mut Vec<String>) -> Result<Vec<PathBuf>> {
+/// folder, which is one of the paths. A named folder that is missing, an export that sits in the
+/// repository, a folder of databases that can't be listed and a database that can't be copied go to
+/// `problems`, and the rest goes on.
+fn gather(
+    homes: &Homes,
+    cfg: &Config,
+    export: Option<&Path>,
+    problems: &mut Vec<String>,
+) -> Result<Vec<PathBuf>> {
     let staging = homes.machine.join(STAGING);
     let repository = real(&cfg.repository)?.unwrap_or_else(|| cfg.repository.clone());
     let mut paths = BTreeSet::new();
-    for place in places(homes, cfg) {
+    for place in places(homes, cfg, export) {
         let Some(at) = real(&place.path)? else {
-            if place.named {
+            if place.origin == Origin::Settings {
                 problems.push(format!(
                     "[backup] extra-folders names {}, which does not exist.",
                     pretty(&place.path)
@@ -378,12 +517,17 @@ fn gather(homes: &Homes, cfg: &Config, problems: &mut Vec<String>) -> Result<Vec
             continue;
         };
         if at.starts_with(&repository) || repository.starts_with(&at) {
-            bail!(
+            let overlap = format!(
                 "{} holds or sits in the repository {}, so it can't be backed up into it. Set \
                  [backup] repository to a folder apart from it.",
                 pretty(&place.path),
                 pretty(&cfg.repository)
             );
+            if place.origin == Origin::Store {
+                problems.push(overlap);
+                continue;
+            }
+            bail!(overlap);
         }
         let dbs = match place.kind {
             Kind::Plain => {
@@ -466,9 +610,13 @@ fn attempt(homes: &Homes, state: &mut State, cut: bool, out: &mut dyn Write) -> 
             Err(e) => problems.push(error::line(&e)),
         }
     }
-    let paths = gather(homes, &cfg, &mut problems)?;
+    let export = export(homes, &mut problems);
+    let paths = gather(homes, &cfg, export.folder.as_deref(), &mut problems)?;
     if paths.is_empty() {
-        writeln!(out, "Nothing to back up: no harness folder exists.")?;
+        writeln!(
+            out,
+            "Nothing to back up: there is no harness folder and no store."
+        )?;
     } else {
         // A snapshot holds its folders' parents too, whose times change with anything written
         // beside them, so restic's own --skip-if-unchanged would skip next to nothing.
@@ -494,6 +642,12 @@ fn attempt(homes: &Homes, state: &mut State, cut: bool, out: &mut dyn Write) -> 
             problems.extend(did.unread);
         }
     }
+    if let Some(folder) = &export.folder
+        && real(folder)?.is_some_and(|folder| paths.contains(&folder))
+    {
+        noted(note_exported(homes, folder), &mut problems);
+    }
+    drop(export);
     if let Some(r) = &cfg.remote {
         let now = Copied {
             remote: restic::shown(r.repository.as_ref()),
@@ -636,20 +790,25 @@ pub fn status(homes: &Homes, out: &mut dyn Write) -> Result<ExitCode> {
     let watching = file::held(&homes.machine.join(WATCH_LOCK))?;
     writeln!(out, "Runs: {}", runs(every, watching, cfg.on_session_end))?;
     writeln!(out, "Backs up:")?;
-    for place in places(homes, &cfg) {
-        let note = match (real(&place.path)?, place.kind) {
-            (None, _) => " (missing)".to_owned(),
-            (Some(at), Kind::Db) => {
+    let export = snapshots::load(homes).map(|snapshots| snapshots.folder);
+    for place in places(homes, &cfg, export.as_deref().ok()) {
+        let note = match (real(&place.path), place.kind) {
+            (Err(e), _) => format!(" ({})", error::line(&e)),
+            (Ok(None), _) => " (missing)".to_owned(),
+            (Ok(Some(at)), Kind::Db) => {
                 format!(" (as its copy {})", pretty(&db::staged(&staging, &at)))
             }
-            (Some(at), Kind::Dbs) => format!(
+            (Ok(Some(at)), Kind::Dbs) => format!(
                 " (its databases, as copies in {})",
                 pretty(&db::staged(&staging, &at))
             ),
-            (Some(at), Kind::Plain) if at != place.path => format!(" (at {})", pretty(&at)),
-            (Some(_), Kind::Plain) => String::new(),
+            (Ok(Some(at)), Kind::Plain) if at != place.path => format!(" (at {})", pretty(&at)),
+            (Ok(Some(_)), Kind::Plain) => String::new(),
         };
         writeln!(out, "  {}{note}", pretty(&place.path))?;
+    }
+    if let Err(e) = &export {
+        writeln!(out, "  the export of ai's store ({})", error::line(e))?;
     }
     if running {
         writeln!(out, "A run is in progress.")?;

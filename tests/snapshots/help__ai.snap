@@ -19,8 +19,8 @@ Commands:
   page         Print a part of a long output, as the part before it names it: ai page 17:2.
   init         Set up your memory, the harness threads start in, and this directory as a project.
   commit       Commit what waits to be committed to ~/ai, after any commit under way.
-  backup       Back up every harness's transcripts with restic: a local repository, and a remote one
-               if set.
+  backup       Back up every harness's transcripts and ai's store with restic: a local repository,
+               and a remote one if set.
   git          Git through GitButler's but, in plain text for agents: ai git status.
   convert      Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's
                threads and settings.

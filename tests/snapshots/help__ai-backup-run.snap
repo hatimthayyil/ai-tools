@@ -2,7 +2,7 @@
 source: tests/help.rs
 expression: help
 ---
-back up what every harness wrote since the last run, once.
+back up what every harness and ai's store wrote since the last run, once.
 
 Usage: ai backup run
 
