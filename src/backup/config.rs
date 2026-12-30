@@ -115,10 +115,10 @@ impl Table {
     }
 }
 
-/// A path as `[backup]` takes one: absolute, or `~` and what follows it. `..` is refused, as it
+/// A path as `[backup]` and `[snapshots]` take one: absolute, or `~` and what follows it. `..` is refused, as it
 /// means another folder once a link is followed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-struct HomePath(String);
+pub(crate) struct HomePath(String);
 
 impl<'de> Deserialize<'de> for HomePath {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<HomePath, D::Error> {
@@ -142,7 +142,7 @@ impl<'de> Deserialize<'de> for HomePath {
 
 impl HomePath {
     /// The path, `~` under `home`, without its `.` steps.
-    fn under(&self, home: &Path) -> PathBuf {
+    pub(crate) fn under(&self, home: &Path) -> PathBuf {
         let raw = match self.0.strip_prefix('~') {
             Some(rest) => home.join(rest.trim_start_matches('/')),
             None => PathBuf::from(&self.0),
@@ -165,7 +165,7 @@ fn optional<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error>
 }
 
 /// A time of a second or more, as jiff reads one: `5m`, `1h 30m`, `90s`.
-fn every<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
+pub(crate) fn every<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
     let given = String::deserialize(d)?;
     let no = || {
         D::Error::custom(format!(

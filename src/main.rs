@@ -87,13 +87,20 @@ enum Command {
         after_help = "It lists the projects and threads of ~/ai, prints an address, and answers there until Ctrl-C ends it. A click on a thread opens it at its newest part, up to 250 messages, replies and runs of tool calls. The list is read once, at the start, and a thread when a page first opens it: what changes in ~/ai after that shows once ai app is started again, and in a thread once its page is loaded again. It writes nothing.\n\nThe address holds a secret, new at each start, which lets in the browser that opens it. Copy it into the address bar: a link to it on a web page is refused. The browser stays let in until it is closed or the server ends."
     )]
     App(ai_tools::app::Cli),
+    #[command(about = "The server that is to own ai's store: run it here, or ask it which it is.")]
+    Server(ai_tools::server::Cli),
+    #[command(
+        about = "Write every record of ai's store to its export, compressed, and print where.",
+        after_help = "The folder is ~/.ai/export, or folder under [snapshots] in ~/.ai/ai.toml. Only what is new is added. The files are of text compressed by gzip, so that a search of the disk does not come across what they say. The README.md beside them says how to read them, and how to rebuild the store from them without ai. The server does the same by itself once a day, or as often as every under [snapshots] says."
+    )]
+    Export(ai_tools::export::Cli),
     #[command(
         about = "Print a part of a long output, as the part before it names it: ai page 17:2."
     )]
     Page(ai_tools::page::Cli),
     #[command(
         about = "Set up your memory, the harness threads start in, and this directory as a project.",
-        after_help = "Each step is skipped when it is done already, and says what it did on a line of its own as it ends. What it can refuse without writing, such as a project name with a dot, it refuses before the first step.\n\n1. Memory: creates your memory in ~/ai/memory, or sets up on this machine the one ~/ai holds, and then prints the memory's instructions, to paste into your agent's AGENTS.md or CLAUDE.md. A memory set up on this machine already prints none.\n\n2. Harness: writes [thread] harness into ~/.ai/ai.toml, the harness a thread's first session starts in when no ai.toml names one, and ai thread resume names none: --harness names it; else, on a terminal, it asks, offering the harnesses ai can start that are on PATH; else the step is skipped. A harness the file names already is kept, unless --harness names another.\n\n3. Project: makes this directory a project, minting its id into its ai.toml, and links its private settings in ~/ai. It adds that link and .ai/, the folder for files that come out of working on the project with agents, to .gitignore, but not .ai/ where git tracks files in it. It does so only in the top directory of a git checkout, or one holding an ai.toml, and never in your home directory, ~/ai or ~/.ai; elsewhere the step is skipped."
+        after_help = "Each step is skipped when it is done already, and says what it did on a line of its own as it ends. What it can refuse without writing, such as a project name with a dot, it refuses before the first step.\n\n1. Memory: makes ~/ai, the git repository of your threads and private settings, and then prints the memory's instructions, to paste into your agent's AGENTS.md or CLAUDE.md. The memory itself is kept by ai's server, in ~/.ai. On a machine that is set up already it prints none.\n\n2. Harness: writes [thread] harness into ~/.ai/ai.toml, the harness a thread's first session starts in when no ai.toml names one, and ai thread resume names none: --harness names it; else, on a terminal, it asks, offering the harnesses ai can start that are on PATH; else the step is skipped. A harness the file names already is kept, unless --harness names another.\n\n3. Project: makes this directory a project, minting its id into its ai.toml, and links its private settings in ~/ai. It adds that link and .ai/, the folder for files that come out of working on the project with agents, to .gitignore, but not .ai/ where git tracks files in it. It does so only in the top directory of a git checkout, or one holding an ai.toml, and never in your home directory, ~/ai or ~/.ai; elsewhere the step is skipped."
     )]
     Init(ai_tools::init::Cli),
     #[command(
@@ -102,13 +109,13 @@ enum Command {
     )]
     Commit(ai_tools::thread::Commit),
     #[command(
-        about = "Back up every harness's transcripts with restic: a local repository, and a remote one if set."
+        about = "Back up every harness's transcripts and ai's store with restic: a local repository, and a remote one if set."
     )]
     Backup(ai_tools::backup::Cli),
     #[command(about = "Git through GitButler's but, in plain text for agents: ai git status.")]
     Git(ai_tools::vcs::Cli),
     #[command(
-        about = "Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's threads and settings."
+        about = "Convert what ai 0.21 kept as files to the store of ai's server: your memory."
     )]
     Convert(convert::Cli),
     #[command(about = "Print a completion script for a shell: ai completions bash.")]
@@ -133,13 +140,16 @@ fn main() -> ExitCode {
     // With COMPLETE set, the shell asks for the candidates of a Tab press: print them and exit.
     // Nothing may write to stdout before this.
     CompleteEnv::with_factory(Cli::command).complete();
-    if let Err(e) = signal::clean_up_on_termination() {
+    let cli = Cli::parse();
+    // The server first finishes its requests: these handlers would end it before that.
+    let stops_itself =
+        matches!(&cli.command, Some(Command::Server(server)) if server.handles_termination());
+    if !stops_itself && let Err(e) = signal::clean_up_on_termination() {
         eprintln!(
             "Cannot handle termination, so ai may leave a git lock or a program it started \
              behind: {e}"
         );
     }
-    let cli = Cli::parse();
     // Without `--notices`, clap gives a command: `arg_required_else_help` answers a bare `ai`.
     // With it, a command is left unrun, as `--version` leaves one.
     let result = match cli.command {
@@ -151,6 +161,8 @@ fn main() -> ExitCode {
             Command::Resume(cli) => cli.exec(),
             Command::View(cli) => cli.exec(),
             Command::App(cli) => cli.exec(),
+            Command::Server(cli) => cli.exec(),
+            Command::Export(cli) => cli.exec(),
             Command::Page(cli) => cli.exec(),
             Command::Init(cli) => cli.exec(),
             Command::Commit(cli) => cli.exec(),

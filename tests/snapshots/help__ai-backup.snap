@@ -2,12 +2,13 @@
 source: tests/help.rs
 expression: help
 ---
-Back up every harness's transcripts with restic: a local repository, and a remote one if set.
+Back up every harness's transcripts and ai's store with restic: a local repository, and a remote one
+if set.
 
 Usage: ai backup <COMMAND>
 
 Commands:
-  run     back up what every harness wrote since the last run, once.
+  run     back up what every harness and ai's store wrote since the last run, once.
   watch   run again and again, [backup] every apart; its service runs this.
   status  what is backed up, where to, and how the last run went.
   check   have restic check the local repository, and the remote one if set.

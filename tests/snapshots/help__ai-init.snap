@@ -15,9 +15,9 @@ Each step is skipped when it is done already, and says what it did on a line of 
 What it can refuse without writing, such as a project name with a dot, it refuses before the first
 step.
 
-1. Memory: creates your memory in ~/ai/memory, or sets up on this machine the one ~/ai holds, and
-then prints the memory's instructions, to paste into your agent's AGENTS.md or CLAUDE.md. A memory
-set up on this machine already prints none.
+1. Memory: makes ~/ai, the git repository of your threads and private settings, and then prints the
+memory's instructions, to paste into your agent's AGENTS.md or CLAUDE.md. The memory itself is kept
+by ai's server, in ~/.ai. On a machine that is set up already it prints none.
 
 2. Harness: writes [thread] harness into ~/.ai/ai.toml, the harness a thread's first session starts
 in when no ai.toml names one, and ai thread resume names none: --harness names it; else, on a

@@ -1,0 +1,114 @@
+//! A client and a server over a real socket: what is written is told again, by the routes of threads
+//! and of the store.
+
+use std::{fs, process::Command, slice, time::Duration};
+
+use ai_server::{
+    Snapshots,
+    api::{
+        BranchId, HarnessOperation, Item, ItemId, NewSession, NewTurn, OnThread, Operation,
+        OperationId, SegmentId, SessionId, ThreadId, ThreadOperation, TurnId,
+    },
+    client::{Client, Error},
+    server,
+};
+use tempfile::TempDir;
+
+const LIMIT: Duration = Duration::from_secs(30);
+
+#[test]
+fn a_client_writes_and_reads_threads_and_has_them_exported() {
+    let folder = TempDir::new().unwrap();
+    let export = folder.path().join("export");
+    let snapshots = Snapshots {
+        folder: export.clone(),
+        every: Duration::from_secs(24 * 60 * 60),
+    };
+    let server = server::start(
+        folder.path(),
+        "1.0.0",
+        snapshots,
+        ai_server::summaries::Setup::none(),
+    )
+    .unwrap();
+    let client = Client::new(folder.path()).unwrap();
+
+    let (thread, branch) = (ThreadId::new(), BranchId::new());
+    let (session, segment) = (SessionId::new(), SegmentId::new());
+    let item = Item {
+        id: ItemId::new(),
+        // More than a member of the export holds.
+        content: format!("{{\"café\": 1 }}{}", "long ".repeat(300_000)),
+    };
+    let on = |operation| {
+        Operation::Thread(ThreadOperation {
+            id: OperationId::new(),
+            thread,
+            operation,
+        })
+    };
+    let name = "main work".to_owned();
+    let mut operations = vec![
+        Operation::Harness(HarnessOperation::BeginSession(NewSession {
+            id: session,
+            harness: "claude".to_owned(),
+            key: "key".to_owned(),
+        })),
+        Operation::Harness(HarnessOperation::BeginTurn(NewTurn {
+            id: TurnId::new(),
+            session,
+            first_item: item.clone(),
+        })),
+        on(OnThread::NewThread),
+        on(OnThread::StartBranch { branch, name }),
+        on(OnThread::OpenSegment {
+            branch,
+            session,
+            segment,
+        }),
+    ];
+    client.operate(operations.clone(), LIMIT).unwrap();
+    let records = || client.status(LIMIT).unwrap().store.records;
+    let written = records();
+    client.operate(operations.clone(), LIMIT).unwrap();
+    assert_eq!(records(), written);
+
+    operations.push(on(OnThread::FoldBranch { branch }));
+    let refused = client.operate(operations, LIMIT).unwrap_err();
+    assert!(
+        matches!(&refused, Error::OperationRefused { done: 5, of: 6, why } if why.contains("is open")),
+        "{refused}"
+    );
+
+    assert_eq!(client.threads(LIMIT).unwrap(), [thread]);
+    let told = client.thread(thread, LIMIT).unwrap();
+    let turn = &told.branches[0].stack[0].turns[0];
+    assert_eq!((&*turn.addresses[0], &turn.items), ("b0.0", &vec![item.id]));
+    let at = "b0.0.0".parse().unwrap();
+    let items = client.items_at(thread, at, LIMIT).unwrap();
+    assert_eq!(items, slice::from_ref(&item));
+    assert_eq!(client.item(item.id, LIMIT).unwrap(), item);
+    let missing = client.item(ItemId::new(), LIMIT).unwrap_err();
+    assert!(
+        matches!(&missing, Error::Refused { status, .. } if status.as_u16() == 404),
+        "{missing}"
+    );
+
+    assert_eq!(client.export(LIMIT).unwrap().folder, export);
+    let [text, other] = ["text", "other"].map(|name| folder.path().join(name));
+    ai_server::write_text(&export, &text).unwrap();
+    let device = client.status(LIMIT).unwrap().store.device;
+    let text = fs::read(text.join(format!("{device}.jsonl"))).unwrap();
+    let compressed = export.join(format!("records/{device}.jsonl.gz"));
+    let mut gzip = Command::new("gzip");
+    let unpacked = gzip.arg("-dc").arg(compressed).output().unwrap();
+    assert!(text == unpacked.stdout);
+    let lines = text.iter().filter(|byte| **byte == b'\n');
+    assert_eq!(lines.count() as u64, written);
+
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("mine"), "").unwrap();
+    ai_server::write_text(&export, &other).unwrap_err();
+    assert_eq!(fs::read_dir(other).unwrap().count(), 1);
+    server.stop().unwrap();
+}

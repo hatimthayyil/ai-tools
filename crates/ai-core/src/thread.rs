@@ -1,7 +1,7 @@
 //! A thread: one long conversation and all its work in progress.
 //!
-//! The Rust of `spec/thread/`. Each file but `refused.rs` has the name of the specification's file
-//! that it follows, and each type and operation has its definition from there.
+//! The Rust of `spec/thread/`. Each file but `refused.rs` and `copied.rs` has the name of the
+//! specification's file that it follows, and each type and operation has its definition from there.
 //!
 //! There are two steps. The harness writes: its operations are methods that change the
 //! [`Sessions`]. The thread copies: its operations are methods that change the [`Thread`], and are
@@ -19,6 +19,7 @@
 mod address;
 mod branch;
 mod branch_operations;
+mod copied;
 mod copy;
 mod harness_operations;
 mod number;
@@ -54,10 +55,17 @@ pub use self::{
     turn::{Id, Item, State, Turn},
 };
 
+/// The version of the rules: of what the operations here do, and when they are refused. A record of an
+/// operation carries it. It goes up when an operation that is given the same may end otherwise.
+pub const RULES_VERSION: u32 = 1;
+
 /// An id, a trunk, a set of branches, an ordered list of deleted branches, and a set of sidethreads.
 /// No two of its branches and deleted branches have the same count. No two of its sidethreads have
 /// the same count. The segments of a thread are those of its trunk, of the stacks of its branches
 /// and deleted branches, and of its sidethreads.
+///
+/// Its parts are open to be read. Only the operations may change them: they keep an index of its turns
+/// and items, which a change made past them would leave wrong, and nothing would tell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thread {
     pub id: Id,
@@ -68,6 +76,8 @@ pub struct Thread {
     pub deleted_branches: Vec<Branch>,
     /// By id.
     pub sidethreads: BTreeMap<Id, Sidethread>,
+    /// The turns and items that its segments have. The operations keep it.
+    copied: copied::Copied,
 }
 
 impl Thread {

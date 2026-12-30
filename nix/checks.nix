@@ -15,6 +15,8 @@
         pkgs.git
         pkgs.cacert
         pkgs.restic
+        # crates/ai-server rebuilds a store with the script that an export carries.
+        pkgs.sqlite
         quint
       ];
     }

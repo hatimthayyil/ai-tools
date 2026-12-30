@@ -1,12 +1,8 @@
 use std::collections::HashMap;
 
-use anyhow::Result;
 use clap::{Args, ValueEnum};
 
-use crate::{
-    memory::{record::Message, store::Snapshot},
-    tree::Coord,
-};
+use crate::{memory::record::Message, tree::Coord};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Field {
@@ -77,11 +73,6 @@ pub fn date(ts: &str) -> String {
 
 fn time(ts: &str) -> String {
     format!("{}:{}", &ts[9..11], &ts[11..13])
-}
-
-/// `2026-10-08 09:12`, UTC.
-pub fn stamp(ts: &str) -> String {
-    format!("{} {}", date(ts), time(ts))
 }
 
 /// What a line shows of `a..b` under the header of `a`'s day, UTC: nothing within the day,
@@ -171,20 +162,6 @@ impl Meta {
             day: date(&a.ts),
             text: s,
         }
-    }
-
-    /// [`Meta::line`] of `c`, reading only the messages it needs.
-    pub fn line_at(&self, s: &Snapshot, c: Coord, text: &str) -> Result<Line> {
-        let mut ids: Vec<u64> = match self.fields.is_empty() {
-            true => vec![c.id(), c.end() - 1],
-            false => (c.id()..c.end()).collect(),
-        };
-        ids.dedup();
-        let ms = ids
-            .into_iter()
-            .map(|i| s.message(i))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(self.line(c, &ms, text))
     }
 
     /// The flags that ask for this, as typed.

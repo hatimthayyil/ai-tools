@@ -1,0 +1,35 @@
+[package]
+name = "ai-server"
+version = "0.0.0"
+edition = "2024"
+description = "The server that is to own the store of `ai`, and the client that asks it"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+ai-core = { path = "../ai-core" }
+anyhow = "1.0.104"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+flate2 = "1.1.10"
+http-body-util = "0.1.5"
+# The client is hyper's own, one connection a request. reqwest would do, but it readies TLS, which
+# a socket of this machine has no use for, each time a command starts.
+hyper = { version = "1.12.0", features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+jiff = { version = "0.2.37", features = ["serde"] }
+libc = "0.2.190"
+listenfd = "1.0.2"
+mti = "1.1.2"
+ring = "0.17.14"
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "fallible_uint", "hooks"] }
+rustix = { version = "1.1.5", features = ["system"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.151", features = ["raw_value"] }
+serde_urlencoded = "0.7.1"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+uuid = { version = "1.28.0", features = ["v5"] }
+
+[dev-dependencies]
+quint-connect = "0.1.2"
+tempfile = "3.27.0"

@@ -1,0 +1,161 @@
+//! The operations that a client asks the server to do, those that `ai_core::thread` defines. What the
+//! store records of them has the same form.
+//!
+//! The client gives the ids of what an operation makes. So a request can name what an earlier
+//! operation in it made, and one that is sent again is known for what it is.
+
+use serde::{Deserialize, Serialize};
+
+use super::{BranchId, ItemId, OperationId, SegmentId, SessionId, SidethreadId, ThreadId, TurnId};
+
+/// `POST` with [`Operations`]: does them and records them. It answers with [`Done`], or with 409 and a
+/// [`Refusal`] if one is refused.
+pub const OPERATIONS: &str = "/v1/operations";
+
+/// Operations to do one after another, up to the first that is refused.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Operations {
+    pub operations: Vec<Operation>,
+}
+
+/// The answer to [`Operations`] that were all done, now or before.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Done {
+    pub done: usize,
+}
+
+/// The answer, with 409, to [`Operations`] of which one was refused.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Refusal {
+    /// Why, in a sentence for the user.
+    pub error: String,
+    /// How many come before the refused one. They are done, and those after it are not.
+    pub done: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Operation {
+    Harness(HarnessOperation),
+    Thread(ThreadOperation),
+}
+
+/// What a harness did on a session of its own, read from what it wrote. `C` is how the content of an
+/// item is held.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HarnessOperation<C = String> {
+    BeginSession(NewSession),
+    BeginTurn(NewTurn<C>),
+    AddItem(NewItem<C>),
+    EndTurn(TurnEnd),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewSession {
+    pub id: SessionId,
+    pub harness: String,
+    /// The harness's own id of the session.
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewTurn<C = String> {
+    pub id: TurnId,
+    pub session: SessionId,
+    pub first_item: Item<C>,
+}
+
+/// An item of the last turn of a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewItem<C = String> {
+    pub session: SessionId,
+    pub item: Item<C>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnEnd {
+    pub session: SessionId,
+    pub turn: TurnId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Item<C = String> {
+    pub id: ItemId,
+    /// What the harness wrote, character for character.
+    pub content: C,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadOperation {
+    pub id: OperationId,
+    pub thread: ThreadId,
+    pub operation: OnThread,
+}
+
+/// What a [`ThreadOperation`] does to its thread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum OnThread {
+    /// Makes the thread.
+    NewThread,
+    StartBranch {
+        branch: BranchId,
+        name: String,
+    },
+    RenameBranch {
+        branch: BranchId,
+        name: String,
+    },
+    OpenSegment {
+        branch: BranchId,
+        session: SessionId,
+        segment: SegmentId,
+    },
+    Sync {
+        segment: SegmentId,
+    },
+    FoldBranch {
+        branch: BranchId,
+    },
+    LandBranch {
+        branch: BranchId,
+    },
+    DeleteBranch {
+        branch: BranchId,
+    },
+    RestoreBranch {
+        branch: BranchId,
+    },
+    StartSidethread {
+        session: SessionId,
+        /// The item that the subagent or fork was sent from.
+        sender: ItemId,
+        sidethread: SidethreadId,
+        segment: SegmentId,
+    },
+    AddLink {
+        sidethread: SidethreadId,
+        inside: ItemId,
+        outside: ItemId,
+    },
+}
+
+impl From<HarnessOperation> for Operation {
+    fn from(operation: HarnessOperation) -> Operation {
+        Operation::Harness(operation)
+    }
+}
+
+impl From<ThreadOperation> for Operation {
+    fn from(operation: ThreadOperation) -> Operation {
+        Operation::Thread(operation)
+    }
+}

@@ -12,8 +12,6 @@ summarise-in-background = false
 [summariser]
 jobs = 1
 === .ai/memory/
-=== .ai/memory/origin
-TRACE0
 === .ai/projects/
 === .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/
 === .ai/projects/project_01m5h1sxw1eh2rcnjyd5hb8fy4/sessions/
@@ -49,7 +47,6 @@ TRACE0
 === ai/.git/
 === ai/.git/ai-commit.lock
 === ai/.git/ai-committer.lock
-=== ai/.git/ai-committer.log
 === ai/.git/ai-queue/
 === ai/.git/config
 [core]
@@ -64,9 +61,6 @@ TRACE0
 	event = pre-commit
 	event = pre-merge-commit
 	command = "echo '~/ai is committed by ai, not by hand.' >&2; exit 1"
-=== ai/memory/
-=== ai/memory/format
-4
 === ai/projects/
 === ai/projects/repo/
 === ai/projects/repo/ai.toml
@@ -246,6 +240,3 @@ ai thread new dev
 A	projects/repo/ai.toml
 A	projects/repo/format
 A	projects/repo/id
-memory: init
-
-A	memory/format

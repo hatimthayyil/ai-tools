@@ -13,14 +13,13 @@ use anyhow::{Context, Result, bail};
 use clap_complete::ArgValueCandidates;
 
 use crate::{
-    file::pretty,
+    file::{AtPath, pretty},
     harness::Harness,
-    memory::{self, Init, Site, Store},
+    memory,
     project::Project,
-    prompt,
+    prompt, repo,
     settings::Settings,
     settings_file::{FILE, Homes, same},
-    text::plural,
     thread::{complete, user_harness, write_user_harness},
 };
 
@@ -92,7 +91,7 @@ fn run(
     let cfg = memory::Config::read(&Settings::find(homes, cwd))?;
     let skipped = project_skipped(homes, cwd)?;
     let mut out = Lines { out, failed: None };
-    let (line, block) = memory_step(homes, &|site| Init.apply(site))?;
+    let (line, block) = memory_step(homes)?;
     out.put(&format!("{line}\n"));
     if block {
         out.put(&format!(
@@ -132,32 +131,17 @@ impl Lines<'_> {
     }
 }
 
-/// Sets up the memory unless this machine has it, with `init`, which is [`Init`] but in a test:
-/// its line, and whether to print the memory's instructions, as when the memory is new here,
-/// created or cloned with `~/ai`.
-///
-/// A memory not new to this init is set up on this machine only where its record was here
-/// before this init and this machine's files were not. One whose record was not here was made
-/// by another init on this machine beside this one, which made it new and printed the
-/// instructions: this init found it. The record is looked at first, as an init makes it before
-/// this machine's files.
-fn memory_step(
-    homes: &Homes,
-    init: &dyn Fn(&Site) -> Result<(Store, bool)>,
-) -> Result<(String, bool)> {
-    let site = Site(homes.clone());
-    let cloned = site.holds_record()? && !site.dir().is_dir();
-    let (s, fresh) = init(&site)?;
-    if fresh {
-        return Ok((format!("Memory: created {site}."), true));
-    }
-    let n = plural(s.snapshot()?.log_len()?, "message");
-    Ok(match cloned {
-        false => (format!("Memory: {site}, {n}."), false),
-        true => (
-            format!("Memory: {site}, {n}, set up on this machine."),
-            true,
-        ),
+/// Makes the user's repository, `~/ai`, and this machine's folder of the memory's logs, unless they are there:
+/// its line, and whether to print the memory's instructions, as when one of the two was missing. The memory
+/// itself is the server's, which makes it.
+fn memory_step(homes: &Homes) -> Result<(String, bool)> {
+    let dir = memory::dir(homes);
+    let is_new = !dir.is_dir() || !repo::exists(&homes.repo);
+    repo::ensure(&homes.repo)?;
+    fs::create_dir_all(&dir).at(&dir)?;
+    Ok(match is_new {
+        true => ("Memory: set up.".to_owned(), true),
+        false => ("Memory: set up already.".to_owned(), false),
     })
 }
 
@@ -325,27 +309,6 @@ mod tests {
 
     fn settings(homes: &Homes) -> String {
         fs::read_to_string(homes.settings()).unwrap()
-    }
-
-    /// An init that finds no memory, and loses the race to make it to another init on this
-    /// machine, says it found the memory and prints no instructions: the memory is not one
-    /// taken up from another machine. The other init runs between this one's looks and its
-    /// [`Init`], writing what an init writes first: `~/ai` and the format file.
-    #[test]
-    fn an_init_another_beats_to_the_memory_says_it_found_it() {
-        let (_tmp, homes) = home(None);
-        let site = Site(homes.clone());
-        let (line, block) = memory_step(&homes, &|site| {
-            crate::repo::ensure(&homes.repo)?;
-            fs::create_dir_all(site.root())?;
-            fs::write(site.root().join("format"), "4\n")?;
-            Init.apply(site)
-        })
-        .unwrap();
-        assert_eq!(
-            (line, block),
-            (format!("Memory: {site}, 0 messages."), false)
-        );
     }
 
     /// Of two inits at once in a new project, the one that makes it says so, and the other says it

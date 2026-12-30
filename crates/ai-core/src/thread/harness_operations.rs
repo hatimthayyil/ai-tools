@@ -10,8 +10,8 @@ use super::{Id, Item, Refused, Session, Sessions, State, Turn};
 
 impl Sessions {
     pub fn can_begin_session(&self, harness: &str, key: &str) -> Result<(), Refused> {
-        let is_taken = |other: &Session| other.harness == harness && other.key == key;
-        if self.iter().any(is_taken) {
+        let keys = self.keys.get(harness);
+        if keys.is_some_and(|keys| keys.contains(key)) {
             return Err(Refused::KeyIsTaken);
         }
         Ok(())
@@ -25,7 +25,9 @@ impl Sessions {
             return Err(Refused::IdIsTaken(id));
         }
         let session = Session::new(id, harness.to_owned(), key.to_owned(), Vec::new());
-        self.0.insert(id, session);
+        self.by_id.insert(id, session);
+        let keys = self.keys.entry(harness.to_owned()).or_default();
+        keys.insert(key.to_owned());
         Ok(())
     }
 
@@ -96,7 +98,7 @@ impl Sessions {
     }
 
     fn session_mut(&mut self, id: Id) -> Result<&mut Session, Refused> {
-        self.0.get_mut(&id).ok_or(Refused::NoSession(id))
+        self.by_id.get_mut(&id).ok_or(Refused::NoSession(id))
     }
 
     fn last_turn_mut(&mut self, session_id: Id) -> Result<&mut Turn, Refused> {

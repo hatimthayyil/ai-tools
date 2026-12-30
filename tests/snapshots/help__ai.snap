@@ -14,14 +14,15 @@ Commands:
   resume       Continue a thread's newest session, else start one: ai thread resume.
   view         Your whole memory, the project's threads, then a thread's view: one read to wake on.
   app          Your projects and threads in a browser, from a server only this machine reaches.
+  server       The server that is to own ai's store: run it here, or ask it which it is.
+  export       Write every record of ai's store to its export, compressed, and print where.
   page         Print a part of a long output, as the part before it names it: ai page 17:2.
   init         Set up your memory, the harness threads start in, and this directory as a project.
   commit       Commit what waits to be committed to ~/ai, after any commit under way.
-  backup       Back up every harness's transcripts with restic: a local repository, and a remote one
-               if set.
+  backup       Back up every harness's transcripts and ai's store with restic: a local repository,
+               and a remote one if set.
   git          Git through GitButler's but, in plain text for agents: ai git status.
-  convert      Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's
-               threads and settings.
+  convert      Convert what ai 0.21 kept as files to the store of ai's server: your memory.
   completions  Print a completion script for a shell: ai completions bash.
   help         Print this message or the help of the given subcommand(s)
 

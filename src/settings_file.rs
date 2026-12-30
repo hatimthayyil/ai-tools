@@ -157,6 +157,8 @@ struct Tables {
     _store: Option<IgnoredAny>,
     /// Its span is the table's header, or its first key where it has none.
     backup: Option<Spanned<IgnoredAny>>,
+    /// Its span is the table's header, or its first key where it has none.
+    snapshots: Option<Spanned<IgnoredAny>>,
 }
 
 /// A whole number of 1 or more.
@@ -178,8 +180,8 @@ pub(crate) struct Source {
 
 impl Source {
     /// The `ai.toml` at `path`, `None` without the file. Refuses text that is not TOML, a table
-    /// no part of the settings has, `[project]` outside a project's own file, and `[backup]`
-    /// outside the user's own: each leaves every part of the file in doubt.
+    /// no part of the settings has, `[project]` outside a project's own file, and `[backup]` or
+    /// `[snapshots]` outside the user's own: each leaves every part of the file in doubt.
     pub(crate) fn read(path: &Path, dir: PathBuf, layer: Layer) -> Result<Option<Source>> {
         let text = match fs::read_to_string(path) {
             Ok(t) => t,
@@ -217,6 +219,17 @@ impl Source {
                     "[backup] belongs in your own {FILE}, not in a project's: a project's \
                      settings never choose where backups go or what commands print their \
                      passwords."
+                ),
+            ));
+        }
+        if let Some(snapshots) = &tables.snapshots
+            && !matches!(layer, Layer::User)
+        {
+            return Err(s.mistake(
+                snapshots.span(),
+                &format!(
+                    "[snapshots] belongs in your own {FILE}, not in a project's: one server writes \
+                     the store out for all of them."
                 ),
             ));
         }

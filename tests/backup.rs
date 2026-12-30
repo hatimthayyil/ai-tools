@@ -5,7 +5,7 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Write},
     os::unix::{
-        fs::{PermissionsExt, symlink},
+        fs::{FileExt, PermissionsExt, symlink},
         process::{CommandExt, ExitStatusExt},
     },
     path::{Path, PathBuf},
@@ -18,6 +18,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ai_server::{
+    api::{
+        HarnessOperation, Item, ItemId, NewSession, NewTurn, Operation, SessionFile, SessionId,
+        TurnId,
+    },
+    client::{Client, Compared},
+};
 use ai_tools::{backup::host, file::sha256};
 use common::{isolated, ok, stderr, stdout};
 use rusqlite::Connection;
@@ -252,6 +259,195 @@ fn the_first_run_makes_the_repository_and_its_key_and_later_runs_add_what_change
     );
     assert!(status.contains("Last run: "), "{status}");
     ok(&m.backup(&["check", "--read-data"]));
+}
+
+/// `ai server run`, killed with this.
+struct Server(Child);
+
+impl Server {
+    /// Starts it, and waits for its first snapshot, so that what a backup finds does not depend on when that
+    /// was taken.
+    fn start(m: &Machine) -> Server {
+        let mut c = m.command(&["server", "run"]);
+        let server = Server(c.stdout(Stdio::null()).spawn().unwrap());
+        until("the first snapshot of the store", || {
+            let status = m.command(&["server", "status"]).output().unwrap();
+            stdout(&status).contains("Last snapshot: ")
+        });
+        server
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Adds a session to the store, whose one item is `content`.
+fn add_to_store(m: &Machine, content: &str) -> SessionId {
+    let session = SessionId::new();
+    let begin = HarnessOperation::BeginSession(NewSession {
+        id: session,
+        harness: "claude".to_owned(),
+        key: session.to_string(),
+    });
+    let turn = HarnessOperation::BeginTurn(NewTurn {
+        id: TurnId::new(),
+        session,
+        first_item: Item {
+            id: ItemId::new(),
+            content: content.to_owned(),
+        },
+    });
+    let operations = [begin, turn].map(Operation::Harness).to_vec();
+    let client = Client::new(&m.ai()).unwrap();
+    client.operate(operations, Duration::from_secs(30)).unwrap();
+    session
+}
+
+/// Adds a file of the session to the archive, and gives the block that holds it.
+fn add_to_archive(m: &Machine, session: SessionId) -> PathBuf {
+    let transcript = m.root.join("s.jsonl");
+    append(&transcript, "archived\n");
+    let (file, limit) = (SessionFile::of(session), Duration::from_secs(30));
+    let client = Client::new(&m.ai()).unwrap();
+    client
+        .archive(&file, &transcript, Compared::End, limit)
+        .unwrap();
+    let archive = ai_server::archive_path(&m.ai());
+    let mut blocks = fs::read_dir(archive.join(session.to_string())).unwrap();
+    blocks.next().unwrap().unwrap().path()
+}
+
+/// What the newest snapshot of the backup holds of the store's export: the text of its one device.
+fn exported(m: &Machine) -> String {
+    let mut files = fs::read_dir(m.ai().join("export/records")).unwrap();
+    let file = files.next().unwrap().unwrap().path();
+    let dumped = m.root.join("dumped.gz");
+    fs::write(&dumped, ok_bytes(&m.dump(&m.repo(), &m.key(), &file))).unwrap();
+    ok(&isolated("gzip", &m.root)
+        .arg("-dc")
+        .arg(&dumped)
+        .output()
+        .unwrap())
+}
+
+#[test]
+fn a_backup_holds_the_store_up_to_that_moment_and_not_its_database() {
+    let m = Machine::new();
+    let _server = Server::start(&m);
+    let session = add_to_store(&m, "added after the snapshot");
+    let block = add_to_archive(&m, session);
+    ok(&m.backup(&["run"]));
+    assert!(exported(&m).contains("added after the snapshot"));
+    let held = ok_bytes(&m.dump(&m.repo(), &m.key(), &block));
+    assert_eq!(held, fs::read(block).unwrap());
+    let listed = ok(&m.restic(&m.repo(), &m.key(), &["ls", "latest"]));
+    assert!(!listed.contains("store.db"), "{listed}");
+
+    let out = ok(&m.backup(&["run"]));
+    assert_eq!(out, "Nothing changed since the last snapshot.\n");
+    let status = ok(&m.backup(&["status"]));
+    assert!(status.contains("  ~/.ai/export\n"), "{status}");
+    assert!(status.contains("  ~/.ai/archive\n"), "{status}");
+}
+
+#[test]
+fn without_a_server_a_backup_takes_the_rest_and_fails_saying_that_the_store_is_behind() {
+    let m = Machine::new();
+    let transcript = m.claude().join("s.jsonl");
+    append(&transcript, "kept\n");
+    let server = Server::start(&m);
+    add_to_store(&m, "not yet exported");
+    drop(server);
+
+    let e = failed(&m.backup(&["run"]));
+    assert!(
+        e.contains("The backup lacks what ai's store added since its last export")
+            && e.contains("No server runs for ~/.ai"),
+        "{e}"
+    );
+    assert!(!exported(&m).contains("not yet exported"));
+    assert_eq!(m.dump(&m.repo(), &m.key(), &transcript).stdout, b"kept\n");
+    assert!(failed(&m.backup(&["status"])).contains("ai's store"));
+}
+
+#[test]
+fn a_backup_tells_of_an_export_that_the_server_found_damaged() {
+    let m = Machine::new();
+    m.settings("[snapshots]\nevery = \"1s\"\n");
+    let _server = Server::start(&m);
+    add_to_store(&m, "after what will be damaged");
+    ok(&m.backup(&["run"]));
+    let mut files = fs::read_dir(m.ai().join("export/records")).unwrap();
+    let file = files.next().unwrap().unwrap().path();
+    let mut byte = [0];
+    let export = File::options().read(true).write(true).open(file).unwrap();
+    export.read_exact_at(&mut byte, 40).unwrap();
+    export.write_all_at(&[!byte[0]], 40).unwrap();
+    until("a snapshot to find the damage", || {
+        let status = m.command(&["server", "status"]).output().unwrap();
+        stdout(&status).contains("The snapshot failed")
+    });
+    add_to_store(&m, "after the damage");
+    for command in ["run", "status"] {
+        let e = failed(&m.backup(&[command]));
+        assert!(e.contains("last snapshot of the store failed"), "{e}");
+    }
+}
+
+#[test]
+fn what_is_wrong_with_the_export_keeps_no_transcript_out_of_a_backup() {
+    let m = Machine::new();
+    let transcript = m.claude().join("s.jsonl");
+    for (n, (settings, why)) in [
+        ("[snapshots]\nevery = \"soon\"\n", "snapshots.every"),
+        (
+            "[snapshots]\nfolder = \"~/.ai/ai.toml/export\"\n",
+            "ai.toml/export",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        m.settings(settings);
+        append(&transcript, &format!("{n}\n"));
+        let e = failed(&m.backup(&["run"]));
+        assert!(e.contains(why), "{e}");
+        let held = m.dump(&m.repo(), &m.key(), &transcript).stdout;
+        assert!(held.ends_with(format!("{n}\n").as_bytes()));
+        assert!(stdout(&m.backup(&["status"])).contains("Last run: "));
+    }
+}
+
+/// And so is an archive.
+#[test]
+fn a_store_and_export_that_are_both_gone_are_told_of_once_a_backup_held_them() {
+    let m = Machine::new();
+    append(&m.claude().join("s.jsonl"), "x\n");
+    ok(&m.backup(&["run"]));
+    let server = Server::start(&m);
+    let session = add_to_store(&m, "of a session");
+    add_to_archive(&m, session);
+    ok(&m.backup(&["run"]));
+    let is_told_until_the_note_goes = |gone: &str, note: &str| {
+        for _ in 0..2 {
+            let e = failed(&m.backup(&["run"]));
+            assert!(e.contains(gone), "{e}");
+        }
+        fs::remove_file(m.ai().join(note)).unwrap();
+        ok(&m.backup(&["run"]));
+    };
+    fs::remove_dir_all(ai_server::archive_path(&m.ai())).unwrap();
+    let gone = "The archive of session files is gone from ~/.ai/archive";
+    is_told_until_the_note_goes(gone, "backup-archive");
+
+    drop(server);
+    fs::remove_file(m.ai().join("store.db")).unwrap();
+    fs::remove_dir_all(m.ai().join("export")).unwrap();
+    is_told_until_the_note_goes("The store of ai is gone from ~/.ai", "backup-export");
 }
 
 #[test]

@@ -36,7 +36,7 @@ use crate::{
 /// The thread store format this ai reads and writes, named by the `format` file of a project's
 /// folder of `~/ai`.
 pub const FORMAT: u32 = 7;
-/// The directory of the thread store of format 6, which `ai convert` converts: in a project's
+/// The directory of the thread store of format 6, which `ai convert` of ai 0.21 converts: in a project's
 /// folder of `~/ai`, its threads and format; in `~/.ai`, this machine's files for each project's
 /// threads, by the project's id.
 pub const OLD_DIR: &str = "agents";
@@ -163,7 +163,7 @@ pub fn refuse_old(homes: &Homes, folder: &Path, id: Option<&str>) -> Result<()> 
     if old.exists() {
         bail!(
             "The threads of project {name} are still in {}, where an earlier ai kept them; this \
-             ai keeps them in {}. To move them there, run: ai convert",
+             ai keeps them in {}. To move them there, run the `ai convert` of ai 0.21.",
             pretty(&old),
             pretty(&folder.join(THREADS))
         );
@@ -173,8 +173,8 @@ pub fn refuse_old(homes: &Homes, folder: &Path, id: Option<&str>) -> Result<()> 
         if old.exists() {
             bail!(
                 "This machine's files for the threads of project {name} are still in {}, where \
-                 an earlier ai kept them; this ai keeps them in {}. To move them there, run: ai \
-                 convert",
+                 an earlier ai kept them; this ai keeps them in {}. To move them there, run the \
+                 `ai convert` of ai 0.21.",
                 pretty(&old),
                 pretty(&local(homes, id))
             );
