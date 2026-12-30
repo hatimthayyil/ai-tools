@@ -3855,11 +3855,11 @@ fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_no
          starts in: choose one with `ai init`, or start it now: ai thread resume lead --harness \
          claude\n",
     );
-    let before = thread_files(&s.homes(), false);
+    let before = thread_files(&s.homes());
     refused(&["resume", "dev"], &unset(""));
     refused(&["resume", "dev", "--new"], &unset(" --new"));
     assert_eq!(
-        thread_files(&s.homes(), false),
+        thread_files(&s.homes()),
         before,
         "a refused resume changes nothing"
     );
@@ -5817,7 +5817,7 @@ fn threads_kept_as_format_6_are_refused_naming_the_converter() {
     fs::write(old.join("format"), "6\n").unwrap();
     let refused = "The threads of project repo are still in ~/ai/projects/repo/agents, where an \
                    earlier ai kept them; this ai keeps them in ~/ai/projects/repo/threads. To \
-                   move them there, run: ai convert\n";
+                   move them there, run the `ai convert` of ai 0.21.\n";
     fails(s.ai(&["list"]), refused);
     fails(s.ai(&["new", "other"]), refused);
     fails(s.ai(&["view", "dev"]), refused);
@@ -5830,60 +5830,11 @@ fn threads_kept_as_format_6_are_refused_naming_the_converter() {
     let refused = format!(
         "This machine's files for the threads of project repo are still in ~/.ai/agents/{id}, \
          where an earlier ai kept them; this ai keeps them in ~/.ai/projects/{id}. To move them \
-         there, run: ai convert\n"
+         there, run the `ai convert` of ai 0.21.\n"
     );
     fails(s.ai(&["list"]), &refused);
     fails(s.ai(&["new", "other"]), &refused);
     assert!(!folder.join("threads").exists() && !machine.join("projects").exists());
-}
-
-#[test]
-fn ai_convert_moves_what_ai_0_17_kept_to_the_project_s_folder() {
-    let s = Sandbox::new();
-    // As ai 0.17 left it: no folder of the project in ~/ai, private settings in .ai/local.
-    let folder = s.homes().repo.join("projects/repo");
-    fs::remove_dir_all(&folder).unwrap();
-    let local = s.repo().join(".ai/local");
-    fs::create_dir_all(&local).unwrap();
-    let settings = "[summariser]\nmodel = \"opus\"\n";
-    fs::write(local.join("ai.toml"), settings).unwrap();
-    let said = |verb: &str| {
-        format!(
-            "repo: {verb} private settings from {} to \
-             ~/ai/projects/repo.\n",
-            local.display()
-        )
-    };
-
-    ok(
-        s.top(None, &["convert", "--dry-run"]),
-        &said("would convert"),
-    );
-    assert!(!folder.exists());
-
-    ok(
-        s.top(None, &["convert"]),
-        &format!(
-            "{}  {} is unchanged; its threads are no longer read, and once you have checked the \
-             conversion, are yours to delete.\n",
-            said("converted"),
-            local.display()
-        ),
-    );
-    assert_eq!(
-        fs::read_to_string(folder.join("ai.toml")).unwrap(),
-        settings
-    );
-    assert_eq!(fs::read_to_string(local.join("ai.toml")).unwrap(), settings);
-    ok(
-        s.ai(&["list"]),
-        "No threads in this project. Create one: ai thread new <name>\n",
-    );
-
-    ok(
-        s.top(None, &["convert"]),
-        "repo: already converted to ~/ai/projects/repo.\n",
-    );
 }
 
 /// Every file under `dir`, by its path there, `.git` left out.
@@ -5910,305 +5861,9 @@ fn files_under(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
-/// Every file of the threads in `homes`: `~/ai/projects` and `~/.ai/projects`, or with
-/// `old`, `~/.ai/agents`.
-fn thread_files(homes: &Homes, old: bool) -> [BTreeMap<PathBuf, Vec<u8>>; 2] {
-    let machine = match old {
-        true => homes.machine.join("agents"),
-        false => homes.machine.join("projects"),
-    };
-    [
-        files_under(&homes.repo.join("projects")),
-        files_under(&machine),
-    ]
-}
-
-/// Puts the threads of every project in `homes` as the thread store of format 6 kept them, and
-/// commits `~/ai` so.
-fn as_format_6(homes: &Homes) {
-    for e in fs::read_dir(homes.repo.join("projects")).unwrap() {
-        let folder = e.unwrap().path();
-        let old = folder.join("agents");
-        fs::create_dir(&old).unwrap();
-        fs::remove_file(folder.join("format")).unwrap();
-        fs::write(old.join("format"), "6\n").unwrap();
-        fs::rename(folder.join("threads"), old.join("threads")).unwrap();
-        for t in fs::read_dir(old.join("threads")).unwrap() {
-            let t = t.unwrap().path();
-            for (now, was) in [("subagents.jsonl", "agents.jsonl"), ("subagents", "agents")] {
-                if t.join(now).exists() {
-                    fs::rename(t.join(now), t.join(was)).unwrap();
-                }
-            }
-        }
-    }
-    fs::rename(homes.machine.join("projects"), homes.machine.join("agents")).unwrap();
-    repo::commit_paths(&homes.repo, &[Path::new("projects")], "ai", "format 6").unwrap();
-}
-
-#[test]
-fn ai_convert_moves_threads_kept_as_format_6_into_threads() {
-    const AGENT: &str = "a1b2c3d4e5f6a7b8c";
-    let s = Sandbox::new();
-    let other = s.root.join("other");
-    s.init(&other);
-    s.transcript("s-1", &ran_in(&fixture("subagent.jsonl"), &s.repo()));
-    let subagents = s.project(&s.repo()).join("s-1/subagents");
-    fs::create_dir_all(&subagents).unwrap();
-    for f in [
-        format!("agent-{AGENT}.jsonl"),
-        format!("agent-{AGENT}.meta.json"),
-    ] {
-        let text = fixture(&format!("subagent/subagents/{f}"));
-        fs::write(subagents.join(f), text).unwrap();
-    }
-    s.transcript("s-2", &talk(2, |k| format!("ask {k}")));
-    s.transcript_in(&other, "s-3", &talk(3, |k| format!("other {k}")));
-    for (dir, session, thread) in [
-        (s.repo(), "s-1", "dev"),
-        (s.repo(), "s-2", "main"),
-        (other.clone(), "s-3", "dev"),
-    ] {
-        let created = format!("Created thread {thread}. Start it: ai thread resume {thread}\n");
-        ok(s.ai_at(&dir, session, &["new", thread]), &created);
-        let attached = format!("Attached to {thread}.\n");
-        ok(s.ai_at(&dir, session, &["attach", thread]), &attached);
-    }
-    let homes = s.homes();
-    let dev = homes.repo.join("projects/repo/threads/dev");
-    assert!(dev.join("subagents.jsonl").is_file());
-    assert!(
-        dev.join(format!("subagents/claude/{AGENT}.jsonl"))
-            .is_file()
-    );
-    let shows = |dir: &Path| -> Vec<Output> {
-        let run = |args: &[&str]| s.cmd(dir).args(args).output().unwrap();
-        vec![
-            run(&["list"]),
-            run(&["view", "dev"]),
-            run(&["zoom", "-t", "dev", "0"]),
-        ]
-    };
-    let printed = |outs: Vec<Output>| -> Vec<String> {
-        outs.into_iter()
-            .map(|o| {
-                assert_eq!((code(&o), stderr(&o).as_str()), (0, ""), "{}", stdout(&o));
-                stdout(&o)
-            })
-            .collect()
-    };
-    let before = [printed(shows(&s.repo())), printed(shows(&other))];
-    let converted = thread_files(&homes, false);
-
-    as_format_6(&homes);
-    let old = thread_files(&homes, true);
-    let head = git(&homes.repo, &["rev-parse", "HEAD"]);
-    let refused = "The threads of project repo are still in ~/ai/projects/repo/agents, where an \
-                   earlier ai kept them; this ai keeps them in ~/ai/projects/repo/threads. To \
-                   move them there, run: ai convert\n";
-    fails(s.ai(&["list"]), refused);
-
-    let said = |convert: &str, moved: &str| {
-        format!(
-            "threads: {convert} 1 thread from ~/ai/projects/other/agents to \
-             ~/ai/projects/other/threads.\n\
-             threads: {convert} 2 threads from ~/ai/projects/repo/agents to \
-             ~/ai/projects/repo/threads.\n\
-             threads: {moved} this machine's files for the threads of 2 projects from \
-             ~/.ai/agents to ~/.ai/projects.\n\
-             repo: .ai/local holds no threads and no private settings, nothing to convert.\n"
-        )
-    };
-    ok(
-        s.top(None, &["convert", "--dry-run"]),
-        &said("would convert", "would move"),
-    );
-    assert_eq!(thread_files(&homes, true), old, "a dry run changes nothing");
-    assert_eq!(git(&homes.repo, &["rev-parse", "HEAD"]), head);
-
-    ok(s.top(None, &["convert"]), &said("converted", "moved"));
-    assert_eq!(
-        thread_files(&homes, false),
-        converted,
-        "every file in its place"
-    );
-    assert!(!homes.machine.join("agents").exists());
-    assert_eq!(
-        git(&homes.repo, &["log", "-1", "--format=%s"]),
-        "ai convert: each project's threads from agents/ to threads/\n"
-    );
-    assert_eq!(git(&homes.repo, &["status", "--porcelain"]), "");
-    let after = [printed(shows(&s.repo())), printed(shows(&other))];
-    assert_eq!(after, before, "the threads read as before");
-
-    let head = git(&homes.repo, &["rev-parse", "HEAD"]);
-    ok(
-        s.top(None, &["convert"]),
-        "repo: .ai/local holds no threads and no private settings, nothing to convert.\n",
-    );
-    assert_eq!(
-        thread_files(&homes, false),
-        converted,
-        "a second run changes nothing"
-    );
-    assert_eq!(git(&homes.repo, &["rev-parse", "HEAD"]), head);
-}
-
-#[test]
-fn ai_convert_commits_the_threads_a_run_cut_short_moved_but_did_not_commit() {
-    let s = Sandbox::new();
-    s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
-    ok(
-        s.ai_in("s-1", &["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    let homes = s.homes();
-    let converted = thread_files(&homes, false);
-    as_format_6(&homes);
-    // As a run cut short before its commit left it.
-    let folder = homes.repo.join("projects/repo");
-    fs::rename(folder.join("agents/threads"), folder.join("threads")).unwrap();
-    fs::remove_dir_all(folder.join("agents")).unwrap();
-    fs::write(folder.join("format"), "7\n").unwrap();
-
-    ok(
-        s.top(None, &["convert"]),
-        "threads: moved this machine's files for the threads of 1 project from ~/.ai/agents to \
-         ~/.ai/projects.\n\
-         repo: .ai/local holds no threads and no private settings, nothing to convert.\n",
-    );
-    assert_eq!(thread_files(&homes, false), converted);
-    assert_eq!(git(&homes.repo, &["status", "--porcelain"]), "");
-    let files = git(&homes.repo, &["ls-tree", "-r", "--name-only", "HEAD"]);
-    assert!(
-        files.contains("projects/repo/threads/dev/items.jsonl\n"),
-        "{files}"
-    );
-    assert!(!files.contains("/agents/"), "{files}");
-}
-
-#[test]
-fn ai_convert_moves_a_restored_thread_beside_the_threads_and_refuses_a_taken_name() {
-    let s = Sandbox::new();
-    s.transcript("s-1", &talk(2, |k| format!("ask {k}")));
-    ok(
-        s.ai_in("s-1", &["new", "dev"]),
-        "Created thread dev. Start it: ai thread resume dev\n",
-    );
-    ok(s.ai_in("s-1", &["attach", "dev"]), "Attached to dev.\n");
-    ok(
-        s.ai(&["new", "spare"]),
-        "Created thread spare. Start it: ai thread resume spare\n",
-    );
-    let homes = s.homes();
-    let folder = homes.repo.join("projects/repo");
-    // A thread of format 6 restored from ~/ai's history beside the threads: its folder alone.
-    let restored = folder.join("agents/threads/old");
-    fs::create_dir_all(restored.parent().unwrap()).unwrap();
-    fs::rename(folder.join("threads/spare"), &restored).unwrap();
-    fs::write(restored.join("agents.jsonl"), "").unwrap();
-    let refused = "The threads of project repo are still in ~/ai/projects/repo/agents, where an \
-                   earlier ai kept them; this ai keeps them in ~/ai/projects/repo/threads. To \
-                   move them there, run: ai convert\n";
-    fails(s.ai(&["list"]), refused);
-
-    ok(
-        s.top(None, &["convert"]),
-        "threads: converted 1 thread from ~/ai/projects/repo/agents to \
-         ~/ai/projects/repo/threads.\n\
-         repo: .ai/local holds no threads and no private settings, nothing to convert.\n",
-    );
-    assert!(!folder.join("agents").exists());
-    assert!(folder.join("threads/old/subagents.jsonl").is_file());
-    assert_eq!(fs::read_to_string(folder.join("format")).unwrap(), "7\n");
-    let names: Vec<String> = s
-        .store()
-        .threads()
-        .unwrap()
-        .iter()
-        .map(|t| t.name().to_string())
-        .collect();
-    assert_eq!(names, ["dev", "old"]);
-
-    let taken = folder.join("agents/threads/dev");
-    fs::create_dir_all(&taken).unwrap();
-    fs::write(taken.join("items.jsonl"), "").unwrap();
-    let before = thread_files(&homes, false);
-    let o = s.top(None, &["convert"]);
-    assert_eq!(code(&o), 1);
-    assert_eq!(
-        stderr(&o),
-        "threads: Cannot convert ~/ai/projects/repo/agents/threads/dev: \
-         ~/ai/projects/repo/threads/dev is a thread of the same name. Move one of them to a \
-         name no thread has, then run ai convert again. Nothing was converted.\n"
-    );
-    assert_eq!(thread_files(&homes, false), before, "nothing changed");
-}
-
-#[test]
-fn ai_convert_over_several_directories_tells_of_each_project_and_counts_the_rest() {
-    let s = Sandbox::new();
-    fs::remove_dir_all(s.homes().repo.join("projects/repo")).unwrap();
-    let local = s.repo().join(".ai/local");
-    fs::create_dir_all(&local).unwrap();
-    fs::write(local.join("ai.toml"), "[summariser]\nmodel = \"opus\"\n").unwrap();
-    let empty = s.root.join("empty");
-    s.init(&empty);
-    let plain = s.root.join("plain");
-    fs::create_dir_all(&plain).unwrap();
-    let out = s.root.join("out");
-    let arg = |p: &Path| p.display().to_string();
-
-    ok(
-        s.top(
-            None,
-            &[
-                "convert",
-                "--dry-run",
-                &arg(&s.repo()),
-                &arg(&plain),
-                &arg(&empty),
-                &arg(&out),
-            ],
-        ),
-        &format!(
-            "repo: would convert private settings from {} to \
-             ~/ai/projects/repo.\nSkipped 2 directories that hold no ai project, and 1 project \
-             with nothing to convert in .ai/local.\n",
-            local.display()
-        ),
-    );
-    ok(
-        s.top(None, &["convert", "--dry-run", &arg(&plain), &arg(&empty)]),
-        "Skipped 1 directory that holds no ai project, and 1 project with nothing to convert in \
-         .ai/local.\n",
-    );
-}
-
-#[test]
-fn ai_convert_given_one_directory_says_what_it_found_there() {
-    let s = Sandbox::new();
-    let empty = s.root.join("empty");
-    s.init(&empty);
-    let plain = s.root.join("plain");
-    fs::create_dir_all(&plain).unwrap();
-
-    ok(
-        s.top(None, &["convert", &plain.display().to_string()]),
-        &format!(
-            "{}: not a project (no ai.toml with a project id), nothing to convert.\n",
-            plain.display()
-        ),
-    );
-    ok(
-        s.top(None, &["convert", &empty.display().to_string()]),
-        "empty: .ai/local holds no threads and no private settings, nothing to convert.\n",
-    );
-    ok(
-        s.top(None, &["convert"]),
-        "repo: .ai/local holds no threads and no private settings, nothing to convert.\n",
-    );
+/// Every file of the threads in `homes`: `~/ai/projects` and `~/.ai/projects`.
+fn thread_files(homes: &Homes) -> [BTreeMap<PathBuf, Vec<u8>>; 2] {
+    [&homes.repo, &homes.machine].map(|of| files_under(&of.join("projects")))
 }
 
 /// Sets `[store] gc-threshold` in the user's `ai.toml`; `None` leaves it unset.

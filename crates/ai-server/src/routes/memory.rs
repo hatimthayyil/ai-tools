@@ -9,8 +9,8 @@ use axum::{
 
 use super::{Answer, Failed, Shared, failed, failure, found, read};
 use crate::api::{
-    self, Added, Lines, NewNotes, Notes, Outline, Request, Run, Runs, Summarising, TreeChange,
-    Trees,
+    self, Added, AddedSummaries, Lines, NewNotes, NewSummaries, Notes, Outline, Request, Run, Runs,
+    Summarising, TreeChange, Trees,
 };
 
 pub fn routes() -> Router<Arc<Shared>> {
@@ -21,6 +21,10 @@ pub fn routes() -> Router<Arc<Shared>> {
         .route(api::LINES, post(lines))
         .route(api::TREES, get(trees).post(change_tree))
         .route(&format!("{}/{{tree}}", api::TREES), get(outline_of))
+        .route(
+            &format!("{}/{{tree}}/summaries", api::TREES),
+            post(add_summaries),
+        )
         .route(api::SUMMARIES, get(summarising).post(ask))
         .route(&format!("{}/{{from}}", api::SUMMARIES), get(followed))
         // Notes and runs can be any number, and only programs of the user's own ask.
@@ -68,11 +72,17 @@ async fn notes_of(State(shared): State<Arc<Shared>>, Path(run): Path<String>) ->
 
 async fn add_notes(
     State(shared): State<Arc<Shared>>,
-    Json(NewNotes { notes }): Json<NewNotes>,
+    Json(NewNotes { notes, first }): Json<NewNotes>,
 ) -> Answer<Added> {
-    let added = shared.store.with(move |store| store.add_notes(notes)).await;
+    let is_any_new = notes.iter().any(|note| note.time.is_none());
+    let added = shared
+        .store
+        .with(move |store| store.add_notes(notes, first))
+        .await;
     let numbers = added.map_err(failed)?.map_err(refused)?;
-    shared.summaries.tell();
+    if is_any_new {
+        shared.summaries.tell();
+    }
     Ok(Json(Added { numbers }))
 }
 
@@ -104,6 +114,20 @@ async fn change_tree(
         .await;
     let trees = changed.map_err(failed)?.map_err(refused)?;
     Ok(Json(trees))
+}
+
+async fn add_summaries(
+    State(shared): State<Arc<Shared>>,
+    Path(tree): Path<String>,
+    Json(NewSummaries { summaries }): Json<NewSummaries>,
+) -> Answer<AddedSummaries> {
+    let tree = read(&tree)?;
+    let added = shared
+        .store
+        .with(move |store| store.add_summaries(tree, summaries))
+        .await;
+    let added = added.map_err(failed)?.map_err(refused)?;
+    Ok(Json(AddedSummaries { added }))
 }
 
 async fn summarising(State(shared): State<Arc<Shared>>) -> Answer<Summarising> {

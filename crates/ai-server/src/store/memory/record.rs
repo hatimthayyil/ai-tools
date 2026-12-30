@@ -26,6 +26,9 @@ pub struct Note {
     pub writer: Writer,
     #[serde(default)]
     pub place: Place,
+    /// The name of the store that it was first written to, if that is another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// A text that stands for a run of notes in a tree. It takes the place of the one that the tree had for
@@ -37,11 +40,16 @@ pub struct Summary {
     pub tree: TreeId,
     pub covers: Covers,
     pub text: String,
-    /// Every note and summary that its writer was shown.
-    pub made_from: Vec<Source>,
+    /// Every note and summary that its writer was shown. `None` where that is not known, as it is brought from
+    /// another store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_from: Option<Vec<Source>>,
     pub writer: Writer,
     /// When it was written. Its record is later than that where it is brought from another store.
     pub time: Timestamp,
+    /// The name of the store that it was first written to, if that is another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// Notes that follow one another.
@@ -65,8 +73,10 @@ pub enum Source {
 #[serde(deny_unknown_fields)]
 pub struct NewTree {
     pub id: TreeId,
-    /// The tree of which it is a copy, as that one is then. It becomes the one being built. `None` for the
-    /// first, which is made with the first note and is the current one.
+    /// The tree of which it is a copy, as that one is then. `None` for one that begins without a summary.
+    ///
+    /// The first tree is made with the first note and is the current one. A later one becomes the one being
+    /// built.
     pub copy_of: Option<TreeId>,
 }
 

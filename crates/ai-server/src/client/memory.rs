@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use super::{Client, Error};
 use crate::api::{
-    self, Added, Line, Lines, NewNote, NewNotes, Note, Notes, Outline, Request, Run, Runs,
-    Summarising, TreeChange, Trees,
+    self, Added, AddedSummaries, Line, Lines, NewNote, NewNotes, NewSummaries, NewSummary, Note,
+    Notes, Outline, Request, Run, Runs, Summarising, TreeChange, Trees,
 };
 
 impl Client {
@@ -18,8 +18,22 @@ impl Client {
     /// Adds notes to the memory, all or none, and tells their numbers. One that was added before keeps
     /// its number, so it is safe to ask again where no answer came.
     pub fn add_notes(&self, notes: Vec<NewNote>, limit: Duration) -> Result<Vec<u64>, Error> {
-        let Added { numbers } = self.post(api::NOTES, &NewNotes { notes }, limit)?;
+        let first = None;
+        let Added { numbers } = self.post(api::NOTES, &NewNotes { notes, first }, limit)?;
         Ok(numbers)
+    }
+
+    /// Adds notes that are to get the numbers from `first` on. It is an error, and none is added, if the memory
+    /// has another number of notes.
+    pub fn add_notes_from(
+        &self,
+        first: u64,
+        notes: Vec<NewNote>,
+        limit: Duration,
+    ) -> Result<(), Error> {
+        let first = Some(first);
+        self.post::<Added>(api::NOTES, &NewNotes { notes, first }, limit)?;
+        Ok(())
     }
 
     /// Every note of the memory.
@@ -52,6 +66,19 @@ impl Client {
     /// Changes the trees, and tells them as they are then.
     pub fn change_tree(&self, change: TreeChange, limit: Duration) -> Result<Trees, Error> {
         self.post(api::TREES, &change, limit)
+    }
+
+    /// Adds summaries that were written elsewhere to a tree, all or none, and tells how many were not there
+    /// before. It is safe to ask again where no answer came.
+    pub fn add_summaries(
+        &self,
+        tree: u64,
+        summaries: Vec<NewSummary>,
+        limit: Duration,
+    ) -> Result<usize, Error> {
+        let path = format!("{}/{tree}/summaries", api::TREES);
+        let AddedSummaries { added } = self.post(&path, &NewSummaries { summaries }, limit)?;
+        Ok(added)
     }
 
     /// How the writing of summaries goes, with the events from number `from` on, or without any.

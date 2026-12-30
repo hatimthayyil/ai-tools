@@ -20,7 +20,7 @@ use self::{
 };
 use super::{Change, Store, model::Model, record::Record};
 use crate::api::{
-    self, AnyId, NewNote, NoteId, Outline, Run, SummaryId, TreeChange, TreeId, Trees,
+    self, AnyId, NewNote, NewSummary, NoteId, Outline, Run, SummaryId, TreeChange, TreeId, Trees,
 };
 
 #[derive(Debug, PartialEq)]
@@ -50,12 +50,16 @@ pub struct Memory {
 #[derive(Debug, PartialEq)]
 struct Written {
     id: SummaryId,
+    /// The number of the tree.
+    tree: u64,
+    text: Arc<str>,
     writer: api::Writer,
     time: Timestamp,
     /// The line that it is of, whichever its tree.
     node: Node,
-    /// The summaries that it was made from. A note never changes, so those are left out.
-    made_from: Vec<usize>,
+    origin: Option<String>,
+    /// The summaries that it was made from, if that is known. A note never changes, so those are left out.
+    made_from: Option<Vec<usize>>,
 }
 
 impl Default for Memory {
@@ -80,14 +84,17 @@ impl Memory {
             MemoryRecord::Note(note) => self.add_note(note),
             MemoryRecord::Summary(summary) => self.add_summary(summary)?,
             MemoryRecord::NewTree(NewTree { id, copy_of }) => {
-                if self.building.is_some() || copy_of.is_none() != self.tree_ids.is_empty() {
+                if self.building.is_some() || copy_of.is_some() && self.tree_ids.is_empty() {
                     return Err(format!("the tree {id} cannot be made now"));
                 }
-                if let Some(other) = copy_of {
-                    let copy = self.tree(self.tree_number(other)?)?.clone();
-                    let number = self.tree_ids.len() as u64 + 1;
-                    self.trees.insert(number, copy);
-                    self.building = Some(number);
+                let made = self.tree_ids.len() as u64;
+                if made > 0 {
+                    let tree = match copy_of {
+                        Some(other) => self.tree(self.tree_number(other)?)?.clone(),
+                        None => self.without_summaries(),
+                    };
+                    self.trees.insert(made + 1, tree);
+                    self.building = Some(made + 1);
                 }
                 self.tree_ids.push(id);
             }
@@ -133,8 +140,9 @@ impl Memory {
             count: (last + 1).saturating_sub(first) as u64,
         });
         let node = node.ok_or("no line shows the notes that the summary covers")?;
+        let is_known = summary.made_from.is_some();
         let mut made_from = Vec::new();
-        for source in summary.made_from {
+        for source in summary.made_from.into_iter().flatten() {
             match source {
                 Source::Note(note) => {
                     self.number(note)?;
@@ -151,15 +159,19 @@ impl Memory {
         }
         let place = self.summaries.len();
         self.places.insert(summary.id, place);
+        let text: Arc<str> = on_one_line(&summary.text).into();
         self.summaries.push(Written {
             id: summary.id,
+            tree: number,
+            text: text.clone(),
             writer: summary.writer,
             time: summary.time,
+            origin: summary.origin,
             node,
-            made_from,
+            made_from: is_known.then_some(made_from),
         });
         let tree = self.trees.get_mut(&number).expect("it was seen");
-        tree.summarise(node, place, on_one_line(&summary.text).into());
+        tree.summarise(node, place, text);
         Ok(())
     }
 
@@ -171,7 +183,10 @@ impl Memory {
                 let (first, last) = self.ends(covers)?;
                 let covers = |&node: &Node| {
                     let ends = node.ends();
-                    ends.0 <= last && first <= ends.1
+                    // A note that fits on a line needs no other text, also where it was given one.
+                    let is_whole = node.power == 0
+                        && fitting(on_one_line(&self.notes[node.at].text)).is_some();
+                    ends.0 <= last && first <= ends.1 && !is_whole
                 };
                 let nodes = self.tree(number)?.nodes().map(|(node, _)| node);
                 nodes.filter(covers).collect()
@@ -180,6 +195,15 @@ impl Memory {
         let tree = self.trees.get_mut(&number).expect("it was seen");
         nodes.into_iter().for_each(|node| tree.rewrite(node));
         Ok(())
+    }
+
+    /// A tree that has the notes alone.
+    fn without_summaries(&self) -> Tree {
+        let mut tree = Tree::default();
+        for note in &self.notes {
+            tree.add_note(fitting(on_one_line(&note.text)));
+        }
+        tree
     }
 
     fn tree(&self, number: u64) -> Result<&Tree, String> {
@@ -238,12 +262,14 @@ impl Memory {
     fn trees(&self) -> Trees {
         let tree = |(&number, tree): (&u64, &Tree)| api::Tree {
             number,
+            id: self.tree_ids.get(number as usize - 1).copied(),
             stale: self.stale_count(tree),
             due: self.progress(number).map_or(0, |its| its.due.len() as u64),
         };
         Trees {
             current: self.current,
             building: self.building,
+            made: self.tree_ids.len().max(1) as u64,
             trees: self.trees.iter().map(tree).collect(),
         }
     }
@@ -296,6 +322,8 @@ impl Change<'_> {
     fn tree(&mut self, asked: TreeChange) -> Result<Result<(), String>> {
         let memory = &self.model.memory;
         let record = match asked {
+            TreeChange::New(id) if memory.tree_ids.contains(&id) => return Ok(Ok(())),
+            TreeChange::New(id) => MemoryRecord::NewTree(NewTree { id, copy_of: None }),
             TreeChange::Use(tree) | TreeChange::Drop(tree) => {
                 let tree = match memory.tree_id(tree) {
                     Ok(tree) => tree,
@@ -338,13 +366,23 @@ impl Change<'_> {
 
 impl Store {
     /// Adds notes to the memory, all of them or, where one is refused, none, and tells their numbers. One
-    /// that is there already, sent again by a client, keeps its number.
-    pub fn add_notes(&self, new: Vec<NewNote>) -> Result<Result<Vec<u64>, String>> {
+    /// that is there already, sent again by a client, keeps its number. `first` is the number that the next
+    /// note is to get, if only that will do.
+    pub fn add_notes(
+        &self,
+        new: Vec<NewNote>,
+        first: Option<u64>,
+    ) -> Result<Result<Vec<u64>, String>> {
         self.change(|change| {
             let mut now = now()?;
             let memory = &change.model.memory;
             let mut last = memory.notes.last().map(|note| note.time);
             let mut next = memory.notes.len();
+            if let Some(first) = first.filter(|first| *first != next as u64) {
+                return Ok(Err(format!(
+                    "the next note is number {next}, and not {first}"
+                )));
+            }
             let (mut adding, mut numbers) = (Vec::new(), Vec::new());
             for new in new {
                 if let Some(&number) = memory.numbers.get(&new.id) {
@@ -376,6 +414,7 @@ impl Store {
                     text: new.text,
                     writer: new.writer,
                     place: new.place,
+                    origin: new.origin,
                 });
             }
             if !adding.is_empty() && change.model.memory.tree_ids.is_empty() {
@@ -406,6 +445,61 @@ impl Store {
         })
     }
 
+    /// Adds summaries that were written elsewhere to the tree of this number, all of them or, where one is
+    /// refused, none. Tells how many of them were not there before.
+    pub fn add_summaries(&self, tree: u64, new: Vec<NewSummary>) -> Result<Result<usize, String>> {
+        self.change(|change| {
+            let memory = &change.model.memory;
+            let id = match memory.tree_id(tree) {
+                Ok(id) => id,
+                Err(why) => return Ok(Err(why)),
+            };
+            let mut adding = Vec::new();
+            for new in new {
+                if let Some(&place) = memory.places.get(&new.id) {
+                    if !memory.summaries[place].is(tree, &new) {
+                        return Ok(Err(format!(
+                            "the summary {} is there, and is another",
+                            new.id
+                        )));
+                    }
+                    continue;
+                }
+                if new.text.trim().is_empty() {
+                    return Ok(Err("a summary needs a text".to_owned()));
+                }
+                let covers = Node::of(new.run).and_then(|_| memory.covers(new.run));
+                let Some(covers) = covers else {
+                    return Ok(Err(format!("no line shows the notes {}", new.run)));
+                };
+                let summary = Summary {
+                    id: new.id,
+                    tree: id,
+                    covers,
+                    text: new.text,
+                    made_from: None,
+                    writer: new.writer,
+                    time: new.time,
+                    origin: new.origin,
+                };
+                adding.push((summary, new.is_stale));
+            }
+            let added = adding.len();
+            for (summary, is_stale) in adding {
+                let what = What::Summary(summary.id);
+                let mut records = vec![MemoryRecord::Summary(summary)];
+                if is_stale {
+                    records.push(MemoryRecord::Rewrite(Rewrite { tree: id, what }));
+                }
+                for record in records {
+                    let taken = change.remember(record)?;
+                    taken.map_err(anyhow::Error::msg)?;
+                }
+            }
+            Ok(Ok(added))
+        })
+    }
+
     /// The notes of `run` that are there, or every note.
     pub fn notes(&self, run: Option<Run>) -> Result<Vec<api::Note>> {
         self.read(|model| {
@@ -433,6 +527,18 @@ impl Store {
     }
 }
 
+impl Written {
+    /// Whether `new`, for the tree of this number, says what this does.
+    fn is(&self, tree: u64, new: &NewSummary) -> bool {
+        self.tree == tree
+            && Some(self.node) == Node::of(new.run)
+            && *self.text == *on_one_line(&new.text)
+            && self.writer == new.writer
+            && self.time == new.time
+            && self.origin == new.origin
+    }
+}
+
 /// The time to give to something that is recorded now: to the millisecond, as the times of records are.
 fn now() -> Result<Timestamp> {
     Ok(Timestamp::from_millisecond(
@@ -445,6 +551,7 @@ fn is_same(note: &Note, new: &NewNote) -> bool {
     note.text == new.text
         && note.writer == new.writer
         && note.place == new.place
+        && note.origin == new.origin
         && new.time.is_none_or(|time| time == note.time)
 }
 
@@ -462,6 +569,7 @@ fn told(model: &Model, note: &Note, number: usize) -> api::Note {
         place: note.place.clone(),
         time: note.time,
         device: device(model, note.id),
+        origin: note.origin.clone(),
     }
 }
 
@@ -475,6 +583,7 @@ fn line(model: &Model, tree: &Tree, run: Run) -> Option<api::Line> {
             writer: summary.writer.clone(),
             time: summary.time,
             device: device(model, summary.id),
+            origin: summary.origin.clone(),
         }
     };
     Some(api::Line {

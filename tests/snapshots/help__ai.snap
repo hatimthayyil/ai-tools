@@ -22,8 +22,7 @@ Commands:
   backup       Back up every harness's transcripts and ai's store with restic: a local repository,
                and a remote one if set.
   git          Git through GitButler's but, in plain text for agents: ai git status.
-  convert      Convert what an earlier ai kept elsewhere to ~/ai: your memory, and a project's
-               threads and settings.
+  convert      Convert what ai 0.21 kept as files to the store of ai's server: your memory.
   completions  Print a completion script for a shell: ai completions bash.
   help         Print this message or the help of the given subcommand(s)
 

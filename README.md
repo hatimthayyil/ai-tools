@@ -171,7 +171,7 @@ ai app                         # every project and its threads in a browser, to 
 ai git status                  # the GitButler workspace in plain text, from but status --json
 ai page <view>:<part>          # print one part of a long output
 ai commit                      # commit what waits to be committed to ~/ai
-ai convert                     # move what an earlier ai kept elsewhere into ~/ai
+ai convert                     # take the memory that ai 0.21 kept as files to the server's store
 ai completions <shell>         # print a completion script for bash, zsh, fish, elvish or powershell
 
 # In a Claude Code session

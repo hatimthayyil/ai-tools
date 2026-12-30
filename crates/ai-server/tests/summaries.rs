@@ -132,6 +132,7 @@ impl Here {
             writer: Writer::default(),
             place: Place::default(),
             time: None,
+            origin: None,
         };
         self.client
             .add_notes((0..count).map(note).collect(), LIMIT)

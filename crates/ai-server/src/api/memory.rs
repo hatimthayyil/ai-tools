@@ -96,6 +96,9 @@ pub struct Place {
 #[serde(deny_unknown_fields)]
 pub struct NewNotes {
     pub notes: Vec<NewNote>,
+    /// The number that the first is to get, if only that will do. They are refused where it would get another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<u64>,
 }
 
 /// A note to add. The client gives its id, so a note that is sent again is known for what it is.
@@ -108,9 +111,13 @@ pub struct NewNote {
     pub writer: Writer,
     #[serde(default)]
     pub place: Place,
-    /// When it was written, if that is not now. It is no earlier than the note before it.
+    /// When it was written, if that is not now. It is no earlier than the note before it. A note that has a
+    /// time is not new, and begins no summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<Timestamp>,
+    /// The name of the store that it was first written to, if that is another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// The answer to [`NewNotes`].
@@ -149,6 +156,8 @@ pub struct Note {
     pub time: Timestamp,
     /// The device that added it.
     pub device: String,
+    /// The name of the store that it was first written to, if that is another.
+    pub origin: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -175,6 +184,8 @@ pub struct Written {
     pub time: Timestamp,
     /// The device that added it.
     pub device: String,
+    /// The name of the store that it was first written to, if that is another.
+    pub origin: Option<String>,
 }
 
 /// One line that stands for a run of notes in a view.

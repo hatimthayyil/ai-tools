@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use super::{
     Memory, MemoryRecord, Source, Summary,
-    tree::{Node, Tree},
+    tree::{Line, Node, Tree},
 };
 use crate::{
     api::{Level, Run, SummaryId, Writer},
@@ -45,24 +45,37 @@ impl Memory {
     /// Nothing about it is kept in the records, so another rule can take the place of this one.
     pub fn state(&self, tree: &Tree) -> State {
         let mut stale: Vec<Vec<bool>> = Vec::new();
+        // The latest of the summaries that the text of each line is of.
+        let mut latest: Vec<Vec<Option<usize>>> = Vec::new();
         for (power, lines) in tree.lines().iter().enumerate() {
-            let is_stale = |node: Node| {
-                let line = tree.line(node).expect("the tree has it");
-                let Some(summary) = line.summary else {
-                    return power > 0
-                        && node.halves().iter().any(|half| stale[half.power][half.at]);
+            let state = |(at, line): (usize, &Line)| {
+                let halves = match power {
+                    0 => None,
+                    _ => Some(Node { power, at }.halves()),
                 };
-                let mut sources = self.summaries[summary].made_from.iter();
-                line.is_to_rewrite
-                    || sources.any(|&source| {
+                let halves = halves.iter().flatten();
+                let mut are_stale = halves.clone().map(|half| stale[half.power][half.at]);
+                let of_halves = halves
+                    .map(|half| latest[half.power][half.at])
+                    .max()
+                    .flatten();
+                let Some(summary) = line.summary else {
+                    return (are_stale.any(|is_stale| is_stale), of_halves);
+                };
+                let is_outdated = match &self.summaries[summary].made_from {
+                    Some(sources) => sources.iter().any(|&source| {
                         let node = self.summaries[source].node;
                         let holds = tree.line(node).and_then(|line| line.summary) == Some(source);
                         !holds || stale[node.power][node.at]
-                    })
+                    }),
+                    // It is taken to be made from its halves, as they were then.
+                    None => are_stale.any(|is_stale| is_stale) || of_halves > Some(summary),
+                };
+                (line.is_to_rewrite || is_outdated, Some(summary))
             };
-            let of = (0..lines.len()).map(|at| is_stale(Node { power, at }));
-            let of = of.collect();
-            stale.push(of);
+            let (is_stale, its_latest) = lines.iter().enumerate().map(state).unzip();
+            stale.push(is_stale);
+            latest.push(its_latest);
         }
         State { stale }
     }
@@ -98,8 +111,7 @@ impl Memory {
     /// How many summaries of a tree are out of date.
     pub fn stale_count(&self, tree: &Tree) -> u64 {
         let state = self.state(tree);
-        let is_stale = |(node, line): &(Node, &_)| {
-            let line: &super::tree::Line = line;
+        let is_stale = |(node, line): &(Node, &Line)| {
             line.summary.is_some() && state.stale[node.power][node.at]
         };
         tree.nodes().filter(is_stale).count() as u64
@@ -218,9 +230,10 @@ impl Store {
                 tree,
                 covers,
                 text,
-                made_from: due.made_from,
+                made_from: Some(due.made_from),
                 writer,
                 time: super::now()?,
+                origin: None,
             }))
         })
     }
