@@ -1,0 +1,21 @@
+.github/workflows/ci.yml
+  s_aa9be30ebc08cb::t_544c4983c2228c 21
+nix/checks.nix
+  s_aa9be30ebc08cb::t_57a9efc79b7a7a 45,47-49,51-53,55-66,73-87,89-100,108,111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3436ead6910babb4fb2a1d4ffbf5115795599462",
+  "prompts": {},
+  "sessions": {
+    "s_aa9be30ebc08cb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "02c0b06e-4680-4efa-acb0-fabc87fc3c93",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Hatim Thayyil <hatim@thayyil.net>"
+    }
+  }
+}
