@@ -1,69 +1,26 @@
-# kache, a compiler cache for the dependencies: a crate, C file or build script compiled in one
-# checkout is not compiled again in the next. Our own packages are always compiled. Where the cache
-# and the build folder are is each machine's choice, in devenv.local.nix.
-{
-  pkgs,
-  lib,
-  config,
-  ...
-}:
+# Our settings for kache, the compiler cache for the dependencies: a crate, C file or build script
+# compiled in one checkout is not compiled again in the next. Our own packages are always compiled.
+# kache itself comes from dev/envs/kache (devenv.yaml). Where the cache is and how large it may grow
+# is each machine's choice, in /etc/kache/config.toml. kache does not read ~/.config/kache/config.toml
+# here, because KACHE_CONFIG names this file instead.
+{ pkgs, ... }:
 let
-  # The release's binary: nixpkgs has an older version without fixes we need, and kache's own flake
-  # would compile it here. An update changes `version` and `hash`, and checks that the settings
-  # below still exist, since kache ignores a key it does not know.
-  kache = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
-    pname = "kache-bin";
-    version = "2.6.0";
-    src = pkgs.fetchurl {
-      url = "https://github.com/kunobi-ninja/kache/releases/download/v${finalAttrs.version}/kache-x86_64-unknown-linux-musl.tar.gz";
-      hash = "sha256-h3fx7YTwSllR4dVWWZ5atfvSXOf1R+MkqTkrfILblY8=";
-    };
-    sourceRoot = ".";
-    dontBuild = true;
-    dontStrip = true;
-    dontPatchELF = true;
-    installPhase = "install -Dm755 -t $out/bin kache kache-engine";
-  });
-
+  # kache ignores a key it does not know: when dev brings a newer kache, check that these exist.
   settings = (pkgs.formats.toml { }).generate "kache.toml" {
     cache = {
       local_only = true;
-      local_max_size = "20GiB";
       # Our own packages never enter the cache: cargo sets the variable for the packages it was
       # asked to build, and compiles only our own code incrementally.
       bypass_env = [ "CARGO_PRIMARY_PACKAGE" ];
       bypass_argv = [ "incremental=" ];
       preserve_incremental = true;
-      # Nothing is copied from another checkout's build folder, and no build folder is cleaned.
+      # Nothing is copied from another checkout's build folder.
       seed_new_targets = false;
       seed_incremental = false;
       adaptive_incremental = false;
-      auto_clean_orphaned_targets = false;
-      auto_clean_unused_units_days = 0;
-      auto_clean_outdated_units = false;
-      auto_share_target_files = false;
     };
   };
-
-  salt = toString config.languages.rust.toolchainPackage;
 in
-# The binary is for this system only. On others the shell has no wrapper and builds are not cached.
-lib.mkIf (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
-  packages = [ kache ];
-
-  env = {
-    RUSTC_WRAPPER = "${kache}/bin/kache";
-    KACHE_CONFIG = "${settings}";
-    KACHE_KEY_SALT = salt;
-    # devenv gives each checkout its own library path and random seed in the linker's and the C
-    # compiler's flags. kache keys on the linker's, so another checkout would find little in the cache.
-    NIX_NO_SELF_RPATH = "1";
-    NIX_OUTPATH_USED_AS_RANDOM_SEED = "/nix/store/aitoolsdev";
-  };
-
-  # kache leaves the C compiler's flags out of its keys for C code and build scripts, so a changed
-  # header folder would return an old object. In the salt, a change of these flags refills the cache.
-  enterShell = ''
-    export KACHE_KEY_SALT="${salt} $NIX_CFLAGS_COMPILE"
-  '';
+{
+  env.KACHE_CONFIG = "${settings}";
 }
