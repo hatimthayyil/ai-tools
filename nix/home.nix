@@ -26,8 +26,11 @@ in
 
   options.services.ai-tools = {
     backup.enable = lib.mkEnableOption "backing up every harness's transcripts with restic, again and again, as [backup] in ~/.ai/ai.toml sets it";
-    # Off by default: no command needs the server yet.
-    server.enable = lib.mkEnableOption "the server of ai for ~/.ai, from login on";
+    # Commands ask the server for the memory, so it runs wherever ai is installed.
+    server.enable = lib.mkEnableOption "the server of ai for ~/.ai, from login on" // {
+      default = cfg.enable;
+      defaultText = lib.literalExpression "config.programs.ai-tools.enable";
+    };
   };
 
   config = lib.mkMerge [
