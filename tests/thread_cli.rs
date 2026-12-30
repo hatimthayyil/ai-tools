@@ -1609,6 +1609,7 @@ fn a_command_is_for_the_session_the_environment_names_of_either_harness() {
 #[test]
 fn a_session_of_both_harnesses_is_refused_until_harness_says_which() {
     let s = Sandbox::new();
+    let _server = common::server(&s.homes());
     assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     s.rollout(&codex_fixture("plain.jsonl"));
@@ -2736,6 +2737,7 @@ fn ends(mut c: Command, what: &str) -> Output {
 #[test]
 fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
     let s = Sandbox::new();
+    let _server = common::server(&s.homes());
     assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
@@ -2848,6 +2850,7 @@ fn a_view_only_reads_the_thread_and_leaves_the_store_as_it_was() {
 #[test]
 fn ai_view_prints_the_whole_memory_then_a_thread() {
     let s = Sandbox::new();
+    let _server = common::server(&s.homes());
     let memory = |args: &[&str]| s.top(None, &[&["memory"][..], args].concat());
     assert_eq!(code(&s.top(None, &["init"])), 0);
     for k in 0..80 {
@@ -2948,6 +2951,7 @@ fn ai_view_prints_the_whole_memory_then_a_thread() {
 #[test]
 fn ai_view_lists_the_projects_threads_when_there_are_several() {
     let s = Sandbox::new();
+    let _server = common::server(&s.homes());
     assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
@@ -3025,6 +3029,7 @@ fn ai_view_lists_the_projects_threads_when_there_are_several() {
 #[test]
 fn ai_view_lists_each_threads_description_after_its_turns() {
     let s = Sandbox::new();
+    let _server = common::server(&s.homes());
     assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &talk(2, |k| format!("question {k}")));
     ok(
@@ -4480,6 +4485,7 @@ fn a_project_folder_with_a_dot_is_refused_until_renamed() {
 #[test]
 fn a_mistake_in_any_threads_table_stops_the_commands_that_read_them_alone() {
     let s = Sandbox::new();
+    let _server = common::server(&s.homes());
     assert_eq!(code(&s.top(None, &["init"])), 0);
     s.transcript("s-1", &ran_in(&fixture("plain.jsonl"), &s.repo()));
     ok(
@@ -5421,6 +5427,7 @@ fn a_projects_name_held_by_another_project_is_refused() {
 #[test]
 fn a_project_whose_name_another_holds_reads_its_settings_and_only_its_threads_fail() {
     let s = Sandbox::new();
+    let _server = common::server(&s.homes());
     assert_eq!(code(&s.top(None, &["init"])), 0);
     let held = Project::find(&s.homes(), &s.repo()).unwrap().unwrap().id;
     let other = s.root.join("elsewhere/repo");
@@ -6779,6 +6786,7 @@ fn head_and_turns(view: &str) -> (&str, &str) {
 #[test]
 fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
     let s = Sandbox::new();
+    let _server = common::server(&s.homes());
     assert_eq!(code(&s.top(None, &["init"])), 0);
     let (pair, paired) = (
         "This thread is the pair of thread",
@@ -6876,6 +6884,7 @@ fn a_pair_and_its_parent_are_each_told_their_part_in_their_views() {
 #[test]
 fn a_view_tells_a_reader_elsewhere_whose_the_thread_is() {
     let s = Sandbox::new();
+    let _server = common::server(&s.homes());
     assert_eq!(code(&s.top(None, &["init"])), 0);
     for (session, name) in [("s-1", "dev"), ("s-2", "other")] {
         s.transcript(session, &talk(2, |k| format!("{name} {k}")));
@@ -6942,6 +6951,7 @@ fn a_view_tells_a_reader_elsewhere_whose_the_thread_is() {
 #[test]
 fn ai_view_says_of_a_thread_read_from_elsewhere_that_it_holds_nothing() {
     let s = Sandbox::new();
+    let _server = common::server(&s.homes());
     assert_eq!(code(&s.top(None, &["init"])), 0);
     let whole = |session: Option<&str>, args: &[&str]| {
         let o = s.top(session, &[&["view", "--whole"][..], args].concat());
@@ -6996,6 +7006,7 @@ fn ai_view_says_of_a_thread_read_from_elsewhere_that_it_holds_nothing() {
 #[test]
 fn a_pair_without_a_description_is_listed_as_its_parent_s() {
     let s = Sandbox::new();
+    let _server = common::server(&s.homes());
     assert_eq!(code(&s.top(None, &["init"])), 0);
     for name in ["coding", "coding.pair", "coding.x"] {
         assert_eq!(code(&s.ai(&["new", name])), 0, "{name}");
@@ -7891,13 +7902,9 @@ fn rename_names_each_running_session_that_keeps_its_old_name() {
 /// The project id a store trace pins in the project's `ai.toml`.
 const TRACE_ID: &str = "project_01m5h1sxw1eh2rcnjyd5hb8fy4";
 
-/// The memory origin a store trace pins in `~/.ai/memory/origin`.
-const TRACE_ORIGIN: &str = "TRACE0";
-
 impl Sandbox {
     /// A [bare](Sandbox::bare) sandbox for a store trace: its summarisers make one call at a
-    /// time, its memory's origin is [`TRACE_ORIGIN`], and its `claude` answers as the compactor
-    /// at once.
+    /// time, and its `claude` answers as the compactor at once.
     fn traced() -> Sandbox {
         let s = Sandbox::bare();
         fs::write(
@@ -7905,9 +7912,6 @@ impl Sandbox {
             "[thread]\nsummarise-in-background = false\n\n[memory]\nsummarise-in-background = false\n\n[summariser]\njobs = 1\n",
         )
         .unwrap();
-        let machine = s.homes().machine.join("memory");
-        fs::create_dir_all(&machine).unwrap();
-        fs::write(machine.join("origin"), format!("{TRACE_ORIGIN}\n")).unwrap();
         s.fake_compactor("0");
         s
     }
@@ -7920,20 +7924,10 @@ impl Sandbox {
         stdout(&o)
     }
 
-    /// [`Sandbox::traced_run`] for a command whose commits a committer makes in the background.
-    /// While it runs, the test holds the lock a running committer holds, so it starts none; then
-    /// `ai commit` makes one commit of all it asked for, in the order asked. So how its asks are
-    /// committed does not depend on when a committer would have started.
-    fn traced_later(&self, dir: &Path, session: Option<&str>, args: &[&str]) -> String {
-        let committer = self.homes().repo.join(".git/ai-committer.lock");
-        let held = ai_tools::file::lock(&committer).unwrap();
-        let o = self.traced_output(dir, session, args);
-        drop(held);
-        self.traced_run(dir, None, &["commit"]);
-        stdout(&o)
-    }
-
-    /// [`Sandbox::traced_later`] for `ai thread hook claude` with `event` on stdin.
+    /// [`Sandbox::traced_run`] for `ai thread hook claude` with `event` on stdin, whose commits a committer
+    /// makes in the background. While it runs, the test holds the lock a running committer holds, so it
+    /// starts none; then `ai commit` makes one commit of all it asked for, in the order asked. So how its
+    /// asks are committed does not depend on when a committer would have started.
     fn traced_hook(&self, dir: &Path, event: Value) -> String {
         let committer = self.homes().repo.join(".git/ai-committer.lock");
         let held = ai_tools::file::lock(&committer).unwrap();
@@ -7986,7 +7980,10 @@ impl Trace<'_> {
         let home = self.sandbox.root.join("home");
         let mut entries = Vec::new();
         for top in ["ai", ".ai"] {
-            walk(&home, &home.join(top), &mut entries);
+            // The notes alone have no `~/ai`.
+            if home.join(top).is_dir() {
+                walk(&home, &home.join(top), &mut entries);
+            }
         }
         let mut logs = Vec::new();
         for repo in ["ai", ".ai/notes"] {
@@ -8229,31 +8226,10 @@ fn store_trace_of_a_thread_moved_to_another_project() {
 }
 
 #[test]
-fn store_trace_of_the_memory_and_the_notes() {
+fn store_trace_of_the_notes() {
     let s = Sandbox::traced();
     let trace = Trace::begin(&s);
-    let memory = |args: &[&str]| s.traced_later(&s.root, None, &[&["memory"], args].concat());
     let notes = |args: &[&str]| s.traced_run(&s.root, None, &[&["notes"], args].concat());
-
-    s.traced_run(&s.root, None, &["init"]);
-    let import = s.root.join("out/import.txt");
-    let dated = |day: &str, text: &str| format!("2026-01-{day} {text} {}\n", "y".repeat(250));
-    fs::write(
-        &import,
-        dated("02", "imported one") + &dated("03", "imported two"),
-    )
-    .unwrap();
-    memory(&["import", import.to_str().unwrap()]);
-    for i in 0..2 {
-        memory(&["note", &format!("note {i} {}", "z".repeat(250))]);
-    }
-    memory(&["build"]);
-    memory(&["tree", "rebuild"]);
-    insta::assert_snapshot!("store_trace_memory_rebuilding", trace.now());
-
-    memory(&["build"]);
-    memory(&["tree", "use", "2"]);
-    memory(&["tree", "drop", "1"]);
 
     let add = |topic: &str, title: &str, text: &str| {
         let flags = ["--title", title, "--confidence", "verified"];
@@ -8279,7 +8255,7 @@ fn store_trace_of_the_memory_and_the_notes() {
     notes(&["mv", &light, "physics.gr"]);
     notes(&["link", &light, &decoherence]);
     notes(&["build"]);
-    insta::assert_snapshot!("store_trace_memory_and_notes_end", trace.now());
+    insta::assert_snapshot!("store_trace_notes_end", trace.now());
 }
 
 /// Parallel first writes of a project's threads on a machine without `~/ai`: each makes its

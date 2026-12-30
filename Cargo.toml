@@ -24,7 +24,6 @@ anstyle = "1.0.14"
 anyhow = "1.0.104"
 app-core = { path = "crates/app-core" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
-backon = { version = "1.6.0", default-features = false, features = ["std"] }
 bytesize = "2.7.0"
 clap = { version = "4.6.7", features = ["derive", "string", "wrap_help"] }
 # Pinned exactly: `unstable-dynamic`, the completion engine `ai` runs on each Tab, may change in any release.

@@ -1,58 +1,63 @@
 //! The sequences of `spec/index_replay.qnt` on a memory, as [`crate::index::replay`] repeats them.
 
+use std::time::Duration;
+
+use ai_server::{
+    api::{NewNote, NoteId, Place, Writer},
+    client::Client,
+    server::Server,
+    summaries::Setup,
+};
 use anyhow::ensure;
 use quint_connect::{Result, quint_test};
 use tempfile::TempDir;
 
 use crate::{
-    file,
     index::{
         self, Asked,
         replay::{Example, Replay, Span, Store},
     },
-    memory::{Append, Init, Kind, Message, Site, Snapshot},
-    repo,
+    memory::{Memory, Message},
+    server,
     settings_file::Homes,
 };
 
 /// A memory, whose notes are each one piece.
-struct Memory {
+struct Served {
+    client: Client,
+    read: Option<Vec<Message>>,
+    _server: Server,
     _dir: TempDir,
-    /// Held, so that a note starts no program to commit it: that program would be the tests.
-    _committer: file::Lock,
-    /// Leaked, since what was read refers to it.
-    store: &'static crate::memory::Store,
-    read: Option<Snapshot<'static>>,
 }
 
-impl Store for Memory {
+impl Store for Served {
     fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let homes = Homes::at(dir.path());
-        repo::ensure(&homes.repo).unwrap();
-        let committer = repo::git_dir(&homes.repo).join("ai-committer.lock");
-        let committer = file::lock(&committer).unwrap();
-        let (store, _) = Init.apply(&Site(homes)).unwrap();
-        Memory {
-            _dir: dir,
-            _committer: committer,
-            store: Box::leak(Box::new(store)),
+        Served {
+            _server: server::start_with(&homes, Setup::none()).unwrap(),
+            client: Client::new(&homes.machine).unwrap(),
             read: None,
+            _dir: dir,
         }
     }
 
     fn add(&mut self, pieces: &[String]) -> Result<()> {
         ensure!(pieces.len() == 1, "A note of a memory is one piece.");
-        let note = Append {
-            msg: "note".into(),
-            items: vec![Message::new(Kind::Note, &pieces[0])],
+        let note = NewNote {
+            id: NoteId::new(),
+            text: pieces[0].clone(),
+            writer: Writer::default(),
+            place: Place::default(),
+            time: None,
+            origin: None,
         };
-        note.apply(self.store)?;
+        self.client.add_notes(vec![note], Duration::from_secs(30))?;
         Ok(())
     }
 
     fn read(&mut self) -> Result<()> {
-        self.read = Some(self.store.snapshot()?);
+        self.read = Some(Memory::of(&self.client).messages()?);
         Ok(())
     }
 
@@ -64,8 +69,8 @@ impl Store for Memory {
     }
 
     fn answer(&self, asked: &Asked, example: &Example) -> Result<Option<index::Answer>> {
-        let messages = super::messages(self.read.as_ref().unwrap())?;
-        Ok(Some(super::answer(&messages, asked, |notes| {
+        let messages = self.read.as_ref().unwrap();
+        Ok(Some(super::answer(messages, asked, |notes| {
             example.index(notes)
         })))
     }
@@ -78,5 +83,5 @@ impl Store for Memory {
     max_samples = 1
 )]
 fn the_memory_answers_as_specified() -> impl quint_connect::Driver {
-    Replay::<Memory>::new()
+    Replay::<Served>::new()
 }

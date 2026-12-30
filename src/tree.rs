@@ -79,32 +79,6 @@ impl fmt::Display for Coord {
     }
 }
 
-/// Every node whose span overlaps leaves `[a, b)` of a tree over `t` leaves: the leaves, then
-/// the summaries above them.
-pub fn overlapping(a: u64, b: u64, t: u64) -> Vec<Coord> {
-    let mut out = Vec::new();
-    for l in 0..LEVELS {
-        if 1u64 << l > t {
-            break;
-        }
-        for i in (a >> l)..=((b - 1) >> l) {
-            out.push(Coord::new(l, i));
-        }
-    }
-    out
-}
-
-/// The summaries that cover `c` in a tree over `t` leaves, lowest first.
-pub fn ancestors(c: Coord, t: u64) -> Vec<Coord> {
-    let mut out = Vec::new();
-    let mut p = c.parent();
-    while p.end() <= t {
-        out.push(p);
-        p = p.parent();
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,41 +102,5 @@ mod tests {
         for bad in ["", "+1", "1+", "-1+2", "a+b", "1+2+3"] {
             assert_eq!(Coord::parse(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn ranges_mark_the_notes_and_the_summaries_above_them() {
-        assert_eq!(
-            overlapping(5, 10, 16),
-            [
-                Coord::leaf(5),
-                Coord::leaf(6),
-                Coord::leaf(7),
-                Coord::leaf(8),
-                Coord::leaf(9),
-                Coord::new(1, 2),
-                Coord::new(1, 3),
-                Coord::new(1, 4),
-                Coord::new(2, 1),
-                Coord::new(2, 2),
-                Coord::new(3, 0),
-                Coord::new(3, 1),
-                Coord::new(4, 0),
-            ]
-        );
-        assert_eq!(
-            overlapping(5, 6, 6),
-            [Coord::leaf(5), Coord::new(1, 2), Coord::new(2, 1)]
-        );
-        assert_eq!(
-            ancestors(Coord::leaf(5), 16),
-            [
-                Coord::new(1, 2),
-                Coord::new(2, 1),
-                Coord::new(3, 0),
-                Coord::new(4, 0)
-            ]
-        );
-        assert_eq!(ancestors(Coord::leaf(5), 6), [Coord::new(1, 2)]);
     }
 }
