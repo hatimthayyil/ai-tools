@@ -1,19 +1,11 @@
 # yaml-language-server: $schema=https://devenv.sh/devenv.schema.json
 inputs:
-  # Its environments bring nixpkgs and rust-overlay, and refuse others.
+  # Its environments bring nixpkgs, rust-overlay, git-hooks and treefmt-nix, all pinned in dev;
+  # envs/base refuses a project's own copy that differs.
   dev:
     url: github:hatimthayyil/dev
-  git-hooks:
-    url: github:cachix/git-hooks.nix
-    inputs:
-      nixpkgs:
-        follows: nixpkgs
-  treefmt-nix:
-    url: github:numtide/treefmt-nix
-    inputs:
-      nixpkgs:
-        follows: nixpkgs
 imports:
+  - dev/envs/base
   - dev/envs/kache
   - dev/envs/quint
   - dev/envs/rust

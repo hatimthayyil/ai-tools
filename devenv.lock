@@ -2,15 +2,17 @@
   "nodes": {
     "dev": {
       "inputs": {
+        "git-hooks": "git-hooks",
         "nixpkgs": "nixpkgs",
-        "rust-overlay": "rust-overlay"
+        "rust-overlay": "rust-overlay",
+        "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1798678095,
-        "narHash": "sha256-FIwCPjm4zM/XnRQbw8Uaf/c+qTmWALYKtrD6jonn9rk=",
+        "lastModified": 1798681205,
+        "narHash": "sha256-Kz4ppLRPN8S3R82yQUB0wMfrWqx6yAL24KBgnL0jlII=",
         "owner": "hatimthayyil",
         "repo": "dev",
-        "rev": "ad754f998455c2842b499ba7f71b3a7a0d14335e",
+        "rev": "93542ae283c23129fc92589a1e4728d8e4940927",
         "type": "github"
       },
       "original": {
@@ -56,6 +58,7 @@
       "inputs": {
         "flake-compat": "flake-compat",
         "nixpkgs": [
+          "dev",
           "nixpkgs"
         ]
       },
@@ -93,7 +96,10 @@
       "inputs": {
         "dev": "dev",
         "devenv": "devenv",
-        "git-hooks": "git-hooks",
+        "git-hooks": [
+          "dev",
+          "git-hooks"
+        ],
         "nixpkgs": [
           "dev",
           "nixpkgs"
@@ -102,7 +108,10 @@
           "dev",
           "rust-overlay"
         ],
-        "treefmt-nix": "treefmt-nix"
+        "treefmt-nix": [
+          "dev",
+          "treefmt-nix"
+        ]
       }
     },
     "rust-overlay": {
@@ -129,6 +138,7 @@
     "treefmt-nix": {
       "inputs": {
         "nixpkgs": [
+          "dev",
           "nixpkgs"
         ]
       },
