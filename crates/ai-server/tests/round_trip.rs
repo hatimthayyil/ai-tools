@@ -7,7 +7,8 @@ use ai_server::{
     Snapshots,
     api::{
         BranchId, HarnessOperation, Item, ItemId, ListedThread, NewSession, NewTurn, OnThread,
-        Operation, OperationId, ProjectId, SegmentId, SessionId, ThreadId, ThreadOperation, TurnId,
+        Operation, OperationId, Portion, ProjectId, SegmentId, SessionId, ThreadId,
+        ThreadOperation, TurnId,
     },
     client::{Client, Error},
     server,
@@ -99,9 +100,10 @@ fn a_client_writes_and_reads_threads_and_has_them_exported() {
     let turn = &told.branches[0].stack[0].turns[0];
     assert_eq!((&*turn.addresses[0], &turn.items), ("b0.0", &vec![item.id]));
     let at = "b0.0.0".parse().unwrap();
-    let items = client.items_at(thread, at, LIMIT).unwrap();
-    assert_eq!(items, slice::from_ref(&item));
-    assert_eq!(client.item(item.id, LIMIT).unwrap(), item);
+    let items = client.items_at(thread, at, Portion::default(), LIMIT);
+    let told = client.item(item.id, LIMIT).unwrap();
+    assert_eq!((told.id, &told.content), (item.id, &item.content));
+    assert_eq!(items.unwrap().items, [told]);
     let missing = client.item(ItemId::new(), LIMIT).unwrap_err();
     assert!(
         matches!(&missing, Error::Refused { status, .. } if status.as_u16() == 404),

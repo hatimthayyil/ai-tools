@@ -200,47 +200,14 @@ impl Store {
         self.read(|model| Ok(model.told(id)))
     }
 
-    pub fn item(&self, id: ItemId) -> Result<Option<Item>> {
-        Ok(self
-            .items(|_| Some(vec![id]))?
-            .and_then(|mut items| items.pop()))
+    /// The ids of the items at an address of a thread; `None` if nothing is there.
+    pub fn items_at(&self, thread: ThreadId, address: Address) -> Result<Option<Vec<ItemId>>> {
+        self.read(|model| Ok(model.items_at(thread, address)))
     }
 
-    /// The items at an address of a thread; `None` if nothing is there, or no turn or item.
-    pub fn items_at(&self, thread: ThreadId, address: Address) -> Result<Option<Vec<Item>>> {
-        self.items(|model| model.items_at(thread, address))
-    }
-
-    /// The items that `choose` names, with their contents. `None` if it names none, or one that is not
-    /// there. While it reads the contents, it holds up no write, and no write holds it up.
-    fn items(
-        &self,
-        choose: impl FnOnce(&Model) -> Option<Vec<ItemId>>,
-    ) -> Result<Option<Vec<Item>>> {
-        let records: Option<Vec<_>> = self.read(|model| {
-            Ok(choose(model).and_then(|ids| {
-                let record = |id: ItemId| {
-                    let (device, sequence_number) = model.record_of(id)?;
-                    Some((id, device.to_owned(), sequence_number))
-                };
-                ids.into_iter().map(record).collect()
-            }))
-        })?;
-        let Some(records) = records else {
-            return Ok(None);
-        };
+    pub fn item_reader(&self) -> Result<ItemReader<'_>> {
         let db = reader(&self.path)?;
-        let mut select = db.prepare(RECORD)?;
-        let mut items = Vec::new();
-        for (id, device, sequence_number) in records {
-            let (kind, body): (String, String) =
-                select.query_row((&device, sequence_number), |row| row.try_into())?;
-            items.push(match Record::read(&kind, &body)?.into_item() {
-                Some(item) => item,
-                None => bail!("Record {sequence_number} of {device} does not make the item {id}."),
-            });
-        }
-        Ok(Some(items))
+        Ok(ItemReader { store: self, db })
     }
 
     /// What `look` finds in the model. It waits for a write under way, and a write waits for it.
@@ -256,6 +223,44 @@ impl Store {
             None => Model::read(&reader(&self.path)?)?,
         };
         look(held.insert(model))
+    }
+}
+
+/// Reads one item after another. It holds up no write for longer than it takes to look something up.
+pub struct ItemReader<'a> {
+    store: &'a Store,
+    db: Connection,
+}
+
+/// An item, and the session that it is of, as its harness names it.
+pub struct HeldItem {
+    pub item: Item,
+    pub harness: String,
+    pub key: String,
+}
+
+impl ItemReader<'_> {
+    /// `None` if there is no such item.
+    pub fn read(&self, id: ItemId) -> Result<Option<HeldItem>> {
+        let record = self.store.read(|model| {
+            let record = model.record_of(id);
+            Ok(record.map(|(device, sequence_number)| (device.to_owned(), sequence_number)))
+        })?;
+        let Some((device, sequence_number)) = record else {
+            return Ok(None);
+        };
+        let (kind, body): (String, String) =
+            self.db
+                .query_row(RECORD, (&device, sequence_number), |row| row.try_into())?;
+        let Some((session, item)) = Record::read(&kind, &body)?.into_item() else {
+            bail!("Record {sequence_number} of {device} does not make the item {id}.");
+        };
+        let of = self.store.read(|model| {
+            let of = model.harness_of(session);
+            Ok(of.map(|(harness, key)| (harness.to_owned(), key.to_owned())))
+        })?;
+        let (harness, key) = of.with_context(|| format!("There is no session {session}"))?;
+        Ok(Some(HeldItem { item, harness, key }))
     }
 }
 

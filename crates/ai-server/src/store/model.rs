@@ -563,23 +563,25 @@ impl Model {
         Some(told.thread(named))
     }
 
-    /// The items at an address of a thread: that item, or all of that turn, or of each in the run. `None`
-    /// if the thread does not have all of them, or the address is of a whole branch or sidethread.
+    /// The items at an address of a thread: that item, or all of that turn, branch or sidethread, or of each
+    /// in the run. `None` if the thread does not have all of them.
     pub fn items_at(&self, thread: ThreadId, address: Address) -> Option<Vec<api::ItemId>> {
         let thread = &self.threads.get(&self.ids.known(thread)?)?.thread;
-        let (first, turns, first_item, items) = match address {
-            Address::Branch(_) | Address::Sidethread(_) => return None,
-            Address::Turn(turn) => (turn, 1, 0, None),
-            Address::Turns(run) => (run.first(), run.how_many(), 0, None),
-            Address::Item(item) => (item.turn, 1, item.number, Some(1)),
-            Address::Items(run) => (
-                run.first().turn,
-                1,
-                run.first().number,
-                Some(run.how_many()),
-            ),
+        let (turns, first_item, items) = match address {
+            Address::Branch(count) => (turns_on(thread, Place::Branch(count))?.collect(), 0, None),
+            Address::Sidethread(count) => {
+                let turns = turns_on(thread, Place::Sidethread(count))?;
+                (turns.collect(), 0, None)
+            }
+            Address::Turn(turn) => (turns_at(thread, turn, 1)?, 0, None),
+            Address::Turns(run) => (turns_at(thread, run.first(), run.how_many())?, 0, None),
+            Address::Item(item) => (turns_at(thread, item.turn, 1)?, item.number, Some(1)),
+            Address::Items(run) => {
+                let first = run.first();
+                let turns = turns_at(thread, first.turn, 1)?;
+                (turns, first.number, Some(run.how_many()))
+            }
         };
-        let turns = turns_at(thread, first, turns)?;
         let all = turns.iter().flat_map(|turn| &turn.items);
         let chosen: Vec<_> = all
             .skip(first_item)
@@ -716,26 +718,25 @@ fn branches(thread: &Thread) -> impl Iterator<Item = &Branch> {
 
 /// The turn with this address and those after it, `how_many` in all.
 fn turns_at(thread: &Thread, first: TurnAddress, how_many: usize) -> Option<Vec<&Turn>> {
-    fn take<'a>(
-        turns: impl Iterator<Item = &'a Turn>,
-        first: usize,
-        how_many: usize,
-    ) -> Vec<&'a Turn> {
-        turns.skip(first).take(how_many).collect()
-    }
-    let turns = match first.on {
-        Place::Trunk => take(turns_on_trunk(&thread.trunk), first.number, how_many),
+    let turns = turns_on(thread, first.on)?.skip(first.number);
+    let turns: Vec<_> = turns.take(how_many).collect();
+    (turns.len() == how_many).then_some(turns)
+}
+
+/// The turns that have numbers there, in order; `None` if there is no such branch or sidethread.
+fn turns_on(thread: &Thread, on: Place) -> Option<Box<dyn Iterator<Item = &Turn> + '_>> {
+    Some(match on {
+        Place::Trunk => Box::new(turns_on_trunk(&thread.trunk)),
         Place::Branch(count) => {
             let branch = branches(thread).find(|branch| branch.count == count)?;
-            take(own_turns_of(&thread.trunk, branch), first.number, how_many)
+            Box::new(own_turns_of(&thread.trunk, branch))
         }
         Place::Sidethread(count) => {
             let mut sidethreads = thread.sidethreads.values();
             let sidethread = sidethreads.find(|sidethread| sidethread.count == count)?;
-            take(sidethread.segment.turns.iter(), first.number, how_many)
+            Box::new(sidethread.segment.turns.iter())
         }
-    };
-    (turns.len() == how_many).then_some(turns)
+    })
 }
 
 /// The addresses of every turn of a thread. To ask `ai_core` for each would go through the thread for

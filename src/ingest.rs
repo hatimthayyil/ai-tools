@@ -9,7 +9,7 @@ use std::{
 };
 
 use ai_server::{
-    api::{HarnessFile, Ingested},
+    api::{self, HarnessFile, Ingested},
     client::{Client, Compared},
     ingest::{Entry, EntryId, Of, Part, Readers, Setup},
 };
@@ -19,7 +19,7 @@ use crate::{
     file::pretty,
     harness::Harness,
     settings_file::{HOME_VAR, Homes, same},
-    thread::model::{self, Belongs, Says, What},
+    thread::model::{self, Belongs, Kind, Marker, Says, What},
 };
 
 /// How long the server may take for one piece of a file.
@@ -73,7 +73,7 @@ impl Readers for Adapters {
     }
 }
 
-/// What ingest asks of an entry of the file of `harness`'s session `key`.
+/// What the server asks of an entry of the file of `harness`'s session `key`.
 fn entry(harness: Harness, key: &str, entry: model::Entry) -> Entry {
     Entry {
         offset: entry.offset,
@@ -92,20 +92,67 @@ fn entry(harness: Harness, key: &str, entry: model::Entry) -> Entry {
                 Harness::Claude | Harness::Codex | Harness::Pi => Of::Session,
             },
         },
+        time: entry.ts,
         parts: match entry.says {
             Says::Nothing => Vec::new(),
             Says::Unknown => vec![Part {
                 mark: None,
                 opens: false,
+                says: api::Says::Unknown,
             }],
             Says::Parts(parts) => parts
                 .into_iter()
                 .map(|part| Part {
                     mark: part.mark,
-                    opens: matches!(part.what, What::Read { kind, .. } if kind.opens()),
+                    opens: matches!(&part.what, What::Read { kind, .. } if kind.opens()),
+                    says: match part.what {
+                        What::Read { kind, .. } => told(harness, kind),
+                        What::Unknown => api::Says::Unknown,
+                    },
                 })
                 .collect(),
         },
+        notes: entry.unknown,
+    }
+}
+
+/// What a part of an entry says, as the server tells it.
+fn told(harness: Harness, kind: Kind) -> api::Says {
+    match kind {
+        Kind::User(text) => api::Says::User { text },
+        Kind::Work { from, text } => {
+            let opened = harness.adapter().open(&text);
+            api::Says::Agent {
+                from,
+                text: opened.body,
+                notice: opened.notice,
+            }
+        }
+        Kind::Text(text) => api::Says::Assistant { text },
+        Kind::ToolCall { id, name, input } => api::Says::ToolCall {
+            call: id,
+            name,
+            input,
+        },
+        Kind::ToolResult {
+            id,
+            output,
+            is_error,
+        } => api::Says::ToolResult {
+            call: id,
+            output,
+            // Codex's reader has no failure for any, as the file does not say.
+            has_failed: match harness {
+                Harness::Claude | Harness::Pi => Some(is_error),
+                Harness::Codex => None,
+            },
+        },
+        Kind::Marker(marker) => api::Says::Marker(match marker {
+            Marker::Compaction => api::Marker::Compaction,
+            Marker::Summary => api::Marker::Summary,
+            Marker::Interrupt => api::Marker::Interrupt,
+            Marker::Failed(error) => api::Marker::Failed { error },
+        }),
     }
 }
 

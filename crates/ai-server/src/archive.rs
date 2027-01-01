@@ -243,6 +243,16 @@ impl Archive {
         Ok(Some(bytes))
     }
 
+    pub fn reader<'a>(&'a self, store: &'a Store) -> Reader<'a> {
+        Reader {
+            archive: self,
+            store,
+            last: None,
+            lost: HashMap::new(),
+            bytes_read: 0,
+        }
+    }
+
     fn damage(&self, file: &SessionFile, version: u64) -> Option<String> {
         let damaged = self.damaged.lock().unwrap_or_else(PoisonError::into_inner);
         damaged.get(&(file.clone(), version)).cloned()
@@ -309,6 +319,111 @@ impl Archive {
             )),
         })
     }
+}
+
+/// Reads one range after another. It keeps the block that it read last, which the next range is likely in.
+pub struct Reader<'a> {
+    archive: &'a Archive,
+    store: &'a Store,
+    /// Where the block begins and ends in its file, and its bytes.
+    last: Option<(Span, Vec<u8>)>,
+    /// The blocks that cannot be read, and why, so that none is read again.
+    lost: HashMap<Span, String>,
+    /// How many bytes the blocks have that were read.
+    bytes_read: u64,
+}
+
+impl Reader<'_> {
+    pub fn bytes_read(&self) -> u64 {
+        self.bytes_read
+    }
+
+    /// The bytes of `span`; or why the archive does not have them.
+    pub fn read(&mut self, span: &Span) -> Result<Result<Vec<u8>, String>> {
+        let Some(end) = span.from.checked_add(span.length) else {
+            return Ok(Err(missing(span)));
+        };
+        let mut bytes = Vec::new();
+        let mut at = span.from;
+        while at < end {
+            match self.behind(&span.file, span.version, at)? {
+                Ok(text) => {
+                    let text = &text[..text.len().min((end - at) as usize)];
+                    bytes.extend_from_slice(text);
+                    at += text.len() as u64;
+                }
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+        Ok(Ok(bytes))
+    }
+
+    /// The first line of a version of a file, with its newline; or why the archive does not have it.
+    pub fn first_line(
+        &mut self,
+        file: &SessionFile,
+        version: u64,
+    ) -> Result<Result<Vec<u8>, String>> {
+        let mut line = Vec::new();
+        loop {
+            match self.behind(file, version, line.len() as u64)? {
+                Ok(text) => match text.iter().position(|byte| *byte == b'\n') {
+                    Some(end) => {
+                        line.extend_from_slice(&text[..=end]);
+                        return Ok(Ok(line));
+                    }
+                    None => line.extend_from_slice(text),
+                },
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+    }
+
+    /// The bytes from the byte `at` of a version of `file` to the end of the block that has it, at least one;
+    /// or why the archive does not have that.
+    fn behind(
+        &mut self,
+        file: &SessionFile,
+        version: u64,
+        at: u64,
+    ) -> Result<Result<&[u8], String>> {
+        let has = |its: &Span| {
+            (&its.file, its.version) == (file, version)
+                && (its.from..its.from + its.length).contains(&at)
+        };
+        if !self.last.as_ref().is_some_and(|(its, _)| has(its)) {
+            let byte = Span {
+                file: file.clone(),
+                version,
+                from: at,
+                length: 1,
+            };
+            let block = self.store.blocks(&byte)?.and_then(|mut its| its.pop());
+            let Some(block) = block else {
+                return Ok(Err(missing(&byte)));
+            };
+            if let Some(damage) = self.lost.get(&block.passage.span) {
+                return Ok(Err(damage.clone()));
+            }
+            self.bytes_read += block.passage.span.length;
+            match self.archive.text(&block)? {
+                Ok(text) => self.last = Some((block.passage.span, text)),
+                Err(damage) => {
+                    self.lost.insert(block.passage.span, damage.clone());
+                    return Ok(Err(damage));
+                }
+            }
+        }
+        let (its, text) = self.last.as_ref().expect("it was read");
+        Ok(Ok(&text[(at - its.from) as usize..]))
+    }
+}
+
+fn missing(span: &Span) -> String {
+    format!(
+        "The archive does not have {} bytes at {} of version {} of a file of {}.",
+        span.length, span.from, span.version, span.file.session
+    )
 }
 
 /// Whether `e` says that what is read is not there or cannot be read any more, and not that something else

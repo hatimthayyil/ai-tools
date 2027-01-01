@@ -6,13 +6,20 @@ use std::{
     os::unix::fs::symlink,
     path::Path,
     process::{Child, Command, Stdio},
+    time::Duration,
 };
 
+use ai_server::{
+    api::{Says, ToldItem},
+    client::Client,
+};
 use rusqlite::Connection;
 use serde_json::json;
 use tempfile::TempDir;
 
 mod common;
+
+const LIMIT: Duration = Duration::from_secs(30);
 
 /// `ai server run`, killed with the test.
 struct Server(Child);
@@ -260,6 +267,58 @@ fn two_sessions_of_codex_are_both_read() {
             "{session}"
         );
     }
+}
+
+/// Else a part of what was said would be hidden without a sign, and a failure told as none.
+#[test]
+fn what_is_left_out_of_a_tools_output_is_noted_and_a_failure_is_told_only_where_it_is_written() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let _server = Server::start(ai(root));
+    let mut result = said("2", "user", None);
+    result["message"]["content"] = json!([{
+        "type": "tool_result", "tool_use_id": "call", "is_error": true, "content": [{"type": "document"}],
+    }]);
+    let record = |ordinal: u64, kind: &str, payload: serde_json::Value| {
+        json!({
+            "timestamp": "2026-12-01T00:00:00Z", "ordinal": ordinal, "type": kind, "payload": payload,
+        })
+    };
+    let output = json!({"type": "function_call_output", "call_id": "call", "output": "Done."});
+    let of_codex = [
+        record(0, "session_meta", json!({"id": "codex"})),
+        record(1, "response_item", output),
+    ];
+    let of_claude = [said("1", "user", None), result];
+    for (harness, records) in [("claude", &of_claude), ("codex", &of_codex)] {
+        let file = root.join(harness);
+        fs::write(&file, lines(records)).unwrap();
+        common::ok(&ingest(ai(root), harness, harness, &file).output().unwrap());
+    }
+
+    let machine = root.join("moved/.ai");
+    let db = Connection::open(machine.join("store.db")).unwrap();
+    let client = Client::new(&machine).unwrap();
+    // The only item of a record of this kind.
+    let told = |kind: &str, id: &str| {
+        let select = "SELECT body ->> ?2 FROM record WHERE kind = ?1";
+        let id: String = db.query_row(select, (kind, id), |row| row.get(0)).unwrap();
+        let ToldItem { says, notes, .. } = client.item(id.parse().unwrap(), LIMIT).unwrap();
+        (says, notes)
+    };
+    let result = |output: &str, has_failed| Says::ToolResult {
+        call: "call".to_owned(),
+        output: output.to_owned(),
+        has_failed,
+    };
+    let (says, notes) = told("item", "$.wrote.item.id");
+    assert_eq!(says, result("", Some(true)));
+    assert!(
+        matches!(&notes[..], [note] if note.contains("document")),
+        "{notes:?}"
+    );
+    let of_codex = told("aside", "$.item.id");
+    assert_eq!(of_codex, (result("Done.", None), vec![]));
 }
 
 #[test]

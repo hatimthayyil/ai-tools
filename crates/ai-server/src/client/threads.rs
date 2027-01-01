@@ -6,8 +6,8 @@ use serde::de::IgnoredAny;
 
 use super::{Client, Error, json, read};
 use crate::api::{
-    self, Item, ItemId, Items, ListedThread, OfProject, Operation, Operations, ProjectId, Refusal,
-    Thread, ThreadId, Threads,
+    self, ItemId, Items, ListedThread, OfProject, Operation, Operations, Portion, ProjectId,
+    Refusal, Thread, ThreadId, Threads, ToldItem,
 };
 
 impl Client {
@@ -40,19 +40,21 @@ impl Client {
         self.get(&format!("{}/{id}", api::THREADS), limit)
     }
 
-    /// The items at an address of a thread, which is of a turn, of an item, or of a run of either.
+    /// The items at an address of a thread, or the `portion` of them that is asked for. Where
+    /// [`Items::rest`] names an item, there are more, from that one on.
     pub fn items_at(
         &self,
         thread: ThreadId,
         address: Address,
+        portion: Portion,
         limit: Duration,
-    ) -> Result<Vec<Item>, Error> {
-        let path = format!("{}/{thread}/items/{address}", api::THREADS);
-        let Items { items } = self.get(&path, limit)?;
-        Ok(items)
+    ) -> Result<Items, Error> {
+        let query = serde_urlencoded::to_string(portion).expect("it is an id and a number");
+        let path = format!("{}/{thread}/items/{address}?{query}", api::THREADS);
+        self.get(&path, limit)
     }
 
-    pub fn item(&self, id: ItemId, limit: Duration) -> Result<Item, Error> {
+    pub fn item(&self, id: ItemId, limit: Duration) -> Result<ToldItem, Error> {
         self.get(&format!("{}/{id}", api::ITEMS), limit)
     }
 }
