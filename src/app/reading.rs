@@ -3,7 +3,11 @@
 //!
 //! Of a thread with several branches a tab shows one, with the part of the trunk that it stands on, or the
 //! trunk alone: at first the one with the newest item. It stays with that one until its reader asks for
-//! another, and is told which others gain.
+//! another, and is told which others gain. To send a message is to ask for the branch where it lands.
+//!
+//! What is said from the page lands in the thread turn by turn. A tab on the branch where it lands shows a
+//! turn under the thread until the server has told that it is kept, so until then the turn is left out here
+//! ([`Landed`]). A tab on another is told of that branch.
 
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
@@ -17,7 +21,10 @@ use std::{
 
 use ai_core::thread::{Address, ItemAddress, Run, TurnAddress};
 use ai_server::{
-    api::{self, BranchId, ItemId, Items, Portion, Segment, SegmentId, ToldItem},
+    api::{
+        self, BranchId, ItemId, Items, LatestSession, Portion, Says, Segment, SegmentId, ToldItem,
+        TurnId,
+    },
     client::{Client, Error},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -27,7 +34,9 @@ use jiff::Timestamp;
 use maud::Html;
 
 use super::{
+    address,
     blocks::{self, Pieces},
+    conversation::{Landed, Said, Under},
     list::{ANSWER, running, still_runs},
 };
 use crate::settings_file::Homes;
@@ -72,10 +81,22 @@ pub struct Read {
     lengths: HashMap<BranchId, usize>,
     /// The branches beside the one shown that have gained since the tab opened the thread.
     others: HashSet<BranchId>,
+    /// The session that the thread had last, if it had one.
+    latest: Option<LatestSession>,
+    under: Under,
     pieces: Arc<Pieces>,
 }
 
 impl Read {
+    pub fn latest(&self) -> Option<&LatestSession> {
+        self.latest.as_ref()
+    }
+
+    /// What of the conversations stands under what was read.
+    pub fn under(&self) -> &Under {
+        &self.under
+    }
+
     pub fn html(&self, id: &BlockId) -> Option<Html> {
         self.pieces.get(id).map(|piece| piece.html().clone())
     }
@@ -124,8 +145,13 @@ impl Readings {
     }
 
     /// Reads what is `asked` for, and gives all that was read of the thread. `before` is what the tab has of
-    /// it, unless it opens the thread.
-    pub fn read(&self, asked: &ReadList, before: Option<&Read>) -> Result<(Reading, Arc<Read>)> {
+    /// it, unless it opens the thread. `landed` is what was said from the page so far.
+    pub fn read(
+        &self,
+        asked: &ReadList,
+        before: Option<&Read>,
+        landed: &[Landed],
+    ) -> Result<(Reading, Arc<Read>)> {
         let held = self
             .threads()
             .entry(asked.thread.clone())
@@ -140,8 +166,12 @@ impl Readings {
         let asks = Asks {
             part: asked.part,
             // One that is no branch's is as one that the thread does not have.
-            branch: asked.branch.as_ref().and_then(|b| b.0.parse().ok()),
+            branch: asked.branch.as_ref().and_then(|b| match &*b.0 {
+                address::TRUNK => Some(Shown::Trunk),
+                id => id.parse().ok().map(Shown::Branch),
+            }),
             before: before.filter(|_| asked.part != Part::End),
+            landed,
         };
         for _ in 1..TRIES {
             match self.try_to(&held, &mut thread, &server, &asks) {
@@ -178,10 +208,12 @@ impl Readings {
 /// What a tab asks for.
 struct Asks<'a> {
     part: Part,
-    /// The branch that its reader asked for.
-    branch: Option<BranchId>,
+    /// The branch that its reader asked for, or the trunk.
+    branch: Option<Shown>,
     /// What it has of the thread.
     before: Option<&'a Read>,
+    /// What was said from the page.
+    landed: &'a [Landed],
 }
 
 /// The server, asked about one thread.
@@ -222,6 +254,8 @@ struct Told(HashMap<ItemId, Arc<ToldItem>>);
 struct View {
     /// As of which [`Thread::times`] it is, 0 for none.
     times: u64,
+    /// The turns that it leaves out.
+    left_out: HashSet<TurnId>,
     turns: Vec<TurnOf>,
     slots: Vec<Slot>,
     /// Where what was read begins. It goes to the end.
@@ -278,9 +312,8 @@ fn lengths(thread: &api::Thread) -> HashMap<BranchId, usize> {
 /// What a tab goes on to show now that the thread is as `told`: what its reader asks for, else what it shows.
 /// `None` where the thread has neither, as where the tab opens it and no branch was asked for.
 fn kept(told: &api::Thread, asks: &Asks) -> Option<Shown> {
-    let asked = asks.branch.map(Shown::Branch);
     let had = asks.before.and_then(|before| before.shown);
-    let mut both = asked.into_iter().chain(had);
+    let mut both = asks.branch.into_iter().chain(had);
     both.find(|shown| shown.segments(told).is_some())
 }
 
@@ -323,19 +356,44 @@ impl Thread {
             Some(before) => others(told, &lengths, before, shown),
             None => HashSet::new(),
         };
+        let tells = told.branches.iter().filter(|b| {
+            let is_said_to = |l: &Landed| l.branch == b.id && l.messages.iter().any(|m| !m.is_kept);
+            others.contains(&b.id)
+                || (shown != Some(Shown::Branch(b.id)) && asks.landed.iter().any(is_said_to))
+        });
+        let tells = tells.map(|b| Other {
+            branch: BranchKey(b.id.to_string()),
+            // One that nobody named goes by its address.
+            name: match b.name.is_empty() {
+                true => b.address.clone(),
+                false => b.name.clone(),
+            },
+        });
+        let tells = tells.collect();
         let Some(shown) = shown else {
             let read = Read {
                 shown,
                 lengths,
                 others,
+                latest: told.latest_session.clone(),
+                under: Under::default(),
                 pieces: Arc::default(),
             };
-            return Ok((Reading::default(), Arc::new(read)));
+            let reading = Reading {
+                others: tells,
+                ..Reading::default()
+            };
+            return Ok((reading, Arc::new(read)));
+        };
+        let (under, left_out) = match shown {
+            Shown::Trunk => Default::default(),
+            Shown::Branch(branch) => found(server, told, items, asks.landed, branch)?,
         };
         let view = views.entry(shown).or_default();
-        if view.times != self.times {
-            view.take(&shown.segments(told).unwrap_or_default())?;
+        if view.times != self.times || view.left_out != left_out {
+            view.take(&shown.segments(told).unwrap_or_default(), &left_out)?;
             view.times = self.times;
+            view.left_out = left_out;
         }
         if view.forgotten != self.forgotten {
             view.pieces = Arc::default();
@@ -343,25 +401,93 @@ impl Thread {
         }
         view.read(server, items, asks.part)?;
         let mut reading = view.told(items);
-        let other = told.branches.iter().filter(|b| others.contains(&b.id));
-        reading.others = other
-            .map(|b| Other {
-                branch: BranchKey(b.id.to_string()),
-                // One that nobody named goes by its address.
-                name: match b.name.is_empty() {
-                    true => b.address.clone(),
-                    false => b.name.clone(),
-                },
-            })
-            .collect();
+        reading.others = tells;
         let read = Read {
             shown: Some(shown),
             lengths,
             others,
+            latest: told.latest_session.clone(),
+            under,
             pieces: view.pieces.clone(),
         };
         Ok((reading, Arc::new(read)))
     }
+}
+
+/// Looks for the turns of what was said from the page to the `branch` that is shown: which of its messages the
+/// thread has, so that they stand no more under it, and the turns of the others. Those may still lack what was
+/// said.
+fn found(
+    server: &Server,
+    told: &api::Thread,
+    items: &mut Told,
+    landed: &[Landed],
+    branch: BranchId,
+) -> Result<(Under, HashSet<TurnId>)> {
+    let mut under = Under {
+        branch: Some(branch),
+        kept: HashSet::new(),
+    };
+    let mut left_out = HashSet::new();
+    for its in landed.iter().filter(|its| its.branch == branch) {
+        let Some(segment) = segments(told).find(|s| s.id == its.segment) else {
+            continue;
+        };
+        let mut turns = Vec::new();
+        for turn in segment.turns.iter().filter(|t| !its.before.contains(&t.id)) {
+            if let Some(first) = turn.items.first() {
+                items.one(server, *first)?;
+                turns.push((turn.id, items.0[first].clone()));
+            }
+        }
+        for (turn, message) in of_messages(&turns, its) {
+            match message.is_kept {
+                true => drop(under.kept.insert(message.id)),
+                false => drop(left_out.insert(turn)),
+            }
+        }
+    }
+    Ok((under, left_out))
+}
+
+/// The segments of the trunk and of the branches, the deleted ones too.
+pub fn segments(told: &api::Thread) -> impl Iterator<Item = &Segment> {
+    let trunk = told.trunk.iter().map(|landed| &landed.segment);
+    let branches = told.branches.iter().chain(&told.deleted_branches);
+    trunk.chain(branches.flat_map(|b| &b.stack))
+}
+
+/// Which of the `turns`, each with its first item, is that of which message. The server does not tell. It
+/// takes the messages of one text in their order, and so does this. A harness can write a message otherwise
+/// than it was sent, as Claude Code's adapter does with a command of an MCP server. The server never tells that
+/// one as kept, so its turn is the one that began while that of the message ran.
+fn of_messages<'a>(
+    turns: &[(TurnId, Arc<ToldItem>)],
+    landed: &'a Landed,
+) -> Vec<(TurnId, &'a Said)> {
+    let mut left: Vec<&Said> = landed.messages.iter().collect();
+    let mut found = Vec::new();
+    let mut others = Vec::new();
+    for (turn, first) in turns {
+        let is_its = |m: &&Said| match &first.says {
+            Says::User { text } => text.split_whitespace().eq(m.text.split_whitespace()),
+            _ => false,
+        };
+        match left.iter().position(is_its) {
+            Some(at) => found.push((*turn, left.remove(at))),
+            None => others.push((*turn, first.time)),
+        }
+    }
+    for (turn, time) in others {
+        let ran = |m: &&Said| {
+            let is_in = |time| m.at <= time && m.ended.is_none_or(|ended| time <= ended);
+            !m.is_kept && time.is_some_and(is_in)
+        };
+        if let Some(at) = left.iter().position(ran) {
+            found.push((turn, left.remove(at)));
+        }
+    }
+    found
 }
 
 /// The trunk, if anything has landed there, and the branches that have turns beside it. The trunk is the
@@ -387,7 +513,7 @@ fn newest(
     let mut newest: Option<(Option<Timestamp>, Shown)> = None;
     for shown in all {
         let mut view = View::default();
-        view.take(&shown.segments(told).unwrap_or_default())?;
+        view.take(&shown.segments(told).unwrap_or_default(), &HashSet::new())?;
         let time = view.newest_time(server, items)?;
         if newest.is_none_or(|(known, _)| time >= known) {
             newest = Some((time, shown));
@@ -411,8 +537,8 @@ impl Told {
 }
 
 impl View {
-    /// Takes in which items there are now.
-    fn take(&mut self, segments: &[&Segment]) -> Result<()> {
+    /// Takes in which items there are now, but for those of the turns `left_out`. Such a turn has its number.
+    fn take(&mut self, segments: &[&Segment], left_out: &HashSet<TurnId>) -> Result<()> {
         let first = self.slots.get(self.from).map(|slot| slot.item);
         let last = self.slots.last().map(|slot| slot.item);
         self.turns.clear();
@@ -435,13 +561,15 @@ impl View {
                 turn,
                 number,
             };
-            self.slots.extend(told.items.iter().enumerate().map(slot));
+            if !left_out.contains(&told.id) {
+                self.slots.extend(told.items.iter().enumerate().map(slot));
+                self.is_open = is_open;
+            }
             self.turns.push(TurnOf {
                 address,
                 first: *first,
                 length: told.items.len(),
             });
-            self.is_open = is_open;
         }
         let end = self.slots.len();
         let at = |item: Option<ItemId>| self.slots.iter().position(|slot| Some(slot.item) == item);
@@ -639,15 +767,18 @@ mod tests {
             shown: Some(shown),
             lengths: HashMap::new(),
             others: HashSet::new(),
+            latest: None,
+            under: Under::default(),
             pieces: Arc::default(),
         };
         let (on_first, on_trunk) = (before(Shown::Branch(first)), before(Shown::Trunk));
-        let keeps = |told: &api::Thread, before, branch| {
+        let keeps = |told: &api::Thread, before, branch: Option<BranchId>| {
             let part = Part::News;
             let asks = Asks {
                 part,
-                branch,
+                branch: branch.map(Shown::Branch),
                 before,
+                landed: &[],
             };
             kept(told, &asks)
         };

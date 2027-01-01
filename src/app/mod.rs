@@ -4,7 +4,8 @@
 //! projects and threads and follows their changes, and [`reading`] reads a thread from its end upwards, as
 //! far as a page asks for it. It writes nothing to `~/ai`. [`guard`] says whom it answers.
 //!
-//! From the open thread the user writes to a harness, through `ai`'s server ([`conversation`]). A start can
+//! From the open thread the user writes to a harness, through `ai`'s server ([`conversation`]), which keeps
+//! what is said in the thread. A start can
 //! install or start the server's service, or stop an older server, as any command that needs the server can.
 //! Nothing that runs after it does so by itself.
 //!
@@ -127,6 +128,7 @@ fn run(homes: &Homes, port: u16, out: &mut dyn Write) -> Result<ExitCode> {
     runtime.block_on(async {
         let mut signals = Signals::new()?;
         tokio::spawn(tabs.clone().keep_time());
+        tokio::spawn(tabs.clone().read_on());
         list::follow(tabs, list.ok()).context("Cannot start a thread.")?;
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let signal = tokio::select! {

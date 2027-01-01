@@ -75,7 +75,8 @@ fn thread() -> ThreadKey {
 fn index() -> Vec<Project> {
     vec![Project {
         id: "project_1".into(),
-        folder: Some("oven".into()),
+        name: Some("oven".into()),
+        folder: None,
         threads: vec![Thread {
             key: thread(),
             name: "main".into(),

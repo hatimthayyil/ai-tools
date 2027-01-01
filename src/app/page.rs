@@ -37,7 +37,7 @@ pub fn whole(of: Option<(&Project, &Thread)>) -> Html {
                 (sidebar(view))
                 (main(view, None, |_| None))
                 (server_lost(None))
-                p #lost role="status" hidden {
+                p.told #lost role="status" hidden {
                     "No answer from the server; trying again. If ai app was started anew, open the \
                      address it printed."
                 }
@@ -128,9 +128,9 @@ fn row(t: &Thread, open: Option<&ThreadKey>) -> Html {
 /// What stands under the stored turns of the open thread: what was said in its conversation, and the field
 /// that writes to it.
 pub struct Foot {
+    /// The whole element.
     pub exchange: Html,
-    /// `None` while it is not known where a conversation would work.
-    pub field: Option<Html>,
+    pub field: Html,
 }
 
 /// The open thread, or what stands in its place. `html` gives a block's own HTML.
@@ -164,7 +164,7 @@ pub fn main(
                     }
                     Load::Loaded(w) => {
                         (feed(list, w, foot.map(|f| &f.exchange), html))
-                        @if let Some(field) = foot.and_then(|f| f.field.as_ref()) { (field) }
+                        @if let Some(foot) = foot { (foot.field) }
                     }
                 },
             }
@@ -224,7 +224,7 @@ fn feed(
             (after(w))
             (trouble(list))
             (others(list))
-            div.live #live { @if let Some(e) = exchange { (e) } }
+            @if let Some(e) = exchange { (e) }
         }
     }
 }

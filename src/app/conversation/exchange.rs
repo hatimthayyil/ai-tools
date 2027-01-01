@@ -3,10 +3,16 @@
 //!
 //! A part keeps its place, and each change gives it a higher revision. So a page that has the parts up to
 //! a revision is brought to the next by those alone that changed after it.
+//!
+//! Each turn also lands in the thread. Once the server has told that it is kept, a page has the turn from
+//! there, and no more its parts: the exchange keeps them, and whoever draws it leaves them out. A turn that
+//! is not kept says so at its end. What was said stands under the branch where its conversation lands.
+
+use std::collections::HashSet;
 
 use ai_server::api::{
-    MessageId,
-    conversation::{self as api, Outcome, Piece, What},
+    BranchId, MessageId, SegmentId, TurnId,
+    conversation::{self as api, Landing, Outcome, Piece, What},
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -17,11 +23,42 @@ use crate::{harness::Harness, thread::Marker};
 pub struct Exchange {
     parts: Vec<Part>,
     revision: u64,
+    /// The message that began the turn that runs, or is to begin one.
+    runs: Option<MessageId>,
+    /// What was said in each conversation, the latest as the last.
+    landed: Vec<Landed>,
+    /// Where the latest conversation has what it says of itself, if it has anything.
+    note: Option<usize>,
+}
+
+/// The messages that were sent in a conversation, the first as the first, and where in the thread it lands.
+#[derive(Clone, Debug)]
+pub struct Landed {
+    pub branch: BranchId,
+    pub segment: SegmentId,
+    /// The turns that the segment had before, of a session that is continued.
+    pub before: HashSet<TurnId>,
+    pub messages: Vec<Said>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Said {
+    pub id: MessageId,
+    pub text: String,
+    /// When it was sent, and when its turn ended, if it has.
+    pub at: Timestamp,
+    pub ended: Option<Timestamp>,
+    /// Whether the server has told that the turn is in the thread.
+    pub is_kept: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub revision: u64,
+    /// The branch where its conversation lands.
+    pub on: Option<BranchId>,
+    /// The message whose turn it is of. What was said outside of a turn is of none.
+    pub of: Option<MessageId>,
     pub says: Says,
 }
 
@@ -56,6 +93,9 @@ pub enum Says {
     Marker(Marker),
     /// Why it does not go on as it was.
     Ended(String),
+    /// What is to be said of how the thread has a turn, at the turn's end, or a conversation. It is nothing
+    /// where the thread has all of it, and until that is told.
+    Note(Option<String>),
     /// What stood here was taken back.
     Nothing,
 }
@@ -128,9 +168,49 @@ impl Exchange {
     }
 
     fn add(&mut self, says: Says) {
+        self.add_of(self.runs, says);
+    }
+
+    fn add_of(&mut self, of: Option<MessageId>, says: Says) {
         self.revision += 1;
-        let revision = self.revision;
-        self.parts.push(Part { revision, says });
+        let (revision, on) = (self.revision, self.landed.last().map(|l| l.branch));
+        self.parts.push(Part {
+            revision,
+            on,
+            of,
+            says,
+        });
+    }
+
+    /// Begins another conversation, which lands at `landing`. What the one before it said of itself would stand
+    /// below the turns of this one, and goes.
+    pub fn begin(&mut self, landing: Landing, before: HashSet<TurnId>) {
+        for at in 0..self.parts.len() {
+            let Part { of, says, .. } = &self.parts[at];
+            if of.is_none() && matches!(says, Says::Ended(_) | Says::Note(_)) {
+                self.set(at, None);
+            }
+        }
+        self.runs = None;
+        self.note = None;
+        self.landed.push(Landed {
+            branch: landing.branch,
+            segment: landing.segment,
+            before,
+            messages: Vec::new(),
+        });
+    }
+
+    /// The segment of the latest conversation had the turns `before`, as far as is known now.
+    pub fn goes_on_after(&mut self, before: HashSet<TurnId>) {
+        if let Some(landed) = self.landed.last_mut() {
+            landed.before = before;
+        }
+    }
+
+    /// What was said in each conversation, to look for it in the thread.
+    pub fn landed(&self) -> &[Landed] {
+        &self.landed
     }
 
     /// The parts, newest first, for one of them to be [changed](Self::change).
@@ -148,14 +228,26 @@ impl Exchange {
 
     /// Adds the user's message `message`, unless it is there. Then there is no doubt of it any more.
     pub fn say(&mut self, message: &api::Message, harness: Harness, at: Timestamp) {
+        self.runs = Some(message.id);
         match self.message(message.id) {
-            None => self.add(Says::User {
-                message: message.id,
-                text: message.text.clone(),
-                at,
-                harness,
-                doubt: None,
-            }),
+            None => {
+                if let Some(landed) = self.landed.last_mut() {
+                    landed.messages.push(Said {
+                        id: message.id,
+                        text: message.text.clone(),
+                        at,
+                        ended: None,
+                        is_kept: false,
+                    });
+                }
+                self.add(Says::User {
+                    message: message.id,
+                    text: message.text.clone(),
+                    at,
+                    harness,
+                    doubt: None,
+                });
+            }
             Some(at) => self.set_doubt(at, None),
         }
     }
@@ -187,12 +279,64 @@ impl Exchange {
         if let Some(at) = self.message(id) {
             *self.change(at) = Says::Nothing;
         }
+        for landed in &mut self.landed {
+            landed.messages.retain(|m| m.id != id);
+        }
+        self.runs.take_if(|runs| *runs == id);
     }
 
     /// Ends what is open, for the reason `why`.
     pub fn end(&mut self, why: String) {
         self.close(|_| true, &State::Withdrawn);
+        self.runs = None;
         self.add(Says::Ended(why));
+    }
+
+    fn said(&mut self, message: MessageId) -> Option<&mut Said> {
+        let mut said = self.landed.iter_mut().flat_map(|l| &mut l.messages);
+        said.find(|said| said.id == message)
+    }
+
+    /// Notes that the turn of `message` is in the thread.
+    fn is_kept(&mut self, message: MessageId) {
+        if let Some(said) = self.said(message) {
+            said.is_kept = true;
+        }
+        self.note_turn(message, None);
+    }
+
+    fn note_turn(&mut self, message: MessageId, text: Option<String>) {
+        let mut parts = self.parts.iter();
+        let at = parts.rposition(|p| p.of == Some(message) && matches!(p.says, Says::Note(_)));
+        if let Some(at) = at {
+            self.set(at, text);
+        }
+    }
+
+    fn note_all(&mut self, text: Option<String>) {
+        match (self.note, text) {
+            (Some(at), text) => self.set(at, text),
+            (None, None) => {}
+            (None, text) => {
+                self.note = Some(self.parts.len());
+                self.add_of(None, Says::Note(text));
+            }
+        }
+    }
+
+    fn set(&mut self, at: usize, text: Option<String>) {
+        let new = Says::Note(text);
+        if self.parts[at].says != new {
+            *self.change(at) = new;
+        }
+    }
+
+    /// Whether a turn of the latest conversation says so of itself.
+    fn is_told(&self, why: &str) -> bool {
+        let messages = self.landed.last().into_iter().flat_map(|l| &l.messages);
+        let of: Vec<_> = messages.map(|m| Some(m.id)).collect();
+        let mut parts = self.parts.iter().filter(|p| of.contains(&p.of));
+        parts.any(|p| matches!(&p.says, Says::Note(Some(text)) if text.ends_with(why)))
     }
 
     /// Takes in an event of a conversation with `harness`. What the harness tells of itself, such as what it
@@ -217,19 +361,49 @@ impl Exchange {
                 self.close(|id| id == answer.question, &State::Answered(name));
             }
             What::Withdrawn { question } => self.close(|id| id == question, &State::Withdrawn),
-            What::TurnEnded { outcome, .. } => match outcome {
-                Outcome::Reason(why) if why == "end_turn" => {}
-                Outcome::Reason(why) if why == "cancelled" => {
-                    self.add(Says::Marker(Marker::Interrupt));
+            What::TurnEnded { message, outcome } => {
+                if let Some(said) = self.said(message) {
+                    said.ended = Some(event.at);
                 }
-                Outcome::Reason(why) => {
-                    let why = why.replace('_', " ");
-                    self.add(Says::Ended(format!("The turn ended early: {why}")));
+                match outcome {
+                    Outcome::Reason(why) if why == "end_turn" => {}
+                    Outcome::Reason(why) if why == "cancelled" => {
+                        self.add(Says::Marker(Marker::Interrupt));
+                    }
+                    Outcome::Reason(why) => {
+                        let why = why.replace('_', " ");
+                        self.add(Says::Ended(format!("The turn ended early: {why}")));
+                    }
+                    Outcome::Error(e) => self.add(Says::Marker(Marker::Failed(e))),
                 }
-                Outcome::Error(e) => self.add(Says::Marker(Marker::Failed(e))),
-            },
+                // Whether it is kept is told later, by when the next turn can have begun.
+                self.add(Says::Note(None));
+                self.runs = None;
+            }
             What::Ended(end) => self.end(format!("The conversation ended: {}", end.how)),
-            What::Kept { .. } | What::NotKept { .. } => {}
+            What::Kept { message, left_out } => {
+                if let Some(message) = message {
+                    self.is_kept(message);
+                }
+                let note = format!(
+                    "Files that go with this session were not read, and what they say is not in the \
+                     thread. {}",
+                    left_out.join(" ")
+                );
+                self.note_all((!left_out.is_empty()).then_some(note));
+            }
+            What::NotKept {
+                message: Some(message),
+                why,
+            } => self.note_turn(
+                message,
+                Some(format!("This turn is not kept in the thread. {why}")),
+            ),
+            What::NotKept { message: None, why } => {
+                let is_told = self.is_told(&why);
+                let note = format!("Not all of this session is kept in the thread. {why}");
+                self.note_all((!is_told).then_some(note));
+            }
             What::Thought(piece) => self.thought(piece),
             What::Update { params, .. } => self.update(&params["update"]),
         }
@@ -525,7 +699,7 @@ mod tests {
         );
 
         let changed: Vec<usize> = all.since(before).iter().map(|(at, _)| *at).collect();
-        assert_eq!(changed, [3, 4, 5]);
+        assert_eq!(changed, [3, 4, 5, 6]);
         let states: Vec<State> = all
             .since(0)
             .into_iter()
@@ -538,6 +712,81 @@ mod tests {
         let says = |at: usize| all.parts[at].says.clone();
         assert!(matches!(says(1), Says::Reply { text, .. } if text == "I will."));
         assert!(matches!(says(2), Says::Tools(calls) if calls[0].title == "Write hello.txt"));
-        assert_eq!(all.len(), 6);
+        assert_eq!((says(6), all.len()), (Says::Note(None), 7));
+        assert!(all.parts.iter().all(|part| part.of == Some(id)));
+    }
+
+    /// Of an earlier turn it can be told after the next has begun. Of all of a session it is said only where no
+    /// turn of it says the same.
+    #[test]
+    fn a_turn_says_at_its_end_why_it_is_not_kept() {
+        let mut all = Exchange::default();
+        let landing = || Landing {
+            thread: ai_server::api::ThreadId::new(),
+            branch: BranchId::new(),
+            segment: SegmentId::new(),
+        };
+        all.begin(landing(), HashSet::new());
+        let ids = [MessageId::new(), MessageId::new()];
+        for id in ids {
+            let text = "Fire it.".to_owned();
+            all.say(
+                &api::Message { id, text },
+                Harness::Claude,
+                Timestamp::now(),
+            );
+            let ended = json!({"kind": "turn-ended", "message": id, "reason": "end_turn"});
+            take(&mut all, ended);
+        }
+        let notes = |all: &Exchange| -> Vec<_> {
+            let notes = all.parts.iter().filter_map(|part| match &part.says {
+                Says::Note(Some(text)) => Some((part.of, text.clone())),
+                _ => None,
+            });
+            notes.collect()
+        };
+        let no_file = "No file is found.";
+        take(
+            &mut all,
+            json!({"kind": "not-kept", "message": ids[0], "why": no_file}),
+        );
+        take(&mut all, json!({"kind": "not-kept", "why": no_file}));
+        let of_first = "This turn is not kept in the thread. No file is found.";
+        assert_eq!(notes(&all), [(Some(ids[0]), of_first.to_owned())]);
+        for id in ids {
+            take(&mut all, json!({"kind": "kept", "message": id}));
+        }
+        assert_eq!(notes(&all), []);
+        assert!(all.landed()[0].messages.iter().all(|m| m.ended.is_some()));
+        assert!(all.landed()[0].messages.iter().all(|m| m.is_kept));
+        for (told, of_all) in [
+            (
+                json!({"kind": "not-kept", "why": "It is cut short."}),
+                Some("Not all of this session is kept in the thread. It is cut short."),
+            ),
+            (json!({"kind": "kept"}), None),
+            (
+                json!({"kind": "kept", "left_out": ["a.jsonl is gone."]}),
+                Some(
+                    "Files that go with this session were not read, and what they say is not in the \
+                     thread. a.jsonl is gone.",
+                ),
+            ),
+        ] {
+            take(&mut all, told);
+            let expected: Vec<_> = of_all
+                .map(|text| (None, text.to_owned()))
+                .into_iter()
+                .collect();
+            assert_eq!(notes(&all), expected);
+        }
+        let ended = json!({"kind": "ended", "is_asked": false, "how": "It fell over."});
+        take(&mut all, ended);
+        let says_so = |all: &Exchange| all.parts.iter().any(|p| matches!(p.says, Says::Ended(_)));
+        assert!(says_so(&all));
+        // It would stand below what is said from now on.
+        all.begin(landing(), HashSet::new());
+        assert!(!says_so(&all));
+        assert_eq!(notes(&all), []);
     }
 }

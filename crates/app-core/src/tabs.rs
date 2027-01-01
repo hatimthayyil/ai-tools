@@ -299,6 +299,19 @@ impl<T: Clone> Tabs<T> {
         self.held.get(tab)?.read.get(&request.operation.thread)
     }
 
+    /// What was read beside the blocks of the thread that the tab of `stream` has open.
+    pub fn read_by(&self, stream: StreamId) -> Option<&T> {
+        let tab = self.held.values().find(|t| t.has(stream))?;
+        tab.read.get(tab.core.view().open.as_ref()?)
+    }
+
+    /// What was read beside the blocks of `thread`, where `tab` has that open.
+    pub fn read_of(&self, tab: TabId, thread: &ThreadKey) -> Option<&T> {
+        let tab = self.held.get(&tab)?;
+        let is_open = tab.core.view().open.as_ref() == Some(thread);
+        tab.read.get(thread).filter(|_| is_open)
+    }
+
     /// Whether a tab has `thread` open.
     pub fn is_open(&self, thread: &ThreadKey) -> bool {
         let mut tabs = self.held.values();

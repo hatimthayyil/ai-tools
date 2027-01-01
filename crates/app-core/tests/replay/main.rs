@@ -317,7 +317,8 @@ fn project(p: &Project) -> app_core::Project {
     };
     app_core::Project {
         id: p.folder.clone(),
-        folder: Some(p.folder.clone()),
+        name: Some(p.folder.clone()),
+        folder: None,
         threads: p.threads.iter().map(thread).collect(),
     }
 }

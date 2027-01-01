@@ -10,6 +10,9 @@ pub const THREADS: &str = "/threads/";
 /// What stands before the branch in the address of one.
 const BRANCH: &str = "?branch=";
 
+/// What stands in the place of a branch's id for the trunk alone.
+pub const TRUNK: &str = "trunk";
+
 /// What RFC 3986 leaves as it is anywhere stays as it is.
 pub const ENCODED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
