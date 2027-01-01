@@ -131,6 +131,8 @@ pub struct ArchivedFiles {
 pub struct ArchivedFile {
     pub file: SessionFile,
     pub versions: Vec<Version>,
+    /// What is wrong with the newest of them, if it was found damaged.
+    pub damage: Option<String>,
 }
 
 /// The query that names a file of the session that the path names.

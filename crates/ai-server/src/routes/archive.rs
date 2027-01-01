@@ -28,7 +28,11 @@ pub fn routes() -> Router<Arc<Shared>> {
 }
 
 async fn sessions(State(shared): State<Arc<Shared>>) -> Answer<ArchivedSessions> {
-    let sessions = shared.store.with(|store| store.archived_sessions()).await;
+    let archive = shared.store.archive();
+    let sessions = shared
+        .store
+        .with(move |store| archive.sessions(store))
+        .await;
     let sessions = sessions.map_err(failed)?;
     Ok(Json(ArchivedSessions { sessions }))
 }
@@ -38,7 +42,11 @@ async fn files(
     Path(session): Path<String>,
 ) -> Answer<ArchivedFiles> {
     let id: SessionId = read(&session)?;
-    let files = shared.store.with(move |store| store.archived(id)).await;
+    let archive = shared.store.archive();
+    let files = shared
+        .store
+        .with(move |store| archive.files(store, id))
+        .await;
     let files = files.map_err(failed)?.map(|files| ArchivedFiles { files });
     found(files, || format!("There is no session {id}."))
 }

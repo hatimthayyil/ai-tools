@@ -17,6 +17,8 @@ use rusqlite::Connection;
 use serde_json::json;
 use tempfile::TempDir;
 
+#[path = "ingest/beside.rs"]
+mod beside;
 mod common;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -327,6 +329,8 @@ fn the_store_of_the_users_own_home_takes_no_session() {
     let root = tmp.path();
     let file = root.join("session.jsonl");
     fs::write(&file, lines(&[said("1", "user", None)])).unwrap();
+    fs::create_dir_all(root.join("session/tool-results")).unwrap();
+    fs::write(root.join("session/tool-results/a.txt"), "a").unwrap();
     for names_home in [false, true] {
         // `common::ai` names the home by AI_HOME too.
         let ai = || {
