@@ -89,7 +89,7 @@ In a session attached to a thread, the plugin turns off Claude Code's automatic 
 
 ## First steps
 
-1. In the top directory of a project, a git checkout, run `ai init`. It makes `~/ai`, asks which harness (the program your agent runs in) threads start in, and makes the directory a project by writing an `ai.toml` there.
+1. In the top directory of a project, a git checkout, run `ai init`. It makes `~/ai`, asks which harness (the program your agent runs in) threads start in, and makes the directory a project by writing an `ai.toml` there. Where Codex is installed, it also shows rules that let Codex run some commands of `ai` outside its sandbox, which blocks them otherwise, and writes them if you agree. Codex then has to name `ai` by the full path in them. After an update of `ai` that changes that path, run `ai init` again.
 
 2. The first time, `ai init` also prints a block of instructions. Paste it at the top of your agent's `AGENTS.md` or `CLAUDE.md`; `~/.claude/CLAUDE.md` covers Claude Code in every project. It tells the agent how to read the memory and what to note.
 
@@ -130,7 +130,7 @@ Claude Code, started by `ai resume`, keeps its temporary files in the project's 
 
 ```sh
 # Set up: run it in each project's top directory, a git checkout
-ai init                        # ~/ai, the harness threads start in (it asks, or --harness claude), this project
+ai init                        # ~/ai, the harness threads start in (it asks, or --harness claude), this project, Codex's rules for ai (it asks)
 
 # Memory
 ai memory note "<text>"        # record one short line
