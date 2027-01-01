@@ -3,7 +3,7 @@
 //! `response_item` line a `metadata` beside them. Codex numbers the records of a session from
 //! 0, and only appends to the file.
 //!
-//! Every line is handed over ([`parse`]): read, silent, which is known to hold no conversation,
+//! Every line is handed over ([`entries`]): read, silent, which is known to hold no conversation,
 //! or unknown. What is known is named here, one by one, with why nothing is read of what is
 //! silent. What ai does not know never stops the read: a record, a content part or a label of it is
 //! handed over as unknown, and a field is noted by name beside what is read ([`Notes`]). So the
@@ -20,14 +20,18 @@
 //! A thread does not take its items from these entries: it takes them as [`super::read`] gives them,
 //! which refuses a file where this reader goes on.
 
+use std::path::Path;
+
+use anyhow::Result;
 use serde_json::{Map, Value, json};
 
 use crate::{
     harness::{
         lines,
         notes::{Notes, a},
+        read_on,
     },
-    thread::model::{Belongs, Entry, EntryPart, Kind, Marker, Parent, Says, TurnEnd},
+    thread::model::{Belongs, Entry, EntryPart, Kind, Marker, Parent, Reading, Says, TurnEnd},
 };
 
 /// What stands for content only the model's provider can read.
@@ -43,6 +47,11 @@ const DELIVERED: &str = "codex:code-mode-delivery:v1:complete";
 /// What begins the metadata of such a message when Codex did not keep the whole of it: what
 /// it kept follows, and the record's own text is a note that the message is unavailable.
 const DELIVERED_IN_PART: &str = "codex:code-mode-delivery:v1:incomplete:";
+
+/// The entries of the rollout file at `path` from byte `from` on.
+pub(super) fn entries(path: &Path, from: u64) -> Result<Reading> {
+    read_on(path, from, parse)
+}
 
 /// The entries of `bytes`, whole lines of a rollout file from its byte `from` on. `first` is the
 /// file's first line.

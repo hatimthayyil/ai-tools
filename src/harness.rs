@@ -19,17 +19,19 @@ use std::{
     collections::BTreeMap,
     fmt,
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::Command,
     str::FromStr,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use jiff::Timestamp;
 
 use self::{claude::Claude, codex::Codex, hook::Hook, pi::Pi, wire::Wire};
-use crate::thread::model::{Item, Transcript};
+use crate::thread::model::{Entry, Item, Reading, Transcript};
+#[cfg(test)]
+use crate::thread::model::{Says, What};
 
 /// A harness ai knows. Bindings, source records and the command line name it by
 /// [`Harness::name`], and a name parses back into it. What ai asks of it, its
@@ -146,6 +148,16 @@ pub trait Adapter {
     /// The items of the session's own transcript file at `path`, and of no file that goes with
     /// it; an error while there is no file.
     fn items(&self, session: &str, path: &Path) -> Result<Vec<Item>>;
+
+    /// Every entry of the session file at `path`, one of the harness's session or subagent files,
+    /// that starts at byte `from` or after it: 0 for the whole file, and [`Reading::next`] of the
+    /// read before for what was written since. A read from a later byte gives the same entries as
+    /// one of the whole file gives from there on.
+    ///
+    /// Nothing the file holds is an error: what the reader does not know is handed over as unknown,
+    /// and the file of any version of the harness is read. It is an error when there is no file,
+    /// and when no line of it starts at `from`, as the file is then not the one read before.
+    fn entries(&self, path: &Path, from: u64) -> Result<Reading>;
 
     /// Whether the harness rewrites its session file at `path` in place by design, rather than
     /// only appending to it.
@@ -376,6 +388,39 @@ fn whole(bytes: &[u8]) -> &[u8] {
     &bytes[..crate::jsonl::complete(bytes)]
 }
 
+/// The entries of the session file at `path` from byte `from` on, as [`Adapter::entries`] gives
+/// them. `parse` makes them: of the file's first line, empty while it is not whole, of the whole
+/// lines from `from` on, and of `from`.
+fn read_on(path: &Path, from: u64, parse: fn(&[u8], &[u8], u64) -> Vec<Entry>) -> Result<Reading> {
+    let cannot = || format!("Cannot read {}.", path.display());
+    let mut file = BufReader::new(File::open(path).with_context(cannot)?);
+    let mut first = Vec::new();
+    if from > 0 {
+        file.read_until(b'\n', &mut first).with_context(cannot)?;
+        file.seek(SeekFrom::Start(from - 1)).with_context(cannot)?;
+        let mut before = Vec::new();
+        file.by_ref()
+            .take(1)
+            .read_to_end(&mut before)
+            .with_context(cannot)?;
+        ensure!(
+            before == b"\n",
+            "No line of {} starts at byte {from}, so it is not the file that was read up to there.",
+            path.display()
+        );
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).with_context(cannot)?;
+    bytes.truncate(whole(&bytes).len());
+    if from == 0 {
+        first = first_line(&bytes).to_vec();
+    }
+    Ok(Reading {
+        entries: parse(&first, &bytes, from),
+        next: from + bytes.len() as u64,
+    })
+}
+
 /// The first line of `bytes`, whole lines, with its newline; empty when there is none.
 fn first_line(bytes: &[u8]) -> &[u8] {
     &bytes[..memchr::memchr(b'\n', bytes).map_or(0, |i| i + 1)]
@@ -449,6 +494,34 @@ fn last_model(path: &Path, needle: &str, pointer: &str) -> Option<String> {
     }
 }
 
+/// Checks that the session file at `path` is handed over whole, byte for byte, and that a read from
+/// any of its lines on gives the entries that a read of the whole file gives from there on. Gives
+/// those of the whole file.
+#[cfg(test)]
+fn reads_on(harness: Harness, path: &Path) -> Vec<Entry> {
+    let name = path.display();
+    let bytes = fs::read(path).unwrap();
+    let whole = whole(&bytes);
+    let read = |from: u64| harness.adapter().entries(path, from).unwrap();
+    let all = read(0);
+    assert_eq!(all.next as usize, whole.len(), "{name}");
+    let lines = all.entries.iter().flat_map(|e| [&e.line[..], b"\n"]);
+    assert_eq!(lines.collect::<Vec<_>>().concat(), whole, "{name}");
+    for (n, entry) in all.entries.iter().enumerate() {
+        let on = read(entry.offset);
+        assert_eq!(on.entries, all.entries[n..], "{name}, from entry {n}");
+        assert_eq!(on.next, all.next);
+        let is_unknown =
+            entry.says == Says::Unknown || entry.parts().iter().any(|p| p.what == What::Unknown);
+        assert!(
+            !is_unknown || !entry.unknown.is_empty(),
+            "{name}, entry {n}"
+        );
+    }
+    assert_eq!(read(all.next).entries, []);
+    all.entries
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,6 +593,46 @@ mod tests {
              harness's session is started inside another's, so ai cannot tell which session runs \
              this command."
         );
+    }
+
+    #[test]
+    fn a_read_goes_on_from_where_the_one_before_it_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        for h in Harness::ALL {
+            let path = dir.path().join(h.name());
+            let missing = h.adapter().entries(&path, 0).unwrap_err();
+            let kind = missing.downcast_ref::<io::Error>().map(io::Error::kind);
+            assert_eq!(kind, Some(io::ErrorKind::NotFound));
+            fs::write(&path, "").unwrap();
+            let read = |from: u64| h.adapter().entries(&path, from);
+            let begun = read(0).unwrap();
+            assert_eq!((&*begun.entries, begun.next), (&[][..], 0), "an empty file");
+
+            let (first, torn) = ("{\"type\":\"new\"}\n", "{\"type\":\"ne");
+            fs::write(&path, format!("{first}{torn}")).unwrap();
+            let one = read(0).unwrap();
+            assert_eq!(one.entries.len(), 1, "the last line is still being written");
+            assert_eq!(one.next as usize, first.len());
+            assert_eq!(read(one.next).unwrap().entries, []);
+
+            fs::write(&path, format!("{first}{torn}w\"}}\n")).unwrap();
+            let on = read(one.next).unwrap();
+            assert_eq!(on.entries.len(), 1);
+            assert_eq!(on.entries[0].offset, one.next);
+            assert_eq!(on.entries[0].line, b"{\"type\":\"new\"}");
+            assert_eq!(read(on.next).unwrap().next, on.next, "nothing is new");
+
+            for from in [3, on.next + 1] {
+                assert_eq!(
+                    read(from).unwrap_err().to_string(),
+                    format!(
+                        "No line of {} starts at byte {from}, so it is not the file that was \
+                         read up to there.",
+                        path.display()
+                    )
+                );
+            }
+        }
     }
 
     #[test]

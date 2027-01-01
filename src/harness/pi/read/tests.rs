@@ -1,7 +1,10 @@
 use serde_json::json;
 
 use super::*;
-use crate::thread::model::{Tree, What, turns};
+use crate::{
+    harness::reads_on,
+    thread::model::{Tree, What, turns},
+};
 
 const SESSION: &str = "019d1e7c-5a00-7000-8000-00000000a1f0";
 
@@ -1475,6 +1478,50 @@ fn a_session_reads_as_its_one_file() {
     );
     assert!(whole.agents.is_empty() && whole.rewritten.is_empty());
     assert_eq!(items(SESSION, &path).unwrap(), whole.items);
+}
+
+/// Every fixture, and a file no thread takes, as an old Pi wrote one, with entries, blocks and lines
+/// ai does not know and a last line that is still being written.
+#[test]
+fn a_read_from_any_line_on_gives_what_a_read_of_the_whole_file_gives() {
+    for name in fs::read_dir(fixture("")).unwrap() {
+        reads_on(Harness::Pi, &name.unwrap().path());
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("odd.jsonl");
+    let mut old = header(1);
+    old["timestamp"] = "2026-12-14T10:00:02.000Z".into();
+    old["parentSession"] = "2026-12-14T09-00-00-000Z_s-parent.jsonl".into();
+    let text = file(&[
+        prompt("Copied."),
+        json!({"type": "bookmark"}),
+        reply(
+            json!([{"type": "audio"}, {"type": "text", "text": "Yes."}]),
+            "stop",
+        ),
+    ]);
+    let (_, body) = text.split_once('\n').unwrap();
+    let odd = r#"{"type":"message","message":{"role":"user","content":"No id."}}"#;
+    fs::write(
+        &path,
+        format!("{old}\n{body}{odd}\nnot json\n\n{old}\n{{\"type\""),
+    )
+    .unwrap();
+    assert!(items(SESSION, &path).is_err(), "a thread takes none");
+    reads_on(Harness::Pi, &path);
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        handed(&text),
+        [
+            "e2<- read",
+            "e3<-e2 unknown",
+            "e4<-e3 b0 unknown, 1 read!",
+            "?<-? read",
+            "?<-? unknown",
+            "?<-? silent",
+            "?<-? unknown",
+        ]
+    );
 }
 
 #[test]

@@ -7,7 +7,7 @@ use std::{
 
 use super::*;
 use crate::{
-    harness::{Adapter, first_line, whole},
+    harness::{Adapter, Harness, first_line, reads_on, whole},
     thread::model::What,
 };
 
@@ -588,6 +588,64 @@ fn a_turn_of_an_older_codex_has_a_beginning_and_an_end_and_a_thread_takes_none()
         let e = super::super::Codex.items(SESSION, &path).unwrap_err();
         assert!(e.to_string().contains(why), "{e}");
     }
+}
+
+/// Every fixture, and a file an older Codex wrote, of a subagent, with records, parts and lines ai
+/// does not know and with a last line that is still being written.
+#[test]
+fn a_read_from_any_line_on_gives_what_a_read_of_the_whole_file_gives() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let odd = dir.path().join("odd.jsonl");
+    let text = numbered(&[
+        subagents(Some(3)),
+        prompt("Copied."),
+        json!({"type": "mystery", "payload": {}}),
+        item(json!({"type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": "No label."}]})),
+        call("c1"),
+        output("c1"),
+        answer("Done.", Some("final_answer")),
+    ]);
+    fs::write(
+        &odd,
+        format!("{text}not json\n\n[1]\n{{\"type\":\"event_msg\""),
+    )
+    .unwrap();
+    for file in fs::read_dir(fixture("")).unwrap() {
+        let path = file.unwrap().path();
+        let entries = reads_on(Harness::Codex, &path);
+        // What a thread takes of the file is what its entries say.
+        let Ok(items) = super::super::Codex.items(SESSION, &path) else {
+            continue;
+        };
+        let read = entries.iter().flat_map(Entry::read);
+        let said: Vec<(Kind, bool)> = (read.zip(&items))
+            .map(|((_, kind, is_final), item)| match (kind, &item.kind) {
+                // The search that an output answers is not on its line.
+                (Kind::ToolResult { id, .. }, taken) if id.is_empty() => (taken.clone(), is_final),
+                _ => (kind.clone(), is_final),
+            })
+            .collect();
+        let taken: Vec<(Kind, bool)> = items.into_iter().map(|i| (i.kind, i.ends_turn)).collect();
+        assert_eq!(said, taken, "{}", path.display());
+    }
+    let told: Vec<String> = reads_on(Harness::Codex, &odd).iter().map(told).collect();
+    assert_eq!(
+        told,
+        [
+            "silent",
+            "read",
+            "unknown",
+            "b0 unknown",
+            "read",
+            "read",
+            "read!",
+            "unknown",
+            "silent",
+            "unknown",
+        ],
+        "a file no thread takes"
+    );
 }
 
 /// Reads every rollout file of the Codex home that the variable `AI_TEST_CODEX_HOME` names, in

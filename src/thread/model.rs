@@ -91,6 +91,17 @@ pub enum Sender<'a> {
     Harness,
 }
 
+/// What a reader finds in a harness's session file from one of its lines on
+/// ([`crate::harness::Adapter::entries`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading {
+    /// Every whole line from there on, in the order of the file.
+    pub entries: Vec<Entry>,
+    /// Where to read on from: the byte after the last whole line. A last line without its newline
+    /// is still being written, and starts here.
+    pub next: u64,
+}
+
 /// One entry of a harness's session file, a line of it, as its reader hands it over. A reader
 /// hands over every line, whatever it can make of it, and makes it of the line and the file's
 /// first line alone, so an entry is the same wherever the read began.

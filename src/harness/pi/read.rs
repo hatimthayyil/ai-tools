@@ -4,7 +4,7 @@
 //! parent, so the entries form a tree: going back to an earlier entry (`/tree`) and writing on
 //! starts a branch, and nothing is taken out. Pi only appends to the file.
 //!
-//! Every line is handed over ([`parse`]), on every branch: read, silent, which is known to hold
+//! Every line is handed over ([`entries`]), on every branch: read, silent, which is known to hold
 //! no conversation, or unknown. What is known is named here, one by one, so what a newer Pi writes
 //! is unknown until it is named. The reader takes what it understands, down to one content block of
 //! a message, and notes the rest by name ([`Notes`]). ai tells its user nothing of that: the test
@@ -43,10 +43,10 @@ use crate::{
     harness::{
         Harness, capture_at, first_line, lines,
         notes::{Notes, a},
-        whole,
+        read_on, whole,
     },
     thread::model::{
-        Belongs, Entry, EntryPart, Item, Kind, Marker, Parent, Says, SourceId, Transcript,
+        Belongs, Entry, EntryPart, Item, Kind, Marker, Parent, Reading, Says, SourceId, Transcript,
     },
 };
 
@@ -123,6 +123,11 @@ pub(super) fn items(session: &str, path: &Path) -> Result<Vec<Item>> {
     items_in(session, path, &bytes)
 }
 
+/// The entries of the session file at `path` from byte `from` on.
+pub(super) fn entries(path: &Path, from: u64) -> Result<Reading> {
+    read_on(path, from, parse)
+}
+
 /// The folder the session of the file at `path` ran in: the `cwd` of its header, its first
 /// line. Only that line is read, and not checked as [`checked`] checks it, so this reads the file
 /// of any version. `None` while the first line is no whole header that names a folder.
@@ -153,7 +158,7 @@ fn items_in(session: &str, path: &Path, bytes: &[u8]) -> Result<Vec<Item>> {
 }
 
 /// An error unless `line`, the first line of the file at `path`, is the header of `session`, and
-/// of no version before the one ai knows ([`VERSION`]). This is for a thread: [`parse`] reads
+/// of no version before the one ai knows ([`VERSION`]). This is for a thread: [`entries`] reads
 /// any file.
 fn checked(session: &str, path: &Path, line: &[u8]) -> Result<()> {
     let path = path.display();

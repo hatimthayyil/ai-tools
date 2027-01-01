@@ -8,7 +8,7 @@
 //! session, as the first one's: the first may never run again, and a thread knows an entry by its
 //! id, whichever session it met it in. It is a file of the first session alone.
 //!
-//! Every line is handed over ([`parse`]): read, silent, which is known to hold no conversation,
+//! Every line is handed over ([`entries`]): read, silent, which is known to hold no conversation,
 //! or unknown. What is read and what is silent is named here, one by one, so what a newer Claude
 //! Code writes is unknown until it is named. A line of the conversation has an id, its `uuid`; the
 //! others are Claude Code's own books and are never read. A thread takes its items from the
@@ -28,9 +28,9 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 
 use crate::{
-    harness::{Harness, Onward, capture_at, first_line, lines, notes::Notes, tail, whole},
+    harness::{Harness, Onward, capture_at, first_line, lines, notes::Notes, read_on, tail, whole},
     thread::model::{
-        Belongs, Entry, EntryPart, Item, Kind, Marker, Parent, Says, SourceId, Subagent,
+        Belongs, Entry, EntryPart, Item, Kind, Marker, Parent, Reading, Says, SourceId, Subagent,
         Transcript, TurnEnd,
     },
 };
@@ -71,6 +71,11 @@ pub(super) fn read(session: &str, path: &Path) -> Result<Transcript> {
 pub(super) fn items(session: &str, path: &Path) -> Result<Vec<Item>> {
     let bytes = fs::read(path).with_context(|| format!("Cannot read {}.", path.display()))?;
     Ok(parse_bytes(session, &bytes))
+}
+
+/// The entries of the transcript at `path`, a session's or a subagent's, from byte `from` on.
+pub(super) fn entries(path: &Path, from: u64) -> Result<Reading> {
+    read_on(path, from, parse)
 }
 
 /// The files of a session, by their path in the transcript's directory.
@@ -1009,6 +1014,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::harness::reads_on;
     use crate::thread::{
         model::{Tree, What, turns},
         record::Key,
@@ -2132,6 +2138,51 @@ mod tests {
         assert_eq!(
             tell(json!({"uuid": "s1", "isSidechain": true})).0,
             Belongs::Subagent(None)
+        );
+    }
+
+    /// Every fixture, subagents' too, and a transcript with entries, blocks and lines ai does not know
+    /// and a last line that is still being written.
+    #[test]
+    fn a_read_from_any_line_on_gives_what_a_read_of_the_whole_file_gives() {
+        let mut files = Vec::new();
+        below(&fixture(""), &mut files);
+        assert!(files.len() > 15);
+        for path in files {
+            reads_on(Harness::Claude, &path);
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("s-1.jsonl");
+        let text = transcript(&[
+            (
+                "u1",
+                "",
+                user_of(json!([output("1"), {"type": "document"}])),
+            ),
+            ("x1", "u1", json!({"type": "brand_new"})),
+            ("a1", "gone", reply_of(json!([call("2"), words("Done.")]))),
+            ("u2", "a1", user_of(json!([output("2")]))),
+            ("u2", "a1", user_of(json!([output("2")]))),
+        ]);
+        let mut bytes = text.into_bytes();
+        bytes.extend(b"{\"type\":\"mode\"}\r\n{\"type\":\"new\"}\n\nnot json\n");
+        bytes.extend(b"{\"uuid\":\"b\xC3\"}\n{\"uuid\":\"to");
+        fs::write(&path, bytes).unwrap();
+        let entries = reads_on(Harness::Claude, &path);
+        assert_eq!(
+            entries.iter().map(told).collect::<Vec<_>>(),
+            [
+                "read, b1 unknown",
+                "unknown",
+                "read, 1 read",
+                "read",
+                "read",
+                "silent",
+                "unknown",
+                "silent",
+                "unknown",
+                "unknown",
+            ]
         );
     }
 

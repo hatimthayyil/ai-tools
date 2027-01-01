@@ -28,7 +28,7 @@ pub use cli::{
 };
 pub use id::Id;
 pub use model::{
-    Belongs, Entry, EntryPart, Item, Kind, Marker, Parent, Place, Says, Sender, SourceId,
+    Belongs, Entry, EntryPart, Item, Kind, Marker, Parent, Place, Reading, Says, Sender, SourceId,
     Transcript, Tree, Turn, TurnEnd, What, turns,
 };
 pub use record::{Agent, Binding, Head, Key, Line, LineKind, check_name, pair, paired, parent};
