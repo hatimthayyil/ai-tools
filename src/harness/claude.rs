@@ -26,7 +26,7 @@ use crate::{
         Adapter, Env, Framed, Launch, Launcher, Naming, Onward, Start, Started, hook::Hook,
         last_model, wire::Wire,
     },
-    thread::model::{Item, Transcript},
+    thread::model::{Item, Reading, Transcript},
 };
 
 /// Claude Code, `claude`.
@@ -102,6 +102,10 @@ impl Adapter for Claude {
 
     fn items(&self, session: &str, path: &Path) -> Result<Vec<Item>> {
         read::items(session, path)
+    }
+
+    fn entries(&self, path: &Path, from: u64) -> Result<Reading> {
+        read::entries(path, from)
     }
 
     /// A subagent's `<session>/subagents/agent-<agent>.meta.json`, which Claude Code rewrites as

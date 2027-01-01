@@ -15,7 +15,7 @@ use anyhow::Result;
 
 use crate::{
     harness::{Adapter, Env, Framed, Launcher, Naming, Onward, hook::Hook, last_model, wire::Wire},
-    thread::model::{Item, Transcript},
+    thread::model::{Item, Reading, Transcript},
 };
 
 /// Pi, `pi`.
@@ -110,8 +110,12 @@ impl Adapter for Pi {
         read::items(session, path)
     }
 
+    fn entries(&self, path: &Path, from: u64) -> Result<Reading> {
+        read::entries(path, from)
+    }
+
     /// No file: Pi only appends to a session's file. The one it rewrites is a file older than
-    /// version 3, once, when it opens it, and the reader refuses such a file.
+    /// version 3, once, when it opens it, and a thread takes no such file.
     fn rewrites(&self, _path: &Path) -> bool {
         false
     }

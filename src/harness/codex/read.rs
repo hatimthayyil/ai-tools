@@ -12,6 +12,9 @@
 //! a file's first lines stay the first items as the file grows. A record, a field of a record
 //! that makes an item, or a label ai does not know stops the read: nothing Codex wrote is left
 //! out unless the code here names it and says why.
+//!
+//! This is what a thread takes of a session, and it goes with the thread store in files. What hands
+//! over every record of any file, and stops at none, is [`super::entries`].
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},

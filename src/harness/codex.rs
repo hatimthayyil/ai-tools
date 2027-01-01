@@ -1,8 +1,9 @@
 //! Codex: the variables it sets in the commands its sessions run, its home folder, where in it
 //! it keeps a session's transcript, one rollout file per session under `sessions/YYYY/MM/DD/`,
-//! how to read one ([`read`]), and which of its sessions run on this machine. ai can neither start
-//! nor resume a Codex session.
+//! how to read one, every record of it ([`entries`]) and what a thread takes of it ([`read`]), and
+//! which of its sessions run on this machine. ai can neither start nor resume a Codex session.
 
+mod entries;
 mod read;
 
 use std::{
@@ -18,7 +19,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     harness::{Adapter, Env, Framed, Launcher, Naming, Onward, hook::Hook, last_model, wire::Wire},
-    thread::model::{Item, Transcript},
+    thread::model::{Item, Reading, Transcript},
 };
 
 /// OpenAI's Codex CLI, `codex`.
@@ -104,6 +105,12 @@ impl Adapter for Codex {
     fn items(&self, session: &str, path: &Path) -> Result<Vec<Item>> {
         taken_back(session, path)?;
         read::items(session, path)
+    }
+
+    /// Of the file of any Codex, and of a subagent, a fork or a session taken back too: nothing that
+    /// [`Codex::read`] refuses is refused here.
+    fn entries(&self, path: &Path, from: u64) -> Result<Reading> {
+        entries::entries(path, from)
     }
 
     /// No file: Codex only appends to a rollout file. A compaction appends a record and takes
