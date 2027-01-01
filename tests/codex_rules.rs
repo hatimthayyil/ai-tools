@@ -13,9 +13,10 @@ use std::{
     process::{Command, Output, Stdio},
     ptr,
     thread::sleep,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
+use ai_tools::settings_file::Homes;
 use tempfile::TempDir;
 
 mod common;
@@ -205,6 +206,61 @@ fn the_rules_name_ai_with_every_link_followed_and_the_user_is_warned_of_its_path
     );
 }
 
+/// Of a folder that `~/.cache/ai/views` leads to, and of that folder itself, with files that are long expired.
+#[test]
+fn a_saved_view_deletes_only_ais_own_files_and_in_codex_follows_no_link() {
+    let user = User::new();
+    let root = user.0.path();
+    let _server = common::server(&Homes::at(&root.join("home")));
+    let notes: String = (0..120)
+        .map(|i| format!("2026-01-01 note {i} {}\n", "x".repeat(250)))
+        .collect();
+    fs::write(root.join("notes"), notes).unwrap();
+    let ai = |args: &[&str], mark: &str| {
+        let mut c = common::ai(root);
+        c.args(args).env("CODEX_THREAD_ID", mark).output().unwrap()
+    };
+    common::ok(&ai(&["memory", "import", "notes"], ""));
+
+    let (views, other) = (root.join("home/.cache/ai/views"), root.join("other"));
+    let old = SystemTime::now() - Duration::from_secs(60 * 60);
+    let fill = |dir: &Path| {
+        fs::create_dir_all(dir).unwrap();
+        for name in ["7.json", "theirs.json", "old.txt"] {
+            let file = File::create(dir.join(name)).unwrap();
+            file.set_modified(old).unwrap();
+        }
+    };
+    let names = |dir: &Path| {
+        let names = fs::read_dir(dir).unwrap();
+        let mut names: Vec<_> = names
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    fill(&other);
+    fs::create_dir_all(views.parent().unwrap()).unwrap();
+    symlink(&other, &views).unwrap();
+    let paged = ["memory", "grep", "note"];
+
+    let refused = common::stderr(&ai(&paged, "c-1"));
+    assert!(refused.contains("views is a link"), "{refused}");
+    assert_eq!(names(&other), ["7.json", "old.txt", "theirs.json"]);
+    let out = common::ok(&ai(&paged, ""));
+    assert!(out.ends_with("Next: ai page 1:2\n"), "{out}");
+    assert_eq!(names(&other), ["1.json", "old.txt", "theirs.json"]);
+
+    fs::remove_file(&views).unwrap();
+    fill(&views);
+    common::ok(&ai(&paged, "c-1"));
+    assert_eq!(names(&views), ["1.json", "old.txt", "theirs.json"]);
+    symlink(other.join("1.json"), views.join("2.json")).unwrap();
+    let refused = common::stderr(&ai(&["page", "2:1"], "c-1"));
+    assert!(refused.contains("2.json is a link"), "{refused}");
+    common::ok(&ai(&["page", "2:1"], ""));
+}
+
 #[test]
 fn in_a_session_of_a_harness_ai_init_writes_no_rules() {
     let user = User::new();
@@ -222,4 +278,55 @@ fn in_a_session_of_a_harness_ai_init_writes_no_rules() {
         "{out}"
     );
     assert!(!user.rules().exists());
+}
+
+/// Elsewhere such a command asks systemd for the server's service, and installs it.
+#[test]
+fn in_a_session_of_codex_a_command_of_the_rules_starts_no_server() {
+    let user = User::new();
+    let root = user.0.path();
+    let asked = root.join("asked");
+    let systemctl = root.join("bin/systemctl");
+    common::program(
+        &systemctl,
+        &format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", asked.display()),
+    );
+    let view = |mark: &str| {
+        let bin = root.join("bin");
+        let mut c = common::isolated(bin.join("ai"), root);
+        c.args(["memory", "view"])
+            .env_remove("AI_HOME")
+            .env("PATH", format!("{}:{}", bin.display(), common::path()))
+            .env("CODEX_THREAD_ID", mark);
+        common::stderr(&c.output().unwrap())
+    };
+    let said = view("c-1");
+    assert!(
+        said.contains("in a session of Codex this command starts none"),
+        "{said}"
+    );
+    assert!(!asked.exists(), "systemd was asked: {said}");
+    view("");
+    assert!(asked.exists(), "outside a session it is asked");
+}
+
+#[test]
+fn in_a_session_of_codex_an_error_shows_nothing_of_a_settings_file() {
+    let user = User::new();
+    let work = user.0.path().join("work");
+    fs::write(work.join("ai.toml"), "[project]\nid = \"hunter2\"\n").unwrap();
+    let note = |mark: &str| {
+        let mut c = common::ai(user.0.path());
+        c.args(["memory", "note", "x"]).current_dir(&work);
+        common::stderr(&c.env("CODEX_THREAD_ID", mark).output().unwrap())
+    };
+    let said = note("c-1");
+    assert!(
+        said.contains("ai.toml:2: ") && !said.contains("hunter2"),
+        "{said}"
+    );
+    assert!(
+        note("").contains("hunter2"),
+        "outside a session it is shown"
+    );
 }

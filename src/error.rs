@@ -12,14 +12,20 @@ use miette::{
     SourceSpan,
 };
 
-use crate::file::pretty;
+use crate::{file::pretty, harness::codex::rules};
 
 /// A mistake at a place in a file, such as a bad key in a settings file: the file, its text, the
 /// span of the text at fault, and what is wrong there. Its message names the file and the line;
 /// on a terminal, [`render`] draws the lines around the span under it.
+///
+/// In a session of Codex it holds nothing of the text, nor a message that can quote it, whoever shows or
+/// records it: rules may have let the command out of Codex's sandbox, and the file may be a link to one that
+/// the sandbox keeps from Codex.
 #[derive(Debug)]
 pub struct Located {
     path: PathBuf,
+    /// The line of the span.
+    line: Option<usize>,
     text: String,
     span: Option<SourceSpan>,
     message: String,
@@ -29,8 +35,27 @@ impl Located {
     /// `message` about the bytes `span` of `text`, the text of the file at `path`; without a
     /// span, about the file as a whole.
     pub fn new(path: &Path, text: &str, span: Option<Range<usize>>, message: &str) -> Located {
+        let line = span
+            .as_ref()
+            .map(|s| text[..s.start].matches('\n').count() + 1);
+        if rules::is_in_session() {
+            let kind = match text.parse::<toml::Table>() {
+                Ok(_) => "ai does not take a key or value here",
+                Err(_) => "this is not TOML",
+            };
+            return Located {
+                path: path.to_path_buf(),
+                line,
+                text: String::new(),
+                span: None,
+                message: format!(
+                    "{kind}. In a session of Codex ai does not show what the file holds."
+                ),
+            };
+        }
         Located {
             path: path.to_path_buf(),
+            line,
             text: text.to_string(),
             span: span.map(SourceSpan::from),
             message: message.to_string(),
@@ -41,8 +66,7 @@ impl Located {
 impl fmt::Display for Located {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", pretty(&self.path))?;
-        if let Some(s) = self.span {
-            let line = self.text[..s.offset()].matches('\n').count() + 1;
+        if let Some(line) = self.line {
             write!(f, ":{line}")?;
         }
         write!(f, ": {}", self.message)

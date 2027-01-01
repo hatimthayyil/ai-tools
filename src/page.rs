@@ -1,20 +1,31 @@
 use std::{
     collections::BTreeSet,
     env,
-    fs::{self, DirBuilder, File},
+    ffi::OsStr,
+    fs::{DirBuilder, File},
     io::{self, Write},
     ops::Range,
-    os::unix::fs::DirBuilderExt,
+    os::{
+        fd::OwnedFd,
+        unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    },
     path::{Path, PathBuf},
     process::ExitCode,
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
-use tempfile::NamedTempFile;
+use rustix::fs::{
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, linkat, mkdirat, openat, renameat_with,
+    statat, unlinkat,
+};
+use uuid::Uuid;
 
-use crate::file::AtPath;
+use crate::{
+    file::{AtPath, pretty},
+    harness::codex::rules,
+};
 
 /// The largest part of a paged output, in bytes: under Claude Code's 30,000-character cap on
 /// a command's output.
@@ -230,59 +241,206 @@ fn put(out: &mut dyn Write, parts: &[String], v: u64, k: usize) -> Result<()> {
     Ok(())
 }
 
-/// Whether a view last read at `m`'s time has expired.
-fn expired(m: &fs::Metadata) -> bool {
-    m.modified()
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age > LIFE)
+/// Whether a view last read `at` then has expired.
+fn expired(at: SystemTime) -> bool {
+    at.elapsed().is_ok_and(|age| age > LIFE)
+}
+
+/// The folder of the saved views ([`cache`]), open, and what ai does to the files in it.
+///
+/// In a session of Codex, neither that folder, nor ai's folder that holds it, nor a view is followed where it is
+/// a link: the sandbox may let Codex's model write there, and a rule have ai run outside the sandbox at its
+/// word. Elsewhere a link is followed, as to another disk.
+struct Folder {
+    dir: OwnedFd,
+    path: PathBuf,
+    follows: bool,
+}
+
+/// The error for `path`, a link that is not followed.
+fn link(path: &Path) -> anyhow::Error {
+    anyhow!(
+        "{} is a link, which ai does not follow for its views in a session of Codex. Run the command \
+         outside Codex, or have the user put a real one in its place.",
+        pretty(path)
+    )
+}
+
+impl Folder {
+    /// The folder at `path`, which is made, private to the user, if it is missing.
+    fn make(path: &Path) -> Result<Folder> {
+        let found = Folder::open(path, true)?;
+        found.with_context(|| format!("{} went while this ran.", pretty(path)))
+    }
+
+    /// The folder at `path`; `None` without one.
+    fn find(path: &Path) -> Result<Option<Folder>> {
+        Folder::open(path, false)
+    }
+
+    fn open(path: &Path, makes: bool) -> Result<Option<Folder>> {
+        let holder = path.parent().unwrap_or(path);
+        let mut at = holder.parent().unwrap_or(holder).to_path_buf();
+        if makes {
+            let made = DirBuilder::new().recursive(true).mode(0o700).create(&at);
+            rules::written_at(made, &at)?;
+        }
+        let follows = !rules::is_in_session();
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let own = match follows {
+            true => flags,
+            false => flags | OFlags::NOFOLLOW,
+        };
+        let mut dir = match openat(CWD, &at, flags, Mode::empty()) {
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            opened => opened.map_err(io::Error::from).at(&at)?,
+        };
+        for name in [holder.file_name(), path.file_name()].into_iter().flatten() {
+            at.push(name);
+            if makes {
+                match mkdirat(&dir, name, Mode::RWXU) {
+                    Err(rustix::io::Errno::EXIST) => {}
+                    made => rules::written_at(made.map_err(io::Error::from), &at)?,
+                }
+            }
+            dir = match openat(&dir, name, own, Mode::empty()) {
+                Err(rustix::io::Errno::NOENT) if !makes => return Ok(None),
+                Err(_) if !follows && at.is_symlink() => return Err(link(&at)),
+                opened => opened.map_err(io::Error::from).at(&at)?,
+            };
+        }
+        Ok(Some(Folder {
+            dir,
+            path: at,
+            follows,
+        }))
+    }
+
+    /// The regular file `name`, open for reading and writing; `None` without one.
+    fn file(&self, name: &str) -> Result<Option<File>> {
+        let path = self.path.join(name);
+        // A pipe of that name holds nothing up.
+        let mut flags = OFlags::RDWR | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        flags.set(OFlags::NOFOLLOW, !self.follows);
+        let file = match openat(&self.dir, name, flags, Mode::empty()) {
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(rustix::io::Errno::LOOP) if !self.follows => return Err(link(&path)),
+            opened => rules::written_at(opened.map_err(io::Error::from), &path)?,
+        };
+        let file = File::from(file);
+        match file.metadata().at(&path)?.is_file() {
+            true => Ok(Some(file)),
+            false => bail!("{} is no file that ai wrote.", pretty(&path)),
+        }
+    }
+
+    /// The numbers of the views here, once those that expired are deleted, and what a run that was ended left
+    /// half written. Nothing else here is ai's, and it stays.
+    fn sweep(&self) -> Result<BTreeSet<u64>> {
+        let mut taken = BTreeSet::new();
+        let entries = Dir::read_from(&self.dir).map_err(io::Error::from);
+        for entry in entries.at(&self.path)? {
+            let entry = entry.map_err(io::Error::from).at(&self.path)?;
+            let name = entry.file_name();
+            let Some(own) = Own::of(OsStr::from_bytes(name.to_bytes())) else {
+                continue;
+            };
+            let Ok(found) = statat(&self.dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            let at = UNIX_EPOCH + Duration::from_secs(found.st_mtime.try_into().unwrap_or(0));
+            if FileType::from_raw_mode(found.st_mode) == FileType::RegularFile && expired(at) {
+                match unlinkat(&self.dir, name, AtFlags::empty()) {
+                    Ok(()) | Err(rustix::io::Errno::NOENT) => continue,
+                    gone => rules::written_at(
+                        gone.map_err(io::Error::from),
+                        &self.path.join(OsStr::from_bytes(name.to_bytes())),
+                    )?,
+                }
+            }
+            if let Own::View(v) = own {
+                taken.insert(v);
+            }
+        }
+        Ok(taken)
+    }
+
+    /// Writes `bytes` as the view of the lowest number from 1 that is not `taken`, whole or not at all.
+    fn add(&self, bytes: &[u8], mut taken: BTreeSet<u64>) -> Result<u64> {
+        let part = format!("{PART_START}{}", Uuid::new_v4().simple());
+        let at = self.path.join(&part);
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        let made = openat(&self.dir, &part, flags, Mode::RUSR | Mode::WUSR);
+        let mut file = File::from(rules::written_at(
+            made.map_err(io::Error::from),
+            &self.path,
+        )?);
+        let named = file.write_all(bytes).at(&at).and_then(|()| {
+            loop {
+                let v = (1..).find(|v| !taken.contains(v)).unwrap_or(u64::MAX);
+                let name = view(v);
+                match self.name(&part, &name) {
+                    Err(rustix::io::Errno::EXIST) => taken.insert(v),
+                    named => {
+                        let named = named.map_err(io::Error::from);
+                        return named.at(&self.path.join(name)).map(|()| v);
+                    }
+                };
+            }
+        });
+        if named.is_err() {
+            let _ = unlinkat(&self.dir, &part, AtFlags::empty());
+        }
+        named
+    }
+
+    /// Renames the file `part` to `name`, unless there is one. Some file systems, such as NFS, know no such
+    /// rename: there it gets the name as a second one, and then loses the first.
+    fn name(&self, part: &str, name: &str) -> rustix::io::Result<()> {
+        match renameat_with(&self.dir, part, &self.dir, name, RenameFlags::NOREPLACE) {
+            Err(rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL) => {}
+            renamed => return renamed,
+        }
+        linkat(&self.dir, part, &self.dir, name, AtFlags::empty())?;
+        // What is left of it, the next sweep deletes.
+        let _ = unlinkat(&self.dir, part, AtFlags::empty());
+        Ok(())
+    }
+}
+
+/// What begins the name of a view that is being written.
+const PART_START: &str = ".view-";
+
+/// A file that ai makes in the folder of the views, by its name.
+enum Own {
+    /// A view, by its number.
+    View(u64),
+    /// One that is being written.
+    Part,
+}
+
+impl Own {
+    fn of(name: &OsStr) -> Option<Own> {
+        let name = name.to_str()?;
+        if let Some(rest) = name.strip_prefix(PART_START) {
+            return Uuid::try_parse(rest).is_ok().then_some(Own::Part);
+        }
+        let v = name.strip_suffix(".json")?.parse().ok()?;
+        (view(v) == name).then_some(Own::View(v))
+    }
+}
+
+/// The name of the file of view `v`.
+fn view(v: u64) -> String {
+    format!("{v}.json")
 }
 
 /// Saves `parts` in `views`, private to the user, as the view with the lowest free number,
 /// after deleting the expired ones; its number.
 pub fn save(views: &Path, parts: &[String]) -> Result<u64> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(views)
-        .at(views)?;
-    let mut taken = BTreeSet::new();
-    for e in fs::read_dir(views).at(views)? {
-        let e = e.at(views)?;
-        let Ok(m) = e.metadata() else {
-            continue;
-        };
-        if expired(&m) {
-            match fs::remove_file(e.path()) {
-                Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                    return Err(err).at(&e.path());
-                }
-                _ => continue,
-            }
-        }
-        let name = e.file_name();
-        if let Some(v) = name.to_str().and_then(|n| n.strip_suffix(".json")) {
-            taken.extend(v.parse::<u64>());
-        }
-    }
-    let mut file = NamedTempFile::new_in(views).at(views)?;
-    serde_json::to_writer(&mut file, parts)?;
-    file.flush().at(file.path())?;
-    let mut v = 1;
-    loop {
-        while taken.contains(&v) {
-            v += 1;
-        }
-        let p = views.join(format!("{v}.json"));
-        match file.persist_noclobber(&p) {
-            Ok(_) => return Ok(v),
-            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-                taken.insert(v);
-                file = e.file;
-            }
-            Err(e) => return Err(e.error).at(&p),
-        }
-    }
+    let folder = Folder::make(views)?;
+    let taken = folder.sweep()?;
+    folder.add(&serde_json::to_vec(parts)?, taken)
 }
 
 /// Prints the part `page` names, `<view>:<part>`, of a view saved in `views`, which then lasts
@@ -292,12 +450,11 @@ pub fn show(views: &Path, page: &str, out: &mut dyn Write) -> Result<()> {
     let (v, k) = page.split_once(':').ok_or_else(bad)?;
     let (v, k): (u64, usize) = (v.parse().map_err(|_| bad())?, k.parse().map_err(|_| bad())?);
     let gone = || anyhow!("View {v} is gone: run the command again.");
-    let p = views.join(format!("{v}.json"));
-    let f = match File::options().read(true).write(true).open(&p) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(gone()),
-        f => f.at(&p)?,
-    };
-    if expired(&f.metadata().at(&p)?) {
+    let name = view(v);
+    let p = views.join(&name);
+    let folder = Folder::find(views)?.ok_or_else(gone)?;
+    let f = folder.file(&name)?.ok_or_else(gone)?;
+    if expired(f.metadata().and_then(|m| m.modified()).at(&p)?) {
         return Err(gone());
     }
     let parts: Vec<String> = serde_json::from_reader(io::BufReader::new(&f))
@@ -312,7 +469,7 @@ pub fn show(views: &Path, page: &str, out: &mut dyn Write) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     use tempfile::TempDir;
 

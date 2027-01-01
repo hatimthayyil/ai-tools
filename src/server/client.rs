@@ -17,7 +17,8 @@ use anyhow::{Context, Result, bail};
 use semver::Version;
 
 use super::{
-    Program, UNINSTALLED, connect, install, installing, is_same_program, on_path, service, told,
+    Program, UNINSTALLED, VERSION, connect, install, installing, is_same_program, on_path, service,
+    told,
 };
 use crate::{file::pretty, settings_file::Homes};
 
@@ -92,6 +93,46 @@ pub fn client_of(
             }
             Err(Error::TimedOut(_)) => return Err(told(Error::TimedOut(limit), service)),
             Err(e) => return Err(told(e, service)),
+        }
+    }
+}
+
+/// [`client`] for a command that Codex's rules name, in a session of Codex: it starts, installs and replaces
+/// no server, and says what does that outside Codex.
+pub fn client_as_found(homes: &Homes, limit: Duration) -> Result<Client> {
+    let client = connect(homes)?;
+    let wanted = Version::parse(VERSION)?;
+    let folder = pretty(&homes.machine);
+    let deadline = Instant::now() + limit;
+    loop {
+        // Looked up first, because a request would start a server where a service manager listens.
+        if client.holder()?.is_none() {
+            bail!(
+                "No server runs for {folder}, and in a session of Codex this command starts none. `ai memory \
+                 view`, run outside Codex, starts it or says how."
+            );
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        match client.identity(left) {
+            Ok(server) => {
+                let runs = Version::parse(&server.version)
+                    .with_context(|| format!("The server's version is {:?}", server.version))?;
+                if runs < wanted {
+                    bail!(
+                        "The server for {folder} is ai {runs}, older than this ai, {wanted}, and in a session \
+                         of Codex this command does not replace it. `ai memory view`, run outside Codex, \
+                         replaces it or says how."
+                    );
+                }
+                return Ok(client);
+            }
+            Err(Error::NotListening { .. } | Error::Stopping { .. } | Error::NoServer(_))
+                if !left.is_zero() =>
+            {
+                sleep(Duration::from_millis(20));
+            }
+            Err(Error::TimedOut(_)) => return Err(told(Error::TimedOut(limit), None)),
+            Err(e) => return Err(told(e, None)),
         }
     }
 }

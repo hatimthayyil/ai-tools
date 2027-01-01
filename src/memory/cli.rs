@@ -16,6 +16,7 @@ use crate::{
     error,
     file::{AtPath, pretty},
     grep::{self as pattern, Trouble},
+    harness::codex::rules,
     index::Asked,
     log,
     memory::{
@@ -439,7 +440,15 @@ impl Command {
         if let Command::Config = self {
             return config(out, &(rt.config)()?, homes);
         }
-        let client = server::client(homes, START)?;
+        // Codex's rules name these commands.
+        let is_named = matches!(
+            self,
+            Command::View { .. } | Command::Note { .. } | Command::Grep(_) | Command::Zoom { .. }
+        );
+        let client = match is_named && rules::is_in_session() {
+            true => server::client_as_found(homes, START)?,
+            false => server::client(homes, START)?,
+        };
         let memory = Memory::of(&client);
         let is_adding = matches!(self, Command::Note { .. } | Command::Import { .. });
         old_notes(homes, &memory, is_adding)?;

@@ -148,6 +148,7 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    ai_tools::harness::start(&|name| std::env::var(name).ok());
     // With COMPLETE set, the shell asks for the candidates of a Tab press: print them and exit.
     // Nothing may write to stdout before this.
     CompleteEnv::with_factory(Cli::command).complete();

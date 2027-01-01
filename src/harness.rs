@@ -259,6 +259,12 @@ pub fn detect(var: Env) -> Result<Option<(Harness, String)>, Several> {
     }
 }
 
+/// Takes from the environment, through `var`, what is asked where no environment is at hand, as where an error
+/// is made: whether this process runs in a session of Codex. For the start of the program, once.
+pub fn start(var: Env) {
+    codex::rules::take_session(var);
+}
+
 /// The harnesses whose sessions the environment names at once, more than one: why [`detect`]
 /// tells no session.
 #[derive(Clone, Debug, PartialEq, Eq)]

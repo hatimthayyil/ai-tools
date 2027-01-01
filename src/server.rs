@@ -22,10 +22,11 @@ use anyhow::{Context, Result, anyhow, bail};
 
 pub use self::{
     cli::Cli,
-    client::{client, client_of},
+    client::{client, client_as_found, client_of},
 };
 use crate::{
     file::{self, AtPath, pretty},
+    harness::codex::rules,
     ingest, memory,
     pid::Process,
     settings_file::{HOME_VAR, Homes},
@@ -96,6 +97,11 @@ pub(crate) fn installed() -> Result<Vec<PathBuf>> {
 fn is_same_program(a: &Path, b: &Path) -> bool {
     let folder = |p: &Path| Some(fs::canonicalize(p).ok()?.parent()?.to_path_buf());
     folder(a).is_some_and(|a| folder(b) == Some(a))
+}
+
+/// Whether the program at `path` is this `ai`.
+pub(crate) fn is_this(path: &Path) -> bool {
+    env::current_exe().is_ok_and(|this| is_same_program(path, &this))
 }
 
 /// Starts the server for `homes` in this process, as [`server::start`] says.
@@ -179,7 +185,7 @@ fn stop(client: &Client) -> Result<Option<Stopped>> {
                 }
             }
             Err(Error::NoServer(_) | Error::Stopping { .. }) => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(told(e, None)),
         }
     }
     client.wait_until_stopped(process_id, STOP)?;
@@ -218,7 +224,7 @@ fn installing(homes: &Homes) -> Result<file::Lock> {
 }
 
 /// `e` as `ai` tells it, for the server that `service` runs if it is installed.
-fn told(e: Error, service: Option<&Service>) -> anyhow::Error {
+pub(crate) fn told(e: Error, service: Option<&Service>) -> anyhow::Error {
     let nothing_answered = matches!(
         e,
         Error::NoServer(_) | Error::TimedOut(_) | Error::Unanswered(_)
@@ -234,6 +240,10 @@ fn told(e: Error, service: Option<&Service>) -> anyhow::Error {
             "No server runs for {}. `ai server run` starts one.",
             pretty(&folder)
         ),
+        Error::Unreachable { socket, cause } => {
+            rules::refusal("the connection to ai's server at", &socket, &cause)
+                .unwrap_or_else(|| Error::Unreachable { socket, cause }.into())
+        }
         e => e.into(),
     }
 }

@@ -441,14 +441,16 @@ fn export(homes: &Homes, problems: &mut Vec<String>) -> Export {
     let updated = || -> Result<_> {
         let client = server::client_of_running(homes)?;
         // A server that started before the settings changed still writes to the folder they named then.
-        let folder = client.update_export(EXPORT_LIMIT)?.folder;
+        let updated = client.update_export(EXPORT_LIMIT);
+        let folder = updated.map_err(|e| server::told(e, None))?.folder;
         let held = ai_server::hold_export(&folder)?;
         Ok((client, folder, held))
     };
     match updated() {
         Ok((client, folder, held)) => {
             // An update looks at the end of the export alone.
-            let status = client.status(STATUS_LIMIT).map_err(Into::into);
+            let status = client.status(STATUS_LIMIT);
+            let status = status.map_err(|e| server::told(e, None));
             let store = noted(status, problems).map(|status| status.store);
             let (snapshot, archive) = store
                 .map(|store| (store.snapshot.failure, store.archive.failure))
