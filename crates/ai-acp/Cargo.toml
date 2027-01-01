@@ -1,0 +1,22 @@
+[package]
+name = "ai-acp"
+version = "0.0.0"
+edition = "2024"
+description = "A client of the Agent Client Protocol, which drives an agent program"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+# Pinned exactly: its API changes with each major version, and a minor one may move the types of the
+# protocol. Its feature `process` is left off: it starts an agent in this program's directory and with
+# this program's environment only.
+agent-client-protocol = "=5.10.0"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+rustix = { version = "1.1.5", features = ["process"] }
+serde_json = "1.0.151"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", default-features = false, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread"] }
