@@ -6,7 +6,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{error, file::pretty, harness::Harness, thread::Snapshot};
+use anyhow::{Context, Result};
+use app_core::ThreadId;
+
+use crate::{
+    error,
+    file::pretty,
+    harness::Harness,
+    project::{PROJECTS, read_id},
+    settings_file::Homes,
+    thread::{Snapshot, Store},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -16,9 +26,36 @@ pub struct Place {
 }
 
 impl Place {
-    /// The error says to the user what is not known. The thread says where its latest session has its
-    /// transcript, and that says where the session worked.
-    pub fn of(snapshot: &Snapshot) -> Result<Place, String> {
+    /// What the user is told where nothing says it.
+    pub fn unknown() -> String {
+        "Nothing says in which folder the latest session of this thread worked.".into()
+    }
+
+    /// That of `thread`, a thread of the folders under `~/ai/projects`. The error says to the user what is not
+    /// known.
+    pub fn read(homes: &Homes, thread: &ThreadId) -> Result<Place, String> {
+        let root = homes.repo.join(PROJECTS).join(&thread.project);
+        let snapshot = || -> Result<Option<Snapshot>> {
+            let id = read_id(&root)?.with_context(|| {
+                format!(
+                    "{} holds no id to say which project's it is.",
+                    pretty(&root)
+                )
+            })?;
+            let store = Store::in_folder(homes, root.clone(), id, &homes.repo)?;
+            let all = store.threads()?;
+            let its = all.into_iter().find(|t| t.name() == thread.name);
+            its.map(|t| t.snapshot()).transpose()
+        };
+        match snapshot() {
+            Ok(Some(snapshot)) => Place::of(&snapshot),
+            Ok(None) => Err(Place::unknown()),
+            Err(e) => Err(error::line(&e)),
+        }
+    }
+
+    /// The thread says where its latest session has its transcript, and that says where the session worked.
+    fn of(snapshot: &Snapshot) -> Result<Place, String> {
         let bindings = snapshot.bindings().map_err(|e| error::line(&e))?;
         // The one furthest along the thread, as `ai thread resume` chooses.
         let latest = bindings

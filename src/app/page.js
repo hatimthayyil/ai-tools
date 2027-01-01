@@ -1,13 +1,14 @@
 // The page's own script. The server decides what the page shows and Datastar puts it there; this
-// sends what the reader does, and carries out what no HTML can: the address, bringing a block into
-// sight, and the message field.
+// sends what the reader does, and carries out what no HTML can: the address, the reader's place in the
+// thread, and the message field.
 //
 // Datastar's attributes that hold code (`data-on:click` and the like) are not used: the page's policy
 // forbids what Datastar would do to run them. So nothing in the page's HTML can run, whoever wrote it.
 import { actions, effect, mergePatch, root } from '/datastar.js'
 
 const THREADS = '/threads/'
-const lost = document.getElementById('lost')
+const byId = (id) => document.getElementById(id)
+const lost = byId('lost')
 
 // The page's tab on the server: its id, how many of the page's events it has, and the number of the
 // last request to bring a block into sight that the page carried out. The server gives the id, and a
@@ -20,24 +21,25 @@ const post = (path, body) => fetch(path, {
   body: JSON.stringify(body),
 }).then((answer) => answer.status, () => 0)
 
-// The addresses the page has had that the server does not know of yet. They go one at a time, in order.
-// One that was not taken is sent again, later each time: the connection may be lost, or the tab have
-// ended and not be replaced yet (404).
-let picked = []
+// What the reader did that the server does not know of yet: the addresses the page has had, and where he
+// went in the thread. They go one at a time, in order. One that was not taken is sent again, later each
+// time: the connection may be lost, or the tab have ended and not be replaced yet (404).
+let done = []
 let isSending = false
 let wake = () => {}
-const pick = (address) => {
-  picked.push(address)
+const tell = (what) => {
+  done.push(what)
   wake()
   send()
 }
+const pick = (address) => tell({ open: address })
 const send = async () => {
   if (isSending) return
   isSending = true
   let pause = 250
-  while (picked.length) {
+  while (done.length) {
     const to = tab
-    const event = { tab: to.id, number: to.taken + 1, open: picked[0] }
+    const event = { tab: to.id, number: to.taken + 1, ...done[0] }
     const status = to.id ? await post('/events', event) : 404
     if (to !== tab) continue
     if (status === 204) {
@@ -45,7 +47,7 @@ const send = async () => {
       lost.hidden = true
     }
     if (status === 204 || status === 400) {
-      picked.shift()
+      done.shift()
       pause = 250
       continue
     }
@@ -68,18 +70,29 @@ document.addEventListener('click', (event) => {
   event.preventDefault()
   // In a narrow window the list is a drawer.
   if (link.closest('#sidebar:popover-open')) document.getElementById('sidebar').hidePopover()
-  const { pathname } = link
+  const { pathname, search } = link
   if (location.pathname !== pathname) history.pushState(null, '', pathname)
-  pick(pathname)
+  // A branch that the address named is not the one any more.
+  else if (search && location.search) history.replaceState(null, '', pathname)
+  pick(pathname + search)
 })
-addEventListener('popstate', () => pick(location.pathname))
+const here = () => location.pathname + location.search
+addEventListener('popstate', () => pick(here()))
+
+// The button that brings the sidebar back goes as it does. A reader with a keyboard goes on from the one
+// that hides it again.
+let isByKey = false
+byId('show-sidebar').addEventListener('click', (event) => { isByKey = event.detail === 0 })
+byId('show-sidebar').addEventListener('toggle', ({ newState }) => {
+  if (newState === 'closed' && isByKey) document.querySelector('.sidebar-head button').focus()
+  isByKey = false
+})
 
 // The message field of the open thread. The server draws it and its buttons; what is typed stays in the
 // page until it is sent. `drafts` has for each thread, by its address, the text and the harness as they are
 // in its field, or were when another thread took its place, whether a message is on its way to `ai app`, the
 // text of one whose answer was lost, and the last failure that gave its text back. Each start of `ai app`
 // numbers its failures from 1, so a failure is known by its run too.
-const byId = (id) => document.getElementById(id)
 const drafts = new Map()
 const draftOf = (thread) => {
   if (!drafts.has(thread)) drafts.set(thread, { text: '', harness: '', isAsking: false, kept: '', failure: { run: '', number: 0 } })
@@ -90,14 +103,19 @@ let isClosed = false
 let least = 0 // the height that was set by dragging
 
 const isOpen = () => text && !isClosed
-const isTall = () => field.parentElement.classList.contains('writes')
+const isTall = () => byId('thread').classList.contains('writes')
 
 // A reader at the end of the thread stays there when something is added, or when the field grows. A
-// scroll in the same moment as such a change says nothing of the reader.
+// scroll in the same moment as such a change says nothing of the reader. The page holds a part of the
+// thread, whose end is the thread's while nothing stands below it.
 let isAtEnd = false
+// Whether he is on his way to an end that the page does not have yet: to what he has just written there. It
+// ends with the first thing that he does in the thread himself.
+let isToEnd = false
 let size = ''
 const sizeNow = () => `${feed.clientWidth} ${feed.clientHeight} ${feed.scrollHeight}`
-const isScrolledToEnd = () => !!feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 4
+const isScrolledToEnd = () =>
+  !!feed && byId('later').hidden && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 4
 const toEnd = () => { feed.scrollTop = feed.scrollHeight }
 const follower = new ResizeObserver(() => {
   if (!feed.isConnected || isTall()) return
@@ -105,9 +123,74 @@ const follower = new ResizeObserver(() => {
   if (size !== sizeNow()) {
     size = sizeNow()
     // The field keeps to the edges of the messages, which a scrollbar moves.
-    field.style.setProperty('--scrollbar', `${feed.offsetWidth - feed.clientWidth}px`)
+    field?.style.setProperty('--scrollbar', `${feed.offsetWidth - feed.clientWidth}px`)
+    reach()
   }
 })
+const goToEnd = () => {
+  isAtEnd = true
+  toEnd()
+  isToEnd = !byId('later').hidden
+  if (!isToEnd) return
+  reached = ''
+  tell({ end: null })
+}
+
+// The server is asked for more of the thread while the reader is still this many pixels from its edge on
+// the page. It has the block that stands there, so that one asked for twice moves the page once. `reached`
+// is what was asked for last, for as long as that block stands there.
+const NEAR = 2500
+let reached = ''
+const reach = () => {
+  if (!feed?.isConnected || isTall() || isToEnd) return
+  const first = feed.querySelector(':scope > .block')
+  if (!first) return
+  let last = byId('later')
+  while (!last.matches('.block')) last = last.previousElementSibling
+  if (reached !== `earlier ${first.id}` && reached !== `later ${last.id}`) reached = ''
+  const ask = (way, block) => {
+    const at = `${way} ${block.id}`
+    if (byId(way).hidden || at === reached) return
+    reached = at
+    tell({ [way]: block.id })
+  }
+  const { scrollTop, scrollHeight, clientHeight } = feed
+  if (scrollTop < NEAR) ask('earlier', first)
+  else if (scrollHeight - scrollTop - clientHeight < NEAR) ask('later', last)
+}
+
+// Whatever the server adds or takes away above what the reader sees, that stays where it is. `held` is a
+// block in sight, and where it was before the first of the changes that the next picture shows.
+let held
+const hold = () => {
+  if (held || !feed?.isConnected) return
+  const top = feed.getBoundingClientRect().top
+  let inSight
+  if (!isAtEnd) {
+    for (const block of feed.querySelectorAll('.block')) {
+      const { bottom, top: start } = block.getBoundingClientRect()
+      if (bottom <= top) continue
+      // One that stands at the edge of what was read can become part of a longer one.
+      inSight = [...(inSight ?? []), { block, start }]
+      if (inSight.length === 3) break
+    }
+  }
+  held = { of: feed, inSight }
+  requestAnimationFrame(release)
+}
+const release = () => {
+  const { of, inSight } = held ?? {}
+  held = undefined
+  if (!of || of !== feed || !feed.isConnected) return
+  if (isToEnd && byId('later').hidden) isToEnd = false
+  const still = inSight?.find(({ block }) => block.isConnected)
+  // The maximised field has the place of the thread, which is brought to its end when it comes back.
+  if (isAtEnd) isTall() || toEnd()
+  else if (still) feed.scrollTop += still.block.getBoundingClientRect().top - still.start
+  if (isTall()) return
+  size = sizeNow()
+  reach()
+}
 
 // As tall as its text, up to what the style sheet lets it be.
 const fit = () => {
@@ -188,30 +271,43 @@ const giveBack = () => {
   if (isClosed) open()
 }
 
-// Sets up a field that the server has just put on the page.
+// Sets up a thread that the server has just put on the page, and its field.
 const settle = () => {
+  const shown = document.querySelector('#thread > .feed')
+  if (shown !== feed) {
+    follower.disconnect()
+    feed = shown
+    live = byId('live')
+    reached = size = ''
+    isToEnd = false
+    isAtEnd = isScrolledToEnd()
+    feed?.addEventListener('scroll', () => {
+      if (!isToEnd && !isTall() && sizeNow() === size) isAtEnd = isScrolledToEnd()
+      reach()
+    }, { passive: true })
+    for (const does of ['wheel', 'pointerdown', 'keydown', 'touchstart']) {
+      feed?.addEventListener(does, () => { isToEnd = false }, { passive: true })
+    }
+    if (feed) for (const part of [feed, live]) follower.observe(part)
+    requestAnimationFrame(reach)
+  }
   const now = document.querySelector('#message-field textarea')
   if (now !== text) {
-    follower.disconnect()
     text = now
     field = text?.closest('.compose')
-    feed = text && document.querySelector('#thread > .feed')
-    live = text && byId('live')
     if (!text) return
     const draft = draftOf(field.dataset.thread)
     write(draft.text)
     const choice = field.querySelector('select')
     if (draft.harness && choice) choice.value = draft.harness
     if (least) field.style.setProperty('--least', `${least}px`)
-    if (isClosed) close()
-    isAtEnd = isScrolledToEnd()
     size = ''
-    feed.addEventListener('scroll', () => {
-      if (sizeNow() === size) isAtEnd = isScrolledToEnd()
-    }, { passive: true })
-    follower.observe(feed)
-    follower.observe(live)
+    if (isClosed) close()
   }
+  // The thread may have another name by now.
+  const name = document.querySelector('#title-bar .of')?.textContent
+  const to = `Message to ${name}`
+  if (text && name && text.placeholder !== to) text.placeholder = text.ariaLabel = to
   giveBack()
 }
 
@@ -256,8 +352,7 @@ const submit = async () => {
     if (isShown) {
       write(rest)
       setTall(false)
-      isAtEnd = true
-      toEnd()
+      goToEnd()
     } else draft.text = rest
   }
   if (isShown) giveBack()
@@ -363,16 +458,21 @@ effect(() => {
   const { tab: id, show: { number, block } } = root
   if (id !== tab.id) {
     tab = { id, taken: 0, shown: 0 }
-    // The new tab began at the address that the page had when it asked. What was picked since then may
+    // The new tab began at the address that the page had when it asked. What was told since then may
     // have gone to the old tab alone, so the new one is told the present address if that is another.
-    picked = []
-    if (location.pathname !== asked) pick(location.pathname)
+    done = []
+    reached = ''
+    if (isToEnd) isToEnd = isAtEnd = false
+    requestAnimationFrame(reach)
+    if (here() !== asked) pick(here())
   }
   if (number <= tab.shown) return
   tab.shown = number
   // What was said from the page comes after the thread's last block.
   if (live?.firstElementChild) toEnd()
   else document.getElementById(block)?.scrollIntoView({ block: 'nearest' })
+  // Less than a line is left below it.
+  if (feed && byId('later').hidden && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 32) toEnd()
   isAtEnd = isScrolledToEnd()
 })
 
@@ -380,7 +480,7 @@ effect(() => {
 // when it is shown or the connection was lost. It reads the payload again each time.
 const page = {
   get tab() { return tab.id },
-  get address() { return asked = location.pathname },
+  get address() { return asked = here() },
   get shown() { return tab.shown },
 }
 const follow = () => actions.get(
@@ -398,6 +498,11 @@ const begin = () => {
 }
 document.addEventListener('visibilitychange', begin)
 begin()
+
+// Before Datastar makes the change.
+document.addEventListener('datastar-fetch', ({ detail: { type } }) => {
+  if (type === 'datastar-patch-elements') hold()
+}, true)
 
 document.addEventListener('datastar-fetch', ({ detail: { type } }) => {
   if (type === 'retrying') lost.hidden = false

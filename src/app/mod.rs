@@ -1,11 +1,12 @@
 //! `ai app`: the user's projects and threads, for reading in a browser.
 //!
-//! A web server that this machine alone can reach. At start it reads every project and thread into
-//! an [`Index`], which it then holds in memory; a thread itself is read when it is opened. It writes
-//! nothing to `~/ai`. [`guard`] says whom it answers.
+//! A web server that this machine alone can reach. It shows what `ai`'s server tells it: [`list`] has the
+//! projects and threads and follows their changes, and [`reading`] reads a thread from its end upwards, as
+//! far as a page asks for it. It writes nothing to `~/ai`. [`guard`] says whom it answers.
 //!
-//! From the open thread the user writes to a harness, through `ai`'s server ([`conversation`]). The first
-//! message can install the server's service, as the first command that needs the server does.
+//! From the open thread the user writes to a harness, through `ai`'s server ([`conversation`]). A start can
+//! install or start the server's service, or stop an older server, as any command that needs the server can.
+//! Nothing that runs after it does so by itself.
 //!
 //! What a page shows is decided by the core, the crate `app-core`. Each page has a tab here with a core
 //! of its own, in [`tab`], and Datastar puts on the page what the tab's stream sends.
@@ -15,9 +16,10 @@ mod address;
 mod blocks;
 mod conversation;
 mod guard;
-mod index;
+mod list;
 mod markdown;
 mod page;
+mod reading;
 #[cfg(test)]
 mod replay;
 mod said;
@@ -35,19 +37,25 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
+use app_core::ThreadId;
 use axum::{
     Router,
+    extract::{Path, State},
     http::{StatusCode, Uri, header::CONTENT_TYPE},
     middleware::{from_fn, from_fn_with_state},
-    response::{Html, IntoResponse},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::{MethodRouter, get, post},
 };
 use clap::Args;
 use tokio::task::spawn_blocking;
 
-pub use self::index::Index;
-use self::{guard::Guard, signal::Signals, tab::Tabs};
-use crate::{acp, log::secs, settings_file::Homes, text::plural};
+use self::{
+    guard::Guard,
+    list::{ANSWER, List},
+    signal::Signals,
+    tab::Tabs,
+};
+use crate::{acp, error, log::secs, server, settings_file::Homes, text::plural};
 
 /// The port it listens on unless told another. The same at each start, so that a page left open
 /// finds the server again. IANA has given it to no service, browsers do not refuse it, and it is
@@ -73,16 +81,21 @@ impl Cli {
     }
 }
 
-/// Serves the index of `homes` on `port`, once it has written the address to `out`. A signal ends
+/// Serves the threads of `homes` on `port`, once it has written the address to `out`. A signal ends
 /// it as it ends every command, once the conversations that it started have ended; a second one does not
-/// wait for them. It holds no lock and no file.
+/// wait for them. It holds no lock and no file. Where `ai`'s server does not answer it serves all the same:
+/// the pages say so, and show the threads once it does.
 fn run(homes: &Homes, port: u16, out: &mut dyn Write) -> Result<ExitCode> {
     // Before the reading, which can take a while, so that a port in use is told at once.
     let listener = listen(port)?;
     let start = Instant::now();
-    // The store is read on this thread, before there is a runtime whose threads it could hold up.
-    let index = Index::read(homes)?;
+    // On this thread, before there is a runtime: the client of the server has one of its own.
+    let list = server::client(homes, ANSWER).and_then(|client| List::read(homes, &client));
     let took = secs(start.elapsed());
+    let projects = match &list {
+        Ok(list) => Ok(list.projects()),
+        Err(e) => Err(error::line(e)),
+    };
     let guard = Guard::new(listener.local_addr()?.port())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -90,17 +103,22 @@ fn run(homes: &Homes, port: u16, out: &mut dyn Write) -> Result<ExitCode> {
         .context("Cannot start the server's runtime.")?;
     writeln!(
         out,
-        "Read {} of {} in {took} s.{}\nOpen: {}\nCtrl-C ends it.",
-        plural(index.threads() as u64, "thread"),
-        plural(index.projects.len() as u64, "project"),
-        match index.errors() {
-            0 => String::new(),
-            n => format!(" {} on the page.", plural(n as u64, "error")),
+        "{}\nOpen: {}\nCtrl-C ends it.",
+        match &projects {
+            Ok(projects) => format!(
+                "Read the names of {} of {} in {took} s.",
+                plural(
+                    projects.iter().map(|p| p.threads.len() as u64).sum(),
+                    "thread"
+                ),
+                plural(projects.len() as u64, "project"),
+            ),
+            Err(e) => format!("The list of threads could not be read, and is asked for again: {e}"),
         },
         guard.address()
     )?;
     let within = acp::within_session(&|name| env::var(name).ok());
-    let tabs = Arc::new(Tabs::new(homes.clone(), index).within(within));
+    let tabs = Arc::new(Tabs::new(homes.clone(), projects).within(within));
     let app = router(tabs.clone(), guard);
     let conversations = tabs.conversations().clone();
     // It takes HTTP/2 too, though Cargo.toml asks axum for HTTP/1 alone: another dependency turns that
@@ -108,7 +126,8 @@ fn run(homes: &Homes, port: u16, out: &mut dyn Write) -> Result<ExitCode> {
     // so it holds for both.
     runtime.block_on(async {
         let mut signals = Signals::new()?;
-        tokio::spawn(tabs.keep_time());
+        tokio::spawn(tabs.clone().keep_time());
+        list::follow(tabs, list.ok()).context("Cannot start a thread.")?;
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let signal = tokio::select! {
             served = axum::serve(listener, app) => return served.map_err(Into::into),
@@ -141,9 +160,10 @@ fn router(tabs: Arc<Tabs>, guard: Guard) -> Router {
     let guard = Arc::new(guard);
     Router::new()
         .route("/", get(page))
+        .route(&format!("{}{{thread}}", address::THREADS), get(page))
         .route(
-            &format!("{}{{project}}/{{thread}}", address::THREADS),
-            get(page),
+            &format!("{}{{project}}/{{name}}", address::THREADS),
+            get(named),
         )
         .route("/events", get(tab::stream).post(tab::event))
         .route("/leave", post(tab::leave))
@@ -166,10 +186,22 @@ fn router(tabs: Arc<Tabs>, guard: Guard) -> Router {
         .layer(from_fn(guard::headed))
 }
 
-/// `GET /` and `GET /threads/<project>/<thread>`: the page before its stream has said anything. Its
-/// script asks for the stream, and names the address there.
-async fn page(uri: Uri) -> impl IntoResponse {
-    Html(page::whole(address::thread(uri.path()).as_ref()).into_string())
+/// `GET /` and `GET /threads/<thread>`: the page before its stream has said anything. Its script asks for
+/// the stream, and names the address there.
+async fn page(State(tabs): State<Arc<Tabs>>, uri: Uri) -> impl IntoResponse {
+    let thread = address::thread(uri.path());
+    Html(tabs.blank(thread.as_ref()).into_string())
+}
+
+/// `GET /threads/<project>/<name>`: leads on to the address of the thread of that name.
+async fn named(
+    State(tabs): State<Arc<Tabs>>,
+    Path((project, name)): Path<(String, String)>,
+) -> Response {
+    match tabs.named(&ThreadId { project, name }) {
+        Some(thread) => Redirect::to(&address::to(&thread)).into_response(),
+        None => missing().await.into_response(),
+    }
 }
 
 /// Answers with `text`, a file of the program, of type `mime`.

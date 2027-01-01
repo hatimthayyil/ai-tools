@@ -5,6 +5,10 @@
 //! with that number. Crux refuses to resolve one a second time. There the specification must have a
 //! step that changes nothing and asks for nothing.
 //!
+//! The specification names a thread by its project and its name, and the core by an id, which holds both
+//! here. What the specification has in a row and `ai`'s server does not tell, its turns and its error, the
+//! core does not hold, so both sides have none of it.
+//!
 //! [`tabs`] does the same for the machine that holds the tabs.
 //!
 //! Needs `quint` on the PATH.
@@ -14,7 +18,9 @@ mod tabs;
 use std::collections::BTreeMap;
 
 use anyhow::{Context, bail, ensure};
-use app_core::{BlockId, Core, Effect, Limits, Load, ReadIndex, ReadList, ThreadId};
+use app_core::{
+    BlockId, Core, Effect, Limits, Load, Part, ReadIndex, ReadList, Reading, ThreadKey,
+};
 use crux_core::ResolveError;
 use jiff::Timestamp;
 use quint_connect::{Config, Driver, Result, Step, quint_test, switch};
@@ -205,7 +211,7 @@ impl Replay {
         let after = self.core.view();
         let view = told(&after)?;
         ensure!(
-            view == spec.view && asks == spec.asks,
+            view == without_what_the_core_lacks(&spec.view) && asks == spec.asks,
             "In the sequence '{}', after {:#?}\ncomes: {event:#?}\nThe specification has: {spec:#?}\n\
              The core has: {view:#?}\nand asks: {asks:#?}",
             self.name,
@@ -251,7 +257,13 @@ impl Replay {
                     self.asked.insert(number, (Asked::Index(request), false));
                 }
                 Effect::ReadList(request) => {
-                    let ReadList { number, thread } = request.operation.clone();
+                    let ReadList {
+                        number,
+                        thread,
+                        part,
+                        branch: _,
+                    } = request.operation.clone();
+                    ensure!(part == Part::End, "It asks for {part:?}.");
                     let thread = thread_of(&thread);
                     asks.push(Request::ForList { number, thread });
                     self.asked.insert(number, (Asked::List(request), false));
@@ -276,9 +288,7 @@ impl Replay {
                 self.core.resolve(r, Ok(ps.iter().map(project).collect()))
             }
             (Asked::Index(r), Said::Failure(e)) => self.core.resolve(r, Err(e.clone())),
-            (Asked::List(r), Said::Blocks(blocks)) => {
-                self.core.resolve(r, Ok(blocks.iter().map(block).collect()))
-            }
+            (Asked::List(r), Said::Blocks(blocks)) => self.core.resolve(r, Ok(reading(blocks))),
             (Asked::List(r), Said::Failure(e)) => self.core.resolve(r, Err(e.clone())),
             _ => bail!("{said:?} is no answer to {to:?}."),
         };
@@ -294,37 +304,39 @@ impl Replay {
 // From the specification to the core.
 
 fn project(p: &Project) -> app_core::Project {
-    let error = |has: bool| has.then(|| "It cannot be read.".into());
     let thread = |t: &Row| app_core::Thread {
+        key: thread_key(&Thread {
+            project: p.folder.clone(),
+            name: t.name.clone(),
+        }),
         name: t.name.clone(),
-        turns: match t.turns {
-            Number::None => None,
-            Number::Some(n) => Some(n),
-        },
         last_active: match t.last_active {
             Number::None => None,
             Number::Some(n) => Some(time(n)),
         },
-        error: error(t.has_error),
     };
     app_core::Project {
-        folder: p.folder.clone(),
-        error: error(p.has_error),
+        id: p.folder.clone(),
+        folder: Some(p.folder.clone()),
         threads: p.threads.iter().map(thread).collect(),
     }
 }
 
-fn named(address: &Address) -> Option<ThreadId> {
+fn named(address: &Address) -> Option<ThreadKey> {
     match address {
         Address::Nowhere => None,
-        Address::At(t) => Some(thread_id(t)),
+        Address::At(t) => Some(thread_key(t)),
     }
 }
 
-fn thread_id(t: &Thread) -> ThreadId {
-    ThreadId {
-        project: t.project.clone(),
-        name: t.name.clone(),
+fn thread_key(t: &Thread) -> ThreadKey {
+    ThreadKey(format!("{}\n{}", t.project, t.name))
+}
+
+fn reading(blocks: &[Block]) -> Reading {
+    Reading {
+        blocks: blocks.iter().map(block).collect(),
+        ..Reading::default()
     }
 }
 
@@ -341,7 +353,7 @@ fn block(b: &Block) -> app_core::Block {
         },
         turn: app_core::Turn {
             number: b.turn.number,
-            time: time(b.turn.time),
+            time: Some(time(b.turn.time)),
         },
     }
 }
@@ -352,6 +364,19 @@ fn time(n: usize) -> Timestamp {
 }
 
 // From the core to the specification.
+
+fn without_what_the_core_lacks(view: &View) -> View {
+    let mut view = view.clone();
+    if let Loading::Loaded(projects) = &mut view.index {
+        for p in projects {
+            p.has_error = false;
+            for t in &mut p.threads {
+                (t.turns, t.has_error) = (Number::None, false);
+            }
+        }
+    }
+    view
+}
 
 fn told(view: &app_core::View) -> Result<View> {
     let screen = match (&view.open, &view.missing, &view.list) {
@@ -378,16 +403,17 @@ fn loading<T, U>(load: &Load<T>, f: impl Fn(&T) -> Result<U>) -> Result<Loading<
 }
 
 fn sidebar(p: &app_core::Project) -> Project {
-    let number = |n: Option<usize>| n.map_or(Number::None, Number::Some);
     let row = |t: &app_core::Thread| Row {
         name: t.name.clone(),
-        turns: number(t.turns),
-        last_active: number(t.last_active.map(seconds)),
-        has_error: t.error.is_some(),
+        turns: Number::None,
+        last_active: t
+            .last_active
+            .map_or(Number::None, |at| Number::Some(seconds(at))),
+        has_error: false,
     };
     Project {
-        folder: p.folder.clone(),
-        has_error: p.error.is_some(),
+        folder: p.name().to_owned(),
+        has_error: false,
         threads: p.threads.iter().map(row).collect(),
     }
 }
@@ -397,7 +423,7 @@ fn feed(window: &app_core::WindowView) -> Result<Feed> {
         t.map_or(SomeTurn::NoTurn, |t| {
             SomeTurn::TurnOf(Turn {
                 number: t.number,
-                time: seconds(t.time),
+                time: t.time.map(seconds).expect("each turn has a time"),
             })
         })
     };
@@ -424,10 +450,11 @@ fn feed(window: &app_core::WindowView) -> Result<Feed> {
     })
 }
 
-fn thread_of(t: &ThreadId) -> Thread {
+fn thread_of(ThreadKey(key): &ThreadKey) -> Thread {
+    let (project, name) = key.split_once('\n').expect("a key of the test");
     Thread {
-        project: t.project.clone(),
-        name: t.name.clone(),
+        project: project.to_owned(),
+        name: name.to_owned(),
     }
 }
 

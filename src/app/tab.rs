@@ -8,10 +8,11 @@
 //! - `POST /events` brings one event. It is answered once the core has it, under the machine's lock.
 //! - `POST /leave` is the page's goodbye.
 //!
-//! Threads are read, and their HTML is made, on threads of their own.
+//! Threads are read, and their HTML is made, on threads of their own. What a page has of a thread is brought
+//! on block by block: to merge all of it anew would take longer than a key may.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     convert::Infallible,
     mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -19,7 +20,8 @@ use std::{
 };
 
 use app_core::{
-    BlockId, BlockView, Event, Limits, Load, ThreadId, View,
+    BlockId, BlockView, Edge, Event, Limits, ListView, Load, Part, Project, ReadList, ThreadId,
+    ThreadKey, View, WindowView, find,
     tabs::{Answer, Drawing, Input, ReadId, StreamId, TabId, TabLimits, Tabs as Machine},
 };
 use axum::{
@@ -35,6 +37,7 @@ use datastar::{
     consts::ElementPatchMode,
     prelude::{PatchElements, PatchSignals},
 };
+use jiff::Timestamp;
 use maud::{Html, html};
 use serde::Deserialize;
 use serde_json::json;
@@ -45,15 +48,16 @@ use tokio::{
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
-    Index, address,
-    blocks::{self, List, Text},
+    address,
     conversation::{self, Conversations, Field},
+    list::Brought,
     page::{self, Foot},
+    reading::{Read, Readings},
 };
 use crate::{error, harness::Harness, settings_file::Homes};
 
-/// The most blocks a page holds, and the least it keeps on each side of the selected one. Until the
-/// window moves, the reader reaches no more than these.
+/// The most blocks a page holds, and the least that the core keeps on each side of a selected one. As the
+/// reader comes near to an edge, the window moves on by two margins.
 const BOUND: usize = 250;
 const MARGIN: usize = 50;
 
@@ -65,9 +69,9 @@ const KEEP: Duration = Duration::from_secs(8 * 60 * 60);
 /// How often the machine is told the time.
 const TICK: Duration = Duration::from_secs(60);
 
-/// The most events one drawing sends: the sidebar, the title, the thread, what has changed of its
-/// conversation, what is new of it, and the signals.
-const EVENTS: usize = 6;
+/// The most events one drawing sends: whether `ai`'s server answers, the sidebar, the title, at most 4 for the
+/// thread, 3 for its conversation, and the signals.
+const EVENTS: usize = 11;
 
 /// How long a stream waits after it has sent something of a conversation, before it sends more of it. A
 /// reply comes in many small pieces, and each time the page takes in the whole of it.
@@ -82,15 +86,26 @@ pub struct Tabs {
     began: Instant,
     state: Mutex<Inner>,
     conversations: Arc<Conversations>,
+    readings: Readings,
+    /// Why `ai`'s server does not answer, while it does not.
+    lost: Mutex<Option<String>>,
     /// Told of every change to the machine and to a conversation, for each stream to ask whether there is
     /// something for it.
     news: watch::Sender<()>,
 }
 
-/// What a page has of the conversation of its open thread.
+/// What a page has, beside the view.
 #[derive(Default)]
 struct Has {
-    /// Its message field; `None` while no thread stands on the page, and then no more of it either.
+    /// Whether it says why `ai`'s server does not answer, and what it says; `None` at first.
+    lost: Option<Option<String>>,
+    /// Of the conversation of its open thread; `None` while no thread stands on the page.
+    talk: Option<Talk>,
+}
+
+#[derive(Default)]
+struct Talk {
+    /// Its message field; `None` before it is known where the conversation works.
     field: Option<Field>,
     /// How many parts of the exchange it has, and up to which revision.
     len: usize,
@@ -103,24 +118,9 @@ struct Inner {
     streams: HashMap<StreamId, AbortHandle>,
 }
 
-/// A thread that was read: what its blocks say, and the HTML of those that were sent.
-struct Read {
-    texts: HashMap<BlockId, Text>,
-    html: Mutex<HashMap<BlockId, Html>>,
-}
-
-impl Read {
-    /// The HTML of block `id`, made the first time.
-    fn html(&self, id: &BlockId) -> Option<Html> {
-        let text = self.texts.get(id)?;
-        let mut made = self.html.lock().unwrap_or_else(PoisonError::into_inner);
-        let html = made.entry(id.clone());
-        Some(html.or_insert_with(|| page::block(text)).clone())
-    }
-}
-
 impl Tabs {
-    pub fn new(homes: Homes, index: Index) -> Tabs {
+    /// `projects` are what the pages list at first, or why there is nothing to list.
+    pub fn new(homes: Homes, projects: Result<Vec<Project>, String>) -> Tabs {
         let limits = TabLimits {
             window: Limits::new(BOUND, MARGIN).expect("the margins fit in the window"),
             reads: READS,
@@ -130,11 +130,13 @@ impl Tabs {
         let news = watch::Sender::new(());
         Tabs {
             conversations: Arc::new(Conversations::new(homes.clone(), news.clone(), None)),
+            readings: Readings::new(homes.clone()),
+            lost: Mutex::default(),
             homes,
-            name: format!("{:x}", index.read.as_nanosecond()),
+            name: format!("{:x}", Timestamp::now().as_nanosecond()),
             began: Instant::now(),
             state: Mutex::new(Inner {
-                machine: Machine::new(index.projects, limits),
+                machine: Machine::new(projects, limits),
                 streams: HashMap::new(),
             }),
             news,
@@ -183,8 +185,9 @@ impl Tabs {
                 task.abort();
             }
         }
-        for (read, thread) in out.reads {
-            self.read(read, thread);
+        for (read, asked) in out.reads {
+            let before = state.machine.before(read).cloned();
+            self.read(read, asked, before);
         }
         self.news.send_replace(());
         out.answer
@@ -199,22 +202,78 @@ impl Tabs {
         }
     }
 
-    /// Reads `thread` and tells the machine, also when that fails or panics.
-    fn read(self: &Arc<Self>, read: ReadId, thread: ThreadId) {
+    /// Tells the pages which threads there are now, and what `brought` says of them.
+    pub fn listed(self: &Arc<Self>, projects: Vec<Project>, brought: Brought) {
+        let Brought { changed, is_whole } = brought;
+        *self.lost() = None;
+        if is_whole {
+            self.readings.forget();
+        }
+        // Whoever reads one from now on reads it as it is.
+        {
+            let state = self.state();
+            for thread in &changed {
+                self.readings.changed(thread, state.machine.is_open(thread));
+            }
+        }
+        self.take(Input::Listed {
+            projects: Ok(projects),
+            changed,
+        });
+    }
+
+    /// Tells the pages why `ai`'s server does not answer. They keep the list, if they have one.
+    pub fn lost_server(self: &Arc<Self>, why: &str, has_list: bool) {
+        if has_list {
+            *self.lost() = Some(why.to_owned());
+            self.news.send_replace(());
+            return;
+        }
+        self.take(Input::Listed {
+            projects: Err(why.to_owned()),
+            changed: Vec::new(),
+        });
+    }
+
+    fn lost(&self) -> MutexGuard<'_, Option<String>> {
+        self.lost.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The page at `thread`'s address, before its stream has said anything.
+    pub fn blank(&self, thread: Option<&ThreadKey>) -> Html {
+        let state = self.state();
+        let projects = state.machine.index().as_deref().unwrap_or_default();
+        page::whole(thread.and_then(|thread| find(projects, thread)))
+    }
+
+    /// The thread of this name in the project of this folder.
+    pub fn named(&self, of: &ThreadId) -> Option<ThreadKey> {
+        let state = self.state();
+        let projects = state.machine.index().as_ref().ok()?;
+        let mut threads = projects
+            .iter()
+            .filter(|p| p.folder.as_ref() == Some(&of.project))
+            .flat_map(|p| &p.threads);
+        threads.find(|t| t.name == of.name).map(|t| t.key.clone())
+    }
+
+    /// Reads what is `asked` for and tells the machine, also when that fails or panics. Where a conversation
+    /// of the thread works is looked up beside that, since that can take longer. `before` is what the tab has
+    /// of it.
+    fn read(self: &Arc<Self>, read: ReadId, asked: ReadList, before: Option<Arc<Read>>) {
+        if asked.part == Part::End {
+            let (tabs, thread) = (self.clone(), asked.thread.clone());
+            spawn_blocking(move || {
+                let of = tabs.in_folder(&thread);
+                tabs.conversations.look_up(&thread, of.as_ref());
+            });
+        }
         let tabs = self.clone();
         tokio::spawn(async move {
-            let homes = tabs.homes.clone();
-            let of = thread.clone();
-            let result = match spawn_blocking(move || blocks::read(&homes, &of)).await {
-                Ok(Ok(List {
-                    blocks,
-                    texts,
-                    place,
-                })) => {
-                    tabs.conversations.read(&thread, place);
-                    let html = Mutex::default();
-                    Ok((blocks, Arc::new(Read { texts, html })))
-                }
+            let own = tabs.clone();
+            let reads = move || own.readings.read(&asked, before.as_deref());
+            let result = match spawn_blocking(reads).await {
+                Ok(Ok(read)) => Ok(read),
                 Ok(Err(e)) => Err(error::line(&e)),
                 Err(_) => Err(
                     "ai app failed while it read this thread. The terminal it runs in says where."
@@ -223,6 +282,13 @@ impl Tabs {
             };
             tabs.take(Input::ReadDone { read, result });
         });
+    }
+
+    /// The thread of the folders under `~/ai/projects` that has the name of `thread`.
+    fn in_folder(&self, thread: &ThreadKey) -> Option<ThreadId> {
+        let state = self.state();
+        let (project, thread) = find(state.machine.index().as_ref().ok()?, thread)?;
+        page::in_folder(project, thread)
     }
 
     /// Sends what `stream` is to say, until its page has closed it or the machine ends it.
@@ -238,7 +304,7 @@ impl Tabs {
             news.mark_unchanged();
             let drawing = self.state().machine.draw(stream);
             let open = before.as_ref().and_then(|view| view.open.as_ref());
-            if drawing.is_none() && !open.is_some_and(|thread| self.has_more(thread, &has)) {
+            if drawing.is_none() && !self.has_more(open, &has) {
                 drop(room);
                 tokio::select! {
                     _ = news.changed() => continue,
@@ -260,9 +326,11 @@ impl Tabs {
                     (events, Some(drawing.view), had)
                 }
                 None => {
-                    let open = last.as_ref().and_then(|view| view.open.as_ref());
-                    let events = open.map(|thread| tabs.more(thread, &mut had));
-                    (events.unwrap_or_default(), last, had)
+                    let mut events = tabs.server_lost(&mut had);
+                    if let Some(thread) = last.as_ref().and_then(|view| view.open.as_ref()) {
+                        events.extend(tabs.more(thread, &mut had));
+                    }
+                    (events, last, had)
                 }
             });
             let Ok((events, view, now)) = made.await else {
@@ -286,21 +354,27 @@ impl Tabs {
         has: &mut Has,
     ) -> Vec<Sent> {
         let view = &drawing.view;
-        let mut events = Vec::new();
-        let is_opened = before.is_none_or(|b| b.open != view.open);
-        if is_opened || before.is_none_or(|b| b.index != view.index) {
+        let mut events = self.server_lost(has);
+        let is_listed_anew = before.is_none_or(|b| b.index != view.index);
+        if is_listed_anew || before.is_none_or(|b| b.open != view.open) {
             let sidebar = page::sidebar(view);
             events.push(elements(sidebar, ElementPatchMode::Outer));
+            let title = PatchElements::new(one_line(page::title(page::opened(view))));
+            events.push(title.selector("title").into());
         }
-        if is_opened {
-            let title =
-                PatchElements::new(one_line(page::title(view.open.as_ref()))).selector("title");
-            events.push(title.into());
-        }
-        let shown = |v: &View| (v.index.clone(), v.missing.clone(), v.list.clone());
-        if before.is_none_or(|b| shown(b) != shown(view)) {
+        let html = |b: &BlockView| drawing.text.as_ref()?.html(&b.id);
+        if let Some(brought) = before.and_then(|b| brought(b, view, html)) {
+            events.extend(brought);
+            if let Some(thread) = &view.open {
+                events.extend(self.more(thread, has));
+            }
+        } else if let Some(before) = before.filter(|b| stands(b) == stands(view)) {
+            let heading = one_line(page::heading(view));
+            if one_line(page::heading(before)) != heading {
+                events.push(PatchElements::new(heading).into());
+            }
+        } else {
             let foot = self.foot(view, has);
-            let html = |b: &BlockView| drawing.text.as_ref()?.html(&b.id);
             let main = page::main(view, foot.as_ref(), html);
             // A page that comes back has most of this on it, and merging leaves alone what is the same,
             // with the reader's place in it. Later another list takes the place of the last one, and to
@@ -310,8 +384,6 @@ impl Tabs {
                 Some(_) => ElementPatchMode::Replace,
             };
             events.push(elements(main, mode));
-        } else if let Some(thread) = &view.open {
-            events.extend(self.more(thread, has));
         }
         let mut signals = json!({});
         if let Some(tab) = drawing.tab {
@@ -325,20 +397,32 @@ impl Tabs {
         events
     }
 
+    /// That `ai`'s server does not answer, or does again, where the page does not say so.
+    fn server_lost(&self, has: &mut Has) -> Vec<Sent> {
+        let now = self.lost().clone();
+        if has.lost.as_ref() == Some(&now) {
+            return Vec::new();
+        }
+        let says = page::server_lost(now.as_deref());
+        has.lost = Some(now);
+        vec![elements(says, ElementPatchMode::Outer)]
+    }
+
     /// The whole of the conversation of the thread that `view` shows, once its blocks are there, and its
     /// message field. `has` is then what the page has.
     fn foot(&self, view: &View, has: &mut Has) -> Option<Foot> {
-        *has = Has::default();
+        has.talk = None;
         let list = view.list.as_ref()?;
         let Load::Loaded(_) = &list.window else {
             return None;
         };
+        let talk = has.talk.insert(Talk::default());
         let now = self.conversations.drawing(&list.thread, 0)?;
         let foot = Foot {
-            exchange: conversation::exchange(&now.parts),
-            field: conversation::field(&list.thread, &now.field),
+            exchange: conversation::parts(&now.parts),
+            field: Some(self.field(&list.thread, &now.field)),
         };
-        *has = Has {
+        *talk = Talk {
             field: Some(now.field),
             len: now.len,
             revision: now.revision,
@@ -346,39 +430,54 @@ impl Tabs {
         Some(foot)
     }
 
-    /// Whether there is more of the conversation of `thread` than the page has.
-    fn has_more(&self, thread: &ThreadId, has: &Has) -> bool {
-        let field = has.field.as_ref();
-        field.is_some_and(|field| self.conversations.has_more(thread, has.revision, field))
+    fn field(&self, thread: &ThreadKey, field: &Field) -> Html {
+        let state = self.state();
+        let projects = state.machine.index().as_deref().unwrap_or_default();
+        let name = find(projects, thread).map_or("", |(_, t)| &t.name);
+        conversation::field(thread, name, field)
+    }
+
+    /// Whether there is more than the page has, beside the view: of the conversation of its `open` thread,
+    /// or of whether `ai`'s server answers.
+    fn has_more(&self, open: Option<&ThreadKey>, has: &Has) -> bool {
+        let has_more_said = open.zip(has.talk.as_ref()).is_some_and(|(thread, talk)| {
+            self.conversations
+                .has_more(thread, talk.revision, talk.field.as_ref())
+        });
+        has_more_said || has.lost.as_ref() != Some(&self.lost())
     }
 
     /// What of the conversation of `thread` the page does not have yet: what has changed of it, and the
     /// parts that are new, which go at its end.
-    fn more(&self, thread: &ThreadId, has: &mut Has) -> Vec<Sent> {
-        let now = has
-            .field
-            .as_ref()
-            .and_then(|_| self.conversations.drawing(thread, has.revision));
-        let Some(now) = now else {
+    fn more(&self, thread: &ThreadKey, has: &mut Has) -> Vec<Sent> {
+        let Some(talk) = &mut has.talk else {
+            return Vec::new();
+        };
+        let Some(now) = self.conversations.drawing(thread, talk.revision) else {
             return Vec::new();
         };
         let (new, changed): (Vec<_>, Vec<_>) =
-            now.parts.into_iter().partition(|(at, _)| *at >= has.len);
+            now.parts.into_iter().partition(|(at, _)| *at >= talk.len);
         let mut events = Vec::new();
-        let mut html = conversation::parts(&changed);
-        let is_same = has.field.as_ref() == Some(&now.field);
-        if !is_same {
-            html = html! { (html) (conversation::pieces(thread, &now.field)) };
-        }
-        if !changed.is_empty() || !is_same {
+        let is_other = talk.field.as_ref().is_some_and(|had| *had != now.field);
+        if !changed.is_empty() || is_other {
+            let html = html! {
+                (conversation::parts(&changed))
+                @if is_other { (conversation::pieces(thread, &now.field)) }
+            };
             events.push(elements(html, ElementPatchMode::Outer));
         }
+        let mut append = |html, to: &str| {
+            let new = PatchElements::new(one_line(html)).selector(to);
+            events.push(new.mode(ElementPatchMode::Append).into());
+        };
         if !new.is_empty() {
-            let new = PatchElements::new(one_line(conversation::parts(&new)));
-            let at_end = new.selector("#live").mode(ElementPatchMode::Append);
-            events.push(at_end.into());
+            append(conversation::parts(&new), "#live");
         }
-        *has = Has {
+        if talk.field.is_none() {
+            append(self.field(thread, &now.field), "#thread");
+        }
+        *talk = Talk {
             field: Some(now.field),
             len: now.len,
             revision: now.revision,
@@ -387,12 +486,122 @@ impl Tabs {
     }
 }
 
+/// What the thread's part of the page is made from, but for its title bar.
+fn stands(view: &View) -> (Load<()>, Option<&ThreadKey>, Option<&ListView>) {
+    let index = match &view.index {
+        Load::Waiting => Load::Waiting,
+        Load::Failed(e) => Load::Failed(e.clone()),
+        Load::Loaded(_) => Load::Loaded(()),
+    };
+    (index, view.missing.as_ref(), view.list.as_ref())
+}
+
+/// What brings a page that shows the blocks of a thread from `before` to `now`, where it shows the same
+/// thread still, at most 4 events; `None` elsewhere. What stands around the blocks stays, with the reader's
+/// focus in the message field.
+fn brought(
+    before: &View,
+    now: &View,
+    html: impl Fn(&BlockView) -> Option<Html>,
+) -> Option<Vec<Sent>> {
+    let (Load::Loaded(_), Load::Loaded(_)) = (&before.index, &now.index) else {
+        return None;
+    };
+    let (old, new) = (before.list.as_ref()?, now.list.as_ref()?);
+    let (Load::Loaded(was), Load::Loaded(is)) = (&old.window, &new.window) else {
+        return None;
+    };
+    if old.thread != new.thread {
+        return None;
+    }
+    let Moved {
+        gone,
+        above,
+        changed,
+        below,
+    } = moved(was, is).unwrap_or_else(|| Moved {
+        gone: was.blocks.iter().collect(),
+        above: &[],
+        changed: Vec::new(),
+        below: &is.blocks,
+    });
+    let mut events = Vec::new();
+    if !gone.is_empty() {
+        let bars = gone.iter().filter_map(|b| Some(page::bar(&b.starts?)));
+        let ids = gone.iter().map(|b| page::element(&b.id)).chain(bars);
+        let all: Vec<String> = ids.map(|id| format!("#{id}")).collect();
+        events.push(PatchElements::new_remove(all.join(",")).into());
+    }
+    let mut put = |blocks: &[BlockView], at: &str, mode| {
+        if !blocks.is_empty() {
+            let blocks = PatchElements::new(one_line(page::blocks(blocks, &html)));
+            events.push(blocks.selector(at).mode(mode).into());
+        }
+    };
+    put(above, "#continued", ElementPatchMode::After);
+    put(below, "#later", ElementPatchMode::Before);
+    let mut merged: String = changed
+        .into_iter()
+        .map(|b| one_line(page::article(b, html(b))))
+        .collect();
+    for (was, is) in [
+        (page::heading(before), page::heading(now)),
+        (page::before(old, was), page::before(new, is)),
+        (page::after(was), page::after(is)),
+        (page::trouble(old), page::trouble(new)),
+        (page::others(old), page::others(new)),
+    ] {
+        let is = one_line(is);
+        if one_line(was) != is {
+            merged += &is;
+        }
+    }
+    if !merged.is_empty() {
+        events.push(PatchElements::new(merged).into());
+    }
+    Some(events)
+}
+
+/// How a window came from another.
+struct Moved<'a> {
+    gone: Vec<&'a BlockView>,
+    above: &'a [BlockView],
+    changed: Vec<&'a BlockView>,
+    below: &'a [BlockView],
+}
+
+/// `None` where nothing of the one is in the other, or the bars of the turns stand otherwise among what is.
+fn moved<'a>(was: &'a WindowView, is: &'a WindowView) -> Option<Moved<'a>> {
+    let old: HashMap<&BlockId, &BlockView> = was.blocks.iter().map(|b| (&b.id, b)).collect();
+    let new: HashSet<&BlockId> = is.blocks.iter().map(|b| &b.id).collect();
+    let is_old = |b: &BlockView| old.contains_key(&b.id);
+    let first = is.blocks.iter().position(is_old)?;
+    let last = is.blocks.iter().rposition(is_old)?;
+    let mut changed = Vec::new();
+    for b in &is.blocks[first..=last] {
+        let was = old.get(&b.id)?;
+        if was.starts != b.starts {
+            return None;
+        }
+        if *was != b {
+            changed.push(b);
+        }
+    }
+    let gone = was.blocks.iter().filter(|b| !new.contains(&b.id));
+    Some(Moved {
+        gone: gone.collect(),
+        above: &is.blocks[..first],
+        changed,
+        below: &is.blocks[last + 1..],
+    })
+}
+
 /// What a page says of itself when it asks for a stream.
 #[derive(Deserialize)]
 pub struct Page {
     /// The id its last stream gave it, or nothing.
     tab: String,
-    /// The path in its address.
+    /// The path in its address, and the query.
     address: String,
     /// The number of the last request to bring a block into sight that it carried out.
     shown: u64,
@@ -407,6 +616,7 @@ pub async fn stream(
     let attach = Input::Attach {
         tab: tabs.tab(&page.tab),
         address: address::thread(&page.address),
+        branch: address::branch(&page.address),
         shown: page.shown,
     };
     {
@@ -426,8 +636,21 @@ pub async fn stream(
 pub struct Said {
     tab: String,
     number: u64,
-    /// The path in the page's address, which has changed.
-    open: String,
+    #[serde(flatten)]
+    what: What,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum What {
+    /// The path in the page's address, which has changed, or the whole address of a branch that the reader
+    /// asks for.
+    Open(String),
+    /// The reader has come near to the first or the last block on the page, of which this is the element's id.
+    Earlier(String),
+    Later(String),
+    /// The reader goes to the end of the thread: to what he wrote there.
+    End(()),
 }
 
 /// `POST /events`.
@@ -435,13 +658,22 @@ pub async fn event(
     State(tabs): State<Arc<Tabs>>,
     ReadSignals(said): ReadSignals<Said>,
 ) -> Response {
-    // As for a stream, an address that is no thread's is that of the page without one.
-    let thread = address::thread(&said.open);
+    let reach = |edge, element: &str| Event::Reach(edge, page::block_of(element));
+    let event = match said.what {
+        // As for a stream, an address that is no thread's is that of the page without one.
+        What::Open(address) => match (address::thread(&address), address::branch(&address)) {
+            (Some(thread), Some(branch)) => Event::Show(thread, branch),
+            (thread, _) => Event::Open(thread),
+        },
+        What::Earlier(at) => reach(Edge::First, &at),
+        What::Later(at) => reach(Edge::Last, &at),
+        What::End(_) => Event::ToEnd,
+    };
     let answer = tabs.tab(&said.tab).and_then(|tab| {
         tabs.take(Input::Post {
             tab,
             number: said.number,
-            event: Event::Open(thread),
+            event,
         })
     });
     match answer {

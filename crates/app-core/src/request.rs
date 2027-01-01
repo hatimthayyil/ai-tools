@@ -6,8 +6,8 @@ use crux_core::{
 };
 
 use crate::{
-    index::{Project, ThreadId},
-    list::{Block, BlockId},
+    index::{Project, ThreadKey},
+    list::{BlockId, BranchKey, Reading},
 };
 
 /// One thing for the program around the core to do. The core returns them in the order to do them.
@@ -26,11 +26,24 @@ pub struct ReadIndex {
     pub number: u64,
 }
 
-/// Asks for a thread's blocks, oldest first.
+/// Asks for what was read of a thread, once a part of it is read too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadList {
     pub number: u64,
-    pub thread: ThreadId,
+    pub thread: ThreadKey,
+    pub part: Part,
+    /// The branch to read from now on, where the reader has asked for one.
+    pub branch: Option<BranchKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Its end, as nothing was read of it.
+    End,
+    /// What it has gained at its end.
+    News,
+    /// More of it, before what was read.
+    Earlier,
 }
 
 /// Asks the page to show this block of the list shown whole or, when it is taller than the screen,
@@ -49,7 +62,7 @@ impl Operation for ReadIndex {
 impl operation::Request for ReadIndex {}
 
 impl Operation for ReadList {
-    type Output = Result<Vec<Block>, String>;
+    type Output = Result<Reading, String>;
     const KIND: Option<OperationKind> = Some(OperationKind::Request);
 }
 

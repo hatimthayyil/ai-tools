@@ -41,6 +41,15 @@ pub enum Says {
         /// What the harness calls the text, if it does.
         of: Option<String>,
     },
+    /// What the harness thinks, and what it calls that, if it does.
+    Thought {
+        text: String,
+        of: Option<String>,
+    },
+    /// What the harness means to do, as it told last.
+    Plan(Vec<Step>),
+    /// A piece of a reply that is no text, by its kind.
+    Other(String),
     /// A run of tool calls.
     Tools(Vec<Call>),
     Question(Question),
@@ -56,6 +65,14 @@ pub struct Call {
     id: String,
     pub title: String,
     pub is_failed: bool,
+}
+
+/// A step of a plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub content: String,
+    /// In words, such as `in progress`.
+    pub status: String,
 }
 
 /// A question for permission.
@@ -178,8 +195,8 @@ impl Exchange {
         self.add(Says::Ended(why));
     }
 
-    /// Takes in an event of a conversation with `harness`. What the harness thinks and what it tells of
-    /// itself, such as its plan or what it has used, is left out.
+    /// Takes in an event of a conversation with `harness`. What the harness tells of itself, such as what it
+    /// has used, is left out.
     pub fn take(&mut self, event: api::Event, harness: Harness) {
         match event.what {
             What::Message(message) => self.say(&message, harness, event.at),
@@ -213,7 +230,56 @@ impl Exchange {
             },
             What::Ended(end) => self.end(format!("The conversation ended: {}", end.how)),
             What::Kept { .. } | What::NotKept { .. } => {}
-            What::Thought(_) | What::Update { .. } => {}
+            What::Thought(piece) => self.thought(piece),
+            What::Update { params, .. } => self.update(&params["update"]),
+        }
+    }
+
+    fn thought(&mut self, piece: Piece) {
+        if let Some(Says::Thought { of, .. }) = self.parts.last().map(|p| &p.says)
+            && *of == piece.of
+            && let Says::Thought { text, .. } = self.change(self.parts.len() - 1)
+        {
+            text.push_str(&piece.text);
+        } else {
+            self.add(Says::Thought {
+                text: piece.text,
+                of: piece.of,
+            });
+        }
+    }
+
+    /// Takes in a `SessionUpdate` of the protocol that the server passes on as it came.
+    fn update(&mut self, update: &Value) {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        match update["sessionUpdate"].as_str() {
+            Some("plan") => {
+                let steps = update["entries"].as_array().into_iter().flatten();
+                let steps = steps.map(|step| Step {
+                    content: text(&step["content"]),
+                    status: text(&step["status"]).replace('_', " "),
+                });
+                let plan = Says::Plan(steps.collect());
+                // Each tells the whole plan. It stands where the turn's first one does.
+                let known = self
+                    .newest()
+                    .take_while(|(_, says)| !matches!(says, Says::User { .. }))
+                    .find(|(_, says)| matches!(says, Says::Plan(_)))
+                    .map(|(at, says)| (at, *says == plan));
+                match known {
+                    Some((_, true)) => {}
+                    Some((at, false)) => *self.change(at) = plan,
+                    None => self.add(plan),
+                }
+            }
+            Some("agent_message_chunk") => {
+                self.add(Says::Other(text(&update["content"]["type"])));
+            }
+            Some("agent_thought_chunk") => {
+                let kind = text(&update["content"]["type"]);
+                self.add(Says::Other(format!("{kind}, in a thought")));
+            }
+            _ => {}
         }
     }
 
@@ -350,6 +416,48 @@ mod tests {
         let fields = what.as_object().unwrap().clone();
         event.as_object_mut().unwrap().extend(fields);
         exchange.take(serde_json::from_value(event).unwrap(), Harness::Claude);
+    }
+
+    /// What is no message is there too, and a plan that changes stays one.
+    #[test]
+    fn a_thought_a_plan_and_a_picture_are_parts() {
+        let mut all = Exchange::default();
+        let plan = |status: &str| {
+            let entry = json!({"content": "Fire it", "status": status, "priority": "high"});
+            let update = json!({"sessionUpdate": "plan", "entries": [entry]});
+            json!({"kind": "update", "method": "session/update", "params": {"update": update}})
+        };
+        for text in ["It is ", "cold."] {
+            take(&mut all, json!({"kind": "thought", "text": text}));
+        }
+        take(&mut all, plan("pending"));
+        let picture = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image"}});
+        take(
+            &mut all,
+            json!({"kind": "update", "method": "session/update", "params": {"update": picture}}),
+        );
+        take(&mut all, plan("in_progress"));
+        let used = json!({"update": {"sessionUpdate": "usage_update"}});
+        take(
+            &mut all,
+            json!({"kind": "update", "method": "session/update", "params": used}),
+        );
+        let says: Vec<Says> = all.since(0).into_iter().map(|(_, p)| p.says).collect();
+        let step = Step {
+            content: "Fire it".into(),
+            status: "in progress".into(),
+        };
+        assert_eq!(
+            says,
+            [
+                Says::Thought {
+                    text: "It is cold.".into(),
+                    of: None
+                },
+                Says::Plan(vec![step]),
+                Says::Other("image".into()),
+            ]
+        );
     }
 
     #[test]

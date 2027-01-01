@@ -18,8 +18,8 @@ use crux_core::Request;
 
 use crate::{
     Core,
-    index::{Project, ThreadId},
-    list::Block,
+    index::{Project, ThreadKey},
+    list::{BranchKey, Reading},
     request::{BringIntoSight, Effect, ReadList},
     state::{Event, Limits},
     view::View,
@@ -58,7 +58,9 @@ pub enum Input<T> {
     /// the last request to bring a block into sight that it carried out, or 0.
     Attach {
         tab: Option<TabId>,
-        address: Option<ThreadId>,
+        address: Option<ThreadKey>,
+        /// The branch of it that the address names, if it does.
+        branch: Option<BranchKey>,
         shown: u64,
     },
     /// The connection closed, whoever closed it.
@@ -71,7 +73,13 @@ pub enum Input<T> {
     },
     ReadDone {
         read: ReadId,
-        result: Result<(Vec<Block>, T), String>,
+        result: Result<(Reading, T), String>,
+    },
+    /// The projects and threads that there are now, or why that is not known, and those of the threads that
+    /// have changed.
+    Listed {
+        projects: Result<Vec<Project>, String>,
+        changed: Vec<ThreadKey>,
     },
     /// The page is unloaded.
     Leave(TabId),
@@ -89,7 +97,7 @@ pub struct Output {
     pub ends: Vec<StreamId>,
     /// The threads to begin to read now. Each is to come back as [`Input::ReadDone`], with an error if
     /// it fails, also when its tab has ended.
-    pub reads: Vec<(ReadId, ThreadId)>,
+    pub reads: Vec<(ReadId, ReadList)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +125,7 @@ pub struct Drawing<T> {
 /// The tabs of all pages.
 #[derive(Debug)]
 pub struct Tabs<T> {
-    index: Vec<Project>,
+    index: Result<Vec<Project>, String>,
     limits: TabLimits,
     held: BTreeMap<TabId, Tab<T>>,
     /// The tabs without a stream, and since when. The one longest without comes first.
@@ -146,7 +154,7 @@ struct Tab<T> {
     last: u64,
     /// The core's latest request to bring a block into sight.
     sight: Option<BringIntoSight>,
-    read: HashMap<ThreadId, T>,
+    read: HashMap<ThreadKey, T>,
     stream: Option<Stream>,
 }
 
@@ -170,7 +178,7 @@ struct Stream {
 
 impl<T: Clone> Tabs<T> {
     /// No tab yet. Every core gets `index` as it starts.
-    pub fn new(index: Vec<Project>, limits: TabLimits) -> Tabs<T> {
+    pub fn new(index: Result<Vec<Project>, String>, limits: TabLimits) -> Tabs<T> {
         Tabs {
             index,
             limits,
@@ -191,6 +199,7 @@ impl<T: Clone> Tabs<T> {
             Input::Attach {
                 tab,
                 address,
+                branch,
                 shown,
             } => {
                 self.streams += 1;
@@ -209,7 +218,13 @@ impl<T: Clone> Tabs<T> {
                         self.idle.retain(|(t, _)| *t != name);
                     }
                     // The page's number was of another core.
-                    None => self.begin_tab(stream(0), address),
+                    None => self.begin_tab(
+                        stream(0),
+                        match (address, branch) {
+                            (Some(thread), Some(branch)) => Event::Show(thread, branch),
+                            (address, _) => Event::Open(address),
+                        },
+                    ),
                 }
                 out.answer = Some(Answer::Attached(id));
             }
@@ -227,6 +242,15 @@ impl<T: Clone> Tabs<T> {
                 });
             }
             Input::ReadDone { read, result } => self.read_done(read, result),
+            Input::Listed { projects, changed } => {
+                self.index = projects;
+                for tab in self.held.keys().copied().collect::<Vec<_>>() {
+                    self.give(tab, Event::Listed(self.index.clone()));
+                    for thread in &changed {
+                        self.give(tab, Event::Changed(thread.clone()));
+                    }
+                }
+            }
             Input::Leave(tab) => out.ends.extend(self.end(tab)),
             Input::Clock(now) => {
                 self.now = now;
@@ -264,8 +288,25 @@ impl<T: Clone> Tabs<T> {
         })
     }
 
+    /// The projects and threads that every core has, or why there are none to have.
+    pub fn index(&self) -> &Result<Vec<Project>, String> {
+        &self.index
+    }
+
+    /// What the tab that `read` is for has read of the same thread before.
+    pub fn before(&self, read: ReadId) -> Option<&T> {
+        let Asked { tab, request } = self.reading.get(&read)?;
+        self.held.get(tab)?.read.get(&request.operation.thread)
+    }
+
+    /// Whether a tab has `thread` open.
+    pub fn is_open(&self, thread: &ThreadKey) -> bool {
+        let mut tabs = self.held.values();
+        tabs.any(|t| t.core.view().open.as_ref() == Some(thread))
+    }
+
     /// A new tab, whose core has the index and follows the page's address.
-    fn begin_tab(&mut self, stream: Option<Stream>, address: Option<ThreadId>) {
+    fn begin_tab(&mut self, stream: Option<Stream>, opens: Event) {
         self.tabs += 1;
         let id = TabId(self.tabs);
         let tab = Tab {
@@ -277,7 +318,7 @@ impl<T: Clone> Tabs<T> {
         };
         self.held.insert(id, tab);
         self.give(id, Event::Start(self.limits.window));
-        self.give(id, Event::Open(address));
+        self.give(id, opens);
     }
 
     /// Its tab goes on without it.
@@ -308,7 +349,7 @@ impl<T: Clone> Tabs<T> {
         }
     }
 
-    fn read_done(&mut self, read: ReadId, result: Result<(Vec<Block>, T), String>) {
+    fn read_done(&mut self, read: ReadId, result: Result<(Reading, T), String>) {
         let Some(Asked {
             tab: id,
             mut request,
@@ -319,11 +360,11 @@ impl<T: Clone> Tabs<T> {
         let Some(tab) = self.held.get_mut(&id) else {
             return;
         };
-        let blocks = result.map(|(blocks, text)| {
+        let reading = result.map(|(reading, text)| {
             tab.read.insert(request.operation.thread.clone(), text);
-            blocks
+            reading
         });
-        let effects = tab.core.resolve(&mut request, blocks);
+        let effects = tab.core.resolve(&mut request, reading);
         self.carry_out(id, effects.expect("a read is done once"));
     }
 
@@ -337,7 +378,7 @@ impl<T: Clone> Tabs<T> {
                 Effect::Render(_) => {}
                 Effect::BringIntoSight(request) => tab.sight = Some(request.operation),
                 Effect::ReadIndex(mut request) => {
-                    let effects = tab.core.resolve(&mut request, Ok(self.index.clone()));
+                    let effects = tab.core.resolve(&mut request, self.index.clone());
                     self.carry_out(id, effects.expect("the index is answered once"));
                 }
                 Effect::ReadList(request) => {
@@ -350,12 +391,12 @@ impl<T: Clone> Tabs<T> {
     }
 
     /// Begins to read what waits for it, while there is room.
-    fn begin_reads(&mut self) -> Vec<(ReadId, ThreadId)> {
+    fn begin_reads(&mut self) -> Vec<(ReadId, ReadList)> {
         let mut begun = Vec::new();
         while self.reading.len() < self.limits.reads
             && let Some((id, asked)) = self.queue.pop_front()
         {
-            begun.push((id, asked.request.operation.thread.clone()));
+            begun.push((id, asked.request.operation.clone()));
             self.reading.insert(id, asked);
         }
         begun
