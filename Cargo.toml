@@ -17,6 +17,7 @@ name = "ai"
 path = "src/main.rs"
 
 [dependencies]
+ai-acp = { path = "crates/ai-acp" }
 ai-core = { path = "crates/ai-core" }
 ai-server = { path = "crates/ai-server" }
 anstream = "1.0.0"

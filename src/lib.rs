@@ -1,3 +1,4 @@
+pub mod acp;
 pub mod app;
 pub mod backup;
 pub mod command;

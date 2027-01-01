@@ -114,6 +114,7 @@ dependencies = [
 name = "ai-tools"
 version = "0.21.1"
 dependencies = [
+ "ai-acp",
  "ai-core",
  "ai-server",
  "anstream",
