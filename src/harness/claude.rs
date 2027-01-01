@@ -26,7 +26,7 @@ use crate::{
         Adapter, Env, Framed, Launch, Launcher, Naming, Onward, Start, Started, hook::Hook,
         last_model, wire::Wire,
     },
-    thread::model::{Item, Reading, Transcript},
+    thread::model::{Entry, Item, Reading, Transcript},
 };
 
 /// Claude Code, `claude`.
@@ -106,6 +106,15 @@ impl Adapter for Claude {
 
     fn entries(&self, path: &Path, from: u64) -> Result<Reading> {
         read::entries(path, from)
+    }
+
+    fn entries_of(&self, first: &[u8], bytes: &[u8], from: u64) -> Vec<Entry> {
+        read::parse(first, bytes, from)
+    }
+
+    /// Not checked: no reader of its files asks whose they are.
+    fn check(&self, _session: &str, _path: &Path, _first: &[u8]) -> Result<()> {
+        Ok(())
     }
 
     /// A subagent's `<session>/subagents/agent-<agent>.meta.json`, which Claude Code rewrites as

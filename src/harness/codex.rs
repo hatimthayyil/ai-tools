@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     harness::{Adapter, Env, Framed, Launcher, Naming, Onward, hook::Hook, last_model, wire::Wire},
-    thread::model::{Item, Reading, Transcript},
+    thread::model::{Entry, Item, Reading, Transcript},
 };
 
 /// OpenAI's Codex CLI, `codex`.
@@ -111,6 +111,16 @@ impl Adapter for Codex {
     /// [`Codex::read`] refuses is refused here.
     fn entries(&self, path: &Path, from: u64) -> Result<Reading> {
         entries::entries(path, from)
+    }
+
+    fn entries_of(&self, first: &[u8], bytes: &[u8], from: u64) -> Vec<Entry> {
+        entries::parse(first, bytes, from)
+    }
+
+    /// Not checked: the check of a thread, in [`read`], refuses files of older versions too, which
+    /// [`Adapter::entries`] reads.
+    fn check(&self, _session: &str, _path: &Path, _first: &[u8]) -> Result<()> {
+        Ok(())
     }
 
     /// No file: Codex only appends to a rollout file. A compaction appends a record and takes

@@ -25,8 +25,8 @@ use tokio::{
 use crate::{
     Snapshots,
     api::Identity,
-    conversations::{Conversations, Harnesses},
-    lock,
+    conversations::{self, Conversations},
+    ingest, lock,
     routes::{self, Connection, Shared},
     socket,
     store::{self, Store, place},
@@ -40,6 +40,24 @@ pub const FINISHING: Duration = Duration::from_secs(10);
 /// How long the work of requests that were cut off may still run where nothing can interrupt it, such as
 /// a write to the store. The process ends then, and the store keeps the whole of a write or none of it.
 const CUT_OFF: Duration = Duration::from_secs(1);
+
+/// What a server is handed of the harnesses, which it knows only by their names.
+pub struct Harnesses {
+    /// Those that it converses with.
+    pub conversations: conversations::Harnesses,
+    /// What it reads their sessions with, or why it reads none.
+    pub ingest: ingest::Setup,
+}
+
+impl Harnesses {
+    /// That of a server that holds no conversation and reads no session.
+    pub fn none() -> Harnesses {
+        Harnesses {
+            conversations: conversations::Harnesses::none(),
+            ingest: ingest::Setup::none(),
+        }
+    }
+}
 
 /// Runs the server for `data_folder` as this process's own work: as [`start`] does, but until one of the
 /// [`StopSignals`] too, and on the socket that a service manager passed to the process, if one did. It
@@ -81,8 +99,8 @@ pub fn run(
 /// [`FINISHING`] is cut off, which is an error.
 ///
 /// `version` is that of `ai`. `snapshots` says where the store is written out as text, and how often.
-/// `summaries` says what writes the summaries of the memory, and when. This server holds no conversations;
-/// one of [`start_with`] does.
+/// `summaries` says what writes the summaries of the memory, and when. This server holds no conversations
+/// and reads no sessions; one of [`start_with`] does.
 ///
 /// A process may run servers for several data folders. Neither this nor what the [`Server`] does may be
 /// called inside a tokio runtime.
@@ -96,7 +114,8 @@ pub fn start(
     start_on(None, data_folder, version, snapshots, summaries, none)
 }
 
-/// [`start`], for a server that converses with `harnesses`. Before it has stopped, it ends each that runs.
+/// [`start`], for a server that converses with `harnesses` and reads their sessions. Before it has stopped,
+/// it ends each that runs.
 pub fn start_with(
     data_folder: &Path,
     version: &str,
@@ -132,7 +151,8 @@ fn start_on(
         summaries: Summaries::start(summaries, store.store(), data_folder)
             .context("Cannot start the thread that has summaries written")?,
         store,
-        conversations: Conversations::new(harnesses, version),
+        conversations: Conversations::new(harnesses.conversations, version),
+        ingest: Arc::new(harnesses.ingest),
         stop: Arc::new(Notify::new()),
     };
     let runtime = Builder::new_multi_thread()

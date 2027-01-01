@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ai_server::{api::Ingested, client::Compared};
 use anstream::{AutoStream, ColorChoice};
 use anstyle::Style;
 use anyhow::{Context, Result, anyhow, bail};
@@ -26,18 +27,18 @@ use crate::{
     backup,
     converse::{IDLE, TURN, guard},
     error,
-    file::{self, AtPath},
+    file::{self, AtPath, pretty},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
     harness::{
         self, Harness, Launch, Launcher,
         hook::{Answer, Began, Event, Hook, Kind},
     },
     index::{self, Asked, Index, Names, Note, Turns, pieces, told},
-    page,
+    ingest, page,
     pid::Process,
     progress::{About, Mode, Past, Progress},
     project::Project,
-    prompt, repo,
+    prompt, repo, server,
     settings::{self, Settings, header},
     settings_file::{FILE, Homes},
     summariser::{self, Backend, WAIT},
@@ -257,6 +258,20 @@ enum Command {
         turn: u64,
         #[arg(help = "how many more until it is killed")]
         stay: u64,
+    },
+    #[command(
+        hide = true,
+        about = "have ai's server read what a session wrote since it was last read, and its subagents, into its store.",
+        after_help = "It reads the session that runs this command, or the one that --harness, --session and --transcript name. The sessions that it goes on from are read before it, if it has links to files of their subagents. It changes no thread. The server reads no session into the store of your own home yet, only into one that AI_HOME names."
+    )]
+    Ingest {
+        #[command(flatten)]
+        session: Session,
+        #[arg(
+            long,
+            help = "compare all that was read before with the files, not only its end"
+        )]
+        whole: bool,
     },
     #[command(
         hide = true,
@@ -715,6 +730,7 @@ impl Cli {
             | Command::Index { .. }
             | Command::Build(_)
             | Command::Sync { .. }
+            | Command::Ingest { .. }
             | Command::SessionName { .. }
             | Command::PairName { .. } => {
                 repo::tell_failed(homes);
@@ -780,6 +796,7 @@ impl Command {
             Command::Build(a) => build_cmd(homes, cwd, out, a),
             Command::Backup => super::backup::check(homes, out, &mut io::stderr()),
             Command::Sync { session } => sync(homes, cwd, out, session),
+            Command::Ingest { session, whole } => ingest(homes, cwd, out, session, whole),
             Command::Hook { harness } => hook(homes, cwd, out, harness, &mut io::stdin().lock()),
             Command::Guard {
                 id,
@@ -2174,6 +2191,62 @@ fn sync(homes: &Homes, cwd: &Path, out: &mut dyn Write, s: Session) -> Result<Ex
             "Copied {} into thread {thread}.",
             plural(n, "new item")
         )?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `ai thread ingest`.
+fn ingest(
+    homes: &Homes,
+    cwd: &Path,
+    out: &mut dyn Write,
+    s: Session,
+    whole: bool,
+) -> Result<ExitCode> {
+    let Some(c) = s.current()? else {
+        bail!("No session: run this inside a session, or pass --harness and --session.");
+    };
+    let path = c.transcript(cwd).with_context(|| {
+        let (harness, session) = (c.harness, &c.session);
+        format!("No file of {harness} session {session} is found: name it with --transcript.")
+    })?;
+    let client = server::client_of_running(homes)?;
+    let compared = match whole {
+        true => Compared::Whole,
+        false => Compared::End,
+    };
+    let done = ingest::ingest(&client, c.harness, &c.session, &path, compared)?;
+    let mut tell = |of: String, its: Ingested| {
+        writeln!(
+            out,
+            "{of}: read {}, {} silent and {} copied; recorded {}, {} aside, and {}.",
+            plural(its.lines, "line"),
+            its.silent,
+            its.copies,
+            plural(its.items, "item"),
+            its.aside,
+            plural(its.turns, "turn"),
+        )
+    };
+    if let (sessions @ 1.., its) = done.earlier {
+        tell(plural(sessions as u64, "earlier session"), its)?;
+    }
+    if let Some(its) = done.own {
+        tell(pretty(&path), its)?;
+    }
+    if let (files @ 1.., its) = done.subagents {
+        tell(plural(files as u64, "subagent file"), its)?;
+    }
+    let mut problems: Vec<String> = done.refused.iter().map(error::line).collect();
+    if let Some(ingest::Stopped { why, left }) = done.stopped {
+        problems.push(format!(
+            "Reading stopped, with {} left after this one: {}",
+            plural(left as u64, "file"),
+            error::line(&why)
+        ));
+    }
+    if !problems.is_empty() {
+        bail!("{}", problems.join("\n"));
     }
     Ok(ExitCode::SUCCESS)
 }

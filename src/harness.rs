@@ -159,6 +159,15 @@ pub trait Adapter {
     /// and when no line of it starts at `from`, as the file is then not the one read before.
     fn entries(&self, path: &Path, from: u64) -> Result<Reading>;
 
+    /// The entries of `bytes`, whole lines of such a file from its byte `from` on, as [`Adapter::entries`]
+    /// gives them. `first` is the first line of the file.
+    fn entries_of(&self, first: &[u8], bytes: &[u8], from: u64) -> Vec<Entry>;
+
+    /// An error unless `first`, the first line of the file at `path`, is that of a file of `session`, and of
+    /// one that the harness only appends to from now on, as far as the harness can tell of any file that
+    /// [`Adapter::entries`] reads.
+    fn check(&self, session: &str, path: &Path, first: &[u8]) -> Result<()>;
+
     /// Whether the harness rewrites its session file at `path` in place by design, rather than
     /// only appending to it.
     fn rewrites(&self, path: &Path) -> bool;

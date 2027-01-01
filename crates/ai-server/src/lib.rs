@@ -4,12 +4,14 @@
 //! user's own programs may reach, and speaks HTTP with JSON bodies, the version of the interface in
 //! each path. [`server`] is its process, `routes` what it answers, `store` what it keeps, `archive` the
 //! files of harnesses that it keeps beside that, [`conversations`] the harnesses that it runs, [`client`] the other end, and [`api`] what the two say to
-//! each other. [`service`] has the user's service manager run the server.
+//! each other. [`ingest`] reads the sessions of harnesses into the store. [`service`] has the user's
+//! service manager run the server.
 
 pub mod api;
 mod archive;
 pub mod client;
 pub mod conversations;
+pub mod ingest;
 mod lock;
 mod routes;
 pub mod server;

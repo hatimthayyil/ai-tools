@@ -167,7 +167,7 @@ fn parse_bytes(session: &str, bytes: &[u8]) -> Vec<Item> {
 }
 
 /// The entries of `bytes`, whole lines of a transcript from its byte `from` on.
-fn parse(_first: &[u8], bytes: &[u8], from: u64) -> Vec<Entry> {
+pub(super) fn parse(_first: &[u8], bytes: &[u8], from: u64) -> Vec<Entry> {
     lines(bytes, from)
         .map(|(offset, line)| entry(offset, line))
         .collect()

@@ -11,6 +11,7 @@ pub mod git;
 pub mod grep;
 pub mod harness;
 pub mod index;
+pub mod ingest;
 pub mod init;
 pub mod jsonl;
 pub mod log;

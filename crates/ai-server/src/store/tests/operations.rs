@@ -53,7 +53,7 @@ impl Replay {
         self.ids[&number].try_into().unwrap()
     }
 
-    fn harness(&self, operation: HarnessOperation) {
+    fn harness(&self, operation: HarnessOperation<String>) {
         self.store.operate(&[operation.into()]).unwrap().unwrap();
     }
 

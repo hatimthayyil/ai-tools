@@ -7,7 +7,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BranchId, ItemId, OperationId, ProjectId, SegmentId, SessionId, SidethreadId, ThreadId, TurnId,
+    BranchId, Content, ItemId, OperationId, ProjectId, SegmentId, SessionId, SidethreadId,
+    ThreadId, TurnId,
 };
 
 /// `POST` with [`Operations`]: does them and records them. It answers with [`Done`], or with 409 and a
@@ -39,7 +40,9 @@ pub struct Refusal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Operation {
-    Harness(HarnessOperation),
+    /// The content of an item is text, what the harness wrote character for character. Only ingest makes
+    /// an item that points into the archive.
+    Harness(HarnessOperation<String>),
     Thread(ThreadOperation),
 }
 
@@ -47,7 +50,7 @@ pub enum Operation {
 /// item is held.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum HarnessOperation<C = String> {
+pub enum HarnessOperation<C = Content> {
     BeginSession(NewSession),
     BeginTurn(NewTurn<C>),
     AddItem(NewItem<C>),
@@ -65,7 +68,7 @@ pub struct NewSession {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NewTurn<C = String> {
+pub struct NewTurn<C = Content> {
     pub id: TurnId,
     pub session: SessionId,
     pub first_item: Item<C>,
@@ -74,7 +77,7 @@ pub struct NewTurn<C = String> {
 /// An item of the last turn of a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NewItem<C = String> {
+pub struct NewItem<C = Content> {
     pub session: SessionId,
     pub item: Item<C>,
 }
@@ -88,9 +91,8 @@ pub struct TurnEnd {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Item<C = String> {
+pub struct Item<C = Content> {
     pub id: ItemId,
-    /// What the harness wrote, character for character.
     pub content: C,
 }
 
@@ -164,9 +166,36 @@ pub enum OnThread {
     },
 }
 
-impl From<HarnessOperation> for Operation {
-    fn from(operation: HarnessOperation) -> Operation {
+impl From<HarnessOperation<String>> for Operation {
+    fn from(operation: HarnessOperation<String>) -> Operation {
         Operation::Harness(operation)
+    }
+}
+
+impl From<HarnessOperation<String>> for HarnessOperation {
+    fn from(operation: HarnessOperation<String>) -> HarnessOperation {
+        match operation {
+            HarnessOperation::BeginSession(new) => HarnessOperation::BeginSession(new),
+            HarnessOperation::BeginTurn(new) => HarnessOperation::BeginTurn(NewTurn {
+                id: new.id,
+                session: new.session,
+                first_item: new.first_item.into(),
+            }),
+            HarnessOperation::AddItem(new) => HarnessOperation::AddItem(NewItem {
+                session: new.session,
+                item: new.item.into(),
+            }),
+            HarnessOperation::EndTurn(end) => HarnessOperation::EndTurn(end),
+        }
+    }
+}
+
+impl From<Item<String>> for Item {
+    fn from(Item { id, content }: Item<String>) -> Item {
+        Item {
+            id,
+            content: content.into(),
+        }
     }
 }
 

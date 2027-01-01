@@ -160,7 +160,7 @@ fn items_in(session: &str, path: &Path, bytes: &[u8]) -> Result<Vec<Item>> {
 /// An error unless `line`, the first line of the file at `path`, is the header of `session`, and
 /// of no version before the one ai knows ([`VERSION`]). This is for a thread: [`entries`] reads
 /// any file.
-fn checked(session: &str, path: &Path, line: &[u8]) -> Result<()> {
+pub(super) fn checked(session: &str, path: &Path, line: &[u8]) -> Result<()> {
     let path = path.display();
     let header = serde_json::from_slice::<Map<String, Value>>(line).unwrap_or_default();
     let tag = |key: &str| header.get(key).and_then(Value::as_str);
@@ -185,7 +185,7 @@ fn checked(session: &str, path: &Path, line: &[u8]) -> Result<()> {
 
 /// The entries of `bytes`, whole lines of a session file from its byte `from` on. `first` is the
 /// file's first line, its header.
-fn parse(first: &[u8], bytes: &[u8], from: u64) -> Vec<Entry> {
+pub(super) fn parse(first: &[u8], bytes: &[u8], from: u64) -> Vec<Entry> {
     let origin = Origin::of(first);
     lines(bytes, from)
         .map(|(offset, line)| entry(&origin, offset, line))

@@ -72,7 +72,10 @@ fn start_whole(folder: &Path, script: &str) -> Server {
         "1.0.0",
         snapshots,
         Setup::none(),
-        harnesses,
+        server::Harnesses {
+            conversations: harnesses,
+            ..server::Harnesses::none()
+        },
     )
     .unwrap()
 }
