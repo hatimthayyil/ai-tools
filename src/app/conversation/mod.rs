@@ -34,7 +34,7 @@ use ai_server::{
     client::{Client, Error},
 };
 use anyhow::{Context, Result, anyhow, bail};
-use app_core::ThreadId;
+use app_core::{ThreadId, ThreadKey};
 use axum::{
     Router,
     extract::{Request, State},
@@ -51,10 +51,10 @@ use uuid::Uuid;
 
 use self::exchange::{Exchange, Part};
 pub use self::{
-    page::{exchange, field, parts, pieces},
+    page::{field, parts, pieces},
     place::Place,
 };
-use super::{address, tab::Tabs};
+use super::{address, list::running, tab::Tabs};
 use crate::{error, harness::Harness, server, settings_file::Homes};
 
 /// How long the server may take to answer, but where a harness has to start or to end.
@@ -81,7 +81,7 @@ pub struct Conversations {
 #[derive(Default)]
 struct Inner {
     /// Of each thread that was read.
-    threads: HashMap<ThreadId, Held>,
+    threads: HashMap<ThreadKey, Held>,
     /// The conversations that the server may hold still.
     started: Vec<ConversationId>,
     failures: Count,
@@ -255,13 +255,20 @@ impl Conversations {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes in where the latest session of `thread` worked, as it was just read. It is for the next
-    /// conversation: one that goes on stays where it is.
-    pub fn read(&self, thread: &ThreadId, place: Result<Place, String>) {
-        let place = match &self.refusal {
-            None => place,
-            Some(why) => Err(why.clone()),
+    /// Looks up where the latest session of `thread` worked, and tells the streams. It is for the next
+    /// conversation: one that goes on stays where it is. `ai`'s server does not tell it, so it is read from
+    /// `of`, the thread of the same name in the project's folder.
+    pub fn look_up(&self, thread: &ThreadKey, of: Option<&ThreadId>) {
+        let place = match (&self.refusal, of) {
+            (Some(why), _) => Err(why.clone()),
+            (None, Some(of)) => Place::read(&self.homes, of),
+            (None, None) => Err(Place::unknown()),
         };
+        self.place(thread, place);
+        self.news.send_replace(());
+    }
+
+    fn place(&self, thread: &ThreadKey, place: Result<Place, String>) {
         let mut inner = self.inner();
         match inner.threads.get_mut(thread) {
             Some(held) if held.exchange.len() > 0 => {
@@ -276,8 +283,8 @@ impl Conversations {
     }
 
     /// What there is to draw of `thread` for a page that has the parts up to the revision `after`, 0 for
-    /// none of them. `None` for a thread that was not read.
-    pub fn drawing(&self, thread: &ThreadId, after: u64) -> Option<Drawing> {
+    /// none of them. `None` for a thread whose place was not looked up yet.
+    pub fn drawing(&self, thread: &ThreadKey, after: u64) -> Option<Drawing> {
         let inner = self.inner();
         let held = inner.threads.get(thread)?;
         Some(Drawing {
@@ -295,22 +302,24 @@ impl Conversations {
     }
 
     /// Whether there is something to draw of `thread` for a page that has the parts up to `revision`, and
-    /// the message field as `field` shows it.
-    pub fn has_more(&self, thread: &ThreadId, revision: u64, field: &Field) -> bool {
+    /// the message field as `field` shows it, if it has one.
+    pub fn has_more(&self, thread: &ThreadKey, revision: u64, field: Option<&Field>) -> bool {
         let inner = self.inner();
         let held = inner.threads.get(thread);
-        held.is_some_and(|h| h.exchange.revision() > revision || !h.is_shown_by(field))
+        held.is_some_and(|h| {
+            h.exchange.revision() > revision || !field.is_some_and(|field| h.is_shown_by(field))
+        })
     }
 
     /// Changes what is held of `thread`, and tells the streams.
-    fn change<T>(&self, thread: &ThreadId, change: impl FnOnce(&mut Held) -> T) -> T {
+    fn change<T>(&self, thread: &ThreadKey, change: impl FnOnce(&mut Held) -> T) -> T {
         self.change_all(thread, |held, _| change(held))
     }
 
     /// [`Self::change`], for what counts the failures too.
     fn change_all<T>(
         &self,
-        thread: &ThreadId,
+        thread: &ThreadKey,
         change: impl FnOnce(&mut Held, &mut Count) -> T,
     ) -> T {
         let done = {
@@ -331,7 +340,7 @@ impl Conversations {
     /// could not be sent is told later, in [`Field::failures`].
     fn send(
         self: &Arc<Self>,
-        thread: ThreadId,
+        thread: ThreadKey,
         harness: Harness,
         text: String,
         known: &Known,
@@ -401,7 +410,7 @@ impl Conversations {
     /// it. Where that is not known, the events tell.
     fn pass_on(
         &self,
-        thread: &ThreadId,
+        thread: &ThreadKey,
         client: &Client,
         id: ConversationId,
         message: &Message,
@@ -434,11 +443,11 @@ impl Conversations {
 
     /// A client of the server that holds the conversations. One that started only now would hold none.
     fn client(&self) -> Result<Client> {
-        server::client_of_running(&self.homes)
+        running(&self.homes)
     }
 
     /// Starts a conversation with `message`, and follows it to its end.
-    fn converse(&self, thread: &ThreadId, start: &Start, message: Message) {
+    fn converse(&self, thread: &ThreadKey, start: &Start, message: Message) {
         let id = start.id;
         let client = match self.begin(thread, start, &message) {
             Ok(client) => client,
@@ -472,7 +481,7 @@ impl Conversations {
     }
 
     /// Starts the conversation and sends `message` to it. Where it cannot, no conversation is left.
-    fn begin(&self, thread: &ThreadId, start: &Start, message: &Message) -> Result<Client> {
+    fn begin(&self, thread: &ThreadKey, start: &Start, message: &Message) -> Result<Client> {
         let client = server::client(&self.homes, ANSWER)?;
         let begun = || {
             let go_on = |phase| {
@@ -511,7 +520,7 @@ impl Conversations {
     }
 
     /// Takes in the events of the conversation `id` until it has ended.
-    fn follow(&self, thread: &ThreadId, client: &Client, id: ConversationId) -> Result<()> {
+    fn follow(&self, thread: &ThreadKey, client: &Client, id: ConversationId) -> Result<()> {
         let mut events = client.events(id, 0, ANSWER)?;
         while let Some(event) = events.next()? {
             let has_ended = matches!(event.what, What::Ended(_));
@@ -555,7 +564,7 @@ impl Conversations {
         Ok(())
     }
 
-    fn not_sent(&self, thread: &ThreadId, message: Message, e: &anyhow::Error) {
+    fn not_sent(&self, thread: &ThreadKey, message: Message, e: &anyhow::Error) {
         let why = format!("The message was not sent. {}", error::line(e));
         self.change_all(thread, |held, failures| {
             // Otherwise the end of the conversation has given it back.
@@ -567,7 +576,7 @@ impl Conversations {
     }
 
     /// Answers the question at `place` of the exchange with the option of the id `option`.
-    fn answer(&self, thread: &ThreadId, place: usize, option: String) -> Result<()> {
+    fn answer(&self, thread: &ThreadKey, place: usize, option: String) -> Result<()> {
         let (id, question) = {
             let inner = self.inner();
             let held = inner.threads.get(thread).context(NOT_OPEN)?;
@@ -583,7 +592,7 @@ impl Conversations {
 
     /// Stops the turn that runs, if one does. One that is still to begin is stopped as soon as it runs, and
     /// a conversation that is starting is ended.
-    fn stop(&self, thread: &ThreadId) -> Result<()> {
+    fn stop(&self, thread: &ThreadKey) -> Result<()> {
         let (phase, is_to_begin) = {
             let mut inner = self.inner();
             let held = inner.threads.get_mut(thread).context(NOT_OPEN)?;
@@ -637,6 +646,8 @@ impl Conversations {
             let left = limit.saturating_duration_since(Instant::now());
             let ended = match client.holder() {
                 Ok(None) => None,
+                // It ends its conversations itself.
+                Ok(Some(holder)) if holder.is_stopping => None,
                 Ok(Some(_)) => match client.end_conversation(id, left) {
                     Err(e) if is_gone(&e) => None,
                     ended => Some(ended.map(|_| ())),
@@ -752,7 +763,7 @@ async fn stop(State(tabs): State<Arc<Tabs>>, ReadSignals(said): ReadSignals<Stop
 async fn ask(
     tabs: Arc<Tabs>,
     thread: String,
-    does: impl FnOnce(&Conversations, &ThreadId) -> Result<()> + Send + 'static,
+    does: impl FnOnce(&Conversations, &ThreadKey) -> Result<()> + Send + 'static,
 ) -> Response {
     let Some(thread) = address::thread(&thread) else {
         return refuse(NOT_OPEN.into());
@@ -778,7 +789,7 @@ mod tests {
     use tempfile::TempDir;
     use tower::ServiceExt;
 
-    use crate::app::{Index, guard::Guard, router};
+    use crate::app::{guard::Guard, router};
 
     use super::*;
 
@@ -795,13 +806,10 @@ mod tests {
     /// what `says`, and every other is refused.
     async fn asked(within: Option<Harness>, status: u16, says: &str) {
         let dir = TempDir::new().unwrap();
-        let index = Index {
-            read: Timestamp::now(),
-            projects: Vec::new(),
-        };
+
         let guard = Guard::new(7424).unwrap();
         let address = guard.address();
-        let tabs = Tabs::new(Homes::at(dir.path()), index).within(within);
+        let tabs = Tabs::new(Homes::at(dir.path()), Ok(Vec::new())).within(within);
         let app = router(tabs.into(), guard);
         let own = "http://127.0.0.1:7424";
         let enter = Request::get(address.strip_prefix(own).unwrap())
@@ -814,7 +822,7 @@ mod tests {
         let cookie = cookie.split(';').next().unwrap();
 
         let body = json!({
-            "thread": "/threads/kiln/main", "harness": "claude", "text": "hi",
+            "thread": "/threads/thread_1", "harness": "claude", "text": "hi",
             "failure": {"run": "", "number": 0},
             "question": 0, "option": "yes",
         });

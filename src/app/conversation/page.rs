@@ -2,7 +2,7 @@
 //! and the message field. Each part, and each piece of the field that changes, has an id of its own, by which
 //! the page's stream brings it up to date.
 
-use app_core::ThreadId;
+use app_core::ThreadKey;
 use maud::{Html, html};
 
 use super::{
@@ -19,11 +19,6 @@ use crate::{
     harness::Harness,
     thread::render::marker,
 };
-
-/// The element that holds the parts.
-pub fn exchange(all: &[(usize, Part)]) -> Html {
-    html! { div.live #live { (parts(all)) } }
-}
 
 pub fn parts(parts: &[(usize, Part)]) -> Html {
     html! { @for (at, part) in parts { (one(*at, &part.says)) } }
@@ -101,9 +96,9 @@ pub fn called(harness: Harness) -> &'static str {
 /// The message field of `thread`, or why it has none. What the script changes of it is left alone when the
 /// page is merged. Where that is of the thread, its id holds the thread's address: another thread's field
 /// then never takes it over.
-pub fn field(thread: &ThreadId, field: &Field) -> Html {
-    let to = format!("Message to {}", thread.name);
-    let address = address::of(thread);
+pub fn field(thread: &ThreadKey, name: &str, field: &Field) -> Html {
+    let to = format!("Message to {name}");
+    let address = address::to(thread);
     let own = |name: &str| format!("{name}:{address}");
     html! {
         @match &field.place {
@@ -145,7 +140,7 @@ pub fn field(thread: &ThreadId, field: &Field) -> Html {
 }
 
 /// The pieces of the field that change with the conversation.
-pub fn pieces(thread: &ThreadId, field: &Field) -> Html {
+pub fn pieces(thread: &ThreadKey, field: &Field) -> Html {
     html! {
         @if field.place.is_ok() { (failures(field)) (through(thread, field)) (send(field)) }
     }
@@ -166,8 +161,8 @@ fn failures(field: &Field) -> Html {
 
 /// What the message goes through: the harness, which can be chosen until a conversation has started, and the
 /// folder in which it works.
-fn through(thread: &ThreadId, field: &Field) -> Html {
-    let choice = format!("harness:{}", address::of(thread));
+fn through(thread: &ThreadKey, field: &Field) -> Html {
+    let choice = format!("harness:{}", address::to(thread));
     html! {
         div.through #message-through {
             @if field.is_free {

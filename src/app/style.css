@@ -274,10 +274,6 @@
     margin-inline: 0.35rem;
     padding: 0.15rem 0.35rem 0.15rem 1.35rem;
     position: relative;
-
-    > :is(.turns, time) {
-      display: none;
-    }
   }
 
   .name {
@@ -362,6 +358,12 @@
       flex: 0 1000000 auto;
       font: 0.875rem/1.2 var(--text-font);
     }
+
+    > .working {
+      color: var(--accent);
+      flex: none;
+      font-size: 0.875rem;
+    }
   }
 
   /* The head of a page of a thread's shape. */
@@ -426,10 +428,17 @@
     z-index: 2;
   }
 
-  /* The feed: a bar opens each turn and stays in sight while the turn is read. */
+  /* Under the title bar, away from the message field. */
+  #server-lost {
+    inset-block: calc(var(--head) + 0.5rem) auto;
+  }
+
+  /* The feed: a bar opens each turn and stays in sight while the turn is read. The script keeps the reader's
+     place when the page gains or loses blocks, so the browser does not. */
   .feed {
     flex: 1;
     min-block-size: 0;
+    overflow-anchor: none;
     overflow-y: auto;
     padding: 0.75rem 1rem 1.5rem;
 
@@ -473,9 +482,53 @@
     }
   }
 
-  /* What was said from the page, under the stored turns. */
+  /* What was said from the page, under the stored turns. It is not there while the last of those are not. */
   .live .turn {
     margin-block-start: 1rem;
+  }
+
+  #later:not([hidden]) ~ .live {
+    display: none;
+  }
+
+  .trouble {
+    align-items: center;
+    display: flex;
+    gap: 1rem;
+    justify-content: center;
+    padding-block: 0.6rem;
+  }
+
+  .others {
+    font-size: 0.875rem;
+    padding-block: 0.6rem;
+    text-align: center;
+  }
+
+  /* A line for what is no message. It opens to what there is to say of it. */
+  .aside {
+    summary {
+      cursor: pointer;
+      inline-size: fit-content;
+
+      &:hover {
+        color: var(--text);
+      }
+    }
+
+    p {
+      overflow-wrap: anywhere;
+    }
+
+    .as-typed {
+      white-space: pre-wrap;
+    }
+  }
+
+  .partly {
+    color: var(--quiet);
+    font-size: 0.875rem;
+    margin-block-start: 0.3rem;
   }
 
   .question {
@@ -1017,6 +1070,10 @@
     padding: 0.2rem var(--pad);
     position: sticky;
     z-index: 1;
+
+    &[hidden] {
+      display: none;
+    }
 
     .block + & {
       margin-block-start: 1rem;

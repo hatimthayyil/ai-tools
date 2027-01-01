@@ -31,11 +31,11 @@ pub mod tabs;
 mod view;
 
 pub use self::{
-    index::{Project, Thread, ThreadId},
-    list::{Block, BlockId, Kind, Turn},
-    request::{BringIntoSight, Effect, ReadIndex, ReadList},
+    index::{Project, Thread, ThreadId, ThreadKey, find},
+    list::{Block, BlockId, BranchKey, Edge, Kind, Other, Reading, Turn},
+    request::{BringIntoSight, Effect, Part, ReadIndex, ReadList},
     state::{Answer, App, Event, Limits, Model},
-    view::{BlockView, ListView, Load, View, WindowView},
+    view::{BlockView, ListView, Load, Trouble, View, WindowView},
 };
 
 /// The core of one page. `Core::new()` makes it, and [`Event::Start`] starts it.

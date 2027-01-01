@@ -4,29 +4,37 @@ use std::cmp::Reverse;
 
 use jiff::Timestamp;
 
-/// A project, by its folder: two folders can share a project's lasting id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
-    /// The name of its folder of `~/ai/projects`.
-    pub folder: String,
-    /// Why the project cannot be read, or what is wrong with it.
-    pub error: Option<String>,
+    /// What tells it from others.
+    pub id: String,
+    /// The name of its folder of `~/ai/projects`; `None` when that is not known.
+    pub folder: Option<String>,
     pub threads: Vec<Thread>,
+}
+
+impl Project {
+    /// What the user reads.
+    pub fn name(&self) -> &str {
+        self.folder.as_deref().unwrap_or(&self.id)
+    }
 }
 
 /// A thread's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thread {
+    pub key: ThreadKey,
     pub name: String,
-    /// `None` when they cannot be read.
-    pub turns: Option<usize>,
-    /// `None` when it is empty, or cannot be read.
+    /// `None` when it is empty, or not known. `ai`'s server does not tell it.
     pub last_active: Option<Timestamp>,
-    /// What of the thread cannot be read, and why.
-    pub error: Option<String>,
 }
 
-/// Which thread: its project's folder and its name.
+/// Which thread: the id that `ai`'s server gave it, which it keeps.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ThreadKey(pub String);
+
+/// A thread of the folders under `~/ai/projects`: its project's folder and its name. The core does not
+/// use it. What still reads those folders names a thread by it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ThreadId {
     pub project: String,
@@ -42,12 +50,12 @@ pub(crate) fn sort(projects: &mut [Project]) {
     }
     // The first thread is now the project's last active one.
     let time = |p: &Project| Reverse(p.threads.first().and_then(|t| t.last_active));
-    projects.sort_by(|a, b| (time(a), &a.folder).cmp(&(time(b), &b.folder)));
+    projects.sort_by(|a, b| (time(a), a.name()).cmp(&(time(b), b.name())));
 }
 
-pub(crate) fn holds(projects: &[Project], thread: &ThreadId) -> bool {
+/// The thread `key` and its project.
+pub fn find<'a>(projects: &'a [Project], key: &ThreadKey) -> Option<(&'a Project, &'a Thread)> {
     projects
         .iter()
-        .filter(|p| p.folder == thread.project)
-        .any(|p| p.threads.iter().any(|t| t.name == thread.name))
+        .find_map(|p| Some((p, p.threads.iter().find(|t| t.key == *key)?)))
 }

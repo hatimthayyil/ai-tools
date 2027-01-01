@@ -8,13 +8,13 @@ use std::{collections::BTreeMap, time::Duration};
 
 use anyhow::ensure;
 use app_core::{
-    Limits, Load,
+    Limits, Load, Part, ReadList, ThreadKey,
     tabs::{self, ReadId, StreamId, TabId, TabLimits, Tabs},
 };
 use quint_connect::{Config, Driver, Result, Step, quint_test, switch};
 use serde::Deserialize;
 
-use super::{Address, Event, Replay, Request, Said, block, id_of, named, project, thread_id};
+use super::{Address, Event, Replay, Request, Said, id_of, named, project, reading, thread_key};
 
 // The specification's types, as it writes them.
 
@@ -104,16 +104,14 @@ struct Begun {
 /// thread's id here.
 struct TabsReplay {
     begun: Begun,
-    tabs: Tabs<ThreadId>,
+    tabs: Tabs<ThreadKey>,
     inputs: Vec<Input>,
 }
-
-type ThreadId = app_core::ThreadId;
 
 impl TabsReplay {
     fn new(begun: Begun) -> TabsReplay {
         TabsReplay {
-            tabs: Tabs::new(begun.index.clone(), begun.limits),
+            tabs: Tabs::new(Ok(begun.index.clone()), begun.limits),
             begun,
             inputs: Vec::new(),
         }
@@ -129,7 +127,7 @@ impl TabsReplay {
     }
 
     /// What the tabs do with `input`.
-    fn take(&mut self, input: &Input) -> (tabs::Output, Option<tabs::Drawing<ThreadId>>) {
+    fn take(&mut self, input: &Input) -> (tabs::Output, Option<tabs::Drawing<ThreadKey>>) {
         self.inputs.push(input.clone());
         let input = match input {
             Input::Draw(stream) => {
@@ -142,6 +140,7 @@ impl TabsReplay {
             } => tabs::Input::Attach {
                 tab: tab_id(*tab),
                 address: named(address),
+                branch: None,
                 shown: *shown,
             },
             Input::StreamEnded(stream) => tabs::Input::StreamEnded(StreamId(*stream)),
@@ -156,9 +155,7 @@ impl TabsReplay {
             Input::ReadDone { read, said } => tabs::Input::ReadDone {
                 read: ReadId(read.number),
                 result: match said {
-                    Said::Blocks(blocks) => {
-                        Ok((blocks.iter().map(block).collect(), thread_read(read)))
-                    }
+                    Said::Blocks(blocks) => Ok((reading(blocks), thread_read(read))),
                     Said::Failure(e) => Err(e.clone()),
                     Said::Projects(_) => unreachable!("the index is not read"),
                 },
@@ -189,7 +186,7 @@ impl TabsReplay {
             reads: spec
                 .reads
                 .iter()
-                .map(|r| (ReadId(r.number), thread_read(r)))
+                .map(|r| (ReadId(r.number), list_read(r)))
                 .collect(),
         };
         ensure!(out == expected, "{about}\nThe tabs give: {out:#?}");
@@ -239,10 +236,23 @@ fn tab_id(tab: SomeTab) -> Option<TabId> {
 }
 
 /// The thread that `read` is of.
-fn thread_read(read: &Read) -> ThreadId {
+fn thread_read(read: &Read) -> ThreadKey {
     match &read.request {
-        Request::ForList { thread, .. } => thread_id(thread),
+        Request::ForList { thread, .. } => thread_key(thread),
         other => unreachable!("{other:?} asks for no thread"),
+    }
+}
+
+/// What `read` asks for.
+fn list_read(read: &Read) -> ReadList {
+    let Request::ForList { number, .. } = &read.request else {
+        unreachable!("{:?} asks for no thread", read.request);
+    };
+    ReadList {
+        number: *number,
+        thread: thread_read(read),
+        part: Part::End,
+        branch: None,
     }
 }
 
