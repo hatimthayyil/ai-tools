@@ -521,17 +521,26 @@ impl Model {
         Some((&session.harness, &session.key))
     }
 
-    pub fn threads(&self) -> Vec<ThreadId> {
-        self.threads.keys().map(|&id| self.ids.of(id)).collect()
+    /// The threads of `project`, or of every project.
+    pub fn threads(&self, project: Option<ProjectId>) -> Vec<api::ListedThread> {
+        self.threads
+            .iter()
+            .filter(|(_, named)| project.is_none_or(|project| named.project == project))
+            .map(|(&id, named)| api::ListedThread {
+                id: self.ids.of(id),
+                project: named.project,
+                name: named.name.clone(),
+            })
+            .collect()
     }
 
     pub fn told(&self, id: ThreadId) -> Option<api::Thread> {
-        let thread = &self.threads.get(&self.ids.known(id)?)?.thread;
+        let named = self.threads.get(&self.ids.known(id)?)?;
         let told = Told {
             ids: &self.ids,
-            addresses: addresses(thread),
+            addresses: addresses(&named.thread),
         };
-        Some(told.thread(thread))
+        Some(told.thread(named))
     }
 
     /// The items at an address of a thread: that item, or all of that turn, or of each in the run. `None`
@@ -738,7 +747,8 @@ struct Told<'a> {
 }
 
 impl Told<'_> {
-    fn thread(&self, thread: &Thread) -> api::Thread {
+    fn thread(&self, named: &Named) -> api::Thread {
+        let thread = &named.thread;
         let mut branches: Vec<_> = thread.branches.values().map(|b| self.branch(b)).collect();
         branches.sort_by_key(|branch| branch.count);
         let sidethreads = thread.sidethreads.values();
@@ -746,6 +756,8 @@ impl Told<'_> {
         sidethreads.sort_by_key(|sidethread| sidethread.count);
         api::Thread {
             id: self.ids.of(thread.id),
+            project: named.project,
+            name: named.name.clone(),
             trunk: thread
                 .trunk
                 .iter()

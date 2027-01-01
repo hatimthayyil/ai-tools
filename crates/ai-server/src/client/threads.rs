@@ -6,7 +6,8 @@ use serde::de::IgnoredAny;
 
 use super::{Client, Error, json, read};
 use crate::api::{
-    self, Item, ItemId, Items, Operation, Operations, Refusal, Thread, ThreadId, Threads,
+    self, Item, ItemId, Items, ListedThread, OfProject, Operation, Operations, ProjectId, Refusal,
+    Thread, ThreadId, Threads,
 };
 
 impl Client {
@@ -24,8 +25,14 @@ impl Client {
         read::<IgnoredAny>(status, &body).map(|_| ())
     }
 
-    pub fn threads(&self, limit: Duration) -> Result<Vec<ThreadId>, Error> {
-        let Threads { threads } = self.get(api::THREADS, limit)?;
+    /// The threads of `project`, or of every project.
+    pub fn threads(
+        &self,
+        project: Option<ProjectId>,
+        limit: Duration,
+    ) -> Result<Vec<ListedThread>, Error> {
+        let query = serde_urlencoded::to_string(OfProject { project }).expect("it is an id");
+        let Threads { threads } = self.get(&format!("{}?{query}", api::THREADS), limit)?;
         Ok(threads)
     }
 
