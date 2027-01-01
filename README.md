@@ -44,8 +44,9 @@ For Antigravity, both the `agy` CLI and the desktop app, it takes each conversat
 - git 2.36 or newer.
 - [Claude Code](https://code.claude.com), for threads and, by default, for writing the summaries of the memory and the threads. Claude Sonnet writes them in the background, through `claude -p`, which uses your own Claude allowance. [Settings](#settings) shows how to use another model.
 - [restic](https://restic.net), for `ai backup` only.
+- [`claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp) and [`codex-acp`](https://github.com/agentclientprotocol/codex-acp), the adapters through which `ai` drives Claude Code and Codex, for that only. `claude-agent-acp` 0.120.1 needs Claude Code 2.1.327 or newer.
 
-The Nix package brings git and restic; your own on `PATH` are used first.
+The Nix package brings git, restic and the two adapters; your own on `PATH` are used first. With `codex-acp` comes nixpkgs' own Codex, about 640 MiB, which `ai` never runs with the `codex-acp` of the flake's own nixpkgs, the only one it was tried with: it runs the Claude Code and the Codex that you installed.
 
 ## Install
 
@@ -198,3 +199,5 @@ Each command's `--help` has the detail.
 ## Licence
 
 [Apache-2.0](LICENSE). The word tables built into `ai` are made from others' data, and Datastar is its authors', on the terms in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+
+The adapter `claude-agent-acp` in the Nix package contains the Claude Agent SDK, which is not free software: Anthropic's [terms](https://code.claude.com/docs/en/legal-and-compliance) apply to it. So the adapter is marked unfree. The flake permits it, and its package and Home Manager module need no setting from you. If you build `nix/package.nix` with a nixpkgs of your own, permit the unfree package `claude-agent-acp` there, such as with `allowUnfreePredicate`.
