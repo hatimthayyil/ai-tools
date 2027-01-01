@@ -11,8 +11,8 @@ use std::{
 };
 
 use ai_server::api::{
-    ConversationId, MessageId,
-    conversation::{Answer, Message, Start},
+    BranchId, ConversationId, MessageId, SegmentId, ThreadId,
+    conversation::{self, Answer, Message, Start},
 };
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
@@ -52,6 +52,8 @@ enum Cmd {
             help = "the harness's own id of the session to continue"
         )]
         session: Option<String>,
+        #[command(flatten)]
+        landing: Option<Landing>,
     },
     #[command(about = "send a message, which begins a turn.")]
     Send {
@@ -88,6 +90,42 @@ enum Cmd {
     List,
 }
 
+/// Where a conversation lands: all three, or none.
+#[derive(Args, Debug)]
+struct Landing {
+    #[arg(
+        long,
+        value_name = "ID",
+        requires_all = ["branch", "segment"],
+        help = "the thread that takes in what is said"
+    )]
+    thread: ThreadId,
+    #[arg(
+        long,
+        value_name = "ID",
+        requires = "thread",
+        help = "the branch of that thread"
+    )]
+    branch: BranchId,
+    #[arg(
+        long,
+        value_name = "ID",
+        requires = "thread",
+        help = "the id of the segment to open on the branch: segment_, and a UUID as TypeID writes it"
+    )]
+    segment: SegmentId,
+}
+
+impl From<Landing> for conversation::Landing {
+    fn from(landing: Landing) -> conversation::Landing {
+        conversation::Landing {
+            thread: landing.thread,
+            branch: landing.branch,
+            segment: landing.segment,
+        }
+    }
+}
+
 impl Cli {
     /// Runs in the current directory, printing to stdout.
     pub fn exec(self) -> Result<ExitCode> {
@@ -98,6 +136,7 @@ impl Cli {
                 harness,
                 directory,
                 session,
+                landing,
             } => {
                 let directory = match directory {
                     Some(directory) => path::absolute(directory),
@@ -108,7 +147,7 @@ impl Cli {
                     harness: harness.name().into(),
                     directory: directory.context("Cannot tell the directory.")?,
                     session,
-                    landing: None,
+                    landing: landing.map(Into::into),
                 };
                 print(&client.start_conversation(&start, HARNESS)?)?;
             }
