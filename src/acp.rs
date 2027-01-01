@@ -203,14 +203,19 @@ fn left_out(adapter: &Adapter, names: impl IntoIterator<Item = String>, var: Env
 /// Refuses inside a session of a harness, as `var` tells by the environment: a program in it would start or
 /// drive a harness that it may not, and answer for the user what that one asks permission for.
 pub(crate) fn refuse_within_session(var: Env) -> Result<()> {
-    let is_within = |h: &Harness| h.adapter().present(var) || h.adapter().session(var).is_some();
-    match Harness::ALL.into_iter().find(is_within) {
+    match within_session(var) {
         Some(harness) => bail!(
             "This runs inside a session of {harness}. A program there must not drive another harness, and \
              answer what it asks permission for."
         ),
         None => Ok(()),
     }
+}
+
+/// The harness of the session in which this runs, as `var` tells by the environment.
+pub(crate) fn within_session(var: Env) -> Option<Harness> {
+    let is_within = |h: &Harness| h.adapter().present(var) || h.adapter().session(var).is_some();
+    Harness::ALL.into_iter().find(is_within)
 }
 
 /// Sends `message` to a new session of `harness` in `cwd`, writes to `out` what comes of it, and tells why

@@ -1,0 +1,434 @@
+//! What was said in the conversations of a thread, made from their events: the parts that the page shows
+//! under the stored turns, oldest first.
+//!
+//! A part keeps its place, and each change gives it a higher revision. So a page that has the parts up to
+//! a revision is brought to the next by those alone that changed after it.
+
+use ai_server::api::{
+    MessageId,
+    conversation::{self as api, Outcome, Piece, What},
+};
+use jiff::Timestamp;
+use serde_json::Value;
+
+use crate::{harness::Harness, thread::Marker};
+
+#[derive(Debug, Default)]
+pub struct Exchange {
+    parts: Vec<Part>,
+    revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub revision: u64,
+    pub says: Says,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Says {
+    /// The user's message, which begins a turn with `harness`.
+    User {
+        message: MessageId,
+        text: String,
+        at: Timestamp,
+        harness: Harness,
+        /// Why it is not known whether it was sent, where it is not.
+        doubt: Option<String>,
+    },
+    Reply {
+        text: String,
+        /// What the harness calls the text, if it does.
+        of: Option<String>,
+    },
+    /// A run of tool calls.
+    Tools(Vec<Call>),
+    Question(Question),
+    Marker(Marker),
+    /// Why it does not go on as it was.
+    Ended(String),
+    /// What stood here was taken back.
+    Nothing,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    id: String,
+    pub title: String,
+    pub is_failed: bool,
+}
+
+/// A question for permission.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    id: String,
+    pub harness: Harness,
+    pub title: String,
+    /// What the harness would do, by the names that it gives: what goes into the call, and what it shows of
+    /// the call.
+    pub details: Vec<(String, String)>,
+    pub options: Vec<Choice>,
+    pub state: State,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    Open,
+    /// With the name of the option.
+    Answered(String),
+    Withdrawn,
+}
+
+impl Exchange {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// How many parts there are, those that say nothing with them.
+    pub fn len(&self) -> usize {
+        self.parts.len()
+    }
+
+    /// The parts that changed after the revision `after`, each with its place.
+    pub fn since(&self, after: u64) -> Vec<(usize, Part)> {
+        let parts = self.parts.iter().enumerate();
+        let new = parts.filter(|(_, part)| part.revision > after);
+        new.map(|(at, part)| (at, part.clone())).collect()
+    }
+
+    /// The id of the open question at `place`.
+    pub fn question(&self, place: usize) -> Option<&str> {
+        match &self.parts.get(place)?.says {
+            Says::Question(q) if q.state == State::Open => Some(&q.id),
+            _ => None,
+        }
+    }
+
+    fn add(&mut self, says: Says) {
+        self.revision += 1;
+        let revision = self.revision;
+        self.parts.push(Part { revision, says });
+    }
+
+    /// The parts, newest first, for one of them to be [changed](Self::change).
+    fn newest(&self) -> impl Iterator<Item = (usize, &Says)> {
+        let parts = self.parts.iter().map(|p| &p.says).enumerate();
+        parts.rev()
+    }
+
+    fn change(&mut self, place: usize) -> &mut Says {
+        self.revision += 1;
+        let part = &mut self.parts[place];
+        part.revision = self.revision;
+        &mut part.says
+    }
+
+    /// Adds the user's message `message`, unless it is there. Then there is no doubt of it any more.
+    pub fn say(&mut self, message: &api::Message, harness: Harness, at: Timestamp) {
+        match self.message(message.id) {
+            None => self.add(Says::User {
+                message: message.id,
+                text: message.text.clone(),
+                at,
+                harness,
+                doubt: None,
+            }),
+            Some(at) => self.set_doubt(at, None),
+        }
+    }
+
+    /// Has the message `id` say `why` it is not known whether it was sent.
+    pub fn doubt(&mut self, id: MessageId, why: &str) {
+        if let Some(at) = self.message(id) {
+            self.set_doubt(at, Some(why.to_owned()));
+        }
+    }
+
+    fn set_doubt(&mut self, at: usize, new: Option<String>) {
+        if matches!(&self.parts[at].says, Says::User { doubt, .. } if *doubt != new)
+            && let Says::User { doubt, .. } = self.change(at)
+        {
+            *doubt = new;
+        }
+    }
+
+    fn message(&self, id: MessageId) -> Option<usize> {
+        let mut parts = self.newest();
+        parts.find_map(|(at, says)| {
+            matches!(says, Says::User { message, .. } if *message == id).then_some(at)
+        })
+    }
+
+    /// Takes back the message `id`, which was not sent.
+    pub fn take_back(&mut self, id: MessageId) {
+        if let Some(at) = self.message(id) {
+            *self.change(at) = Says::Nothing;
+        }
+    }
+
+    /// Ends what is open, for the reason `why`.
+    pub fn end(&mut self, why: String) {
+        self.close(|_| true, &State::Withdrawn);
+        self.add(Says::Ended(why));
+    }
+
+    /// Takes in an event of a conversation with `harness`. What the harness thinks and what it tells of
+    /// itself, such as its plan or what it has used, is left out.
+    pub fn take(&mut self, event: api::Event, harness: Harness) {
+        match event.what {
+            What::Message(message) => self.say(&message, harness, event.at),
+            What::Reply(piece) => self.reply(piece),
+            What::ToolCall { call } | What::ToolCallChanged { call } => self.call(&call),
+            What::Question(question) => {
+                let asked = self.asked(question, harness);
+                self.add(Says::Question(asked));
+            }
+            What::Answered(answer) => {
+                let named = self.newest().find_map(|(_, says)| match says {
+                    Says::Question(q) if q.state == State::Open && q.id == answer.question => {
+                        q.options.iter().find(|o| o.id == answer.option)
+                    }
+                    _ => None,
+                });
+                let name = named.map_or(answer.option, |o| o.name.clone());
+                self.close(|id| id == answer.question, &State::Answered(name));
+            }
+            What::Withdrawn { question } => self.close(|id| id == question, &State::Withdrawn),
+            What::TurnEnded { outcome, .. } => match outcome {
+                Outcome::Reason(why) if why == "end_turn" => {}
+                Outcome::Reason(why) if why == "cancelled" => {
+                    self.add(Says::Marker(Marker::Interrupt));
+                }
+                Outcome::Reason(why) => {
+                    let why = why.replace('_', " ");
+                    self.add(Says::Ended(format!("The turn ended early: {why}")));
+                }
+                Outcome::Error(e) => self.add(Says::Marker(Marker::Failed(e))),
+            },
+            What::Ended(end) => self.end(format!("The conversation ended: {}", end.how)),
+            What::Thought(_) | What::Update { .. } => {}
+        }
+    }
+
+    fn reply(&mut self, piece: Piece) {
+        if let Some(Says::Reply { of, .. }) = self.parts.last().map(|p| &p.says)
+            && *of == piece.of
+            && let Says::Reply { text, .. } = self.change(self.parts.len() - 1)
+        {
+            text.push_str(&piece.text);
+        } else {
+            self.add(Says::Reply {
+                text: piece.text,
+                of: piece.of,
+            });
+        }
+    }
+
+    /// Takes in a tool call, or what has changed of one.
+    fn call(&mut self, call: &Value) {
+        let text = |name: &str| call[name].as_str().map(str::to_owned);
+        let id = text("toolCallId").unwrap_or_default();
+        let (title, is_failed) = (text("title"), text("status").map(|s| s == "failed"));
+        let known = self.newest().find_map(|(at, says)| match says {
+            Says::Tools(calls) => Some((at, calls.iter().position(|c| c.id == id)?)),
+            _ => None,
+        });
+        if let Some((at, n)) = known {
+            let Says::Tools(calls) = &self.parts[at].says else {
+                return;
+            };
+            let new = Call {
+                title: title.unwrap_or_else(|| calls[n].title.clone()),
+                is_failed: is_failed.unwrap_or(calls[n].is_failed),
+                id,
+            };
+            // Most of what changes of a call is its output, which is not shown.
+            if calls[n] != new
+                && let Says::Tools(calls) = self.change(at)
+            {
+                calls[n] = new;
+            }
+            return;
+        }
+        let new = Call {
+            title: title.unwrap_or_else(|| id.clone()),
+            is_failed: is_failed.unwrap_or_default(),
+            id,
+        };
+        if let Some(Says::Tools(_)) = self.parts.last().map(|p| &p.says)
+            && let Says::Tools(calls) = self.change(self.parts.len() - 1)
+        {
+            calls.push(new);
+        } else {
+            self.add(Says::Tools(vec![new]));
+        }
+    }
+
+    /// A question as it is shown. What it does not say of its call an earlier event may have said.
+    fn asked(&self, question: api::Question, harness: Harness) -> Question {
+        let api::Question { id, call, options } = question;
+        let of = call["toolCallId"].as_str().unwrap_or_default();
+        let earlier = || {
+            self.newest().find_map(|(_, says)| match says {
+                Says::Tools(calls) => calls.iter().find(|c| c.id == of).map(|c| &*c.title),
+                _ => None,
+            })
+        };
+        let title = call["title"].as_str().or_else(earlier).unwrap_or(of);
+        let mut details = Vec::new();
+        match &call["rawInput"] {
+            Value::Null => {}
+            Value::Object(fields) => {
+                details.extend(fields.iter().map(|(k, v)| (k.clone(), text(v))))
+            }
+            other => details.push(("input".into(), text(other))),
+        }
+        for content in call["content"].as_array().into_iter().flatten() {
+            let (kind, told) = (content["type"].as_str(), &content["content"]["text"]);
+            match (kind, content.as_object()) {
+                (Some("content"), _) if told.is_string() => {
+                    details.push(("content".into(), text(told)));
+                }
+                // A change of a file, above all.
+                (Some(_), Some(fields)) => {
+                    let fields = fields.iter().filter(|(k, v)| *k != "type" && !v.is_null());
+                    details.extend(fields.map(|(k, v)| (k.clone(), text(v))));
+                }
+                _ => details.push(("content".into(), text(content))),
+            }
+        }
+        Question {
+            title: title.to_owned(),
+            id,
+            harness,
+            details,
+            options: options
+                .into_iter()
+                .map(|o| Choice {
+                    id: o.id,
+                    name: o.name,
+                })
+                .collect(),
+            state: State::Open,
+        }
+    }
+
+    /// Gives the open questions that `is` holds of `state`.
+    fn close(&mut self, is: impl Fn(&str) -> bool, state: &State) {
+        for at in 0..self.parts.len() {
+            if self.question(at).is_some_and(&is)
+                && let Says::Question(q) = self.change(at)
+            {
+                q.state = state.clone();
+            }
+        }
+    }
+}
+
+fn text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        v => serde_json::to_string_pretty(v).unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn take(exchange: &mut Exchange, what: Value) {
+        let mut event = json!({"number": 1, "at": "2026-01-01T00:00:00Z"});
+        let fields = what.as_object().unwrap().clone();
+        event.as_object_mut().unwrap().extend(fields);
+        exchange.take(serde_json::from_value(event).unwrap(), Harness::Claude);
+    }
+
+    #[test]
+    fn events_become_parts_that_change_where_they_stand() {
+        let mut all = Exchange::default();
+        let id = MessageId::new();
+        let message = api::Message {
+            id,
+            text: "Write hello.txt".into(),
+        };
+        all.say(&message, Harness::Claude, Timestamp::UNIX_EPOCH);
+        take(
+            &mut all,
+            json!({"kind": "message", "id": id, "text": "Write hello.txt"}),
+        );
+        for text in ["I wi", "ll."] {
+            take(&mut all, json!({"kind": "reply", "text": text}));
+        }
+        for title in ["Write", "Write hello.txt"] {
+            let call = json!({"toolCallId": "t1", "title": title});
+            take(&mut all, json!({"kind": "tool-call", "call": call}));
+        }
+        let question = json!({
+            "kind": "question", "id": "0",
+            "call": {"toolCallId": "t1", "title": "Write hello.txt", "rawInput": {"content": "hi"}},
+            "options": [{"id": "yes", "name": "Allow", "means": "allow_once"}],
+        });
+        take(&mut all, question.clone());
+        assert_eq!(all.question(3), Some("0"));
+        // It says what the call would write, and has its title from the call before it.
+        let untitled = json!({
+            "kind": "question", "id": "1",
+            "call": {"toolCallId": "t1", "rawInput": {"path": "a"}, "content": [
+                {"type": "diff", "path": "a", "oldText": null, "newText": "hi"},
+                {"type": "content", "content": {"type": "text", "text": "Writes a."}},
+            ]},
+            "options": [],
+        });
+        let what: What = serde_json::from_value(untitled).unwrap();
+        let What::Question(untitled) = what else {
+            panic!("{what:?}")
+        };
+        let shown = all.asked(untitled, Harness::Claude);
+        assert_eq!(shown.title, "Write hello.txt");
+        let details: Vec<String> = shown
+            .details
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect();
+        assert_eq!(
+            details,
+            ["path: a", "path: a", "newText: hi", "content: Writes a."]
+        );
+        let before = all.revision();
+        take(
+            &mut all,
+            json!({"kind": "answered", "question": "0", "option": "yes"}),
+        );
+        // The id of a question that was answered can be another's.
+        take(&mut all, question);
+        take(&mut all, json!({"kind": "withdrawn", "question": "0"}));
+        take(
+            &mut all,
+            json!({"kind": "turn-ended", "message": id, "reason": "cancelled"}),
+        );
+
+        let changed: Vec<usize> = all.since(before).iter().map(|(at, _)| *at).collect();
+        assert_eq!(changed, [3, 4, 5]);
+        let states: Vec<State> = all
+            .since(0)
+            .into_iter()
+            .filter_map(|(_, part)| match part.says {
+                Says::Question(q) => Some(q.state),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(states, [State::Answered("Allow".into()), State::Withdrawn]);
+        let says = |at: usize| all.parts[at].says.clone();
+        assert!(matches!(says(1), Says::Reply { text, .. } if text == "I will."));
+        assert!(matches!(says(2), Says::Tools(calls) if calls[0].title == "Write hello.txt"));
+        assert_eq!(all.len(), 6);
+    }
+}

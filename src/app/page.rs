@@ -28,7 +28,7 @@ pub fn whole(thread: Option<&ThreadId>) -> Html {
                     (sidebar_icon())
                 }
                 (sidebar(view))
-                (main(view, |_| None))
+                (main(view, None, |_| None))
                 p #lost role="status" hidden {
                     "No answer from the server; trying again. If ai app was started anew, open the \
                      address it printed."
@@ -113,10 +113,22 @@ fn row(p: &Project, t: &Thread, open: Option<&ThreadId>) -> Html {
     }
 }
 
+/// What stands under the stored turns of the open thread: what was said in its conversation, and the field
+/// that writes to it.
+pub struct Foot {
+    pub exchange: Html,
+    pub field: Html,
+}
+
 /// The open thread, or what stands in its place. `html` gives a block's own HTML.
-pub fn main(view: &View, html: impl FnMut(&app_core::BlockView) -> Option<Html>) -> Html {
+pub fn main(
+    view: &View,
+    foot: Option<&Foot>,
+    html: impl FnMut(&app_core::BlockView) -> Option<Html>,
+) -> Html {
     html! {
-        main #thread {
+        // The script says by its class that the message field takes all of it.
+        main #thread data-preserve-attr="class" {
             (heading(view.open.as_ref()))
             @match (&view.index, &view.list) {
                 (Load::Waiting, _) => p.notice role="status" { "Loading the list of threads…" },
@@ -140,10 +152,10 @@ pub fn main(view: &View, html: impl FnMut(&app_core::BlockView) -> Option<Html>)
                     Load::Failed(e) => {
                         (failed("The thread could not be read", e, &address::of(&list.thread)))
                     }
-                    Load::Loaded(w) if w.blocks.is_empty() => {
-                        p.notice { "This thread has no turns yet." }
+                    Load::Loaded(w) => {
+                        (feed(&list.thread, w, foot.map(|f| &f.exchange), html))
+                        @if let Some(f) = foot { (f.field) }
                     }
-                    Load::Loaded(w) => (feed(&list.thread, w, html)),
                 },
             }
         }
@@ -179,11 +191,13 @@ fn heading(open: Option<&ThreadId>) -> Html {
 fn feed(
     thread: &ThreadId,
     w: &WindowView,
+    exchange: Option<&Html>,
     mut html: impl FnMut(&app_core::BlockView) -> Option<Html>,
 ) -> Html {
     let starts = w.blocks.first().is_some_and(|b| b.starts.is_some());
     html! {
         div.feed id=(address::of(thread)) tabindex="0" role="region" aria-label="The thread" {
+            @if w.blocks.is_empty() { p.notice { "This thread has no turns yet." } }
             @if w.above > 0 { p.more { (plural(w.above as u64, "earlier block")) } }
             @if let Some(t) = w.turn.filter(|_| !starts) { (turn(&t, ", continued")) }
             @for b in &w.blocks {
@@ -192,6 +206,7 @@ fn feed(
                     aria-current=[b.selected.then_some("true")] { @if let Some(h) = html(b) { (h) } }
             }
             @if w.below > 0 { p.more { (plural(w.below as u64, "later block")) } }
+            @if let Some(e) = exchange { (e) }
         }
     }
 }
