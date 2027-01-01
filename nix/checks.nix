@@ -33,6 +33,16 @@
     cargo-machete ${common.src}
     touch $out
   '';
+  spec = pkgs.runCommand "ai-spec" { nativeBuildInputs = [ quint ]; } ''
+    find ${../spec} -name '*.qnt' -print0 >specs
+    if [[ ! -s specs ]]; then
+      echo "no .qnt file in spec" >&2
+      exit 1
+    fi
+    xargs -0 -n1 -P"$NIX_BUILD_CORES" \
+      sh -c 'quint typecheck "$1" || { echo "failed: $1"; exit 1; }' sh <specs
+    touch $out
+  '';
   # CI builds with flake.lock, the development shell with devenv.lock.
   dev-pin =
     let
