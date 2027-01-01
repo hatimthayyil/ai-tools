@@ -87,8 +87,13 @@ pub(crate) fn lock_before(p: &Path, deadline: Instant) -> Result<Option<Lock>> {
 
 /// The lock on the file `p`, waiting for it.
 pub fn lock(p: &Path) -> Result<Lock> {
-    let f = File::create(p).at(p)?;
-    f.lock().at(p)?;
+    take(p).at(p)
+}
+
+/// [`lock`], for a caller that looks at the error.
+pub(crate) fn take(p: &Path) -> io::Result<Lock> {
+    let f = File::create(p)?;
+    f.lock()?;
     Ok(Lock(f))
 }
 

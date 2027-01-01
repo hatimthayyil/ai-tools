@@ -265,8 +265,12 @@ fn without_a_server_a_memory_command_says_so_and_init_prints_the_instructions_on
              thread's first session needs --harness. Choose one with ai init --harness claude.\n\
              Project: skipped, as {} is not the top directory of a git checkout and holds no \
              ai.toml. To make it a project, run git init or create an empty ai.toml in it, then \
-             ai init again.\n",
-            s.path().display()
+             ai init again.\n\
+             Codex: no rules are offered. They name ai by the full path of its installed program, and \
+             this ai, {}, has none on PATH that is outside this project, a build folder and \
+             Nix's store.\n",
+            s.path().display(),
+            env!("CARGO_BIN_EXE_ai")
         )
     );
     assert!(
@@ -407,8 +411,6 @@ fn a_users_repository_without_the_guard_gets_it_back_from_ais_next_commit() {
 /// from there.
 #[test]
 fn of_the_users_own_git_config_ais_commit_takes_only_the_identity() {
-    use std::os::unix::fs::PermissionsExt;
-
     let s = Sandbox::new();
     let hooks = s.path().join("hooks");
     fs::create_dir(&hooks).unwrap();
@@ -422,8 +424,7 @@ fn of_the_users_own_git_config_ais_commit_takes_only_the_identity() {
         "reference-transaction",
     ] {
         let script = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display());
-        fs::write(hooks.join(hook), script).unwrap();
-        fs::set_permissions(hooks.join(hook), fs::Permissions::from_mode(0o755)).unwrap();
+        common::program(&hooks.join(hook), &script);
     }
     fs::create_dir_all(s.home().join(".config/git")).unwrap();
     fs::write(s.home().join(".config/git/ignore"), "book.toml\n").unwrap();

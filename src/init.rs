@@ -1,11 +1,14 @@
 //! `ai init`: sets up what ai needs and does not have yet, each step skipped when it is done
-//! already, in order: the user's memory, the harness a thread's first session starts in, and the
-//! current directory as a project. Each step says what it did on a line of its own.
+//! already, in order: the user's memory, the harness a thread's first session starts in, the current
+//! directory as a project, and the rules that let Codex run commands of ai outside its sandbox. Each step
+//! says what it did on a line of its own.
+
+mod codex;
 
 use std::{
     env, fs,
     io::{self, IsTerminal, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -38,14 +41,20 @@ pub struct Cli {
 /// user chooses none.
 type Ask<'a> = &'a dyn Fn(&[Harness]) -> Result<Option<Harness>>;
 
+/// How the steps ask, where there is a terminal.
+struct Asks<'a> {
+    harness: Ask<'a>,
+    agree: codex::Agree<'a>,
+}
+
 impl Cli {
     /// Sets up the user's homes from the current directory, printing a line per step. It asks
-    /// for the harness only where stdin and stderr are a terminal.
+    /// only where stdin and stderr are a terminal.
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let homes = Homes::user()?;
         let file = pretty(&homes.settings());
-        let ask = move |found: &[Harness]| -> Result<Option<Harness>> {
+        let harness = move |found: &[Harness]| -> Result<Option<Harness>> {
             let names: Vec<&str> = found.iter().map(|h| h.name()).collect();
             let picked = prompt::select(
                 &format!(
@@ -56,15 +65,24 @@ impl Cli {
             Ok(picked.map(|i| found[i]))
         };
         let terminal = io::stdin().is_terminal() && io::stderr().is_terminal();
-        let ask: Option<Ask> = terminal.then_some(&ask);
+        // On stderr like the question, so that a redirected stdout hides nothing that is agreed to.
+        let agree = |text: &str, question: &str| {
+            eprintln!("\n{text}");
+            prompt::agree(question)
+        };
+        let asks = Asks {
+            harness: &harness,
+            agree: &agree,
+        };
+        let asks = terminal.then_some(&asks);
         let mut out = io::stdout().lock();
-        run(&homes, &cwd, self.harness, ask, &on_path, &mut out)?;
+        run(&homes, &cwd, self.harness, asks, &on_path, &mut out)?;
         Ok(ExitCode::SUCCESS)
     }
 }
 
-/// The steps, in `cwd` on `homes`; `flag` is `--harness`, `ask` asks for a harness where there
-/// is a terminal, and `on_path` tells whether a harness's program is on `PATH`.
+/// The steps, in `cwd` on `homes`; `flag` is `--harness`, `asks` is there where there is
+/// a terminal, and `on_path` tells whether a harness's program is on `PATH`.
 ///
 /// What can be refused without a write is refused before the first step: a `flag` ai cannot
 /// start, settings that do not read, and what the project step would refuse. Each step's line
@@ -75,7 +93,7 @@ fn run(
     homes: &Homes,
     cwd: &Path,
     flag: Option<Harness>,
-    ask: Option<Ask>,
+    asks: Option<&Asks>,
     on_path: &dyn Fn(Harness) -> bool,
     out: &mut dyn Write,
 ) -> Result<()> {
@@ -99,12 +117,17 @@ fn run(
             memory::instructions(&cfg)
         ));
     }
+    let ask = asks.map(|asks| asks.harness);
     out.put(&format!("{}\n", harness_step(homes, flag, ask, on_path)?));
     let line = match skipped {
         Some(line) => line,
         None => project_step(homes, cwd)?,
     };
     out.put(&format!("{line}\n"));
+    if on_path(Harness::Codex) {
+        let line = codex::step(homes, cwd, asks.map(|asks| asks.agree))?;
+        out.put(&format!("{line}\n"));
+    }
     match out.failed {
         Some(e) => Err(e.into()),
         None => Ok(()),
@@ -230,13 +253,16 @@ fn harness_step(
 
 /// Whether the program of `h`, named as the harness is, is a file on `PATH` that may run.
 fn on_path(h: Harness) -> bool {
+    programs(h.name()).next().is_some()
+}
+
+/// Each file `name` on `PATH` that may run, first to last.
+fn programs(name: &str) -> impl Iterator<Item = PathBuf> {
     use std::os::unix::fs::PermissionsExt;
-    let Some(path) = env::var_os("PATH") else {
-        return false;
-    };
-    env::split_paths(&path).any(|d| {
-        fs::metadata(d.join(h.name()))
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    let path = env::var_os("PATH").unwrap_or_default();
+    let all: Vec<PathBuf> = env::split_paths(&path).map(|dir| dir.join(name)).collect();
+    all.into_iter().filter(|p| {
+        fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })
 }
 

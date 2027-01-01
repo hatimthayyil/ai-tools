@@ -401,13 +401,14 @@ mod tests {
 
     #[test]
     fn a_claude_that_hangs_is_stopped_at_the_limit() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::TempDir::new().unwrap();
         let fake = tmp.path().join("claude");
-        fs::write(&fake, "#!/bin/sh\nsleep 600\n").unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&fake, "sleep 600\n").unwrap();
         let began = std::time::Instant::now();
-        let e = listed(&mut Command::new(&fake), Duration::from_millis(300)).unwrap_err();
+        // A file just written is not run itself: a process that another test is starting may still
+        // hold it open for writing.
+        let mut claude = Command::new("sh");
+        let e = listed(claude.arg(&fake), Duration::from_millis(300)).unwrap_err();
         assert!(
             began.elapsed() < Duration::from_secs(60),
             "it waited for claude: {:?}",

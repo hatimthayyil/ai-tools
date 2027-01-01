@@ -5,7 +5,6 @@
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -344,9 +343,7 @@ impl Repo {
 
     /// Puts a `but` on PATH that runs `script`.
     fn but(&self, script: &str) {
-        let path = self.bin().join("but");
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        common::program(&self.bin().join("but"), &format!("#!/bin/sh\n{script}\n"));
     }
 
     /// Puts a `but` on PATH that prints `json`.

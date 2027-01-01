@@ -9,7 +9,7 @@
 //! environment.
 
 mod claude;
-mod codex;
+pub(crate) mod codex;
 pub mod hook;
 mod notes;
 mod pi;
@@ -257,6 +257,12 @@ pub fn detect(var: Env) -> Result<Option<(Harness, String)>, Several> {
         0 | 1 => Ok(named.pop()),
         _ => Err(Several(named.into_iter().map(|(h, _)| h).collect())),
     }
+}
+
+/// Takes from the environment, through `var`, what is asked where no environment is at hand, as where an error
+/// is made: whether this process runs in a session of Codex. For the start of the program, once.
+pub fn start(var: Env) {
+    codex::rules::take_session(var);
 }
 
 /// The harnesses whose sessions the environment names at once, more than one: why [`detect`]

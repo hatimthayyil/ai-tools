@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use crate::{
     backup, error,
     file::{self, AtPath, human, pretty},
+    harness::codex::rules,
     jsonl,
     project::{PROJECTS, Project, read_id},
     repo,
@@ -409,8 +410,9 @@ impl Store {
         check_id(harness, "harness")?;
         check_id(session, "session")?;
         let dir = self.local.join("sessions").join(harness);
-        fs::create_dir_all(&dir).at(&dir)?;
-        file::lock(&dir.join(format!("{session}.lock")))
+        let path = dir.join(format!("{session}.lock"));
+        let lock = fs::create_dir_all(&dir).and_then(|()| file::take(&path));
+        rules::written_at(lock, &path)
     }
 
     /// The file of the lock [`Store::session_lock`] takes.

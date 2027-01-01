@@ -3,7 +3,6 @@
 
 use std::{
     fs::{self, File},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
@@ -22,7 +21,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 /// What the agents share: `take` reads a message into `line`, and its id into `id`; `answer` answers that
 /// one; `tell` sends an update of the session, and `say` a piece of the reply.
-const WORDS: &str = r#"#!/bin/sh
+const WORDS: &str = r#"
 take() {
     IFS= read -r line || exit 0
     id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
@@ -69,17 +68,16 @@ impl Fake {
         let fake = Fake {
             dir: TempDir::new().unwrap(),
         };
-        fs::write(fake.program(), format!("{WORDS}{script}")).unwrap();
-        fs::set_permissions(fake.program(), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(fake.dir.path().join("agent"), format!("{WORDS}{script}")).unwrap();
         fake
     }
 
-    fn program(&self) -> PathBuf {
-        self.dir.path().join("agent")
+    fn command(&self) -> Command {
+        agent_in(self.dir.path())
     }
 
     async fn start(&self) -> Result<Agent, Error> {
-        start(&self.program(), self.dir.path(), None).await
+        start(self.command(), self.dir.path(), None).await
     }
 
     /// Starts it, opens a session and sends it a prompt.
@@ -91,8 +89,16 @@ impl Fake {
     }
 }
 
-async fn start(program: &Path, dir: &Path, record: Option<File>) -> Result<Agent, Error> {
-    let mut command = Command::new(program);
+/// Runs the agent in `dir`. The shell reads the script, which is not run as a program itself: the system
+/// refuses to run a file that is open for writing, and a process that another test is just starting may
+/// still hold it open so.
+fn agent_in(dir: &Path) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.arg(dir.join("agent"));
+    command
+}
+
+async fn start(mut command: Command, dir: &Path, record: Option<File>) -> Result<Agent, Error> {
     command.current_dir(dir);
     let started = Agent::start(command, Implementation::new("test", "1"), record);
     timeout(LIMIT, started).await.expect("it starts in time")
@@ -144,7 +150,7 @@ take
     );
     let record = fake.dir.path().join("record");
     let agent = start(
-        &fake.program(),
+        fake.command(),
         fake.dir.path(),
         Some(File::create(&record).unwrap()),
     )
@@ -332,7 +338,7 @@ async fn an_agent_that_exits_within_a_turn_ends_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_that_fails_says_why() {
     let dir = TempDir::new().unwrap();
-    let e = start(Path::new("ai-no-such-agent"), dir.path(), None).await;
+    let e = start(Command::new("ai-no-such-agent"), dir.path(), None).await;
     assert!(
         matches!(e.as_ref().err(), Some(Error::Missing(name)) if name == "ai-no-such-agent"),
         "{:?}",
@@ -341,7 +347,7 @@ async fn a_start_that_fails_says_why() {
 
     let fake = Fake::whole("");
     let nowhere = dir.path().join("nowhere");
-    let e = start(&fake.program(), &nowhere, None).await.err().unwrap();
+    let e = start(fake.command(), &nowhere, None).await.err().unwrap();
     assert!(
         matches!(&e, Error::Directory(dir) if *dir == nowhere),
         "{e:?}"
@@ -396,7 +402,7 @@ take
 async fn a_record_that_cannot_be_written_is_told() {
     let fake = Fake::new("");
     let full = File::options().write(true).open("/dev/full").unwrap();
-    let e = start(&fake.program(), fake.dir.path(), Some(full)).await;
+    let e = start(fake.command(), fake.dir.path(), Some(full)).await;
     let e = e.err().unwrap();
     assert!(matches!(e, Error::Record(_)), "{e:?}");
 }
@@ -416,7 +422,7 @@ echo 'done' > cleaned
     );
     let record = fake.dir.path().join("record");
     let file = File::create(&record).unwrap();
-    let agent = start(&fake.program(), fake.dir.path(), Some(file)).await;
+    let agent = start(fake.command(), fake.dir.path(), Some(file)).await;
     let agent = agent.unwrap();
     let (session, mut events) = agent.new_session(fake.dir.path()).await.unwrap();
     session.prompt("hi").unwrap();
@@ -542,7 +548,7 @@ async fn a_cancel_does_not_overtake_its_prompt() {
     let fake = Fake::new("take\nid=$prompt\nanswer '{\"stopReason\":\"cancelled\"}'\ntake\n");
     let record = fake.dir.path().join("record");
     let file = File::create(&record).unwrap();
-    let agent = start(&fake.program(), fake.dir.path(), Some(file)).await;
+    let agent = start(fake.command(), fake.dir.path(), Some(file)).await;
     let agent = agent.unwrap();
     let (session, mut events) = agent.new_session(fake.dir.path()).await.unwrap();
     let (cancels, is_sent) = (AtomicBool::new(false), AtomicBool::new(false));
@@ -645,7 +651,7 @@ wait
         let Some(dir) = std::env::var_os("AI_ACP_TEST_CALLER").map(PathBuf::from) else {
             return;
         };
-        let agent = start(&dir.join("agent"), &dir, None).await.unwrap();
+        let agent = start(agent_in(&dir), &dir, None).await.unwrap();
         let (session, _events) = agent.new_session(&dir).await.unwrap();
         session.prompt("hi").unwrap();
         tokio::time::sleep(LIMIT * 2).await;

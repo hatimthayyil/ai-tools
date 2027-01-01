@@ -17,7 +17,8 @@ use anyhow::{Context, Result, bail};
 use semver::Version;
 
 use super::{
-    Program, UNINSTALLED, connect, install, installing, is_same_program, on_path, service, told,
+    Program, UNINSTALLED, VERSION, connect, install, installing, is_same_program, on_path, service,
+    told,
 };
 use crate::{file::pretty, settings_file::Homes};
 
@@ -96,6 +97,46 @@ pub fn client_of(
     }
 }
 
+/// [`client`] for a command that Codex's rules name, in a session of Codex: it starts, installs and replaces
+/// no server, and says what does that outside Codex.
+pub fn client_as_found(homes: &Homes, limit: Duration) -> Result<Client> {
+    let client = connect(homes)?;
+    let wanted = Version::parse(VERSION)?;
+    let folder = pretty(&homes.machine);
+    let deadline = Instant::now() + limit;
+    loop {
+        // Looked up first, because a request would start a server where a service manager listens.
+        if client.holder()?.is_none() {
+            bail!(
+                "No server runs for {folder}, and in a session of Codex this command starts none. `ai memory \
+                 view`, run outside Codex, starts it or says how."
+            );
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        match client.identity(left) {
+            Ok(server) => {
+                let runs = Version::parse(&server.version)
+                    .with_context(|| format!("The server's version is {:?}", server.version))?;
+                if runs < wanted {
+                    bail!(
+                        "The server for {folder} is ai {runs}, older than this ai, {wanted}, and in a session \
+                         of Codex this command does not replace it. `ai memory view`, run outside Codex, \
+                         replaces it or says how."
+                    );
+                }
+                return Ok(client);
+            }
+            Err(Error::NotListening { .. } | Error::Stopping { .. } | Error::NoServer(_))
+                if !left.is_zero() =>
+            {
+                sleep(Duration::from_millis(20));
+            }
+            Err(Error::TimedOut(_)) => return Err(told(Error::TimedOut(limit), None)),
+            Err(e) => return Err(told(e, None)),
+        }
+    }
+}
+
 /// The program that `service` starts, where it is what runs `server`.
 fn started_by(service: Option<&Service>, server: &Identity) -> Result<Option<PathBuf>> {
     match service {
@@ -166,7 +207,7 @@ fn first_need(
              installs it again, and `ai server run` runs a server without it."
         );
     }
-    let Some(program) = installed(this) else {
+    let Some(program) = installed(this).next() else {
         bail!(
             "No server runs for {folder}, and this ai, {}, is not installed on PATH, where its service \
              would find it. `ai server install` has the service run it from where it is, and `ai \
@@ -184,11 +225,11 @@ fn first_need(
     Ok(())
 }
 
-/// The path on the `PATH` of `this` by which it is installed, and so by which later versions will be. A
+/// The paths on the `PATH` of `this` by which it is installed, and so by which later versions will be. A
 /// build of cargo's in a `target` folder is not installed, nor is a path in Nix's store, which holds one
 /// version and may be removed.
-fn installed(this: &Program) -> Option<PathBuf> {
-    on_path(&this.search_path).find(|ai| {
+pub(super) fn installed(this: &Program) -> impl Iterator<Item = PathBuf> {
+    on_path(&this.search_path).filter(|ai| {
         is_same_program(ai, &this.path)
             && !ai.iter().any(|part| part == "target")
             && !ai.starts_with("/nix/store")

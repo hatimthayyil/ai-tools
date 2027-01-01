@@ -195,8 +195,7 @@ done
         );
         let dst = self.root.join("bin/claude");
         fs::remove_file(&dst).unwrap();
-        fs::write(&dst, body).unwrap();
-        fs::set_permissions(&dst, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        common::program(&dst, &body);
     }
 
     /// The messages [`Sandbox::fake_compactor`] has answered.

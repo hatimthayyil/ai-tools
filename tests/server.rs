@@ -202,9 +202,9 @@ fn service(root: &Path, runs: u32, program: &Path) -> Service {
     let home = root.join("home");
     let systemctl = root.join("systemctl");
     let units = home.join(".config/systemd/user");
-    fs::write(
+    common::program(
         &systemctl,
-        format!(
+        &format!(
             r#"#!/bin/sh
 export HOME='{home}' AI_HOME='{home}'
 case "$2 $3 $4" in
@@ -226,9 +226,7 @@ esac
             program = program.display(),
             ai = env!("CARGO_BIN_EXE_ai"),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     Service::new(&systemctl, &home, &home.join(".config"))
 }
 
