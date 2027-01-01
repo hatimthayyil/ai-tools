@@ -1,6 +1,6 @@
 //! A client of the Agent Client Protocol (ACP), version 1: it starts an agent program, which speaks the
-//! protocol over its input and output, opens sessions in it, sends them prompts, and hands on what
-//! comes back. It knows the protocol and nothing of any one agent, and prints nothing.
+//! protocol over its input and output, opens sessions in it or continues them, sends them prompts, and
+//! hands on what comes back. It knows the protocol and nothing of any one agent, and prints nothing.
 //!
 //! [`Agent`] is the program, from its start to its end. A [`Session`] is one conversation in it, and
 //! [`Events`] is all that the agent tells of that session, in the order in which it told it: the

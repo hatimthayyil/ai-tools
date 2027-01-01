@@ -2,7 +2,7 @@
 
 use std::{
     fs::File,
-    io,
+    future, io,
     path::PathBuf,
     pin::pin,
     process::{Command, ExitStatus},
@@ -10,11 +10,14 @@ use std::{
 };
 
 use agent_client_protocol::{
-    self as acp, ConnectTo, Handled,
+    self as acp, ConnectTo, Handled, JsonRpcRequest,
     schema::ProtocolVersion,
     v1::{
         ConnectionTo,
-        schema::{Implementation, InitializeRequest, InitializeResponse, NewSessionRequest},
+        schema::{
+            Implementation, InitializeRequest, InitializeResponse, NewSessionRequest,
+            ResumeSessionRequest, SessionId,
+        },
     },
 };
 use tokio::{
@@ -62,11 +65,22 @@ impl Agent {
     ///
     /// The input and outputs of `command` are set here, and its process group: the agent is out of
     /// reach of the signals of this program's terminal. It may take as long as it likes to answer;
-    /// dropping the future ends it.
+    /// dropping the future ends it. An error is told once the agent has ended.
     pub async fn start(
         command: Command,
         client: Implementation,
         record: Option<File>,
+    ) -> Result<Agent, Error> {
+        Agent::start_unless(command, client, record, future::pending()).await
+    }
+
+    /// [`Agent::start`], given up when `stop` completes before the agent has answered: the agent is ended
+    /// then as by [`Agent::stop`], and the error is [`Error::Stopped`].
+    pub async fn start_unless(
+        command: Command,
+        client: Implementation,
+        record: Option<File>,
+        stop: impl Future<Output = ()>,
     ) -> Result<Agent, Error> {
         let (process, pipes) = Process::start(command)?;
         let record = Record::new(record);
@@ -86,17 +100,25 @@ impl Agent {
                 ended.send_replace(Some(end));
             }
         });
-        let Ok(connection) = connection.await else {
-            return Err(life.ended().await.why);
+        let initialized = async {
+            // None where the agent has ended, which says why.
+            let connection = connection.await.map_err(|_| None)?;
+            let request = InitializeRequest::new(ProtocolVersion::V1).client_info(client);
+            let answer = connection.send_request(request).block_task().await;
+            let declared = answer.map_err(|cause| sessions.refused("initialize", cause))?;
+            Ok((connection, declared))
         };
-        let request = InitializeRequest::new(ProtocolVersion::V1).client_info(client);
-        let answer = connection.send_request(request).block_task().await;
-        let declared = match answer {
-            Ok(declared) => declared,
-            Err(cause) => match sessions.refused("initialize", cause) {
-                Some(e) => return Err(e),
-                None => return Err(life.ended().await.why),
-            },
+        let initialized = select! {
+            initialized = initialized => initialized,
+            () = stop => return Err(life.stop().await.why),
+        };
+        let (connection, declared) = match initialized {
+            Ok(initialized) => initialized,
+            Err(None) => return Err(life.ended().await.why),
+            Err(Some(e)) => {
+                life.stop().await;
+                return Err(e);
+            }
         };
         let names = declared.auth_methods.iter().map(|m| m.name().to_owned());
         let _ = sessions.sign_in.set(names.collect());
@@ -116,9 +138,39 @@ impl Agent {
     /// Opens a new session that works in `dir`, an absolute path, and gives it no MCP servers. It has no time
     /// limit, and an agent may never answer: the caller sets one, and may drop the future at any time.
     pub async fn new_session(&self, dir: impl Into<PathBuf>) -> Result<(Session, Events), Error> {
-        let (to, opened) = oneshot::channel();
         let request = NewSessionRequest::new(dir);
-        self.sessions.open(&self.connection, request, to);
+        self.open("session/new", request, |answer| answer.session_id)
+            .await
+    }
+
+    /// Continues the session `id`, which the agent opened before, in this process or an earlier one, and
+    /// which is not open here now. `dir` is the directory that it works in, the same as before. Nothing of
+    /// what was said in it is told again. It is an error if the agent does not declare that it can do this.
+    /// The time that it takes is as for [`Agent::new_session`].
+    pub async fn resume_session(
+        &self,
+        id: impl Into<SessionId>,
+        dir: impl Into<PathBuf>,
+    ) -> Result<(Session, Events), Error> {
+        let can = &self.declared.agent_capabilities.session_capabilities;
+        if can.resume.is_none() {
+            return Err(Error::NoResume);
+        }
+        let id = id.into();
+        let request = ResumeSessionRequest::new(id.clone(), dir);
+        self.open("session/resume", request, |_| id).await
+    }
+
+    /// Sends `request`, which is `method`, and waits for the session, whose id `id` tells by the answer.
+    async fn open<R: JsonRpcRequest<Response: Send + 'static>>(
+        &self,
+        method: &'static str,
+        request: R,
+        id: impl FnOnce(R::Response) -> SessionId + Send + 'static,
+    ) -> Result<(Session, Events), Error> {
+        let (to, opened) = oneshot::channel();
+        self.sessions
+            .open(&self.connection, method, request, id, to);
         let Ok(opened) = opened.await else {
             return Err(self.life.ended().await.why);
         };
@@ -132,9 +184,7 @@ impl Agent {
     /// says is told to its sessions, and recorded. What it leaves running in its process group is
     /// killed. An error says that it had ended before, and why.
     pub async fn stop(self) -> Result<ExitStatus, Error> {
-        let Life { hold, end } = self.life;
-        drop(hold);
-        match ended(end).await {
+        match self.life.stop().await {
             End {
                 why: Error::Stopped,
                 status: Some(status),
@@ -145,6 +195,12 @@ impl Agent {
 }
 
 impl Life {
+    /// Has the agent end, and tells how it did.
+    async fn stop(self) -> End {
+        drop(self.hold);
+        ended(self.end).await
+    }
+
     /// How the agent ended, once it has.
     async fn ended(&self) -> End {
         ended(self.end.clone()).await

@@ -1,5 +1,5 @@
 //! `ai acp`: a harness driven through the Agent Client Protocol ([`ai_acp`]), by the adapter that speaks
-//! it for that harness.
+//! it for that harness. `ai`'s server converses with the same harnesses ([`harnesses`]).
 
 use std::{
     env,
@@ -14,6 +14,7 @@ use ai_acp::{
     Agent, Error, Event, Events, Permission,
     schema::{ContentBlock, Implementation, PermissionOptionKind, SessionUpdate, StopReason},
 };
+use ai_server::conversations::Harnesses;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use clap_complete::ArgValueCandidates;
@@ -139,16 +140,17 @@ fn codex_diverts(name: &str) -> bool {
 
 /// What starts the adapter of `harness`, to run the harness that is installed. It gets the environment of
 /// this process without what diverts the harness, and without what tells of a session around this process.
-fn command(harness: Harness) -> Result<Command> {
+/// `path` is what an error calls the `PATH`.
+fn command(harness: Harness, path: &str) -> Result<Command> {
     let Some(adapter) = adapter(harness) else {
         bail!("ai does not drive {harness} through the Agent Client Protocol yet.");
     };
     let Some(installed) = on_path(harness.name()) else {
-        bail!("{harness} is not on the PATH, and ai runs the one that is installed there.");
+        bail!("{harness} is not on {path}, and ai runs the one that is installed there.");
     };
     let Some(program) = on_path(adapter.program) else {
         bail!(
-            "{} is not on the PATH. It is the program through which ai drives {harness}.",
+            "{} is not on {path}. It is the program through which ai drives {harness}.",
             adapter.program
         );
     };
@@ -159,6 +161,11 @@ fn command(harness: Harness) -> Result<Command> {
     }
     command.env(adapter.harness, installed);
     Ok(command)
+}
+
+/// The harnesses that `ai`'s server converses with, as its `PATH` has them each time it starts one.
+pub fn harnesses() -> Harnesses {
+    Harnesses::new(|name| command(name.parse()?, "the PATH of ai's server"))
 }
 
 /// The program `name`: the first file of that name on the `PATH` that may run. An entry of the `PATH` that
@@ -195,7 +202,7 @@ fn left_out(adapter: &Adapter, names: impl IntoIterator<Item = String>, var: Env
 
 /// Refuses inside a session of a harness, as `var` tells by the environment: a program in it would start or
 /// drive a harness that it may not, and answer for the user what that one asks permission for.
-fn refuse_within_session(var: Env) -> Result<()> {
+pub(crate) fn refuse_within_session(var: Env) -> Result<()> {
     let is_within = |h: &Harness| h.adapter().present(var) || h.adapter().session(var).is_some();
     match Harness::ALL.into_iter().find(is_within) {
         Some(harness) => bail!(
@@ -215,7 +222,7 @@ async fn prompt(
     cwd: &Path,
     out: &mut dyn Write,
 ) -> Result<StopReason> {
-    let mut command = command(harness)?;
+    let mut command = command(harness, "the PATH")?;
     command.current_dir(cwd);
     let record = record
         .map(|path| {

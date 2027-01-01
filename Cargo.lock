@@ -86,10 +86,12 @@ dependencies = [
 name = "ai-server"
 version = "0.0.0"
 dependencies = [
+ "ai-acp",
  "ai-core",
  "anyhow",
  "axum",
  "flate2",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",

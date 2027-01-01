@@ -504,6 +504,37 @@ take
     agent.stop().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_continued_by_its_id() {
+    let fake = Fake::whole(
+        r#"
+take
+answer '{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}'
+take
+case $line in *'"method":"session/resume"'*'"sessionId":"s1"'*) ;; *) exit 9 ;; esac
+answer '{}'
+take
+say 'again'
+answer '{"stopReason":"end_turn"}'
+take
+"#,
+    );
+    let agent = fake.start().await.unwrap();
+    let opened = agent.resume_session("s1", fake.dir.path()).await;
+    let (session, mut events) = opened.unwrap();
+    assert_eq!(session.id().to_string(), "s1");
+    session.prompt("hi").unwrap();
+    assert_eq!(text(&mut events).await, "again");
+    assert_eq!(end(&mut events).await.unwrap(), StopReason::EndTurn);
+    agent.stop().await.unwrap();
+
+    let fake = Fake::whole("take\nanswer '{\"protocolVersion\":1}'\ntake\n");
+    let agent = fake.start().await.unwrap();
+    let e = agent.resume_session("s1", fake.dir.path()).await.err();
+    assert!(matches!(e, Some(Error::NoResume)), "{e:?}");
+    agent.stop().await.unwrap();
+}
+
 /// While one thread sends a prompt, another cancels all the time. The prompt is long, so that it takes a
 /// while to send.
 #[tokio::test(flavor = "multi_thread")]
