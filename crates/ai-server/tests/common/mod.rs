@@ -118,7 +118,7 @@ pub fn says(line: &str, nth: usize, part: char) -> Says {
 /// A server on a folder of its own, and the files of sessions.
 pub struct Place {
     /// It goes before its folder.
-    server: Option<Server>,
+    pub server: Option<Server>,
     pub client: Client,
     pub errs: Arc<AtomicBool>,
     pub folder: TempDir,

@@ -32,6 +32,7 @@ use mti::prelude::{MagicTypeIdExt, V4};
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Statement, TransactionBehavior,
 };
+use tokio::sync::watch;
 
 pub use self::memory::Due;
 use self::{
@@ -41,8 +42,9 @@ use self::{
 };
 use crate::{
     api::{
-        self, AnyId, ArchiveStatus, HarnessOperation, Item, ItemId, ListedThread, Operation,
-        ProjectId, Refusal, SnapshotStatus, StoreStatus, ThreadId, ThreadOperation,
+        self, AnyId, ArchiveStatus, Changes, HarnessOperation, Item, ItemId, ListedThread,
+        Operation, Point, ProjectId, Refusal, SnapshotStatus, StoreStatus, ThreadId,
+        ThreadOperation,
     },
     archive::{Archive, Checks},
     lock::{self, Lock},
@@ -59,6 +61,8 @@ pub struct Store {
     model: RwLock<Option<Model>>,
     path: PathBuf,
     device: String,
+    /// How many operations are in the log, for those who wait for the next.
+    placed: watch::Sender<u64>,
     /// Why the store takes no more records, once it is found damaged.
     damage: Arc<OnceLock<String>>,
     /// It goes last, after the database is closed.
@@ -121,8 +125,10 @@ impl Store {
                 id
             }
         };
+        let model = Model::read(&db)?;
         Ok(Store {
-            model: RwLock::new(Some(Model::read(&db)?)),
+            placed: watch::Sender::new(model.placed()),
+            model: RwLock::new(Some(model)),
             db: Mutex::new(db),
             path,
             device,
@@ -187,13 +193,25 @@ impl Store {
         drop(change);
         model.has_seen(&self.device, next);
         transaction.commit()?;
+        let placed = model.placed();
         *held = Some(model);
+        drop(held);
+        self.placed.send_if_modified(|before| {
+            let is_more = *before != placed;
+            *before = placed;
+            is_more
+        });
         Ok(outcome)
     }
 
     /// The threads of `project`, or of every project.
     pub fn threads(&self, project: Option<ProjectId>) -> Result<Vec<ListedThread>> {
         self.read(|model| Ok(model.threads(project)))
+    }
+
+    /// The threads that changed since a point, and the present point.
+    pub fn changes(&self, since: Option<&Point>) -> Result<Changes> {
+        self.read(|model| Ok(model.changes(since)))
     }
 
     pub fn thread(&self, id: ThreadId) -> Result<Option<api::Thread>> {
@@ -422,6 +440,11 @@ impl Shared {
     /// The store itself, for a thread that may wait for the disk.
     pub fn store(&self) -> Arc<Store> {
         self.store.clone()
+    }
+
+    /// How many operations on threads were done, which tells whoever waits that there is another.
+    pub fn placed(&self) -> watch::Receiver<u64> {
+        self.store.placed.subscribe()
     }
 
     pub async fn status(&self) -> Result<StoreStatus> {

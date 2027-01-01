@@ -2,11 +2,16 @@
 
 mod common;
 
-use std::fs;
+use std::{
+    fs,
+    sync::atomic::Ordering::SeqCst,
+    thread,
+    time::{Duration, Instant},
+};
 
 use ai_server::{
-    api::{ItemId, Items, Portion, Says, ThreadId},
-    client::Error,
+    api::{Changes, ItemId, Items, Point, Portion, Says, ThreadId},
+    client::{Client, Error},
 };
 use common::{LIMIT, Place, says, time};
 use jiff::Timestamp;
@@ -144,4 +149,112 @@ fn an_item_whose_line_the_archive_lost_is_told_as_unknown_among_the_others() {
         second.says == Says::Unknown && second.notes[0].contains("lost"),
         "{second:?}"
     );
+}
+
+/// The threads that changed, and the point to ask from next.
+fn changes(client: &Client, since: Option<&Point>, wait: u64) -> (Vec<ThreadId>, Point) {
+    let wait = Duration::from_secs(wait);
+    let Changes { point, threads, .. } = client.changes(since, wait, LIMIT).unwrap();
+    (threads.into_iter().map(|its| its.id).collect(), point)
+}
+
+/// A change that came as a client was about to wait, or between its point and its answer, would stay hidden.
+#[test]
+fn whoever_waits_for_changes_misses_none_while_a_session_is_read() {
+    const LINES: usize = 200;
+    let here = Place::new();
+    for session in ["s", "other"] {
+        here.write(session, "u U\n");
+        here.ingest(session);
+    }
+    let (_, start) = changes(&here.client, None, 0);
+    let [thread, other] = ["s", "other"].map(|session| here.attach(session));
+    let (told, attached) = changes(&here.client, Some(&start), 0);
+    assert_eq!(told, [thread, other]);
+
+    // A reading that fails records nothing, and so no change either.
+    here.errs.store(true, SeqCst);
+    here.write("s", "x tt\n");
+    here.ingest_to("s", None).unwrap_err();
+    here.errs.store(false, SeqCst);
+    assert_eq!(changes(&here.client, Some(&attached), 0).0, []);
+
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| {
+            let client = Client::new(here.folder.path()).unwrap();
+            let mut point = attached.clone();
+            loop {
+                let (told, next) = changes(&client, Some(&point), 30);
+                assert_eq!(told, [thread], "nothing came within the wait");
+                let told = client.thread(thread, LIMIT).unwrap();
+                if told.branches[0].stack[0].turns[0].items.len() == LINES + 3 {
+                    break;
+                }
+                point = next;
+            }
+        });
+        for nth in 0..LINES {
+            here.write("s", &format!("i{nth} t\n"));
+            here.ingest("s");
+        }
+        waits.join().unwrap();
+    });
+}
+
+/// A point that is taken for one of another log would hide what changed in this one, and whoever is not told
+/// that it is none of this would go on showing threads that are not there.
+#[test]
+fn a_point_holds_over_a_restart_and_not_for_another_store() {
+    let mut here = Place::new();
+    for session in ["s", "t"] {
+        here.write(session, "u U\n");
+        here.ingest(session);
+    }
+    here.attach("s");
+    let (_, point) = changes(&here.client, None, 0);
+    here.restart();
+    assert_eq!(
+        changes(&here.client, Some(&point), 0),
+        (vec![], point.clone())
+    );
+
+    here.attach("t");
+    let (_, later) = changes(&here.client, None, 0);
+    // It has as many operations as this one had at the first point, and fewer than at the later.
+    let other = Place::new();
+    other.write("s", "u U\n");
+    other.ingest("s");
+    let second = other.attach("s");
+    let empty = Place::new();
+    let wait = Duration::from_secs(60);
+    for (store, here, threads) in [
+        (&other, &point, vec![second]),
+        (&other, &later, vec![second]),
+        (&empty, &point, vec![]),
+    ] {
+        let asked = Instant::now();
+        let told = store.client.changes(Some(here), wait, LIMIT).unwrap();
+        assert!(told.is_whole && asked.elapsed() < wait, "{told:?}");
+        let ids: Vec<_> = told.threads.iter().map(|its| its.id).collect();
+        assert_eq!(ids, threads);
+        let next = store
+            .client
+            .changes(Some(&told.point), Duration::ZERO, LIMIT);
+        let next = next.unwrap();
+        assert_eq!((next.is_whole, next.threads), (false, vec![]));
+    }
+}
+
+/// A server waits for the requests in flight, and is stopped by force if they take long.
+#[test]
+fn a_server_that_stops_answers_who_waits_for_changes() {
+    let mut here = Place::new();
+    let (_, point) = changes(&here.client, None, 0);
+    let client = Client::new(here.folder.path()).unwrap();
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| changes(&client, Some(&point), 60));
+        thread::sleep(Duration::from_millis(500));
+        here.server.take().unwrap().stop().unwrap();
+        assert_eq!(waits.join().unwrap(), (vec![], point.clone()));
+    });
 }

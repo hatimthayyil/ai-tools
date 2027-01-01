@@ -17,7 +17,7 @@ use tokio::{
     net::UnixListener,
     runtime::{Builder, Runtime},
     signal::unix::{Signal, SignalKind, signal},
-    sync::{Notify, oneshot},
+    sync::{Notify, oneshot, watch},
     task::JoinHandle,
     time::sleep,
 };
@@ -154,6 +154,7 @@ fn start_on(
         conversations: Conversations::new(harnesses.conversations, version),
         ingest: Arc::new(harnesses.ingest),
         stop: Arc::new(Notify::new()),
+        stopping: watch::Sender::new(false),
     };
     let runtime = Builder::new_multi_thread()
         .enable_all()
@@ -244,8 +245,9 @@ impl Drop for Server {
 }
 
 /// Serves until told to stop, then until the requests in flight are answered and the conversations have
-/// ended, or had their time to: a request for the events of one is answered only then. The store has the
-/// lock of the data folder, so a write that is cut off here keeps the next server out until it is done.
+/// ended, or had their time to: a request for the events of one is answered only then. One that waits for a
+/// change is answered at once. The store has the lock of the data folder, so a write that is cut off here
+/// keeps the next server out until it is done.
 async fn serve(listener: UnixListener, shared: Arc<Shared>) -> Result<()> {
     let (stop, stopped) = oneshot::channel::<()>();
     let mut serving = pin!(
@@ -267,6 +269,7 @@ async fn serve(listener: UnixListener, shared: Arc<Shared>) -> Result<()> {
         eprintln!("Cannot note in the lock that the server stops: {e}");
     }
     drop(stop);
+    shared.stopping.send_replace(true);
     let finished = async { tokio::join!(&mut serving, shared.conversations.end()).0 };
     tokio::select! {
         ended = finished => ended.context("The server failed"),

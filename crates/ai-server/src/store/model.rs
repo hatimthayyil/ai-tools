@@ -24,8 +24,8 @@ use super::{
     record::{Operation, Record, Wrote},
 };
 use crate::api::{
-    self, AnyId, Aside, HarnessOperation, NotAThreadName, OnThread, ProjectId, ThreadId,
-    ThreadOperation, check_thread_name,
+    self, AnyId, Aside, HarnessOperation, NotAThreadName, OnThread, OperationId, Point, ProjectId,
+    ThreadId, ThreadOperation, check_thread_name,
 };
 
 /// Where a record is.
@@ -44,8 +44,8 @@ pub struct Model {
     sessions: Sessions,
     threads: BTreeMap<Id, Named>,
     pub archived: super::block::Archived,
-    /// How many operations are in the log.
-    placed: u64,
+    /// The log of operations on threads, by their places.
+    log: Vec<Id>,
     pub memory: Memory,
 }
 
@@ -55,6 +55,8 @@ struct Named {
     name: String,
     project: ProjectId,
     thread: Thread,
+    /// The place in the log of the last operation on it. Nothing else changes a thread.
+    changed: u64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -237,7 +239,7 @@ impl Model {
                     bail!("No operation waits for a place in the log.");
                 };
                 ensure!(
-                    placement.operation == operation.id && placement.place == self.placed,
+                    placement.operation == operation.id && placement.place == self.placed(),
                     "It is not the next in the log."
                 );
                 self.thread(&operation.into(), at).map(|_| ())
@@ -366,13 +368,60 @@ impl Model {
     /// Does an operation on a thread, which the record at `at` says, and tells its place in the log.
     /// Refused, it changes nothing and says why.
     pub fn thread(&mut self, operation: &ThreadOperation, at: At) -> Result<u64, String> {
+        let place = self.placed();
         self.try_to(|model| {
-            model.ids.make(operation.id, at)?;
-            model.on_thread(operation.thread, &operation.operation, at)
+            let id = model.ids.make(operation.id, at)?;
+            model.on_thread(operation.thread, &operation.operation, at)?;
+            model.log.push(id);
+            let thread = model.ids.find(operation.thread, at);
+            if let Some(named) = model.threads.get_mut(&thread) {
+                named.changed = place;
+            }
+            Ok(())
         })?;
-        let place = self.placed;
-        self.placed += 1;
         Ok(place)
+    }
+
+    /// How many operations are in the log.
+    pub fn placed(&self) -> u64 {
+        self.log.len() as u64
+    }
+
+    /// The threads that changed since a point, and the present point.
+    pub fn changes(&self, since: Option<&Point>) -> api::Changes {
+        let from = match since {
+            Some(point) => self.place_of(point),
+            None => Some(self.placed()),
+        };
+        let changed = self.threads.iter();
+        let changed = changed.filter(|(_, its)| from.is_none_or(|from| its.changed >= from));
+        api::Changes {
+            point: self.point(),
+            is_whole: from.is_none(),
+            threads: changed.map(|its| self.listed(its)).collect(),
+        }
+    }
+
+    /// Behind the last operation in the log: its place and its id. Another store, or an older copy of this
+    /// one that went on, has another operation there. Before the first operation it is empty.
+    fn point(&self) -> Point {
+        Point(match self.log.last() {
+            Some(last) => format!("{}.{}", self.placed(), self.ids.id(*last)),
+            None => String::new(),
+        })
+    }
+
+    /// The place of the next operation after a point; `None` if the point is none of this log's.
+    fn place_of(&self, Point(text): &Point) -> Option<u64> {
+        if text.is_empty() {
+            // Every log begins there, and whoever has it knows of no thread.
+            return Some(0);
+        }
+        let (place, last) = text.split_once('.')?;
+        let (place, last): (u64, OperationId) = (place.parse().ok()?, last.parse().ok()?);
+        let at = usize::try_from(place).ok()?.checked_sub(1)?;
+        let is_there = self.ids.known(last)? == *self.log.get(at)?;
+        is_there.then_some(place)
     }
 
     /// Takes in what a record of the user's memory says, which is at `at`. Refused, it changes nothing and
@@ -400,6 +449,7 @@ impl Model {
                 name: name.clone(),
                 project: *project,
                 thread: Thread::new(id),
+                changed: 0,
             };
             threads.insert(id, named);
             return Ok(());
@@ -558,12 +608,16 @@ impl Model {
         self.threads
             .iter()
             .filter(|(_, named)| project.is_none_or(|project| named.project == project))
-            .map(|(&id, named)| api::ListedThread {
-                id: self.ids.of(id),
-                project: named.project,
-                name: named.name.clone(),
-            })
+            .map(|its| self.listed(its))
             .collect()
+    }
+
+    fn listed(&self, (&id, named): (&Id, &Named)) -> api::ListedThread {
+        api::ListedThread {
+            id: self.ids.of(id),
+            project: named.project,
+            name: named.name.clone(),
+        }
     }
 
     pub fn told(&self, id: ThreadId) -> Option<api::Thread> {

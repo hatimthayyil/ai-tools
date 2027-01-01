@@ -6,6 +6,7 @@ mod store;
 mod threads;
 
 mod archive;
+mod changes;
 mod conversations;
 mod ingest;
 
