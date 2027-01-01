@@ -7,6 +7,7 @@ mod threads;
 
 mod archive;
 mod conversations;
+mod ingest;
 
 pub use self::{
     archive::{Archived, Compared},
@@ -86,6 +87,11 @@ pub enum Error {
         cause: io::Error,
     },
     #[error(
+        "{0} is not the file that was read before: it does not go on from what was read. Nothing more of it was \
+         read."
+    )]
+    OtherFile(PathBuf),
+    #[error(
         "The archive has other bytes at {} of version {} of a file of {}.",
         .0.span.from, .0.span.version, .0.span.file.session
     )]
@@ -101,6 +107,20 @@ pub enum Error {
 pub struct Client {
     data_folder: PathBuf,
     runtime: Runtime,
+}
+
+impl Error {
+    /// Whether a file is refused for what is in it, so that asking again changes nothing.
+    pub fn is_of_the_file(&self) -> bool {
+        matches!(
+            self,
+            Error::OtherFile(_)
+                | Error::Refused {
+                    status: StatusCode::UNPROCESSABLE_ENTITY,
+                    ..
+                }
+        )
+    }
 }
 
 impl Client {

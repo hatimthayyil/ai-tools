@@ -53,7 +53,7 @@ impl Place {
     }
 }
 
-fn item(content: &str) -> Item {
+fn item(content: &str) -> Item<String> {
     Item {
         id: ItemId::new(),
         content: content.to_owned(),

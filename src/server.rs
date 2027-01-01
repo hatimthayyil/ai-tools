@@ -14,7 +14,7 @@ use std::{
 
 use ai_server::{
     client::{Client, Error},
-    server::{self, FINISHING, Server},
+    server::{self, FINISHING, Harnesses, Server},
     service::{SERVICE, Service},
     summaries::Setup,
 };
@@ -26,7 +26,7 @@ pub use self::{
 };
 use crate::{
     file::{self, AtPath, pretty},
-    memory,
+    ingest, memory,
     pid::Process,
     settings_file::{HOME_VAR, Homes},
     snapshots,
@@ -100,7 +100,12 @@ pub fn start(homes: &Homes) -> Result<Server> {
 
 /// [`start`], with `summaries` in place of the summariser that the user's settings name.
 pub fn start_with(homes: &Homes, summaries: Setup) -> Result<Server> {
-    server::start(&homes.machine, VERSION, snapshots::load(homes)?, summaries)
+    let snapshots = snapshots::load(homes)?;
+    let harnesses = Harnesses {
+        ingest: ingest::setup(homes),
+        ..Harnesses::none()
+    };
+    server::start_with(&homes.machine, VERSION, snapshots, summaries, harnesses)
 }
 
 /// The client of the server for `homes`. The data folder is `~/.ai`, not `~/ai`, which git carries

@@ -36,11 +36,12 @@ fn a_client_writes_and_reads_threads_and_has_them_exported() {
     let (thread, branch) = (ThreadId::new(), BranchId::new());
     let project = ProjectId::new();
     let (session, segment) = (SessionId::new(), SegmentId::new());
-    let item = Item {
+    let sent = Item {
         id: ItemId::new(),
         // More than a member of the export holds.
         content: format!("{{\"café\": 1 }}{}", "long ".repeat(300_000)),
     };
+    let item = Item::from(sent.clone());
     let on = |operation| {
         Operation::Thread(ThreadOperation {
             id: OperationId::new(),
@@ -58,7 +59,7 @@ fn a_client_writes_and_reads_threads_and_has_them_exported() {
         Operation::Harness(HarnessOperation::BeginTurn(NewTurn {
             id: TurnId::new(),
             session,
-            first_item: item.clone(),
+            first_item: sent,
         })),
         on(OnThread::NewThread {
             name: "main".to_owned(),
