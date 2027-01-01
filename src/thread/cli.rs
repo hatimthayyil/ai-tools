@@ -81,9 +81,9 @@ impl fmt::Display for NoPair {
 impl std::error::Error for NoPair {}
 
 /// What the help of `ai thread hook` says of its input, output and exit code.
-const HOOK_HELP: &str = "The harness's hook gives the event as one JSON object on stdin; ai answers in that harness's hook output format, warnings included, and prints nothing when it has nothing to say. It exits 0 whenever it could read the event, a failure inside it told in the answer, and 1 when it could not, the reason on stderr.
+const HOOK_HELP: &str = "The ai plugin for Claude Code gives the event as one JSON object on stdin; ai answers in Claude Code's hook output format, warnings included, and prints nothing when it has nothing to say. It exits 0 whenever it could read the event, a failure inside it told in the answer, and 1 when it could not, the reason on stderr.
 
-claude: the ai plugin's events, in Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view and the instructions for its handoff), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact, fork), and previous_session_id for a session that goes on from another, as after a /clear, a fold's or the user's own, which the plugin tells. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.instructions, the instructions for the handoff: for Fold, and for Stop a request to fold now, which ai makes at no turn's end yet; hookSpecificOutput.thread, the thread the session is attached to after the event; hookSpecificOutput.told, lines for the user beside what failed, such as a warning that an earlier commit of ~/ai failed, which other commands print on stderr.";
+The events have Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view and the instructions for its handoff), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact, fork), and previous_session_id for a session that goes on from another, as after a /clear, a fold's or the user's own, which the plugin tells. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.instructions, the instructions for the handoff, for Fold; hookSpecificOutput.thread, the thread the session is attached to after the event; hookSpecificOutput.told, lines for the user beside what failed, such as a warning that an earlier commit of ~/ai failed, which other commands print on stderr.";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -181,7 +181,7 @@ enum Command {
     },
     #[command(
         about = "copy this session's new entries into its thread.",
-        after_help = "The ai plugin for Claude Code also syncs a session at the end of each turn; ai syncs a Codex or Pi session by itself at no turn's end yet. Run it before a view that needs what the session wrote since its last sync: a view holds a session's entries once the session is synced."
+        after_help = "The ai plugin for Claude Code also syncs a session at the end of each turn. A Codex or Pi session is synced when you run this. Run it before a view that needs what the session wrote since its last sync: a view holds a session's entries once the session is synced."
     )]
     Sync {
         #[command(flatten)]
@@ -239,11 +239,11 @@ enum Command {
     Reply(Reply),
     #[command(
         hide = true,
-        about = "plumbing: act on an event of a harness's session, read from its hook's JSON on stdin, and answer in its hook format.",
+        about = "plumbing: act on an event of a Claude Code session, read from its hook's JSON on stdin, and answer in its hook format.",
         after_help = HOOK_HELP
     )]
     Hook {
-        #[arg(help = "the harness whose hook runs it", value_parser = only_claude, add = ArgValueCandidates::new(complete::claude))]
+        #[arg(help = "the harness whose hook runs it, claude only", value_parser = only_claude, add = ArgValueCandidates::new(complete::claude))]
         harness: Harness,
     },
     #[command(
@@ -337,8 +337,8 @@ struct Build {
 /// `--harness` names another harness than the newest session's.
 #[derive(Args, Debug)]
 #[command(
-    about = "continue the thread's newest session, in its harness; start one if it has none.",
-    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, the harness does not start. Either way it gets the thread's instructions, and in Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins. Claude Code keeps its temporary files in .ai/tmp of the project's main checkout, which git ignores and ai never empties, unless your own Claude Code settings set CLAUDE_CODE_TMPDIR.\n\nThe harness is the one --harness names, else that of the thread's newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the project's over your own, and is refused while none names one: ai init sets it in yours. With --harness, a thread whose newest session is another harness's gets a new session in the harness named, which starts from the thread's view, and ai says so: an older session of that harness is not continued, as it holds none of the thread's turns since. --new starts a session in the harness the same order gives. ai cannot start or continue a Codex or Pi session yet, and says so when one is chosen."
+    about = "continue the thread's newest session; start one if it has none.",
+    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins. Claude Code keeps its temporary files in .ai/tmp of the project's main checkout, which git ignores and ai never empties, unless your own Claude Code settings set CLAUDE_CODE_TMPDIR.\n\nIt runs Claude Code sessions only. The harness is the one --harness names, else that of the thread's newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the project's over your own, and is refused while none names one: ai init sets it in yours. When it is Codex or Pi, ai refuses, and prints the command that starts a Claude Code session. With --harness claude, a thread whose newest session is another harness's gets a new Claude Code session, which starts from the thread's view, and ai says so: an older Claude Code session is not continued, as it holds none of the thread's turns since. --new starts a session in the harness the same order gives."
 )]
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"), add = ArgValueCandidates::new(complete::threads))]
@@ -360,8 +360,8 @@ pub struct Resume {
 /// What the help of `ai thread resume` says of `--harness`: the order [`resume`] chooses in.
 fn resume_harness_help() -> String {
     format!(
-        "the harness to continue or start in, {} [default: the thread's newest session's, else thread.harness in ai.toml, which ai init sets]",
-        Harness::names()
+        "the harness to continue or start in, {} only [default: the thread's newest session's, else thread.harness in ai.toml, which ai init sets]",
+        Harness::Claude
     )
 }
 

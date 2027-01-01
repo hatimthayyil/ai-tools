@@ -2,7 +2,7 @@
 
 `ai` is a command-line tool for people who work with AI coding agents over many sessions. It gives agents a memory that lasts, keeps each conversation whole across sessions, and backs up the transcripts.
 
-Threads run in Claude Code for now. A Codex or Pi session can be attached to a thread by hand, but `ai thread resume` cannot start or continue one yet.
+Threads run in Claude Code. A Codex or Pi session can be attached to a thread and synced into it by hand.
 
 `ai` keeps its data in two folders:
 
@@ -90,7 +90,7 @@ In a session attached to a thread, the plugin turns off Claude Code's automatic 
 
 ## First steps
 
-1. In the top directory of a project, a git checkout, run `ai init`. It makes `~/ai`, asks which harness (the program your agent runs in) threads start in, and makes the directory a project by writing an `ai.toml` there. Where Codex is installed, it also shows rules that let Codex run some commands of `ai` outside its sandbox, which blocks them otherwise, and writes them if you agree. Codex then has to name `ai` by the full path in them. After an update of `ai` that changes that path, run `ai init` again.
+1. In the top directory of a project, a git checkout, run `ai init` on a terminal. It makes `~/ai`, sets Claude Code as the harness (the program your agent runs in) that threads start in, and makes the directory a project by writing an `ai.toml` there. Where Codex is installed, it also shows rules that let Codex run some commands of `ai` outside its sandbox, which blocks them otherwise, and writes them if you agree. Codex then has to name `ai` by the full path in them. After an update of `ai` that changes that path, run `ai init` again.
 
 2. The first time, `ai init` also prints a block of instructions. Paste it at the top of your agent's `AGENTS.md` or `CLAUDE.md`; `~/.claude/CLAUDE.md` covers Claude Code in every project. It tells the agent how to read the memory and what to note.
 
@@ -105,11 +105,11 @@ In a session attached to a thread, the plugin turns off Claude Code's automatic 
 
 ### Pi sessions
 
-Pi has no plugin yet, but a Pi session can be attached to a thread by hand. Have Pi's model run `ai thread attach <name>`, and `ai thread sync` whenever the thread should catch up with the session: Pi tells `ai` which session it is only in the commands its model runs. From outside the session, add `--harness pi --session <id>` to either command.
+A Pi session can be attached to a thread by hand. Have Pi's model run `ai thread attach <name>`, and `ai thread sync` whenever the thread should catch up with the session: Pi tells `ai` which session it is only in the commands its model runs. From outside the session, add `--harness pi --session <id>` to either command.
 
 `ai` looks for the session's file under `~/.pi/agent/sessions`, or where `PI_CODING_AGENT_DIR` or `PI_CODING_AGENT_SESSION_DIR` says. It does not read Pi's `--session-dir` flag or `sessionDir` setting, and `pi --session <path>` can give the file any name: name such a file with `--transcript <path>` after the session's id. A session whose file is not found is not attached, unless the thread already knows the file.
 
-`ai` cannot yet start, resume or fold a Pi session, or sync one by itself. While a Pi session is the thread's newest, `ai thread resume <name>` needs `--harness claude`, which starts a Claude Code session from the thread's view.
+`ai thread resume` runs Claude Code sessions only. While a Pi session is the thread's newest, `ai thread resume <name>` needs `--harness claude`, which starts a Claude Code session from the thread's view.
 
 ## Settings
 
@@ -131,7 +131,7 @@ Claude Code, started by `ai resume`, keeps its temporary files in the project's 
 
 ```sh
 # Set up: run it in each project's top directory, a git checkout
-ai init                        # ~/ai, the harness threads start in (it asks, or --harness claude), this project, Codex's rules for ai (it asks)
+ai init                        # ~/ai, the harness threads start in (on a terminal: claude, if it is on PATH), this project, Codex's rules for ai (it asks)
 
 # Memory
 ai memory note "<text>"        # record one short line

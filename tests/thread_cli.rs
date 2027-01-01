@@ -4560,7 +4560,7 @@ fn a_thread_runs_in_its_worktree_with_its_instructions() {
     fs::create_dir(s.repo().join("agents")).unwrap();
     fs::write(s.repo().join("agents/dev.md"), "Keep it short.").unwrap();
     let o = s.ai(&["resume", "dev", "--harness", "gemini"]);
-    assert_eq!(code(&o), 2, "only claude is a harness yet");
+    assert_eq!(code(&o), 2, "gemini is no harness ai knows");
     ok(
         s.ai(&[
             "resume",

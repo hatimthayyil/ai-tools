@@ -121,14 +121,14 @@ views {
     variant sequence
     user -[planned]-> ai.window 'writes a message'
     ai.window -[proposed]-> ai.server.pages 'sends it, over local HTTP'
-    ai.server.pages -[planned]-> ai.server.driver 'passes it on'
-    ai.server.driver -[planned]-> harnesses.claude 'sends it, over ACP'
+    ai.server.pages -[built]-> ai.server.driver 'passes it on'
+    ai.server.driver -[built]-> harnesses.claude 'sends it, over ACP'
     opt 'when the agent needs a tool of ours' {
       harnesses.claude -[built]-> ai.commands 'runs one, such as "ai memory note"'
       ai.commands -[proposed]-> ai.server.socket 'asks the server'
     }
-    harnesses.claude -[planned]-> ai.server.driver 'gives the reply, over ACP'
-    ai.server.driver -[planned]-> ai.server.pages 'passes it on'
+    harnesses.claude -[built]-> ai.server.driver 'gives the reply, over ACP'
+    ai.server.driver -[built]-> ai.server.pages 'passes it on'
     ai.server.pages -[proposed]-> ai.window 'shows it, over local HTTP'
     ai.window -[planned]-> user 'shows the reply'
     harnesses.claude -[built]-> sessionFiles 'writes what was said to its own file'

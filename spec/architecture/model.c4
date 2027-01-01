@@ -58,15 +58,14 @@ model {
       }
 
       driver = part 'Harness driver' {
-        #planned
+        #built
         summary 'Starts agents and talks to them, always over ACP.'
         description '''
           Starts agents and talks to them, always over the Agent Client Protocol (ACP), a common
           language for driving agents. It is the only part that uses ACP.
-
-          An earlier driver, for Claude Code alone and without ACP, is parked in `src/converse`.
         '''
-        link https://github.com/hatimthayyil/ai-tools/blob/main/src/converse.rs 'parked source: src/converse.rs'
+        link https://github.com/hatimthayyil/ai-tools/tree/main/crates/ai-acp 'source: crates/ai-acp'
+        link https://github.com/hatimthayyil/ai-tools/blob/main/crates/ai-server/src/conversations.rs 'source: crates/ai-server/src/conversations.rs'
       }
 
       readers = part 'Session readers' {
@@ -263,8 +262,8 @@ model {
   }
 
   // Driving agents: the one place where ACP is used
-  ai.server.pages -[planned]-> ai.server.driver 'passes on your messages'
-  ai.server.driver -[planned]-> harnesses 'drives, over ACP'
+  ai.server.pages -[built]-> ai.server.driver 'passes on your messages'
+  ai.server.driver -[built]-> harnesses 'drives, over ACP'
 
   // What the agents do
   harnesses -[built]-> ai.commands 'use as tools'

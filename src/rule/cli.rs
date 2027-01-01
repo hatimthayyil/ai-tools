@@ -74,11 +74,11 @@ enum Command {
     },
     #[command(
         hide = true,
-        about = "plumbing: answer a harness's hook with the rules on what a tool call does."
+        about = "plumbing: answer Claude Code's hook with the rules on what a tool call does."
     )]
     Hook {
         // Any text: clap ends `ai` with code 2 on a value it refuses, which stops the call.
-        #[arg(help = "the harness whose hook runs it")]
+        #[arg(help = "the harness whose hook runs it, claude only")]
         harness: String,
     },
 }

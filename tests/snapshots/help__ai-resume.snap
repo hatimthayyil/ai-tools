@@ -11,9 +11,8 @@ Arguments:
   [ARGS]...  arguments for the harness, after --
 
 Options:
-      --harness <HARNESS>  the harness to continue or start in, claude, codex or pi [default: the
-                           thread's newest session's, else thread.harness in ai.toml, which ai init
-                           sets]
+      --harness <HARNESS>  the harness to continue or start in, claude only [default: the thread's
+                           newest session's, else thread.harness in ai.toml, which ai init sets]
       --restore            first put back from the backup the session's files that no longer hold
                            what the thread read, each one still there renamed aside
       --new                start a new session instead of continuing the newest
@@ -24,16 +23,16 @@ from another project did, resumes where a new one would start. When it can't be 
 transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the
 files back from the backup, and --new starts a new session instead. A new one runs in the thread's
 worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs;
-if one fails, the harness does not start. Either way it gets the thread's instructions, and in
-Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder
-in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your
-own after -- wins. Claude Code keeps its temporary files in .ai/tmp of the project's main checkout,
-which git ignores and ai never empties, unless your own Claude Code settings set CLAUDE_CODE_TMPDIR.
+if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the
+thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot,
+then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins.
+Claude Code keeps its temporary files in .ai/tmp of the project's main checkout, which git ignores
+and ai never empties, unless your own Claude Code settings set CLAUDE_CODE_TMPDIR.
 
-The harness is the one --harness names, else that of the thread's newest session; a thread with no
-session starts in the one [thread] harness names in ai.toml, the project's over your own, and is
-refused while none names one: ai init sets it in yours. With --harness, a thread whose newest
-session is another harness's gets a new session in the harness named, which starts from the thread's
-view, and ai says so: an older session of that harness is not continued, as it holds none of the
-thread's turns since. --new starts a session in the harness the same order gives. ai cannot start or
-continue a Codex or Pi session yet, and says so when one is chosen.
+It runs Claude Code sessions only. The harness is the one --harness names, else that of the thread's
+newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the
+project's over your own, and is refused while none names one: ai init sets it in yours. When it is
+Codex or Pi, ai refuses, and prints the command that starts a Claude Code session. With --harness
+claude, a thread whose newest session is another harness's gets a new Claude Code session, which
+starts from the thread's view, and ai says so: an older Claude Code session is not continued, as it
+holds none of the thread's turns since. --new starts a session in the harness the same order gives.
