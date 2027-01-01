@@ -2,9 +2,17 @@
 //! is archived byte for byte, and what it says is recorded as the harness's operations on the session, in
 //! one change, so how far a file was read is how much of it the archive has. It changes no thread.
 //!
-//! The bytes are read by the harness's own reader, which `ai` hands the server as its [`Readers`].
+//! The bytes are read by the harness's own reader, which `ai` hands the server as its [`Readers`]. The
+//! readers also find the files of a session, where the server reads one by itself.
 
-use std::path::{Path, PathBuf};
+mod file;
+
+pub(crate) use self::file::read_on;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::{Result, ensure};
 use jiff::Timestamp;
@@ -12,6 +20,7 @@ use jiff::Timestamp;
 use crate::{
     api::{HarnessFile, Ingested, NewBytes, Newest, Passage, Says, SessionFile, SessionId, Span},
     archive::{self, Archive},
+    client::{self, Compared},
     store::{
         Store,
         ingest::{Line, session_of},
@@ -42,6 +51,46 @@ pub trait Readers: Send + Sync + 'static {
     /// The folder that a session began in, as `lines`, the first whole lines of its file, tell it. `None` if
     /// they tell none, or the harness has no reader.
     fn began_in(&self, harness: &str, lines: &[u8]) -> Option<PathBuf>;
+
+    /// Has `into` read what the files of the session `key` gained since they were last read: its own, and
+    /// those that the harness's files themselves link to it, each after those that the links show it may have
+    /// copies from. A copy from a file that nothing links to is not noticed. The session worked in
+    /// `directory`. `None` if it has no file.
+    fn read_session(
+        &self,
+        into: &dyn Ingests,
+        harness: &str,
+        key: &str,
+        directory: &Path,
+    ) -> Result<Option<SessionRead>>;
+}
+
+/// Reads the files of sessions into the store: a client of the server, or the server itself.
+pub trait Ingests {
+    /// Reads what `file` gained since it was last read, as [`Client::ingest`](client::Client::ingest) does.
+    fn ingest(
+        &self,
+        file: &HarnessFile,
+        end: Option<u64>,
+        compared: Compared,
+    ) -> Result<Ingested, client::Error>;
+}
+
+/// What came of reading the files of a session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionRead {
+    /// What came of its own file. `None` if that was not read up to its last whole line.
+    pub own: Option<OwnFile>,
+    /// Why files were not read, its own or others, each in a line for the user.
+    pub problems: Vec<String>,
+}
+
+/// A session's own file, up to where it ended when its reading began.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnFile {
+    pub ingested: Ingested,
+    /// How many bytes it had behind its last whole line: a line that is not finished, which is not read.
+    pub unfinished: u64,
 }
 
 /// How many bytes of a session's file are read for the folder that it began in: most tell it in the first
@@ -138,6 +187,57 @@ pub enum Refused {
     Unread(String),
     #[error("What was read of {path} before is damaged in the archive: {damage}")]
     Damaged { path: String, damage: String },
+}
+
+/// The server's own store, which it reads sessions into by itself.
+pub(crate) struct Here<'a> {
+    pub setup: &'a Setup,
+    pub store: &'a Store,
+    pub archive: &'a Archive,
+    /// Once it is set, no further piece of a file is read.
+    pub gives_up: &'a AtomicBool,
+}
+
+/// How many bytes of a file the server reads at once by itself, and the rest of the line that they end in.
+/// Nobody else writes to the store meanwhile, and a read can be given up only after it.
+const PIECE: u64 = 4 << 20;
+
+impl Here<'_> {
+    fn goes_on(&self) -> Result<(), client::Error> {
+        match self.gives_up.load(Ordering::Relaxed) {
+            true => Err(client::Error::GivenUp),
+            false => Ok(()),
+        }
+    }
+}
+
+impl Ingests for Here<'_> {
+    fn ingest(
+        &self,
+        file: &HarnessFile,
+        end: Option<u64>,
+        compared: Compared,
+    ) -> Result<Ingested, client::Error> {
+        let Here {
+            setup,
+            store,
+            archive,
+            ..
+        } = self;
+        let newest = || {
+            self.goes_on()?;
+            let read = read_of(setup, store, archive, file);
+            Ok(read.map_err(client::Error::Failed)??)
+        };
+        read_on(file, end, compared, PIECE, newest, |new, bytes| {
+            self.goes_on()?;
+            let ingested = ingest(setup, store, archive, &new, &bytes);
+            match ingested.map_err(client::Error::Failed)? {
+                Err(Refused::NotNext(_)) => Ok(None),
+                ingested => Ok(Some(ingested?)),
+            }
+        })
+    }
 }
 
 /// Reads `new`, the bytes that the file of a session gained, and records them and what they say, all or

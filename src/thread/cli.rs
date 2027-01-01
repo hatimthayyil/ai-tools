@@ -2216,6 +2216,7 @@ fn ingest(
         false => Compared::End,
     };
     let done = ingest::ingest(&client, homes, c.harness, &c.session, &path, compared)?;
+    let problems = done.problems();
     let mut tell = |of: String, its: Ingested| {
         writeln!(
             out,
@@ -2245,15 +2246,6 @@ fn ingest(
             done.beside.archived
         )?;
     }
-    let mut problems: Vec<String> = done.refused.iter().map(error::line).collect();
-    if let Some(ingest::Stopped { why, left }) = done.stopped {
-        problems.push(format!(
-            "Reading stopped, with {} left after this one: {}",
-            plural(left as u64, "file"),
-            error::line(&why)
-        ));
-    }
-    problems.extend(done.beside.problems.iter().map(error::line));
     if !problems.is_empty() {
         bail!("{}", problems.join("\n"));
     }

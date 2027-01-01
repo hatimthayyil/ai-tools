@@ -53,7 +53,7 @@ pub struct Model {
 }
 
 /// A thread, and what `ai_core` does not know of it.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Named {
     name: String,
     project: ProjectId,
@@ -71,13 +71,13 @@ struct Device {
 }
 
 /// The permanent ids by their numbers, and the numbers by the ids.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Ids {
     known: Vec<Known>,
     numbers: HashMap<AnyId, u64>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Known {
     id: AnyId,
     /// The record that made the thing.
@@ -370,6 +370,50 @@ impl Model {
                 .collect::<Vec<_>>()
         };
         self.threads.iter().flat_map(of).collect()
+    }
+
+    /// A branch of a thread that is not deleted.
+    pub fn branch(&self, thread: ThreadId, branch: api::BranchId) -> Option<&Branch> {
+        let named = self.threads.get(&self.ids.known(thread)?)?;
+        named.thread.branches.get(&self.ids.known(branch)?)
+    }
+
+    /// Whether `number` is that of the thing with this id.
+    pub fn is(&self, number: Id, id: impl Into<AnyId>) -> bool {
+        self.ids.known(id) == Some(number)
+    }
+
+    /// The items of each turn of a session, in their order.
+    pub fn items_of(&self, session: api::SessionId) -> Vec<Vec<api::ItemId>> {
+        let session = self.ids.known(session).and_then(|id| self.sessions.get(id));
+        let turns = session.into_iter().flat_map(|session| &session.turns);
+        let of = |turn: &Turn| turn.items.iter().map(|item| self.ids.of(item.id)).collect();
+        turns.map(of).collect()
+    }
+
+    /// Whether an operation would be done once `session` has begun, or why not. It is tried on a copy of
+    /// what the operations look at, which takes a while where the store is large.
+    pub fn on_a_copy(
+        &self,
+        session: api::NewSession,
+        operation: &ThreadOperation,
+    ) -> Result<(), String> {
+        let mut copy = Model {
+            ids: self.ids.clone(),
+            sessions: self.sessions.clone(),
+            threads: self.threads.clone(),
+            ..Model::default()
+        };
+        // No record is made, so it is never looked up.
+        let at = At {
+            device: 0,
+            sequence_number: 0,
+        };
+        if copy.ids.known(session.id).is_none() {
+            let begin = HarnessOperation::<api::Content>::BeginSession(session);
+            copy.harness(&begin, at)?;
+        }
+        copy.thread(operation, at).map(|_| ())
     }
 
     /// Does what a harness did, which the record at `at` says. Refused, it changes nothing and says why.

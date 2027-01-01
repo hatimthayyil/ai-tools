@@ -2,7 +2,10 @@
 //! Protocol ([`ai_acp`]), and a task that takes in what the harness tells, from its start to its end.
 //!
 //! An event is kept as the line that clients are sent, in memory and for as long as the server runs, also
-//! after the conversation has ended.
+//! after the conversation has ended. Of one that lands in a thread, the store has what was said too
+//! ([`landing`]).
+
+mod landing;
 
 use std::{
     collections::HashMap,
@@ -27,7 +30,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 use tokio::{
     join, select,
-    sync::watch,
+    sync::{mpsc, watch},
     time::{Instant, sleep, timeout, timeout_at},
 };
 
@@ -41,12 +44,19 @@ use crate::{
     server::FINISHING,
 };
 
+pub(crate) use self::landing::Ground;
+use self::landing::{GIVEN_UP, Progress};
+
 /// How long a harness may take to start and to open its session.
 const START: Duration = Duration::from_secs(60);
 
 /// How long a server that stops waits for the harnesses to end: most of what it takes at all, so that
 /// the readers of events have [`LAST`] after it.
 const HARNESSES: Duration = FINISHING.saturating_sub(Duration::from_millis(1500));
+
+/// How long a server that stops lets the sessions of its conversations be read. It leaves a read the time to
+/// end after the piece that it is at, and its conversation the time to tell of it.
+const READS: Duration = HARNESSES.saturating_sub(Duration::from_millis(1500));
 
 /// How long a reader of events may take nothing once the conversation has ended.
 const LAST: Duration = Duration::from_secs(1);
@@ -93,6 +103,7 @@ pub enum Error {
 
 pub struct Conversations {
     harnesses: Arc<Harnesses>,
+    ground: Arc<Ground>,
     /// What a harness is told of who starts it.
     client: Implementation,
     all: Mutex<All>,
@@ -109,9 +120,10 @@ struct All {
 }
 
 impl Conversations {
-    pub(crate) fn new(harnesses: Harnesses, version: &str) -> Conversations {
+    pub(crate) fn new(harnesses: Harnesses, ground: Ground, version: &str) -> Conversations {
         Conversations {
             harnesses: Arc::new(harnesses),
+            ground: Arc::new(ground),
             client: Implementation::new("ai", version),
             all: Mutex::default(),
             is_shut: Arc::new(watch::Sender::new(false)),
@@ -165,14 +177,38 @@ impl Conversations {
                 other.start.id, start.harness
             )));
         }
+        if let Some(landing) = &start.landing {
+            for other in all.conversations.iter().filter(|c| c.is_on()) {
+                let what = match &other.start.landing {
+                    Some(its) if its.branch == landing.branch => {
+                        format!("lands on the branch {}", its.branch)
+                    }
+                    Some(its) if its.segment == landing.segment => {
+                        format!("lands in the segment {}", its.segment)
+                    }
+                    _ => continue,
+                };
+                let id = other.start.id;
+                let error = format!("The conversation {id} {what}, and has not ended.");
+                return Err(Error::Refused(error));
+            }
+        }
         let conversation = Arc::new(Conversation {
+            inner: Mutex::new(Inner {
+                progress: start.landing.map(Progress::new),
+                ..Inner::default()
+            }),
             start,
-            inner: Mutex::new(Inner::default()),
             changed: watch::Sender::new(()),
+            gives_up: Arc::default(),
         });
         all.conversations.push(conversation.clone());
         let task = conversation.clone();
-        tokio::spawn(task.run(self.harnesses.clone(), self.client.clone()));
+        tokio::spawn(task.run(
+            self.harnesses.clone(),
+            self.ground.clone(),
+            self.client.clone(),
+        ));
         Ok(conversation)
     }
 
@@ -194,8 +230,8 @@ impl Conversations {
 
     /// Ends every one, all at once, and returns when all have ended; none starts after it. It takes no
     /// longer than [`HARNESSES`]: one whose harness has not ended by then is over all the same, and the
-    /// harness is ended by what guards it once the server is gone. Who still reads events has [`LAST`]
-    /// after that.
+    /// harness is ended by what guards it once the server is gone. After [`READS`], what is being read of
+    /// their sessions is given up. Who still reads events has [`LAST`] after all that.
     pub(crate) async fn end(&self) {
         let conversations = {
             let mut all = self.all();
@@ -205,17 +241,17 @@ impl Conversations {
         for conversation in &conversations {
             conversation.close();
         }
-        let limit = Instant::now() + HARNESSES;
+        let now = Instant::now();
+        for conversation in &conversations {
+            let _ = timeout_at(now + READS, conversation.end()).await;
+        }
+        for conversation in &conversations {
+            conversation.gives_up.store(true, Ordering::Relaxed);
+        }
         for conversation in conversations {
-            if timeout_at(limit, conversation.end()).await.is_err() {
-                let Start { id, harness, .. } = &conversation.start;
-                eprintln!("The harness {harness} of {id} has not ended, and is left to its guard.");
-                conversation.change(|inner| {
-                    inner.over(End {
-                        is_asked: true,
-                        how: "It had not ended yet when the server did.".into(),
-                    });
-                });
+            let ended = timeout_at(now + HARNESSES, conversation.end()).await;
+            if ended.is_err() {
+                conversation.cut_off();
             }
         }
         let is_shut = self.is_shut.clone();
@@ -255,6 +291,8 @@ pub(crate) struct Conversation {
     inner: Mutex<Inner>,
     /// Told when `inner` has changed.
     changed: watch::Sender<()>,
+    /// Set where nothing more of its session is to be read.
+    gives_up: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -273,6 +311,10 @@ struct Inner {
     questions: Vec<Permission>,
     /// The questions that were answered, and the option of each answer.
     answered: HashMap<String, String>,
+    /// How its harness ended, from then on until all is told.
+    ended: Option<End>,
+    /// Of one that lands.
+    progress: Option<Progress>,
 }
 
 #[derive(Default)]
@@ -317,8 +359,13 @@ impl Conversation {
     }
 
     /// Runs it, from the harness's start to its end.
-    async fn run(self: Arc<Self>, harnesses: Arc<Harnesses>, client: Implementation) {
-        let (agent, session, mut events) = match self.open(&harnesses, client).await {
+    async fn run(
+        self: Arc<Self>,
+        harnesses: Arc<Harnesses>,
+        ground: Arc<Ground>,
+        client: Implementation,
+    ) {
+        let (agent, session, mut events) = match self.open(&harnesses, &ground, client).await {
             Ok(opened) => opened,
             Err(e) => {
                 return self.change(|inner| match inner.is_ending {
@@ -334,46 +381,134 @@ impl Conversation {
             inner.session = Some(session.id().to_string());
             inner.phase = Phase::Lives(session);
         });
-        {
-            let mut closed = pin!(self.closed());
-            loop {
-                select! {
-                    event = events.next() => match event {
-                        Some(event) => self.take(event),
-                        None => break,
-                    },
-                    () = &mut closed => break,
+        let (asks, asked) = mpsc::unbounded_channel();
+        let life = async {
+            // Dropped once the harness has ended, which asks for the last read.
+            let asks = asks;
+            {
+                let mut closed = pin!(self.closed());
+                loop {
+                    select! {
+                        event = events.next() => match event {
+                            Some(event) => {
+                                if self.take(event) {
+                                    // It fails where the conversation does not land.
+                                    let _ = asks.send(());
+                                }
+                            }
+                            None => break,
+                        },
+                        () = &mut closed => break,
+                    }
                 }
             }
-        }
-        self.close();
-        let rest = async {
-            while let Some(event) = events.next().await {
-                self.take(event);
-            }
-        };
-        let (ended, ()) = join!(agent.stop(), rest);
-        self.change(|inner| {
-            inner.over(End {
+            self.close();
+            let rest = async {
+                while let Some(event) = events.next().await {
+                    self.take(event);
+                }
+            };
+            let (ended, ()) = join!(agent.stop(), rest);
+            let end = End {
                 is_asked: matches!(ended, Ok(_) | Err(ai_acp::Error::Stopped)),
                 how: match ended {
                     Ok(status) => status.to_string(),
                     Err(e) => in_full(e),
                 },
+            };
+            self.change(|inner| {
+                inner.end_turn(Outcome::Error(end.how.clone()));
+                inner.ended = Some(end);
             });
+        };
+        join!(life, self.reads(&ground, asked));
+        self.change(|inner| {
+            if let Some(end) = inner.ended.take() {
+                inner.over(end);
+            }
+        });
+    }
+
+    /// Reads the session of a conversation that lands, one read after another: at the start where it is
+    /// continued, each time that it is asked to, and once more when nobody can ask any more. What is asked
+    /// for while a read runs is one read after it.
+    ///
+    /// A read holds up neither the events of the conversation nor the end of its harness. The conversation
+    /// itself is over only after the last one: until then nobody else may go on from the session, or land
+    /// where it lands.
+    async fn reads(&self, ground: &Arc<Ground>, mut asked: mpsc::UnboundedReceiver<()>) {
+        if self.start.landing.is_none() {
+            return;
+        }
+        if self.start.session.is_some() {
+            self.read(ground, true).await;
+        }
+        while asked.recv().await.is_some() {
+            while asked.try_recv().is_ok() {}
+            if asked.is_closed() {
+                break;
+            }
+            self.read(ground, false).await;
+        }
+        self.read(ground, true).await;
+    }
+
+    /// Brings what the harness wrote so far into the thread, and tells of the turns that had ended which are
+    /// kept, and of all that the session has if that is asked for.
+    async fn read(&self, ground: &Arc<Ground>, tells_of_all: bool) {
+        let wanted = {
+            let inner = self.inner();
+            let (Some(progress), Some(session)) = (&inner.progress, &inner.session) else {
+                return;
+            };
+            progress.wants(&self.start, session.clone(), self.gives_up.clone())
+        };
+        let ended = wanted.ended();
+        let brought = match self.gives_up.load(Ordering::Relaxed) {
+            true => Err(GIVEN_UP.to_owned()),
+            false => ground.bring(wanted).await.map_err(|e| format!("{e:#}")),
+        };
+        self.change(|inner| {
+            if let Some(progress) = &mut inner.progress {
+                for what in progress.take_in(brought, ended, tells_of_all) {
+                    inner.tell(what);
+                }
+            }
         });
     }
 
     /// Starts the harness and opens its session, which is given up after [`START`], and when the
-    /// conversation is to end. An error is told once the harness has ended.
+    /// conversation is to end. An error is told once the harness has ended. Before the start of one that
+    /// lands, it is seen that it can, and the session that it continues is read.
     async fn open(
         &self,
         Harnesses(make): &Harnesses,
+        ground: &Arc<Ground>,
         client: Implementation,
     ) -> Result<(Agent, Session, ai_acp::Events), Error> {
         let directory = &self.start.directory;
         let mut command = make(&self.start.harness).map_err(|e| Error::Failed(format!("{e:#}")))?;
         command.current_dir(directory);
+        if let Some(landing) = self.start.landing {
+            // Seen here too, so that a start that is refused for it has nothing read.
+            if !directory.is_dir() {
+                let e = ai_acp::Error::Directory(directory.clone());
+                return Err(Error::Wrong(e.to_string()));
+            }
+            let gives_up = self.gives_up.clone();
+            select! {
+                ready = ground.make_ready(self.start.clone(), landing, gives_up) => {
+                    let items = ready?;
+                    if let Some(progress) = &mut self.inner().progress {
+                        progress.goes_on_from(items);
+                    }
+                }
+                () = self.closed() => {
+                    self.gives_up.store(true, Ordering::Relaxed);
+                    return Err(self.inner().why());
+                }
+            }
+        }
         let is_late = AtomicBool::new(false);
         let mut given_up = pin!(async {
             select! {
@@ -423,44 +558,79 @@ impl Conversation {
         });
     }
 
+    /// Has it be over, as the server waits no longer.
+    fn cut_off(&self) {
+        self.change(|inner| {
+            let (end, unread) = match inner.ended.take() {
+                Some(end) => (end, GIVEN_UP),
+                None => {
+                    let Start { id, harness, .. } = &self.start;
+                    eprintln!(
+                        "The harness {harness} of {id} has not ended, and is left to its guard."
+                    );
+                    let end = End {
+                        is_asked: true,
+                        how: "It had not ended yet when the server did.".into(),
+                    };
+                    (end, "The server stopped before the harness had ended.")
+                }
+            };
+            inner.end_turn(Outcome::Error(end.how.clone()));
+            if let (Some(progress), Some(_)) = (&mut inner.progress, &inner.session) {
+                let ended = progress.ended();
+                for what in progress.take_in(Err(unread.into()), ended, true) {
+                    inner.tell(what);
+                }
+            }
+            inner.over(end);
+        });
+    }
+
     /// Waits until it is to end.
     async fn closed(&self) {
         self.until(|inner| inner.is_ending.then_some(())).await;
     }
 
-    /// Whether it holds the session that `harness` calls `session`: until its harness has ended.
+    /// Whether it holds the session that `harness` calls `session`: until it is over.
     fn holds(&self, harness: &str, session: &str) -> bool {
         let inner = self.inner();
         let its = [&self.start.session, &inner.session];
         self.start.harness == harness
             && its.into_iter().flatten().any(|its| its == session)
-            && matches!(inner.phase, Phase::Starts | Phase::Lives(_))
+            && inner.is_on()
     }
 
-    /// Takes in what the harness tells.
-    fn take(&self, event: ai_acp::Event) {
+    /// Whether it starts, lives or is ending.
+    fn is_on(&self) -> bool {
+        self.inner().is_on()
+    }
+
+    /// Takes in what the harness tells. True when that ends a turn.
+    fn take(&self, event: ai_acp::Event) -> bool {
+        let ends_turn = matches!(event, ai_acp::Event::TurnEnded(_));
         self.change(|inner| match event {
-            ai_acp::Event::Update(told) => inner.tell(update(&told)),
+            ai_acp::Event::Update(told) => {
+                let what = update(&told);
+                if let (What::Reply(piece), Some(_), Some(progress)) =
+                    (&what, &inner.turn, &mut inner.progress)
+                    && !piece.text.trim().is_empty()
+                {
+                    progress.is_replied();
+                }
+                inner.tell(what);
+            }
             ai_acp::Event::Other(message) => inner.tell(What::Update {
                 method: message.method,
                 params: message.params,
             }),
             ai_acp::Event::Permission(question) => inner.ask(question),
             ai_acp::Event::Withdrawn(id) => inner.withdraw(|q| *q.id() == id),
-            ai_acp::Event::TurnEnded(answer) => {
-                inner.withdraw(|_| true);
-                let Some(turn) = inner.turn.take() else {
-                    return;
-                };
-                inner.tell(What::TurnEnded {
-                    message: turn.message,
-                    outcome: match answer {
-                        Ok(answer) => Outcome::Reason(word(&answer.stop_reason)),
-                        Err(e) => Outcome::Error(in_full(e)),
-                    },
-                });
-            }
+            ai_acp::Event::TurnEnded(answer) => inner.end_turn(match answer {
+                Ok(answer) => Outcome::Reason(word(&answer.stop_reason)),
+                Err(e) => Outcome::Error(in_full(e)),
+            }),
         });
+        ends_turn
     }
 
     /// What is told of it, `inner` being its own. It is an error where no session has opened.
@@ -473,6 +643,7 @@ impl Conversation {
             harness: self.start.harness.clone(),
             directory: self.start.directory.clone(),
             session: session.clone(),
+            landing: self.start.landing,
             state: match &inner.phase {
                 Phase::Over(_) => api::State::Ended,
                 _ if inner.is_ending => api::State::Ending,
@@ -510,6 +681,9 @@ impl Conversation {
                 message: message.id,
                 is_stopped: false,
             });
+            if let Some(progress) = &mut inner.progress {
+                progress.begins(&message);
+            }
             let after = inner.lines.len() as u64;
             inner.sent.insert(message.id, (message.text.clone(), after));
             // What comes of it waits for `inner`, and so is told after it.
@@ -639,8 +813,12 @@ impl Inner {
         })
     }
 
+    fn is_on(&self) -> bool {
+        matches!(self.phase, Phase::Starts | Phase::Lives(_))
+    }
+
     fn is_over(&self) -> bool {
-        matches!(self.phase, Phase::Failed(_) | Phase::Over(_))
+        !self.is_on()
     }
 
     fn stop_turn(&mut self) {
@@ -657,15 +835,20 @@ impl Inner {
         if self.is_over() {
             return;
         }
-        self.withdraw(|_| true);
-        if let Some(turn) = self.turn.take() {
-            self.tell(What::TurnEnded {
-                message: turn.message,
-                outcome: Outcome::Error(end.how.clone()),
-            });
-        }
+        self.end_turn(Outcome::Error(end.how.clone()));
         self.tell(What::Ended(end.clone()));
         self.phase = Phase::Over(end);
+    }
+
+    /// Ends the turn, if one runs, and withdraws the open questions.
+    fn end_turn(&mut self, outcome: Outcome) {
+        self.withdraw(|_| true);
+        if let Some(Turn { message, .. }) = self.turn.take() {
+            if let Some(progress) = &mut self.progress {
+                progress.ends();
+            }
+            self.tell(What::TurnEnded { message, outcome });
+        }
     }
 
     fn tell(&mut self, what: What) {

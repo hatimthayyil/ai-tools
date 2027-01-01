@@ -1,6 +1,7 @@
 //! Conversations: each is a harness that the server runs in a directory, a user who writes to it, and
 //! what the harness tells meanwhile. They are held in the server's memory alone, and are gone with it. What
-//! a harness keeps of its session is the harness's own; by its id another conversation continues it.
+//! a harness keeps of its session is the harness's own; by its id another conversation continues it. Where
+//! a conversation has a [`Landing`], the server reads that into the store, and a thread takes it in.
 //!
 //! The client gives the ids of a conversation and of a message, so a request that is sent again is known
 //! for what it is, and does nothing more.
@@ -11,7 +12,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{ConversationId, MessageId};
+use super::{BranchId, ConversationId, MessageId, SegmentId, ThreadId};
 
 /// `GET`: the [`Conversations`] that live. `POST` with a [`Start`]: starts one, and answers with the
 /// [`Conversation`] once the harness has opened its session.
@@ -35,8 +36,10 @@ pub const ANSWERS: &str = "answers";
 /// open question is withdrawn. It answers with the [`Conversation`].
 pub const STOP_TURN: &str = "stop";
 
-/// `POST`: ends the conversation, and answers with its [`End`] once the harness has ended. Meanwhile it is
-/// [`State::Ending`], and takes no message and no answer. One that is still starting is ended too.
+/// `POST`: ends the conversation. The harness is told to end at once. The answer, its [`End`], comes once it
+/// has and, where the conversation lands, the last read of its session is done. Until then it is
+/// [`State::Ending`]: it takes no message and no answer, and no other conversation can have its session or
+/// land where it lands. One that is still starting is ended too.
 pub const END: &str = "end";
 
 /// A conversation to start.
@@ -51,6 +54,30 @@ pub struct Start {
     /// has is refused until that one has ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// Where it lands. Without it, nothing of it is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing: Option<Landing>,
+}
+
+/// Where a conversation lands: the branch of a thread that takes in each of its turns. The server reads the
+/// harness's session after each turn and once the harness has ended, beside the conversation, and tells how
+/// that went by [`What::Kept`] and [`What::NotKept`]. A session that is continued is read to its end before
+/// its harness starts.
+///
+/// It has one segment. Once that is open no more, as after its branch was folded, later turns of the
+/// conversation do not land, and are told as not kept for that reason. To go on in the thread, end it and
+/// start another that continues the session, with a new segment.
+///
+/// The start is refused, with 409, where it can be known then that the conversation cannot land, and where
+/// one that has not ended lands on the same branch or in the same segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Landing {
+    pub thread: ThreadId,
+    pub branch: BranchId,
+    /// The id of the segment to open on the branch for the session, once the store has a turn of it. It is
+    /// left unused where the open segment of the branch is of that session already.
+    pub segment: SegmentId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +87,9 @@ pub struct Conversation {
     pub directory: PathBuf,
     /// The harness's own id of the session.
     pub session: String,
+    /// Where it lands, as its [`Start`] said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing: Option<Landing>,
     pub state: State,
 }
 
@@ -71,7 +101,8 @@ pub enum State {
     InTurn,
     /// A question for permission is open.
     Waiting,
-    /// It was told to end, and its harness has not ended yet.
+    /// It was told to end, or its harness has ended by itself, and it has not ended yet: its harness has not,
+    /// or its session is being read for the last time.
     Ending,
     /// Told only to a request that is sent again after the end.
     Ended,
@@ -149,6 +180,39 @@ pub enum What {
         message: MessageId,
         #[serde(flatten)]
         outcome: Outcome,
+    },
+    /// With a message: the turn that it began is in the thread. The session's file was read to its very end,
+    /// and has the message, and behind it a reply of the assistant; the message alone where the harness told
+    /// no text of a reply. It is not seen whether the reply is there in full. The message is known by its
+    /// text, and the messages of one text by their number. So where the file has fewer of them than were
+    /// sent, or more, as when the user said it another way too, no turn of that text is told as kept that
+    /// was not before, as long as that is so.
+    ///
+    /// Without one: the session's file was read to its very end, and each turn that the store has of the
+    /// session is in the thread. What the store has of another session, as this one has a copy of it, is
+    /// there, and not in this thread for that.
+    ///
+    /// Only a conversation that lands has this and the next. Of each turn, one of the two comes after its
+    /// end, and events of later turns may come before it. That of a turn that an end cut off comes after the
+    /// harness has ended. Without a message, one comes at the start where a session is continued, and one
+    /// as the last event before [`What::Ended`]; but none then where no message was sent and the harness
+    /// wrote no file.
+    Kept {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<MessageId>,
+        /// Why files that go with the session were not read, such as one of a subagent.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left_out: Vec<String>,
+    },
+    /// With a message: the turn that it began is not in the thread, or not known to be. It is looked for
+    /// again each time that the session is read, which is after each later turn and at the end, and told as
+    /// kept if it is found then. Where the reason has become another, this is told again.
+    ///
+    /// Without one: the session's file was not read to its very end, or the thread does not take the session.
+    NotKept {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<MessageId>,
+        why: String,
     },
     /// The harness has ended, and the conversation with it. Nothing comes after it.
     Ended(End),

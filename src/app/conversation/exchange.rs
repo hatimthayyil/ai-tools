@@ -212,6 +212,7 @@ impl Exchange {
                 Outcome::Error(e) => self.add(Says::Marker(Marker::Failed(e))),
             },
             What::Ended(end) => self.end(format!("The conversation ended: {}", end.how)),
+            What::Kept { .. } | What::NotKept { .. } => {}
             What::Thought(_) | What::Update { .. } => {}
         }
     }

@@ -25,7 +25,7 @@ use tokio::{
 use crate::{
     Snapshots,
     api::Identity,
-    conversations::{self, Conversations},
+    conversations::{self, Conversations, Ground},
     ingest, lock,
     routes::{self, Connection, Shared},
     socket,
@@ -140,6 +140,12 @@ fn start_on(
     let store = Store::open(data_folder, &place::of(data_folder)?, &snapshots.folder)?;
     let store = store::Shared::new(store, snapshots)
         .context("Cannot start the thread that takes snapshots")?;
+    let ingest = Arc::new(harnesses.ingest);
+    let ground = Ground {
+        setup: ingest.clone(),
+        store: store.store(),
+        archive: store.archive(),
+    };
     let shared = Shared {
         identity: Identity {
             version: version.to_owned(),
@@ -151,8 +157,8 @@ fn start_on(
         summaries: Summaries::start(summaries, store.store(), data_folder)
             .context("Cannot start the thread that has summaries written")?,
         store,
-        conversations: Conversations::new(harnesses.conversations, version),
-        ingest: Arc::new(harnesses.ingest),
+        conversations: Conversations::new(harnesses.conversations, ground, version),
+        ingest,
         stop: Arc::new(Notify::new()),
         stopping: watch::Sender::new(false),
     };

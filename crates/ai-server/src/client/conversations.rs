@@ -15,7 +15,8 @@ use crate::api::{
 
 impl Client {
     /// Starts a conversation, and waits until the harness has opened its session, which takes seconds. One
-    /// that has not within a minute is ended, which can take some seconds more, and is an error. It is safe
+    /// that has not within a minute is ended, which can take some seconds more, and is an error. Before that, a
+    /// session to continue in a conversation that lands is read, however long it takes. It is safe
     /// to ask again with the same [`Start`] where no answer came.
     pub fn start_conversation(
         &self,
@@ -57,7 +58,8 @@ impl Client {
         self.post(&of(id, api::STOP_TURN), &(), limit)
     }
 
-    /// Ends a conversation, and waits until its harness has ended, which can take some seconds.
+    /// Ends a conversation, and waits until its harness has ended, which can take some seconds, and its
+    /// session is read for the last time where it lands.
     pub fn end_conversation(&self, id: ConversationId, limit: Duration) -> Result<End, Error> {
         self.post(&of(id, api::END), &(), limit)
     }

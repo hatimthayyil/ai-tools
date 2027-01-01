@@ -25,8 +25,9 @@ craneLib.buildPackage (
       pkgs.makeBinaryWrapper
       pkgs.installShellFiles
     ];
-    # git: ai commits ~/ai with it and runs git gc there. restic: ai backup runs it. A git or
-    # restic of the user's own on PATH comes first.
+    # git: ai commits ~/ai with it and runs git gc there. restic: ai backup runs it. The adapters: ai
+    # drives Claude Code and Codex through them, and has them run the harness that the user installed.
+    # One of the user's own on PATH comes first.
     postInstall = ''
       mkdir -p $out/share/ai
       cp -r --no-preserve=mode ${../plugins} $out/share/ai/plugins
@@ -41,6 +42,8 @@ craneLib.buildPackage (
         lib.makeBinPath [
           pkgs.gitMinimal
           pkgs.restic
+          (pkgs.callPackage ./claude-agent-acp.nix { })
+          pkgs.codex-acp
         ]
       }
     '';

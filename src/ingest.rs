@@ -10,16 +10,18 @@ use std::{
 
 use ai_server::{
     api::{self, HarnessFile, Ingested},
-    client::{Client, Compared},
-    ingest::{Entry, EntryId, Of, Part, Readers, Setup},
+    client::{Client, Compared, Error},
+    ingest::{Entry, EntryId, Ingests, Of, OwnFile, Part, Readers, SessionRead, Setup},
 };
 use anyhow::{Context, Result, anyhow};
 use axum::http::StatusCode;
 
 use crate::{
+    error,
     file::pretty,
-    harness::Harness,
+    harness::{Env, Harness},
     settings_file::{HOME_VAR, Homes, same},
+    text::plural,
     thread::model::{self, Belongs, Kind, Marker, Says, What},
 };
 
@@ -77,6 +79,52 @@ impl Readers for Adapters {
 
     fn began_in(&self, harness: &str, lines: &[u8]) -> Option<PathBuf> {
         harness.parse::<Harness>().ok()?.adapter().began_in(lines)
+    }
+
+    fn read_session(
+        &self,
+        into: &dyn Ingests,
+        harness: &str,
+        key: &str,
+        directory: &Path,
+    ) -> Result<Option<SessionRead>> {
+        let var = |name: &str| std::env::var(name).ok();
+        read_session(&var, into, harness.parse()?, key, directory)
+    }
+}
+
+/// [`Readers::read_session`], where `var` tells which folder the harness keeps its sessions in.
+fn read_session(
+    var: Env,
+    into: &dyn Ingests,
+    harness: Harness,
+    key: &str,
+    directory: &Path,
+) -> Result<Option<SessionRead>> {
+    let Some(path) = harness.adapter().transcript(var, key, directory) else {
+        return Ok(None);
+    };
+    let (done, ..) = read_files(into, harness, key, &path, Compared::End)?;
+    Ok(Some(SessionRead {
+        problems: done.problems(),
+        own: done.own.map(|ingested| OwnFile {
+            ingested,
+            unfinished: done.unfinished,
+        }),
+    }))
+}
+
+/// The server that a client asks.
+struct Asked<'a>(&'a Client);
+
+impl Ingests for Asked<'_> {
+    fn ingest(
+        &self,
+        file: &HarnessFile,
+        end: Option<u64>,
+        compared: Compared,
+    ) -> Result<Ingested, Error> {
+        self.0.ingest(file, end, compared, LIMIT)
     }
 }
 
@@ -320,6 +368,8 @@ fn files_of(key: &str, path: &Path) -> Result<(Vec<ToRead>, Vec<anyhow::Error>)>
 pub struct Done {
     /// From the session's own file, if that was come to.
     pub own: Option<Ingested>,
+    /// How many bytes that file had behind its last whole line.
+    pub unfinished: u64,
     /// From how many files of the sessions that it goes on from, and from them all.
     pub earlier: (usize, Ingested),
     /// From how many files of its subagents, and from them all.
@@ -338,6 +388,22 @@ pub struct Stopped {
     pub left: usize,
 }
 
+impl Done {
+    /// Why files were not read, each in a line.
+    pub fn problems(&self) -> Vec<String> {
+        let refused = self.refused.iter().map(error::line);
+        let stopped = self.stopped.iter().map(|Stopped { why, left }| {
+            format!(
+                "Reading stopped, with {} left after this one: {}",
+                plural(*left as u64, "file"),
+                error::line(why)
+            )
+        });
+        let beside = self.beside.problems.iter().map(error::line);
+        refused.chain(stopped).chain(beside).collect()
+    }
+}
+
 /// Has the server of `client`, which is that for `homes`, read what the file of `harness`'s session `key` at
 /// `path`, those of its subagents and those of the sessions that it goes on from gained since they were last
 /// read. Then it archives the files that Claude Code keeps beside them, so that it has each that a line which
@@ -350,8 +416,24 @@ pub fn ingest(
     path: &Path,
     compared: Compared,
 ) -> Result<Done> {
-    use ai_server::client::Error;
+    let (mut done, files, come_to) = read_files(&Asked(client), harness, key, path, compared)?;
+    if harness == Harness::Claude {
+        let (read, left) = files.split_at(come_to);
+        done.beside = beside::archive(client, homes, (key, path), read, left, compared);
+    }
+    Ok(done)
+}
 
+/// Has `into` read the files that go with the session, and gives them in their order, with how many of them,
+/// from the first, have sessions whose files beside are to be archived. Of a server that reads no sessions
+/// that is none.
+fn read_files(
+    into: &dyn Ingests,
+    harness: Harness,
+    key: &str,
+    path: &Path,
+    compared: Compared,
+) -> Result<(Done, Vec<ToRead>, usize)> {
     let (files, refused) = files_of(key, path)?;
     let mut done = Done {
         refused,
@@ -373,7 +455,7 @@ pub fn ingest(
             key: file.key.clone(),
             path: path.to_owned(),
         };
-        let its = client.ingest(&of, Some(file.length), compared, LIMIT);
+        let its = into.ingest(&of, Some(file.length), compared);
         reads = match &its {
             // The server had answered before the file was opened.
             Ok(_) | Err(Error::FileUnreadable { .. }) => true,
@@ -403,6 +485,7 @@ pub fn ingest(
         };
         let of_all = match file.of {
             Whose::Session => {
+                done.unfinished = file.length.saturating_sub(its.to);
                 done.own = Some(its);
                 continue;
             }
@@ -411,9 +494,75 @@ pub fn ingest(
         };
         *of_all = (of_all.0 + 1, of_all.1.and(its));
     }
-    if harness == Harness::Claude {
-        let (read, left) = files.split_at(if reads { come_to } else { 0 });
-        done.beside = beside::archive(client, homes, (key, path), read, left, compared);
+    Ok((done, files, if reads { come_to } else { 0 }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    /// Notes each file that it is given, and reads it up to its last whole line.
+    #[derive(Default)]
+    struct Noting(RefCell<Vec<(String, PathBuf)>>);
+
+    impl Ingests for Noting {
+        fn ingest(
+            &self,
+            file: &HarnessFile,
+            _: Option<u64>,
+            _: Compared,
+        ) -> Result<Ingested, Error> {
+            let text = fs::read_to_string(&file.path).unwrap();
+            let path = PathBuf::from(&file.path);
+            self.0.borrow_mut().push((file.key.clone(), path));
+            Ok(Ingested {
+                to: text.rfind('\n').map_or(0, |at| at as u64 + 1),
+                ..Ingested::default()
+            })
+        }
     }
-    Ok(done)
+
+    #[test]
+    fn a_session_is_found_by_its_harness_its_id_and_its_directory() {
+        let home = tempfile::TempDir::new().unwrap();
+        let (claude, codex) = (home.path().join("claude"), home.path().join("codex"));
+        let var = |name: &str| match name {
+            "CLAUDE_CONFIG_DIR" => Some(claude.to_str()?.to_owned()),
+            "CODEX_HOME" => Some(codex.to_str()?.to_owned()),
+            _ => None,
+        };
+        let id = "01a2d2ff-e149-7f22-8cce-1bcff4595bd6";
+        let write = |path: PathBuf| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "{}\n{\"un").unwrap();
+            path
+        };
+        let in_one = write(claude.join(format!("projects/-work-one/{id}.jsonl")));
+        let in_two = write(claude.join(format!("projects/-work-two/{id}.jsonl")));
+        let of_codex = format!("sessions/2026/12/01/rollout-2026-12-01T00-00-00-{id}.jsonl");
+        let of_codex = write(codex.join(of_codex));
+        for (harness, directory, file) in [
+            (Harness::Claude, "/work/one", &in_one),
+            (Harness::Claude, "/work/two", &in_two),
+            (Harness::Codex, "/work/one", &of_codex),
+        ] {
+            let into = Noting::default();
+            let read = read_session(&var, &into, harness, id, Path::new(directory));
+            let SessionRead { own, problems } = read.unwrap().unwrap();
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(own.unwrap().unfinished, 4);
+            assert_eq!(into.0.into_inner(), [(id.to_owned(), file.clone())]);
+        }
+        let other = "01a2d2ff-e149-7f22-8cce-1bcff4595bd7";
+        let read = read_session(
+            &var,
+            &Noting::default(),
+            Harness::Claude,
+            other,
+            Path::new("/work/one"),
+        );
+        assert_eq!(read.unwrap(), None);
+    }
 }
