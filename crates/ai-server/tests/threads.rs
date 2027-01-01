@@ -4,7 +4,7 @@ mod common;
 
 use std::{
     fs,
-    sync::atomic::Ordering::SeqCst,
+    sync::{atomic::Ordering::SeqCst, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -179,25 +179,35 @@ fn whoever_waits_for_changes_misses_none_while_a_session_is_read() {
     here.errs.store(false, SeqCst);
     assert_eq!(changes(&here.client, Some(&attached), 0).0, []);
 
+    // The next line is added once the last was told of, as it would make up for a wake-up that was missed.
+    // Whoever missed one is told of the change all the same, once the wait is over.
+    const WAIT: u64 = 30;
+    let (tells, told_of) = mpsc::channel();
     thread::scope(|scope| {
-        let waits = scope.spawn(|| {
+        scope.spawn(|| {
+            let tells = tells;
             let client = Client::new(here.folder.path()).unwrap();
             let mut point = attached.clone();
-            loop {
-                let (told, next) = changes(&client, Some(&point), 30);
-                assert_eq!(told, [thread], "nothing came within the wait");
+            for nth in 0..LINES {
+                // So that a change comes now before the request, now amid it, and now during the wait.
+                thread::sleep(Duration::from_micros(50 * nth as u64));
+                let asked = Instant::now();
+                let (told, next) = changes(&client, Some(&point), WAIT);
+                let waited = asked.elapsed();
+                assert_eq!(told, [thread]);
+                assert!(waited.as_secs() < WAIT, "change {nth} did not wake it");
                 let told = client.thread(thread, LIMIT).unwrap();
-                if told.branches[0].stack[0].turns[0].items.len() == LINES + 3 {
-                    break;
-                }
+                let items = &told.branches[0].stack[0].turns[0].items;
+                assert_eq!(items.len(), nth + 4);
                 point = next;
+                tells.send(()).unwrap();
             }
         });
         for nth in 0..LINES {
             here.write("s", &format!("i{nth} t\n"));
             here.ingest("s");
+            told_of.recv().expect("it is told of each change");
         }
-        waits.join().unwrap();
     });
 }
 
