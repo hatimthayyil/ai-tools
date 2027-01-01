@@ -7,12 +7,12 @@ use maud::{Html, html};
 
 use super::{
     Field, HARNESSES,
-    exchange::{Part, Question, Says, State},
+    exchange::{Part, Question, Says, State, Step},
 };
 use crate::{
     app::{
         address, markdown,
-        page::{full, time},
+        page::{aside, full, time},
         said,
     },
     file::pretty,
@@ -40,6 +40,15 @@ fn one(at: usize, says: &Says) -> Html {
                     (said::message(&html! { "Assistant" }, None, &markdown::html(text)))
                 }
             }
+            Says::Thought { text, .. } => {
+                article.block.tools id=(id) {
+                    (aside(&html! { "Thought" }, Some(html! { p.as-typed dir="auto" { (text) } })))
+                }
+            }
+            Says::Plan(steps) => {
+                article.block.tools id=(id) { (aside(&html! { "Plan" }, Some(plan(steps)))) }
+            }
+            Says::Other(kind) => article.block.tools id=(id) { p { "A reply of the kind " (kind) } },
             Says::Tools(calls) => {
                 article.block.tools id=(id) {
                     @for call in calls {
@@ -61,6 +70,16 @@ fn one(at: usize, says: &Says) -> Html {
             Says::Nothing => {
                 div id={ (id) "-turn" } hidden {}
                 div id=(id) hidden {}
+            }
+        }
+    }
+}
+
+fn plan(steps: &[Step]) -> Html {
+    html! {
+        ul {
+            @for step in steps {
+                li { span dir="auto" { (step.content) } @if !step.status.is_empty() { ": " (step.status) } }
             }
         }
     }
