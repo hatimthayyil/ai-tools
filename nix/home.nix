@@ -75,6 +75,7 @@ in
         };
         Service = {
           ExecStart = "${lib.getExe cfg.package} server run";
+          KillMode = "mixed";
           UnsetEnvironment = "AI_HOME";
           Restart = "on-failure";
         };

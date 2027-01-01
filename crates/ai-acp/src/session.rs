@@ -6,14 +6,13 @@ use std::{
 };
 
 use agent_client_protocol::{
-    self as acp, UntypedMessage,
+    self as acp, JsonRpcRequest, UntypedMessage,
     v1::{
         ConnectionTo, Responder,
         schema::{
-            CancelNotification, NewSessionRequest, NewSessionResponse, PermissionOptionId,
-            PromptRequest, PromptResponse, RequestId, RequestPermissionOutcome,
-            RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-            SessionId, SessionNotification,
+            CancelNotification, PermissionOptionId, PromptRequest, PromptResponse, RequestId,
+            RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+            SelectedPermissionOutcome, SessionId, SessionNotification,
         },
     },
 };
@@ -235,7 +234,7 @@ pub struct Sessions {
 #[derive(Default)]
 struct Inner {
     open: HashMap<SessionId, Open>,
-    /// How many requests for a new session have no answer yet.
+    /// How many requests for a session have no answer yet.
     awaited: usize,
     /// What came meanwhile of sessions that are not open here. One of them may be a new one, whose id is
     /// known only by the answer.
@@ -277,12 +276,15 @@ impl Sessions {
         (!is_cut).then(|| Error::refused(method, cause, self.sign_in()))
     }
 
-    /// Sends `request` for a new session over `connection`. What comes of it is told to `to`, which is
-    /// dropped without a word when the connection ends first.
-    pub fn open(
+    /// Sends `request`, which is `method` and asks for a session, over `connection`. `id` is what tells the
+    /// session's id by the answer. What comes of it is told to `to`, which is dropped without a word when
+    /// the connection ends first.
+    pub fn open<R: JsonRpcRequest<Response: Send + 'static>>(
         self: &Arc<Self>,
         connection: &ConnectionTo<acp::Agent>,
-        request: NewSessionRequest,
+        method: &'static str,
+        request: R,
+        id: impl FnOnce(R::Response) -> SessionId + Send + 'static,
         to: oneshot::Sender<Opened>,
     ) {
         let sessions = self.clone();
@@ -291,18 +293,23 @@ impl Sessions {
         let _ = connection
             .prepare_request(request)
             .on_receiving_result(async move |answer| {
-                sessions.opened(answer, to);
+                sessions.opened(method, answer.map(id), to);
                 Ok(())
             });
     }
 
-    /// Takes the answer to `session/new`. It runs before the next line of the agent is looked at, so what
-    /// came early is told before what comes later.
-    fn opened(&self, answer: Result<NewSessionResponse, acp::Error>, to: oneshot::Sender<Opened>) {
+    /// Takes the answer to `method`, the id of the session that it opened. It runs before the next line of
+    /// the agent is looked at, so what came early is told before what comes later.
+    fn opened(
+        &self,
+        method: &'static str,
+        answer: Result<SessionId, acp::Error>,
+        to: oneshot::Sender<Opened>,
+    ) {
         let mut inner = self.inner();
         inner.awaited -= 1;
         match answer {
-            Ok(NewSessionResponse { session_id: id, .. }) => {
+            Ok(id) => {
                 let (events, told) = unbounded_channel();
                 let open = Open {
                     events,
@@ -318,7 +325,7 @@ impl Sessions {
                 }
             }
             Err(cause) => {
-                if let Some(e) = self.refused("session/new", cause) {
+                if let Some(e) = self.refused(method, cause) {
                     let _ = to.send(Err(e));
                 }
             }

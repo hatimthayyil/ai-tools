@@ -36,6 +36,8 @@ pub enum Error {
         #[source]
         cause: Box<acp::Error>,
     },
+    #[error("The agent cannot continue a session: it does not declare session/resume.")]
+    NoResume,
     #[error("The connection to the agent failed.{}", last(.said))]
     Connection {
         said: String,

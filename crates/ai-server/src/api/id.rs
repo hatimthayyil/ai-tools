@@ -109,6 +109,8 @@ ids! {
     NoteId Note "note"
     SummaryId Summary "summary"
     TreeId Tree "tree"
+    ConversationId Conversation "conversation"
+    MessageId Message "message"
 }
 
 /// The id of a thing of any kind.

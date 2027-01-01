@@ -6,8 +6,12 @@ mod store;
 mod threads;
 
 mod archive;
+mod conversations;
 
-pub use self::archive::{Archived, Compared};
+pub use self::{
+    archive::{Archived, Compared},
+    conversations::Events,
+};
 
 use std::{
     io,
@@ -16,11 +20,14 @@ use std::{
 };
 
 use axum::http::{
-    Method, Request, StatusCode,
+    Method, Request, Response, StatusCode,
     header::{CONTENT_TYPE, HOST},
 };
 use http_body_util::{BodyExt, Full};
-use hyper::{body::Bytes, client::conn::http1};
+use hyper::{
+    body::{Bytes, Incoming},
+    client::conn::http1,
+};
 use hyper_util::rt::TokioIo;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{net::UnixStream, runtime::Runtime, time::timeout};
@@ -161,12 +168,17 @@ impl Client {
     }
 
     async fn send(&self, request: Request<Full<Bytes>>) -> Result<(StatusCode, Bytes), Error> {
+        let (head, body) = self.begin(request).await?.into_parts();
+        Ok((head.status, body.collect().await?.to_bytes()))
+    }
+
+    /// The answer to `request` as it begins, with what is still to come of it.
+    async fn begin(&self, request: Request<Full<Bytes>>) -> Result<Response<Incoming>, Error> {
         let stream = self.connect().await?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
         // It carries the request and the answer. What fails in it fails the request too.
         tokio::spawn(connection);
-        let (head, body) = sender.send_request(request).await?.into_parts();
-        Ok((head.status, body.collect().await?.to_bytes()))
+        Ok(sender.send_request(request).await?)
     }
 
     /// A connection to the server. With no socket, or one that nobody listens on, no server runs, or it

@@ -25,8 +25,9 @@ use tokio::{
 use crate::{
     Snapshots,
     api::Identity,
+    conversations::{Conversations, Harnesses},
     lock,
-    routes::{self, Shared},
+    routes::{self, Connection, Shared},
     socket,
     store::{self, Store, place},
     summaries::{Setup, Summaries},
@@ -54,10 +55,18 @@ pub fn run(
     version: &str,
     snapshots: Snapshots,
     summaries: Setup,
+    harnesses: Harnesses,
     ready: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let passed = socket::passed(&socket::path(data_folder))?;
-    let server = start_on(passed, data_folder, version, snapshots, summaries)?;
+    let server = start_on(
+        passed,
+        data_folder,
+        version,
+        snapshots,
+        summaries,
+        harnesses,
+    )?;
     let signals = {
         let _entered = server.runtime().enter();
         StopSignals::new().context("Cannot handle signals")?
@@ -72,7 +81,8 @@ pub fn run(
 /// [`FINISHING`] is cut off, which is an error.
 ///
 /// `version` is that of `ai`. `snapshots` says where the store is written out as text, and how often.
-/// `summaries` says what writes the summaries of the memory, and when.
+/// `summaries` says what writes the summaries of the memory, and when. This server holds no conversations;
+/// one of [`start_with`] does.
 ///
 /// A process may run servers for several data folders. Neither this nor what the [`Server`] does may be
 /// called inside a tokio runtime.
@@ -82,7 +92,19 @@ pub fn start(
     snapshots: Snapshots,
     summaries: Setup,
 ) -> Result<Server> {
-    start_on(None, data_folder, version, snapshots, summaries)
+    let none = Harnesses::none();
+    start_on(None, data_folder, version, snapshots, summaries, none)
+}
+
+/// [`start`], for a server that converses with `harnesses`. Before it has stopped, it ends each that runs.
+pub fn start_with(
+    data_folder: &Path,
+    version: &str,
+    snapshots: Snapshots,
+    summaries: Setup,
+    harnesses: Harnesses,
+) -> Result<Server> {
+    start_on(None, data_folder, version, snapshots, summaries, harnesses)
 }
 
 /// Starts a server on the socket `passed` to this process, else on one of its own.
@@ -92,6 +114,7 @@ fn start_on(
     version: &str,
     snapshots: Snapshots,
     summaries: Setup,
+    harnesses: Harnesses,
 ) -> Result<Server> {
     fs::create_dir_all(data_folder)
         .with_context(|| format!("Cannot make {}", data_folder.display()))?;
@@ -109,6 +132,7 @@ fn start_on(
         summaries: Summaries::start(summaries, store.store(), data_folder)
             .context("Cannot start the thread that has summaries written")?,
         store,
+        conversations: Conversations::new(harnesses, version),
         stop: Arc::new(Notify::new()),
     };
     let runtime = Builder::new_multi_thread()
@@ -199,16 +223,20 @@ impl Drop for Server {
     }
 }
 
-/// Serves until told to stop, then until the requests in flight are answered. The store has the lock of
-/// the data folder, so a write that is cut off here keeps the next server out until it is done.
+/// Serves until told to stop, then until the requests in flight are answered and the conversations have
+/// ended, or had their time to: a request for the events of one is answered only then. The store has the
+/// lock of the data folder, so a write that is cut off here keeps the next server out until it is done.
 async fn serve(listener: UnixListener, shared: Arc<Shared>) -> Result<()> {
     let (stop, stopped) = oneshot::channel::<()>();
     let mut serving = pin!(
-        axum::serve(listener, routes::router(shared.clone()))
-            .with_graceful_shutdown(async {
-                let _ = stopped.await;
-            })
-            .into_future()
+        axum::serve(
+            listener,
+            routes::router(shared.clone()).into_make_service_with_connect_info::<Connection>()
+        )
+        .with_graceful_shutdown(async {
+            let _ = stopped.await;
+        })
+        .into_future()
     );
     tokio::select! {
         ended = &mut serving => return ended.context("The server failed"),
@@ -219,8 +247,9 @@ async fn serve(listener: UnixListener, shared: Arc<Shared>) -> Result<()> {
         eprintln!("Cannot note in the lock that the server stops: {e}");
     }
     drop(stop);
+    let finished = async { tokio::join!(&mut serving, shared.conversations.end()).0 };
     tokio::select! {
-        ended = &mut serving => ended.context("The server failed"),
+        ended = finished => ended.context("The server failed"),
         () = sleep(FINISHING) => bail!(
             "Stopped {} s after it was asked to, before every request was answered.",
             FINISHING.as_secs()

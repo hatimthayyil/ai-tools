@@ -238,7 +238,8 @@ fn is_missing(e: &anyhow::Error) -> bool {
 
 /// The unit that runs the server. It takes its socket from the other one also when login starts it.
 /// It is not restarted after it ended well, as when a newer `ai` asked it to stop: the next connection
-/// starts it. `AI_HOME` would have it serve another folder than the one its socket is in.
+/// starts it. A stop signals the server alone at first, which then ends the harnesses that it runs.
+/// `AI_HOME` would have it serve another folder than the one its socket is in.
 fn service_unit(program: &Path) -> Result<String> {
     Ok(format!(
         "\
@@ -250,6 +251,7 @@ After={SOCKET}
 
 [Service]
 ExecStart={} server run
+KillMode=mixed
 UnsetEnvironment=AI_HOME
 Restart=on-failure
 

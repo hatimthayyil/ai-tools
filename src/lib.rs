@@ -2,6 +2,7 @@ pub mod acp;
 pub mod app;
 pub mod backup;
 pub mod command;
+pub mod conversation;
 pub mod converse;
 pub mod error;
 pub mod export;
