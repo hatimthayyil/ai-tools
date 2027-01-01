@@ -31,7 +31,7 @@ pub enum Compared {
 
 impl Compared {
     /// The byte that what is compared starts at, which goes on to the end of `newest`, and its hash.
-    pub(super) fn part(self, newest: &Newest) -> (u64, &str) {
+    pub(crate) fn part(self, newest: &Newest) -> (u64, &str) {
         match self {
             // An empty block says nothing of what is before it.
             Compared::End if newest.last.span.length > 0 => {

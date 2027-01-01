@@ -4,7 +4,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs::OpenOptions,
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
     sync::{
@@ -21,7 +21,7 @@ use ai_server::{
         SegmentId, SessionId, Span, ThreadId, ThreadOperation,
     },
     client::{Client, Compared, Error},
-    ingest::{Entry, EntryId, Of, Part, Readers, Setup},
+    ingest::{Entry, EntryId, Ingests, Of, OwnFile, Part, Readers, SessionRead, Setup},
     server::{self, Harnesses, Server},
     summaries,
 };
@@ -104,6 +104,38 @@ impl Readers for Reader {
         folder
             .map(PathBuf::from)
             .find(|folder| folder.is_absolute())
+    }
+
+    fn read_session(
+        &self,
+        into: &dyn Ingests,
+        harness: &str,
+        key: &str,
+        directory: &Path,
+    ) -> anyhow::Result<Option<SessionRead>> {
+        let path = directory.join(key);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let file = HarnessFile {
+            harness: harness.to_owned(),
+            key: key.to_owned(),
+            path: path.to_str().unwrap().to_owned(),
+        };
+        let length = fs::metadata(&path)?.len();
+        let read = into.ingest(&file, Some(length), Compared::End);
+        Ok(Some(SessionRead {
+            problems: read
+                .as_ref()
+                .err()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            own: read.ok().map(|ingested| OwnFile {
+                unfinished: length - ingested.to,
+                ingested,
+            }),
+        }))
     }
 }
 
