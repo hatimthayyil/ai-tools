@@ -6,6 +6,7 @@ mod store;
 mod threads;
 
 mod archive;
+mod changes;
 mod conversations;
 mod ingest;
 
@@ -16,7 +17,7 @@ use std::{path::PathBuf, str::FromStr, sync::Arc};
 use axum::{Json, Router, http::StatusCode};
 use jiff::Timestamp;
 use serde::Serialize;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use crate::{
     api::{Failure, Identity},
@@ -36,6 +37,8 @@ pub struct Shared {
     pub ingest: Arc<Setup>,
     /// Told when a client asks the server to stop.
     pub stop: Arc<Notify>,
+    /// Whether the server stops, for the requests that wait.
+    pub stopping: watch::Sender<bool>,
 }
 
 pub fn router(shared: Arc<Shared>) -> Router {
@@ -45,6 +48,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .merge(store::routes())
         .merge(threads::routes())
         .merge(archive::routes())
+        .merge(changes::routes())
         .merge(conversations::routes())
         .merge(ingest::routes())
         .fallback(missing)

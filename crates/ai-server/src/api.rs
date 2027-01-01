@@ -2,6 +2,7 @@
 //! file here, one in `routes` and one in `client`.
 
 mod archive;
+mod change;
 mod id;
 mod ingest;
 mod memory;
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::{id::*, memory::*, name::*, operation::*, status::*, store::*, thread::*};
 
-pub use self::{archive::*, ingest::*};
+pub use self::{archive::*, change::*, ingest::*};
 
 pub mod conversation;
 

@@ -32,6 +32,7 @@ use mti::prelude::{MagicTypeIdExt, V4};
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Statement, TransactionBehavior,
 };
+use tokio::sync::watch;
 
 pub use self::memory::Due;
 use self::{
@@ -41,8 +42,9 @@ use self::{
 };
 use crate::{
     api::{
-        self, AnyId, ArchiveStatus, HarnessOperation, Item, ItemId, ListedThread, Operation,
-        ProjectId, Refusal, SnapshotStatus, StoreStatus, ThreadId,
+        self, AnyId, ArchiveStatus, Changes, HarnessOperation, Item, ItemId, ListedThread,
+        Operation, Point, ProjectId, Refusal, SnapshotStatus, StoreStatus, ThreadId,
+        ThreadOperation,
     },
     archive::{Archive, Checks},
     lock::{self, Lock},
@@ -59,6 +61,8 @@ pub struct Store {
     model: RwLock<Option<Model>>,
     path: PathBuf,
     device: String,
+    /// How many operations are in the log, for those who wait for the next.
+    placed: watch::Sender<u64>,
     /// Why the store takes no more records, once it is found damaged.
     damage: Arc<OnceLock<String>>,
     /// It goes last, after the database is closed.
@@ -121,8 +125,10 @@ impl Store {
                 id
             }
         };
+        let model = Model::read(&db)?;
         Ok(Store {
-            model: RwLock::new(Some(Model::read(&db)?)),
+            placed: watch::Sender::new(model.placed()),
+            model: RwLock::new(Some(model)),
             db: Mutex::new(db),
             path,
             device,
@@ -187,7 +193,14 @@ impl Store {
         drop(change);
         model.has_seen(&self.device, next);
         transaction.commit()?;
+        let placed = model.placed();
         *held = Some(model);
+        drop(held);
+        self.placed.send_if_modified(|before| {
+            let is_more = *before != placed;
+            *before = placed;
+            is_more
+        });
         Ok(outcome)
     }
 
@@ -196,51 +209,23 @@ impl Store {
         self.read(|model| Ok(model.threads(project)))
     }
 
+    /// The threads that changed since a point, and the present point.
+    pub fn changes(&self, since: Option<&Point>) -> Result<Changes> {
+        self.read(|model| Ok(model.changes(since)))
+    }
+
     pub fn thread(&self, id: ThreadId) -> Result<Option<api::Thread>> {
         self.read(|model| Ok(model.told(id)))
     }
 
-    pub fn item(&self, id: ItemId) -> Result<Option<Item>> {
-        Ok(self
-            .items(|_| Some(vec![id]))?
-            .and_then(|mut items| items.pop()))
+    /// The ids of the items at an address of a thread; `None` if nothing is there.
+    pub fn items_at(&self, thread: ThreadId, address: Address) -> Result<Option<Vec<ItemId>>> {
+        self.read(|model| Ok(model.items_at(thread, address)))
     }
 
-    /// The items at an address of a thread; `None` if nothing is there, or no turn or item.
-    pub fn items_at(&self, thread: ThreadId, address: Address) -> Result<Option<Vec<Item>>> {
-        self.items(|model| model.items_at(thread, address))
-    }
-
-    /// The items that `choose` names, with their contents. `None` if it names none, or one that is not
-    /// there. While it reads the contents, it holds up no write, and no write holds it up.
-    fn items(
-        &self,
-        choose: impl FnOnce(&Model) -> Option<Vec<ItemId>>,
-    ) -> Result<Option<Vec<Item>>> {
-        let records: Option<Vec<_>> = self.read(|model| {
-            Ok(choose(model).and_then(|ids| {
-                let record = |id: ItemId| {
-                    let (device, sequence_number) = model.record_of(id)?;
-                    Some((id, device.to_owned(), sequence_number))
-                };
-                ids.into_iter().map(record).collect()
-            }))
-        })?;
-        let Some(records) = records else {
-            return Ok(None);
-        };
+    pub fn item_reader(&self) -> Result<ItemReader<'_>> {
         let db = reader(&self.path)?;
-        let mut select = db.prepare(RECORD)?;
-        let mut items = Vec::new();
-        for (id, device, sequence_number) in records {
-            let (kind, body): (String, String) =
-                select.query_row((&device, sequence_number), |row| row.try_into())?;
-            items.push(match Record::read(&kind, &body)?.into_item() {
-                Some(item) => item,
-                None => bail!("Record {sequence_number} of {device} does not make the item {id}."),
-            });
-        }
-        Ok(Some(items))
+        Ok(ItemReader { store: self, db })
     }
 
     /// What `look` finds in the model. It waits for a write under way, and a write waits for it.
@@ -259,6 +244,44 @@ impl Store {
     }
 }
 
+/// Reads one item after another. It holds up no write for longer than it takes to look something up.
+pub struct ItemReader<'a> {
+    store: &'a Store,
+    db: Connection,
+}
+
+/// An item, and the session that it is of, as its harness names it.
+pub struct HeldItem {
+    pub item: Item,
+    pub harness: String,
+    pub key: String,
+}
+
+impl ItemReader<'_> {
+    /// `None` if there is no such item.
+    pub fn read(&self, id: ItemId) -> Result<Option<HeldItem>> {
+        let record = self.store.read(|model| {
+            let record = model.record_of(id);
+            Ok(record.map(|(device, sequence_number)| (device.to_owned(), sequence_number)))
+        })?;
+        let Some((device, sequence_number)) = record else {
+            return Ok(None);
+        };
+        let (kind, body): (String, String) =
+            self.db
+                .query_row(RECORD, (&device, sequence_number), |row| row.try_into())?;
+        let Some((session, item)) = Record::read(&kind, &body)?.into_item() else {
+            bail!("Record {sequence_number} of {device} does not make the item {id}.");
+        };
+        let of = self.store.read(|model| {
+            let of = model.harness_of(session);
+            Ok(of.map(|(harness, key)| (harness.to_owned(), key.to_owned())))
+        })?;
+        let (harness, key) = of.with_context(|| format!("There is no session {session}"))?;
+        Ok(Some(HeldItem { item, harness, key }))
+    }
+}
+
 /// A change to the store under way.
 struct Change<'a> {
     db: &'a Connection,
@@ -271,6 +294,21 @@ impl Change<'_> {
     fn next(&self) -> Result<At> {
         self.model.at(self.writer.device, self.writer.next)
     }
+
+    /// Does and records an operation on a thread. Refused, it changes nothing and says why.
+    fn thread(&mut self, operation: &ThreadOperation) -> Result<Result<(), String>> {
+        let at = self.next()?;
+        let place = match self.model.thread(operation, at) {
+            Ok(place) => place,
+            Err(why) => return Ok(Err(why)),
+        };
+        let record = Record::Operation(record::Operation::of(operation));
+        self.writer.add(&record)?;
+        let operation = operation.id;
+        let placement = Record::Placement(Placement { operation, place });
+        self.writer.add(&placement)?;
+        Ok(Ok(()))
+    }
 }
 
 fn do_and_record(change: &mut Change, operations: &[Operation]) -> Result<Result<(), Refusal>> {
@@ -282,20 +320,19 @@ fn do_and_record(change: &mut Change, operations: &[Operation]) -> Result<Result
         if is_recorded(change.db, change.model, operation, &record)? {
             continue;
         }
-        let at = change.next()?;
-        let place = match operation {
-            Operation::Harness(operation) => change.model.harness(operation, at).map(|()| None),
-            Operation::Thread(operation) => change.model.thread(operation, at).map(Some),
+        let outcome = match operation {
+            Operation::Harness(operation) => {
+                let at = change.next()?;
+                let outcome = change.model.harness(operation, at);
+                if outcome.is_ok() {
+                    change.writer.add(&record)?;
+                }
+                outcome
+            }
+            Operation::Thread(operation) => change.thread(operation)?,
         };
-        let place = match place {
-            Ok(place) => place,
-            Err(error) => return Ok(Err(Refusal { error, done })),
-        };
-        change.writer.add(&record)?;
-        if let (Operation::Thread(operation), Some(place)) = (operation, place) {
-            let operation = operation.id;
-            let placement = Record::Placement(Placement { operation, place });
-            change.writer.add(&placement)?;
+        if let Err(error) = outcome {
+            return Ok(Err(Refusal { error, done }));
         }
     }
     Ok(Ok(()))
@@ -403,6 +440,11 @@ impl Shared {
     /// The store itself, for a thread that may wait for the disk.
     pub fn store(&self) -> Arc<Store> {
         self.store.clone()
+    }
+
+    /// How many operations on threads were done, which tells whoever waits that there is another.
+    pub fn placed(&self) -> watch::Receiver<u64> {
+        self.store.placed.subscribe()
     }
 
     pub async fn status(&self) -> Result<StoreStatus> {

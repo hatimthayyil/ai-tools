@@ -6,10 +6,11 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
+use jiff::Timestamp;
 
 use crate::{
-    api::{HarnessFile, Ingested, NewBytes, Newest, Passage, SessionFile, Span},
+    api::{HarnessFile, Ingested, NewBytes, Newest, Passage, Says, SessionFile},
     archive::{self, Archive},
     store::{
         Store,
@@ -39,7 +40,7 @@ pub trait Readers: Send + Sync + 'static {
     ) -> Result<Vec<Entry>>;
 }
 
-/// One line of a session's file, as far as ingest asks what it says.
+/// One line of a session's file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     /// The byte its line starts at.
@@ -47,8 +48,12 @@ pub struct Entry {
     /// The harness's own id of it, if it has one.
     pub id: Option<EntryId>,
     pub of: Of,
+    /// Its time, if the line tells one.
+    pub time: Option<Timestamp>,
     /// In order; none if it says nothing of a conversation. An entry that its reader cannot tell has one.
     pub parts: Vec<Part>,
+    /// What its reader does not know of it. Ingest records nothing of this.
+    pub notes: Vec<String>,
 }
 
 /// The harness's own id of an entry.
@@ -77,6 +82,8 @@ pub struct Part {
     pub mark: Option<String>,
     /// Whether it opens a turn: a message from the user or from another agent.
     pub opens: bool,
+    /// Ingest records nothing of it.
+    pub says: Says,
 }
 
 /// What ingest is given where the server starts.
@@ -156,7 +163,10 @@ pub fn ingest(
             .next()
             .unwrap_or_default()
             .to_vec(),
-        _ => first_line(store, archive, &file, read)?,
+        _ => archive
+            .reader(store)
+            .first_line(&file, 0)?
+            .map_err(anyhow::Error::msg)?,
     };
     if let Err(why) = readers.check(harness, key, Path::new(path), &first) {
         return Ok(Err(Refused::NotOfSession(format!("{why:#}"))));
@@ -223,28 +233,6 @@ fn may_read<'a>(
         Some(read) => Ok((readers, read)),
         None => Err(Refused::Unread(file.path.clone())),
     })
-}
-
-/// The first line of a file that was read up to `read`, from the archive.
-fn first_line(store: &Store, archive: &Archive, file: &SessionFile, read: u64) -> Result<Vec<u8>> {
-    let mut length = 1 << 16;
-    loop {
-        let span = Span {
-            file: file.clone(),
-            version: 0,
-            from: 0,
-            length: read.min(length),
-        };
-        let mut bytes = archive
-            .read(store, &span)?
-            .context("The archive lost the file's start")?;
-        if let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
-            bytes.truncate(end + 1);
-            return Ok(bytes);
-        }
-        ensure!(length < read, "The archive has no whole line of the file");
-        length *= 16;
-    }
 }
 
 /// Each of the whole lines `bytes`, without its newline, with its entry. An error if the reader left one

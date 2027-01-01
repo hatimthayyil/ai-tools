@@ -43,7 +43,7 @@ impl SessionFile {
 }
 
 /// A run of bytes of a file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Span {
     pub file: SessionFile,

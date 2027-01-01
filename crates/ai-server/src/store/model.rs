@@ -24,8 +24,8 @@ use super::{
     record::{Operation, Record, Wrote},
 };
 use crate::api::{
-    self, AnyId, Aside, HarnessOperation, NotAThreadName, OnThread, ProjectId, ThreadId,
-    ThreadOperation, check_thread_name,
+    self, AnyId, Aside, HarnessOperation, NotAThreadName, OnThread, OperationId, Point, ProjectId,
+    ThreadId, ThreadOperation, check_thread_name,
 };
 
 /// Where a record is.
@@ -44,8 +44,8 @@ pub struct Model {
     sessions: Sessions,
     threads: BTreeMap<Id, Named>,
     pub archived: super::block::Archived,
-    /// How many operations are in the log.
-    placed: u64,
+    /// The log of operations on threads, by their places.
+    log: Vec<Id>,
     pub memory: Memory,
 }
 
@@ -55,6 +55,8 @@ struct Named {
     name: String,
     project: ProjectId,
     thread: Thread,
+    /// The place in the log of the last operation on it. Nothing else changes a thread.
+    changed: u64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -237,7 +239,7 @@ impl Model {
                     bail!("No operation waits for a place in the log.");
                 };
                 ensure!(
-                    placement.operation == operation.id && placement.place == self.placed,
+                    placement.operation == operation.id && placement.place == self.placed(),
                     "It is not the next in the log."
                 );
                 self.thread(&operation.into(), at).map(|_| ())
@@ -319,6 +321,18 @@ impl Model {
         (last.state == State::Open).then(|| self.ids.of(last.id))
     }
 
+    /// The open segments that name a session, each with its thread.
+    pub fn open_segments_of(&self, session: api::SessionId) -> Vec<(ThreadId, api::SegmentId)> {
+        let session = self.ids.known(session);
+        let is_its = |its: &&Segment| its.state == State::Open && Some(its.session_id) == session;
+        let of = |(&thread, named): (&Id, &Named)| {
+            let its = segments(&named.thread).filter(is_its);
+            its.map(|its| (self.ids.of(thread), self.ids.of(its.id)))
+                .collect::<Vec<_>>()
+        };
+        self.threads.iter().flat_map(of).collect()
+    }
+
     /// Does what a harness did, which the record at `at` says. Refused, it changes nothing and says why.
     pub fn harness<C>(&mut self, operation: &HarnessOperation<C>, at: At) -> Result<(), String> {
         self.try_to(|Model { ids, sessions, .. }| {
@@ -354,13 +368,60 @@ impl Model {
     /// Does an operation on a thread, which the record at `at` says, and tells its place in the log.
     /// Refused, it changes nothing and says why.
     pub fn thread(&mut self, operation: &ThreadOperation, at: At) -> Result<u64, String> {
+        let place = self.placed();
         self.try_to(|model| {
-            model.ids.make(operation.id, at)?;
-            model.on_thread(operation.thread, &operation.operation, at)
+            let id = model.ids.make(operation.id, at)?;
+            model.on_thread(operation.thread, &operation.operation, at)?;
+            model.log.push(id);
+            let thread = model.ids.find(operation.thread, at);
+            if let Some(named) = model.threads.get_mut(&thread) {
+                named.changed = place;
+            }
+            Ok(())
         })?;
-        let place = self.placed;
-        self.placed += 1;
         Ok(place)
+    }
+
+    /// How many operations are in the log.
+    pub fn placed(&self) -> u64 {
+        self.log.len() as u64
+    }
+
+    /// The threads that changed since a point, and the present point.
+    pub fn changes(&self, since: Option<&Point>) -> api::Changes {
+        let from = match since {
+            Some(point) => self.place_of(point),
+            None => Some(self.placed()),
+        };
+        let changed = self.threads.iter();
+        let changed = changed.filter(|(_, its)| from.is_none_or(|from| its.changed >= from));
+        api::Changes {
+            point: self.point(),
+            is_whole: from.is_none(),
+            threads: changed.map(|its| self.listed(its)).collect(),
+        }
+    }
+
+    /// Behind the last operation in the log: its place and its id. Another store, or an older copy of this
+    /// one that went on, has another operation there. Before the first operation it is empty.
+    fn point(&self) -> Point {
+        Point(match self.log.last() {
+            Some(last) => format!("{}.{}", self.placed(), self.ids.id(*last)),
+            None => String::new(),
+        })
+    }
+
+    /// The place of the next operation after a point; `None` if the point is none of this log's.
+    fn place_of(&self, Point(text): &Point) -> Option<u64> {
+        if text.is_empty() {
+            // Every log begins there, and whoever has it knows of no thread.
+            return Some(0);
+        }
+        let (place, last) = text.split_once('.')?;
+        let (place, last): (u64, OperationId) = (place.parse().ok()?, last.parse().ok()?);
+        let at = usize::try_from(place).ok()?.checked_sub(1)?;
+        let is_there = self.ids.known(last)? == *self.log.get(at)?;
+        is_there.then_some(place)
     }
 
     /// Takes in what a record of the user's memory says, which is at `at`. Refused, it changes nothing and
@@ -388,6 +449,7 @@ impl Model {
                 name: name.clone(),
                 project: *project,
                 thread: Thread::new(id),
+                changed: 0,
             };
             threads.insert(id, named);
             return Ok(());
@@ -546,12 +608,16 @@ impl Model {
         self.threads
             .iter()
             .filter(|(_, named)| project.is_none_or(|project| named.project == project))
-            .map(|(&id, named)| api::ListedThread {
-                id: self.ids.of(id),
-                project: named.project,
-                name: named.name.clone(),
-            })
+            .map(|its| self.listed(its))
             .collect()
+    }
+
+    fn listed(&self, (&id, named): (&Id, &Named)) -> api::ListedThread {
+        api::ListedThread {
+            id: self.ids.of(id),
+            project: named.project,
+            name: named.name.clone(),
+        }
     }
 
     pub fn told(&self, id: ThreadId) -> Option<api::Thread> {
@@ -563,23 +629,25 @@ impl Model {
         Some(told.thread(named))
     }
 
-    /// The items at an address of a thread: that item, or all of that turn, or of each in the run. `None`
-    /// if the thread does not have all of them, or the address is of a whole branch or sidethread.
+    /// The items at an address of a thread: that item, or all of that turn, branch or sidethread, or of each
+    /// in the run. `None` if the thread does not have all of them.
     pub fn items_at(&self, thread: ThreadId, address: Address) -> Option<Vec<api::ItemId>> {
         let thread = &self.threads.get(&self.ids.known(thread)?)?.thread;
-        let (first, turns, first_item, items) = match address {
-            Address::Branch(_) | Address::Sidethread(_) => return None,
-            Address::Turn(turn) => (turn, 1, 0, None),
-            Address::Turns(run) => (run.first(), run.how_many(), 0, None),
-            Address::Item(item) => (item.turn, 1, item.number, Some(1)),
-            Address::Items(run) => (
-                run.first().turn,
-                1,
-                run.first().number,
-                Some(run.how_many()),
-            ),
+        let (turns, first_item, items) = match address {
+            Address::Branch(count) => (turns_on(thread, Place::Branch(count))?.collect(), 0, None),
+            Address::Sidethread(count) => {
+                let turns = turns_on(thread, Place::Sidethread(count))?;
+                (turns.collect(), 0, None)
+            }
+            Address::Turn(turn) => (turns_at(thread, turn, 1)?, 0, None),
+            Address::Turns(run) => (turns_at(thread, run.first(), run.how_many())?, 0, None),
+            Address::Item(item) => (turns_at(thread, item.turn, 1)?, item.number, Some(1)),
+            Address::Items(run) => {
+                let first = run.first();
+                let turns = turns_at(thread, first.turn, 1)?;
+                (turns, first.number, Some(run.how_many()))
+            }
         };
-        let turns = turns_at(thread, first, turns)?;
         let all = turns.iter().flat_map(|turn| &turn.items);
         let chosen: Vec<_> = all
             .skip(first_item)
@@ -700,13 +768,14 @@ fn parent(name: &str) -> Option<&str> {
 }
 
 fn has_session(thread: &Thread, session: Id) -> bool {
+    segments(thread).any(|segment| segment.session_id == session)
+}
+
+fn segments(thread: &Thread) -> impl Iterator<Item = &Segment> {
     let on_trunk = thread.trunk.iter().map(|landed| &landed.segment);
     let on_stacks = branches(thread).flat_map(|branch| &branch.stack);
     let of_sidethreads = thread.sidethreads.values().map(|its| &its.segment);
-    on_trunk
-        .chain(on_stacks)
-        .chain(of_sidethreads)
-        .any(|segment| segment.session_id == session)
+    on_trunk.chain(on_stacks).chain(of_sidethreads)
 }
 
 /// The branches, the deleted ones too.
@@ -716,26 +785,25 @@ fn branches(thread: &Thread) -> impl Iterator<Item = &Branch> {
 
 /// The turn with this address and those after it, `how_many` in all.
 fn turns_at(thread: &Thread, first: TurnAddress, how_many: usize) -> Option<Vec<&Turn>> {
-    fn take<'a>(
-        turns: impl Iterator<Item = &'a Turn>,
-        first: usize,
-        how_many: usize,
-    ) -> Vec<&'a Turn> {
-        turns.skip(first).take(how_many).collect()
-    }
-    let turns = match first.on {
-        Place::Trunk => take(turns_on_trunk(&thread.trunk), first.number, how_many),
+    let turns = turns_on(thread, first.on)?.skip(first.number);
+    let turns: Vec<_> = turns.take(how_many).collect();
+    (turns.len() == how_many).then_some(turns)
+}
+
+/// The turns that have numbers there, in order; `None` if there is no such branch or sidethread.
+fn turns_on(thread: &Thread, on: Place) -> Option<Box<dyn Iterator<Item = &Turn> + '_>> {
+    Some(match on {
+        Place::Trunk => Box::new(turns_on_trunk(&thread.trunk)),
         Place::Branch(count) => {
             let branch = branches(thread).find(|branch| branch.count == count)?;
-            take(own_turns_of(&thread.trunk, branch), first.number, how_many)
+            Box::new(own_turns_of(&thread.trunk, branch))
         }
         Place::Sidethread(count) => {
             let mut sidethreads = thread.sidethreads.values();
             let sidethread = sidethreads.find(|sidethread| sidethread.count == count)?;
-            take(sidethread.segment.turns.iter(), first.number, how_many)
+            Box::new(sidethread.segment.turns.iter())
         }
-    };
-    (turns.len() == how_many).then_some(turns)
+    })
 }
 
 /// The addresses of every turn of a thread. To ask `ai_core` for each would go through the thread for

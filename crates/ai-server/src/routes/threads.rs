@@ -15,7 +15,8 @@ use axum::{
 
 use super::{Answer, Failed, Shared, failed, failure, found, read};
 use crate::{
-    api::{self, Done, ItemId, Items, OfProject, Operations, ThreadId, Threads},
+    api::{self, Done, ItemId, Items, OfProject, Operations, Portion, ThreadId, Threads, ToldItem},
+    items::{self, Teller},
     store::Store,
 };
 
@@ -81,17 +82,26 @@ async fn thread(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> An
 async fn items(
     State(shared): State<Arc<Shared>>,
     Path((thread, address)): Path<(String, String)>,
+    portion: Result<Query<Portion>, QueryRejection>,
 ) -> Answer<Items> {
     let id: ThreadId = read(&thread)?;
     let at: Address = read(&address)?;
-    let items = shared.store.with(move |store| store.items_at(id, at)).await;
-    found(items.map_err(failed)?.map(|items| Items { items }), || {
-        format!("No turn or item of the thread {id} has the address {address}.")
-    })
+    let Query(portion) = portion.map_err(|e| failure(e.status(), e.body_text()))?;
+    let (setup, archive) = (shared.ingest.clone(), shared.store.archive());
+    let work = move |store: &Store| {
+        let mut teller = Teller::new(&setup, store, &archive)?;
+        items::at(&mut teller, store, (id, at), portion)
+    };
+    let items = shared.store.with(work).await.map_err(failed)?;
+    items
+        .map(Json)
+        .map_err(|missing| failure(StatusCode::NOT_FOUND, missing))
 }
 
-async fn item(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> Answer<api::Item> {
+async fn item(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> Answer<ToldItem> {
     let id: ItemId = read(&id)?;
-    let item = shared.store.with(move |store| store.item(id)).await;
+    let (setup, archive) = (shared.ingest.clone(), shared.store.archive());
+    let work = move |store: &Store| Teller::new(&setup, store, &archive)?.tell(id);
+    let item = shared.store.with(work).await;
     found(item.map_err(failed)?, || format!("There is no item {id}."))
 }

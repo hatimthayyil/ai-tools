@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::memory::MemoryRecord;
 use crate::api::{
-    Aside, Content, HarnessOperation, Item, OnThread, OperationId, ThreadId, ThreadOperation,
+    Aside, Content, HarnessOperation, Item, OnThread, OperationId, SessionId, ThreadId,
+    ThreadOperation,
 };
 
 const MISMATCH: &str = "Its body is not as its kind says";
@@ -140,16 +141,16 @@ impl Record {
         })
     }
 
-    /// The item that it makes, if it makes one.
-    pub fn into_item(self) -> Option<Item> {
+    /// The item that it makes, if it makes one, and the session of that.
+    pub fn into_item(self) -> Option<(SessionId, Item)> {
         let wrote = match self {
             Record::Harness(Wrote { wrote, .. }) => wrote,
-            Record::Aside(aside) => return Some(aside.item),
+            Record::Aside(aside) => return Some((aside.session, aside.item)),
             _ => return None,
         };
         match wrote {
-            HarnessOperation::BeginTurn(turn) => Some(turn.first_item),
-            HarnessOperation::AddItem(item) => Some(item.item),
+            HarnessOperation::BeginTurn(turn) => Some((turn.session, turn.first_item)),
+            HarnessOperation::AddItem(item) => Some((item.session, item.item)),
             HarnessOperation::BeginSession(_) | HarnessOperation::EndTurn(_) => None,
         }
     }
