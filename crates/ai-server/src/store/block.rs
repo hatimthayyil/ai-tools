@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result, bail};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use super::{Change, RECORD, Store, model::At, reader, record::Record};
@@ -196,15 +197,34 @@ impl Store {
         })
     }
 
+    pub fn block_reader(&self) -> Result<BlockReader<'_>> {
+        let db = reader(&self.path)?;
+        Ok(BlockReader { store: self, db })
+    }
+
     /// The last block of the newest version of a file.
     pub fn last_block(&self, file: &SessionFile) -> Result<Option<Block>> {
-        let blocks = self.listed(|archived| {
+        let blocks = self.block_reader()?.listed(|archived| {
             let blocks = &archived.versions(file).last()?.blocks;
             Some(blocks.last().map(|(_, at)| *at).into_iter().collect())
         })?;
         Ok(blocks.and_then(|mut blocks| blocks.pop()))
     }
 
+    /// [`BlockReader::blocks`], for who asks once.
+    pub fn blocks(&self, span: &Span) -> Result<Option<Vec<Block>>> {
+        self.block_reader()?.blocks(span)
+    }
+}
+
+/// Finds the blocks of one range after another, over one connection: to open one takes longer than to find a
+/// block.
+pub struct BlockReader<'a> {
+    store: &'a Store,
+    db: Connection,
+}
+
+impl BlockReader<'_> {
     /// The blocks that hold `span`, in order; `None` if they do not hold all of it.
     pub fn blocks(&self, span: &Span) -> Result<Option<Vec<Block>>> {
         self.listed(|archived| archived.holding(span))
@@ -215,7 +235,7 @@ impl Store {
         &self,
         choose: impl FnOnce(&Archived) -> Option<Vec<At>>,
     ) -> Result<Option<Vec<Block>>> {
-        let records: Option<Vec<(String, u64)>> = self.read(|model| {
+        let records: Option<Vec<(String, u64)>> = self.store.read(|model| {
             let records = choose(&model.archived);
             let name = |at| {
                 let (device, sequence_number) = model.name_of(at);
@@ -226,8 +246,7 @@ impl Store {
         let Some(records) = records else {
             return Ok(None);
         };
-        let db = reader(&self.path)?;
-        let mut select = db.prepare(RECORD)?;
+        let mut select = self.db.prepare(RECORD)?;
         let mut blocks = Vec::new();
         for (device, sequence_number) in records {
             let (kind, body): (String, String) =

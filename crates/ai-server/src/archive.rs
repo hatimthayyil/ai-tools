@@ -270,6 +270,7 @@ impl Archive {
         Reader {
             archive: self,
             store,
+            blocks: None,
             last: None,
             lost: HashMap::new(),
             bytes_read: 0,
@@ -348,6 +349,8 @@ impl Archive {
 pub struct Reader<'a> {
     archive: &'a Archive,
     store: &'a Store,
+    /// From the first block that is looked for.
+    blocks: Option<crate::store::block::BlockReader<'a>>,
     /// Where the block begins and ends in its file, and its bytes.
     last: Option<(Span, Vec<u8>)>,
     /// The blocks that cannot be read, and why, so that none is read again.
@@ -421,7 +424,11 @@ impl Reader<'_> {
                 from: at,
                 length: 1,
             };
-            let block = self.store.blocks(&byte)?.and_then(|mut its| its.pop());
+            let blocks = match &mut self.blocks {
+                Some(blocks) => blocks,
+                none => none.insert(self.store.block_reader()?),
+            };
+            let block = blocks.blocks(&byte)?.and_then(|mut its| its.pop());
             let Some(block) = block else {
                 return Ok(Err(missing(&byte)));
             };
