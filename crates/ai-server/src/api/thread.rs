@@ -21,9 +21,10 @@ pub const ITEMS: &str = "/v1/items";
 pub const LONGEST_ITEMS: usize = 4 << 20;
 
 /// How many bytes of the archive are read to tell the items of one answer at most, but for an item that
-/// takes more by itself: 16 MiB. An item may say far less than its line has, as one with a picture does. The
-/// archive is read in blocks of up to 1 MiB, each of which counts whole. Where this cuts an answer, the
-/// first item of the [`rest`](Items::rest) was read too.
+/// takes more by itself: 16 MiB. The others of its line are told with it, as they are read by then. An item
+/// may say far less than its line has, as one with a picture does. The archive is read in blocks of up to
+/// 1 MiB, each of which counts whole. Where this cuts an answer, the first item of the
+/// [`rest`](Items::rest) was read too.
 pub const LONGEST_READ: u64 = 16 << 20;
 
 /// The query that asks for the threads of one project. Without it, those of every project are told.
