@@ -1,8 +1,10 @@
 {
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     crane.url = "github:ipetkov/crane";
+    # dev pins nixpkgs and rust-overlay, also for the development shell.
     dev.url = "github:hatimthayyil/dev";
+    nixpkgs.follows = "dev/nixpkgs";
+    rust-overlay.follows = "dev/rust-overlay";
   };
 
   outputs =
@@ -11,6 +13,7 @@
       nixpkgs,
       crane,
       dev,
+      rust-overlay,
     }:
     let
       inherit (nixpkgs) lib;
@@ -18,7 +21,16 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          craneLib = crane.mkLib pkgs;
+          # The shell's compiler: dev/envs/rust takes the same channel.
+          craneLib = (crane.mkLib pkgs).overrideToolchain (
+            pkgs:
+            (rust-overlay.lib.mkRustBin { } pkgs.buildPackages).stable.latest.minimal.override {
+              extensions = [
+                "clippy"
+                "rustfmt"
+              ];
+            }
+          );
           inherit (import ./nix/build.nix { inherit lib craneLib; })
             common
             cargoArtifacts
