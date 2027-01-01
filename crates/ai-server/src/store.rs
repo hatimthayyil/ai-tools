@@ -214,6 +214,7 @@ impl Store {
         self.read(|model| Ok(model.changes(since)))
     }
 
+    /// The thread, but for the folder of its latest session, which the archive tells and not the records.
     pub fn thread(&self, id: ThreadId) -> Result<Option<api::Thread>> {
         self.read(|model| Ok(model.told(id)))
     }

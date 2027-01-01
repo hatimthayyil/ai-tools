@@ -694,6 +694,7 @@ impl Model {
         let named = self.threads.get(&self.ids.known(id)?)?;
         let told = Told {
             ids: &self.ids,
+            sessions: &self.sessions,
             addresses: addresses(&named.thread),
         };
         Some(told.thread(named))
@@ -842,10 +843,22 @@ fn has_session(thread: &Thread, session: Id) -> bool {
 }
 
 fn segments(thread: &Thread) -> impl Iterator<Item = &Segment> {
+    let of_sidethreads = thread.sidethreads.values().map(|its| &its.segment);
+    segments_of_branches(thread).chain(of_sidethreads)
+}
+
+/// Those on the trunk and on the branches.
+fn segments_of_branches(thread: &Thread) -> impl Iterator<Item = &Segment> {
     let on_trunk = thread.trunk.iter().map(|landed| &landed.segment);
     let on_stacks = branches(thread).flat_map(|branch| &branch.stack);
-    let of_sidethreads = thread.sidethreads.values().map(|its| &its.segment);
-    on_trunk.chain(on_stacks).chain(of_sidethreads)
+    on_trunk.chain(on_stacks)
+}
+
+/// The session of the segment of a branch that was opened last: ids are numbered in the order of the records
+/// that make them.
+fn latest_session(thread: &Thread) -> Option<Id> {
+    let latest = segments_of_branches(thread).max_by_key(|segment| segment.id)?;
+    Some(latest.session_id)
 }
 
 /// The branches, the deleted ones too.
@@ -901,6 +914,7 @@ fn addresses(thread: &Thread) -> HashMap<Id, Vec<String>> {
 /// A thread's parts as the server tells them.
 struct Told<'a> {
     ids: &'a Ids,
+    sessions: &'a Sessions,
     addresses: HashMap<Id, Vec<String>>,
 }
 
@@ -931,7 +945,17 @@ impl Told<'_> {
                 .map(|b| self.branch(b))
                 .collect(),
             sidethreads,
+            latest_session: latest_session(thread).and_then(|id| self.latest_session(id)),
         }
+    }
+
+    fn latest_session(&self, id: Id) -> Option<api::LatestSession> {
+        Some(api::LatestSession {
+            id: self.ids.of(id),
+            harness: self.sessions.get(id)?.harness.clone(),
+            // The archive tells it.
+            folder: None,
+        })
     }
 
     fn branch(&self, branch: &Branch) -> api::Branch {

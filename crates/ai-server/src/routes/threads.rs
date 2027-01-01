@@ -16,6 +16,7 @@ use axum::{
 use super::{Answer, Failed, Shared, failed, failure, found, read};
 use crate::{
     api::{self, Done, ItemId, Items, OfProject, Operations, Portion, ThreadId, Threads, ToldItem},
+    ingest,
     items::{self, Teller},
     store::Store,
 };
@@ -73,7 +74,16 @@ async fn threads(
 
 async fn thread(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> Answer<api::Thread> {
     let id: ThreadId = read(&id)?;
-    let thread = shared.store.with(move |store| store.thread(id)).await;
+    let (setup, archive) = (shared.ingest.clone(), shared.store.archive());
+    let work = move |store: &Store| {
+        let mut thread = store.thread(id)?;
+        let latest = thread.as_mut().and_then(|its| its.latest_session.as_mut());
+        if let Some(latest) = latest {
+            latest.folder = ingest::began_in(&setup, store, &archive, &latest.harness, latest.id);
+        }
+        Ok(thread)
+    };
+    let thread = shared.store.with(work).await;
     found(thread.map_err(failed)?, || {
         format!("There is no thread {id}.")
     })

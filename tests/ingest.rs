@@ -10,7 +10,10 @@ use std::{
 };
 
 use ai_server::{
-    api::{Says, ToldItem},
+    api::{
+        BranchId, OnThread, Operation, OperationId, ProjectId, Says, SegmentId, ThreadId,
+        ThreadOperation, ToldItem,
+    },
     client::Client,
 };
 use rusqlite::Connection;
@@ -346,5 +349,64 @@ fn the_store_of_the_users_own_home_takes_no_session() {
         let why = common::stderr(&refused);
         assert!(why.contains("your own home"), "{why}");
         assert!(is_empty(&root.join("home/.ai")));
+    }
+}
+
+/// Each harness writes the folder in a form of its own. Another than the session's would have whoever goes on
+/// with its thread work in the wrong one.
+#[test]
+fn a_thread_tells_the_folder_that_the_session_of_each_harness_began_in() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let _server = Server::start(ai(root));
+    let client = Client::new(&root.join("moved/.ai")).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (harness, session, file, folder) in [
+        ("claude", "plain", "plain.jsonl", "/home/user/project"),
+        // Its last turn is in a folder of that one.
+        ("codex", "resume", "resume.jsonl", "/work/app"),
+        (
+            "pi",
+            "019d1e7c-5a00-7000-8000-00000000a1f0",
+            "plain.jsonl",
+            "/work/app",
+        ),
+    ] {
+        let file = fixtures.join(harness).join(file);
+        common::ok(&ingest(ai(root), harness, session, &file).output().unwrap());
+        let sessions = client.archived_sessions(LIMIT).unwrap();
+        let its = sessions.iter().find(|its| its.harness == harness).unwrap();
+        let (thread, branch) = (ThreadId::new(), BranchId::new());
+        let operations = [
+            OnThread::NewThread {
+                name: "main".to_owned(),
+                project: ProjectId::new(),
+            },
+            OnThread::StartBranch {
+                branch,
+                name: String::new(),
+            },
+            OnThread::OpenSegment {
+                branch,
+                session: its.files[0].file.session,
+                segment: SegmentId::new(),
+            },
+        ];
+        let operations = operations.map(|operation| {
+            Operation::Thread(ThreadOperation {
+                id: OperationId::new(),
+                thread,
+                operation,
+            })
+        });
+        client.operate(operations.into(), LIMIT).unwrap();
+        let latest = client.thread(thread, LIMIT).unwrap().latest_session;
+        let latest = latest.unwrap();
+        assert_eq!(latest.harness, harness);
+        assert_eq!(
+            latest.folder.as_deref(),
+            Some(Path::new(folder)),
+            "{harness}"
+        );
     }
 }

@@ -1,5 +1,8 @@
 //! What the server tells of a thread: its model as `ai_core::thread` defines it, by permanent ids and
-//! with the addresses, and without the contents of items; and its items, as they are and in a form to read.
+//! with the addresses, and without the contents of items; its latest session; and its items, as they are and
+//! in a form to read.
+
+use std::path::PathBuf;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -148,6 +151,19 @@ pub struct Thread {
     pub deleted_branches: Vec<Branch>,
     /// By count.
     pub sidethreads: Vec<Sidethread>,
+    /// Null where no segment of a branch or of the trunk names one.
+    pub latest_session: Option<LatestSession>,
+}
+
+/// The session of a thread's segment that was opened last, of those on its trunk and its branches, the
+/// deleted ones too. That of a sidethread is a subagent's or a fork's, and is none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LatestSession {
+    pub id: SessionId,
+    pub harness: String,
+    /// The folder that it began in, as the first lines of its file in the archive tell it. Null where they
+    /// tell none in the first 4 MiB or cannot be read, or the session was never read in.
+    pub folder: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

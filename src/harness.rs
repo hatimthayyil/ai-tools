@@ -191,6 +191,10 @@ pub trait Adapter {
     /// `None` when it records none.
     fn ran_in(&self, path: &Path) -> Result<Option<PathBuf>>;
 
+    /// The folder a session began in, as `lines`, the first whole lines of its file, record it; `None`
+    /// when they record none.
+    fn began_in(&self, lines: &[u8]) -> Option<PathBuf>;
+
     /// How ai starts and resumes its sessions; `None` for a harness whose sessions ai can neither
     /// start nor resume, so that a command refuses one before it changes anything.
     fn launcher(&self) -> Option<&dyn Launcher>;

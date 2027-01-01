@@ -4,13 +4,13 @@
 //!
 //! The bytes are read by the harness's own reader, which `ai` hands the server as its [`Readers`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
 use jiff::Timestamp;
 
 use crate::{
-    api::{HarnessFile, Ingested, NewBytes, Newest, Passage, Says, SessionFile},
+    api::{HarnessFile, Ingested, NewBytes, Newest, Passage, Says, SessionFile, SessionId, Span},
     archive::{self, Archive},
     store::{
         Store,
@@ -38,7 +38,15 @@ pub trait Readers: Send + Sync + 'static {
         bytes: &[u8],
         from: u64,
     ) -> Result<Vec<Entry>>;
+
+    /// The folder that a session began in, as `lines`, the first whole lines of its file, tell it. `None` if
+    /// they tell none, or the harness has no reader.
+    fn began_in(&self, harness: &str, lines: &[u8]) -> Option<PathBuf>;
 }
+
+/// How many bytes of a session's file are read for the folder that it began in: most tell it in the first
+/// few lines, and where those do not, more are read, once. A line with a picture can come before.
+const BEGINNINGS: [u64; 2] = [64 << 10, 4 << 20];
 
 /// One line of a session's file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,10 +154,7 @@ pub fn ingest(
     if new.from != read {
         return Ok(Err(Refused::NotNext(read)));
     }
-    let bytes = &bytes[..bytes
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |at| at + 1)];
+    let bytes = whole_lines(bytes);
     if bytes.is_empty() {
         return Ok(Ok(Ingested {
             to: read,
@@ -213,6 +218,53 @@ pub fn read_of(
     }
     let file = SessionFile::of(session_of(&file.harness, &file.key));
     archive.newest(store, &file).map(Ok)
+}
+
+/// The folder that the session `id` of `harness` began in, told from what was read of its file. `None` if its
+/// first lines tell none, or if the session was never read. Whatever keeps the lines from being read is no
+/// error, as a thread is told without the folder; those before it are used.
+pub fn began_in(
+    setup: &Setup,
+    store: &Store,
+    archive: &Archive,
+    harness: &str,
+    id: SessionId,
+) -> Option<PathBuf> {
+    let Setup::Reads(readers) = setup else {
+        return None;
+    };
+    let file = SessionFile::of(id);
+    let read = store.read_to(&file).ok()??;
+    let mut archived = archive.reader(store);
+    let mut bytes = Vec::new();
+    for most in BEGINNINGS {
+        let from = bytes.len() as u64;
+        let length = read.min(most) - from;
+        if length == 0 {
+            break;
+        }
+        let span = Span {
+            file: file.clone(),
+            version: 0,
+            from,
+            length,
+        };
+        let is_whole = matches!(archived.read_into(&mut bytes, &span), Ok(Ok(())));
+        let folder = readers.began_in(harness, whole_lines(&bytes));
+        if folder.is_some() {
+            return folder;
+        }
+        if !is_whole {
+            break;
+        }
+    }
+    None
+}
+
+/// `bytes` up to the end of the last line that is whole.
+fn whole_lines(bytes: &[u8]) -> &[u8] {
+    let last = bytes.iter().rposition(|byte| *byte == b'\n');
+    &bytes[..last.map_or(0, |at| at + 1)]
 }
 
 /// The readers, and how far the file was read.

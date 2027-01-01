@@ -74,6 +74,10 @@ impl Readers for Adapters {
             .map(|e| entry(harness, key, e))
             .collect())
     }
+
+    fn began_in(&self, harness: &str, lines: &[u8]) -> Option<PathBuf> {
+        harness.parse::<Harness>().ok()?.adapter().began_in(lines)
+    }
 }
 
 /// What the server asks of an entry of the file of `harness`'s session `key`.
