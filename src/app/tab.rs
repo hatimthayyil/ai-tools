@@ -34,7 +34,6 @@ use datastar::{
     consts::ElementPatchMode,
     prelude::{PatchElements, PatchSignals},
 };
-use jiff::Timestamp;
 use maud::Html;
 use serde::Deserialize;
 use serde_json::json;
@@ -70,8 +69,6 @@ const EVENTS: usize = 4;
 /// The tabs of all pages, as the server's routes share them.
 pub struct Tabs {
     homes: Homes,
-    /// When the index was read. The machine has the rest of it.
-    read: Timestamp,
     /// A name of this start of the server. A page can be left open from an earlier one, whose tabs had
     /// the same numbers.
     name: String,
@@ -113,7 +110,6 @@ impl Tabs {
         };
         Tabs {
             homes,
-            read: index.read,
             name: format!("{:x}", index.read.as_nanosecond()),
             began: Instant::now(),
             state: Mutex::new(Inner {
@@ -230,7 +226,7 @@ impl Tabs {
         let mut events = Vec::new();
         let is_opened = before.is_none_or(|b| b.open != view.open);
         if is_opened || before.is_none_or(|b| b.index != view.index) {
-            let sidebar = page::sidebar(view, Some(&self.read));
+            let sidebar = page::sidebar(view);
             events.push(elements(sidebar, ElementPatchMode::Outer));
         }
         if is_opened {
