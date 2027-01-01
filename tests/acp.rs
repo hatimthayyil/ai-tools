@@ -158,16 +158,21 @@ fn inside_a_session_of_a_harness_none_is_driven() {
         ("CODEX_THREAD_ID", "codex"),
         ("PI_SESSION_ID", "pi"),
     ] {
-        let o = common::ai(tmp.path())
-            .env("PATH", tmp.path())
-            .env(mark, "1")
-            .args(["acp", "prompt", "claude", "hi"])
-            .output()
-            .unwrap();
-        assert!(!o.status.success());
-        let said = common::stderr(&o);
-        let why = format!("inside a session of {harness}.");
-        assert!(said.contains(&why), "{said}");
+        for command in [
+            &["acp", "prompt", "claude", "hi"][..],
+            &["conversation", "list"],
+        ] {
+            let o = common::ai(tmp.path())
+                .env("PATH", tmp.path())
+                .env(mark, "1")
+                .args(command)
+                .output()
+                .unwrap();
+            assert!(!o.status.success());
+            let said = common::stderr(&o);
+            let why = format!("inside a session of {harness}.");
+            assert!(said.contains(&why), "{said}");
+        }
     }
     assert!(!tmp.path().join("started").exists());
 }
