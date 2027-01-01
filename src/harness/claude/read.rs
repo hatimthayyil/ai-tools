@@ -2080,6 +2080,8 @@ mod tests {
         ] {
             assert_eq!(user(true, Value::Null, begins), "silent", "{begins}");
         }
+        let fold = crate::harness::claude::hook::INSTRUCTIONS;
+        assert_eq!(user(true, Value::Null, fold), "silent", "ai's own request");
         for is_meta in [false, true] {
             let go_on = json!({"kind": "auto-continuation"});
             assert_eq!(user(is_meta, go_on, "Go."), "silent");

@@ -182,12 +182,20 @@ fn completion_of_move_offers_projects_then_their_threads() {
 }
 
 #[test]
-fn completion_offers_every_harness_for_harness() {
+fn completion_offers_claude_to_start_and_every_harness_to_read() {
     let p = Project::new();
     for words in [
         &["thread", "resume", "dev", "--harness", ""][..],
         &["resume", "--harness", ""],
-        &["thread", "attach", "--harness", ""],
+        &["init", "--harness", ""],
+        &["thread", "hook", "c"],
+    ] {
+        assert_eq!(p.offered(words), ["claude"], "{words:?}");
+    }
+    for words in [
+        &["thread", "attach", "--harness", ""][..],
+        &["thread", "sync", "--harness", ""],
+        &["thread", "ingest", "--harness", ""],
         &["view", "--harness", ""],
     ] {
         assert_eq!(p.offered(words), ["claude", "codex", "pi"], "{words:?}");

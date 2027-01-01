@@ -739,7 +739,7 @@ fn the_harness_of_a_first_session_is_the_latest_files_and_its_name_is_checked_wh
     assert_eq!(
         shown(first(&t).unwrap_err()),
         format!(
-            "{}:3: thread.harness: 'gemini' is not a harness ai knows: claude, codex or pi.",
+            "{}:3: thread.harness: 'gemini' is not a harness ai knows. Only claude works here.",
             pretty(&private)
         )
     );

@@ -143,7 +143,7 @@ fn codex_diverts(name: &str) -> bool {
 /// `path` is what an error calls the `PATH`.
 fn command(harness: Harness, path: &str) -> Result<Command> {
     let Some(adapter) = adapter(harness) else {
-        bail!("ai does not drive {harness} through the Agent Client Protocol yet.");
+        bail!("ai does not drive {harness} through the Agent Client Protocol.");
     };
     let Some(installed) = on_path(harness.name()) else {
         bail!("{harness} is not on {path}, and ai runs the one that is installed there.");

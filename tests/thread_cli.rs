@@ -18,7 +18,7 @@ use std::{
 use ai_tools::{
     backup,
     file::human,
-    harness::{Harness, hook},
+    harness::claude::hook,
     project::Project,
     repo,
     settings_file::Homes,
@@ -541,7 +541,7 @@ fn no_thread(o: Output) {
 
 /// The instructions for a fold's handoff that ai answers Claude Code's `Fold` with.
 fn instructions() -> String {
-    hook::instructions(Harness::Claude.adapter().hook().unwrap())
+    hook::INSTRUCTIONS.into()
 }
 
 /// The answer to a fold of a session attached to no thread: the instructions for its handoff,
@@ -731,11 +731,16 @@ fn a_hook_that_cannot_read_its_event_exits_1_saying_why() {
                     .output()
                     .unwrap()
             },
-            &format!("ai answers no hook of {harness} yet.\n"),
+            &format!("ai thread hook answers Claude Code's hooks only, and none of {harness}.\n"),
         );
     }
     let o = s.ai(&["hook", "gemini"]);
     assert_eq!(code(&o), 2, "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("Only claude works here."),
+        "{}",
+        stderr(&o)
+    );
 }
 
 #[test]
@@ -3773,22 +3778,21 @@ fn resume_without_a_name_resumes_the_default_thread() {
     );
 }
 
-/// How `ai thread resume dev` refuses to start a Codex session, until it can: `from`, where Codex
+/// How `ai thread resume dev` refuses to start a Codex session: `from`, where Codex
 /// came from, then the command that starts a Claude Code session instead, with `--new` when
 /// `new`.
 fn no_codex_start(from: &str, new: bool) -> String {
     let new = if new { " --new" } else { "" };
     format!(
-        "{from}. ai thread cannot start codex sessions yet. Start a session in another harness: \
+        "{from}. ai thread resume runs Claude Code sessions only. Name claude instead: \
          ai thread resume dev{new} --harness claude\n"
     )
 }
 
-/// How `ai thread resume dev` refuses to continue dev's newest session, a Codex one, until it
-/// can.
-const NO_CODEX_RESUME: &str = "Thread dev's newest session is a codex one. ai thread cannot \
-                               resume codex sessions yet. Start a new session from the thread's \
-                               view: ai thread resume dev --harness claude\n";
+/// How `ai thread resume dev` refuses to continue dev's newest session, a Codex one.
+const NO_CODEX_RESUME: &str = "Thread dev's newest session is a codex one. ai thread resume runs \
+                               Claude Code sessions only. Start a new one from the thread's view: \
+                               ai thread resume dev --harness claude\n";
 
 /// A thread with no session to continue starts in the harness `--harness` names, else the one
 /// `[thread] harness` names, the project's over the user's; with neither it is refused, naming
@@ -3858,7 +3862,7 @@ fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_no
     let o = s.ai(&["resume", "dev", "--harness", "gemini"]);
     assert_eq!(code(&o), 2);
     assert!(
-        stderr(&o).contains("'gemini' is not a harness ai knows: claude, codex or pi."),
+        stderr(&o).contains("'gemini' is not a harness ai knows. Only claude works here."),
         "{}",
         stderr(&o)
     );
@@ -3891,7 +3895,7 @@ fn a_threads_first_session_starts_in_the_harness_named_else_the_settings_else_no
     refused(
         &["resume", "dev"],
         &format!(
-            "{}:5: thread.harness: 'gemini' is not a harness ai knows: claude, codex or pi.\n",
+            "{}:5: thread.harness: 'gemini' is not a harness ai knows. Only claude works here.\n",
             toml.display()
         ),
     );
@@ -3933,7 +3937,7 @@ fn resume_goes_on_in_the_newest_sessions_harness_until_harness_names_another() {
         assert!(!s.root.join("out/argv").exists(), "{args:?} started none");
     };
 
-    // The Codex session is the newest, and ai cannot continue one yet: the refusal says whose
+    // The Codex session is the newest, and ai continues none: the refusal says whose
     // the session is, and the session stays detached.
     refused(&["resume", "dev"], NO_CODEX_RESUME);
     assert!(!binding("codex", CODEX_SESSION).is_attached());
@@ -4020,7 +4024,7 @@ fn a_newest_session_of_a_harness_this_ai_does_not_know_is_not_continued() {
         fails(
             s.ai(args),
             "Thread dev's newest session is a gemini one, a harness this ai does not know. Start a \
-             new session in one it can run: ai thread resume dev --harness claude\n",
+             Claude Code session from the thread's view: ai thread resume dev --harness claude\n",
         );
     }
     assert!(!s.root.join("out/argv").exists(), "nothing started");
@@ -4036,7 +4040,7 @@ fn a_newest_session_of_a_harness_this_ai_does_not_know_is_not_continued() {
     assert_eq!(s.argv()[0], "--session-id");
 }
 
-/// A newest session of a harness ai cannot resume is refused before its files are looked at:
+/// A newest session of another harness than Claude Code is refused before its files are looked at:
 /// `--restore` puts nothing back, and a damaged or missing file gets the refusal, not advice
 /// that ends in it.
 #[test]
@@ -5167,7 +5171,7 @@ fn a_line_still_over_the_limit_fails_and_is_not_stored() {
 fn a_failed_line_stops_compaction_and_a_new_session() {
     let s = Sandbox::new();
     let ends = failing(&s, 20);
-    // A harness ai cannot start is refused before a line is asked for: nothing is written,
+    // Another harness than Claude Code is refused before a line is asked for: nothing is written,
     // committed or bound.
     let ai = s.homes().repo;
     let before = git(&ai, &["log", "--format=%H"]);

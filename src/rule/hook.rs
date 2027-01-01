@@ -52,7 +52,11 @@ pub fn answer(harness: &str, homes: Result<Homes>, input: &[u8]) -> String {
             }
         },
         other => {
-            json!({"systemMessage": format!("ai answers no rule hook of {} yet.", flat(other))})
+            let none = format!(
+                "ai rule hook answers Claude Code's hook only, and none of {}.",
+                flat(other)
+            );
+            json!({"systemMessage": none})
         }
     };
     format!("{answer}\n")

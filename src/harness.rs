@@ -1,15 +1,13 @@
 //! The agent harnesses ai works with, Claude Code, Codex and Pi. [`Harness`] is which one, and
 //! [`Adapter`] is everything ai asks of one: the variables it sets in the sessions it runs, where
-//! it keeps their transcripts and how to read them, which of its sessions run and what they are
-//! named, through its [`Launcher`] if ai can run its sessions, how it starts and resumes one,
-//! and through its [`Hook`] if ai answers its hooks, how their input is read and their answer
-//! written ([`hook`]). Each harness answers in its own module.
+//! it keeps their transcripts and how to read them, and which of its sessions run. Each harness
+//! answers in its own module. ai runs a thread's sessions in Claude Code, and answers the hooks of
+//! its plugin there: [`claude`] holds how.
 //! [`detect`] tells which harness's session runs this process, from what each reads of the
 //! environment.
 
-mod claude;
+pub mod claude;
 pub(crate) mod codex;
-pub mod hook;
 mod notes;
 mod pi;
 
@@ -19,14 +17,13 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::Command,
     str::FromStr,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use jiff::Timestamp;
 
-use self::{claude::Claude, codex::Codex, hook::Hook, pi::Pi};
+use self::{claude::Claude, codex::Codex, pi::Pi};
 use crate::thread::model::{Entry, Item, Reading, Transcript};
 #[cfg(test)]
 use crate::thread::model::{Says, What};
@@ -67,14 +64,6 @@ impl Harness {
         }
     }
 
-    /// Every harness whose sessions ai can start and resume, in the order of [`Harness::ALL`].
-    pub(crate) fn runnable() -> Vec<Harness> {
-        Harness::ALL
-            .into_iter()
-            .filter(|h| h.adapter().launcher().is_some())
-            .collect()
-    }
-
     /// What answers for it: the one place a harness is matched to its module.
     pub fn adapter(self) -> &'static dyn Adapter {
         match self {
@@ -104,10 +93,23 @@ impl FromStr for Harness {
     }
 }
 
+/// The harness of that name, where only Claude Code works, as where a thread's session starts: an
+/// unknown name is answered with the one that does. Another harness is given too, for its caller to
+/// refuse and say why.
+pub fn only_claude(name: &str) -> Result<Harness> {
+    let known = Harness::ALL.into_iter().find(|h| h.name() == name);
+    known.with_context(|| {
+        format!(
+            "'{name}' is not a harness ai knows. Only {} works here.",
+            Harness::Claude
+        )
+    })
+}
+
 /// Everything ai asks of a harness. None of it has a default: a harness states every answer.
 /// An answer learns of the process ai runs in only from its arguments: the environment through an
-/// [`Env`], a folder as a path. A program an answer runs, or returns the [`Command`] of, is the
-/// exception: it inherits the environment of ai itself, changed only where the answer says.
+/// [`Env`], a folder as a path. A program an answer runs is the exception: it inherits the
+/// environment of ai itself, changed only where the answer says.
 pub trait Adapter {
     /// Whether the environment, read through `var`, says this process runs under it.
     fn present(&self, var: Env) -> bool;
@@ -177,9 +179,6 @@ pub trait Adapter {
     /// tell.
     fn went_on_in(&self, path: &Path) -> Vec<Onward>;
 
-    /// How ai names its sessions; `None` for a harness whose sessions ai gives no name.
-    fn naming(&self) -> Option<&dyn Naming>;
-
     /// Its sessions that run on this machine, by id, each with its name if the harness tells
     /// one. The harness is asked under ai's own environment, which `var` reads, and under each
     /// of `configs`, the configuration folders its sessions were started under.
@@ -192,14 +191,6 @@ pub trait Adapter {
     /// The folder a session began in, as `lines`, the first whole lines of its file, record it; `None`
     /// when they record none.
     fn began_in(&self, lines: &[u8]) -> Option<PathBuf>;
-
-    /// How ai starts and resumes its sessions; `None` for a harness whose sessions ai can neither
-    /// start nor resume, so that a command refuses one before it changes anything.
-    fn launcher(&self) -> Option<&dyn Launcher>;
-
-    /// How `ai thread hook` reads its hooks' input and answers them; `None` for a harness whose
-    /// hooks ai does not answer.
-    fn hook(&self) -> Option<&dyn Hook>;
 
     /// Tells the words of another agent from what the harness put around them in `message`, a message
     /// from an agent as the store keeps it. A reader wants the words; the rest is for the model.
@@ -292,57 +283,6 @@ impl fmt::Display for Several {
 }
 
 impl std::error::Error for Several {}
-
-/// How ai names the sessions of a harness whose sessions it names. A session goes by its thread's
-/// address, the name other sessions send it messages by: one ai starts or resumes is given it
-/// ([`Launch::name`]), and one that runs keeps the name it has until the user names it again.
-pub trait Naming {
-    /// `address` as the name of a session; an error if the harness would cut it.
-    fn name<'a>(&self, address: &'a str) -> Result<&'a str>;
-
-    /// What the user types in a running session of the harness to name it `address`.
-    fn renaming(&self, address: &str) -> String;
-}
-
-/// How ai starts and resumes the sessions of a harness whose sessions it can run. Neither
-/// answer changes anything: the command it returns does, once it runs.
-pub trait Launcher {
-    /// A new session as `launch` says, about to run, its transcript under the folder `var` names
-    /// for the harness.
-    fn start(&self, var: Env, launch: &Launch) -> Result<Start>;
-
-    /// The command that runs `session` again, as `launch` says.
-    fn resume(&self, session: &str, launch: &Launch) -> Result<Command>;
-}
-
-/// How a thread's session runs, new or resumed.
-pub struct Launch<'a> {
-    /// The folder it runs in.
-    pub dir: &'a Path,
-    /// Its name, as [`Naming::name`] gave it; `None` for a harness whose sessions ai gives no
-    /// name.
-    pub name: Option<&'a str>,
-    /// The thread's instructions, added to the harness's own.
-    pub instructions: Option<&'a str>,
-    /// The user's arguments for the harness, last, so that theirs win.
-    pub args: &'a [String],
-    /// The folder for its temporary files; `None` leaves them where its environment says.
-    pub tmp: Option<&'a Path>,
-}
-
-/// A session about to run: the command that runs it, and the session to attach before it does.
-pub struct Start {
-    pub command: Command,
-    pub session: Started,
-}
-
-/// A new session as its harness makes it known: its id, and the transcript it is written to when
-/// the harness tells the path before it writes the file; `None` for a harness that names it only
-/// once the session has begun, whose hooks then name it ([`hook::Event::transcript`]).
-pub struct Started {
-    pub session: String,
-    pub transcript: Option<PathBuf>,
-}
 
 /// Reads the file at `path` into `files`, by its path in `parent`; a folder, when
 /// `allow_directory`, with every file under it. Nothing at `path` adds nothing, and neither does a

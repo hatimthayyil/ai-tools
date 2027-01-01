@@ -2,7 +2,7 @@
 //! it keeps a session's transcript, one rollout file per session under `sessions/YYYY/MM/DD/`,
 //! how to read one, every record of it ([`entries`]) and what a thread takes of it ([`read`]),
 //! which of its sessions run on this machine, and the rules by which Codex runs commands of ai
-//! outside its sandbox ([`rules`]). ai can neither start nor resume a Codex session.
+//! outside its sandbox ([`rules`]).
 
 mod entries;
 mod read;
@@ -20,7 +20,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    harness::{Adapter, Env, Framed, Launcher, Naming, Onward, hook::Hook, last_model},
+    harness::{Adapter, Env, Framed, Onward, last_model},
     thread::model::{Entry, Item, Reading, Transcript},
 };
 
@@ -139,11 +139,6 @@ impl Adapter for Codex {
         Vec::new()
     }
 
-    /// None: ai starts no Codex session, so it gives none a name to keep.
-    fn naming(&self) -> Option<&dyn Naming> {
-        None
-    }
-
     /// The sessions a Codex process has open for writing on this machine, working or idle,
     /// by session id: those whose lock is held ([`held`]) under the home folder ai's own
     /// environment names, read through `var` ([`home`]), and under each of `configs`, the home
@@ -176,16 +171,6 @@ impl Adapter for Codex {
                 .filter(|d| !d.is_empty())?;
             (record["type"] == "session_meta").then(|| cwd.into())
         })
-    }
-
-    /// None: ai knows no way to start or resume a Codex session yet.
-    fn launcher(&self) -> Option<&dyn Launcher> {
-        None
-    }
-
-    /// None: ai does not read Codex's hook input yet.
-    fn hook(&self) -> Option<&dyn Hook> {
-        None
     }
 
     /// Whole: ai knows of nothing that Codex puts around one.

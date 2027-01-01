@@ -1,7 +1,6 @@
 //! Pi, `pi`: the variables it sets in the commands its sessions run, its agent folder, where in
 //! it it keeps a session's file, `sessions/--<folder>--/<stamp>_<session>.jsonl`, and how to read
-//! one ([`read`]). ai can neither start nor resume a Pi session yet, and answers none of its
-//! events.
+//! one ([`read`]).
 
 mod read;
 
@@ -14,7 +13,7 @@ use std::{
 use anyhow::Result;
 
 use crate::{
-    harness::{Adapter, Env, Framed, Launcher, Naming, Onward, hook::Hook, last_model},
+    harness::{Adapter, Env, Framed, Onward, last_model},
     thread::model::{Entry, Item, Reading, Transcript},
 };
 
@@ -133,11 +132,6 @@ impl Adapter for Pi {
         Vec::new()
     }
 
-    /// None: ai starts no Pi session, so it gives none a name to keep.
-    fn naming(&self) -> Option<&dyn Naming> {
-        None
-    }
-
     /// None: Pi keeps no list of the sessions that run and no lock while one does, so ai cannot
     /// tell that a Pi session runs.
     fn running(&self, _var: Env, _configs: &[PathBuf]) -> Result<BTreeMap<String, Option<String>>> {
@@ -155,16 +149,6 @@ impl Adapter for Pi {
         let header: serde_json::Value = serde_json::from_slice(header).ok()?;
         let cwd = header["cwd"].as_str().filter(|d| !d.is_empty())?;
         (header["type"] == "session").then(|| cwd.into())
-    }
-
-    /// None: ai knows no way to start or resume a Pi session yet.
-    fn launcher(&self) -> Option<&dyn Launcher> {
-        None
-    }
-
-    /// None: ai answers no event of Pi's yet.
-    fn hook(&self) -> Option<&dyn Hook> {
-        None
     }
 
     /// Whole: ai knows of nothing that Pi puts around one.

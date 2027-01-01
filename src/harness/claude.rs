@@ -1,9 +1,10 @@
 //! Claude Code: the variables it sets in the sessions it runs, its configuration folder, where
 //! in it it keeps a session's transcript and how to read one ([`read`]), the sessions it runs
-//! on this machine, the names it keeps, and how it starts and resumes a session.
+//! on this machine, the names it keeps, how ai starts and resumes a session in it, and how ai
+//! answers the hooks of its plugin ([`hook`]).
 
 mod frame;
-mod hook;
+pub mod hook;
 mod read;
 
 use std::{
@@ -20,10 +21,7 @@ use serde_json::Value;
 
 use crate::{
     command,
-    harness::{
-        Adapter, Env, Framed, Launch, Launcher, Naming, Onward, Start, Started, hook::Hook,
-        last_model,
-    },
+    harness::{Adapter, Env, Framed, Onward, last_model},
     thread::model::{Entry, Item, Reading, Transcript},
 };
 
@@ -129,11 +127,6 @@ impl Adapter for Claude {
         read::went_on_in(path)
     }
 
-    /// Claude Code's own ([`Naming`]): ai names its sessions.
-    fn naming(&self) -> Option<&dyn Naming> {
-        Some(self)
-    }
-
     /// The sessions Claude Code runs on this machine, by session id, each with its name if it
     /// has one: those `claude agents --json` lists, every live session and each background
     /// session still working or blocked. Claude Code lists the sessions of one configuration
@@ -171,64 +164,71 @@ impl Adapter for Claude {
         })
     }
 
-    fn launcher(&self) -> Option<&dyn Launcher> {
-        Some(self)
-    }
-
-    /// The ai plugin's hooks, [`hook`].
-    fn hook(&self) -> Option<&dyn Hook> {
-        Some(self)
-    }
-
     /// A subagent's report stands under a notice of Claude Code's, [`frame`].
     fn open(&self, message: &str) -> Framed {
         frame::open(message)
     }
 }
 
-impl Launcher for Claude {
-    /// A new session as `launch` says: its id, made here, the transcript Claude Code will write
-    /// it to, under the configuration folder `var` names ([`config_dir`]), and
-    /// `claude --session-id <id>`.
-    fn start(&self, var: Env, launch: &Launch) -> Result<Start> {
-        let session = uuid::Uuid::new_v4().to_string();
-        let config = config_dir(var).context("No home directory: set CLAUDE_CONFIG_DIR.")?;
-        let transcript = transcript_path(&config, &session, launch.dir);
-        Ok(Start {
-            command: command(["--session-id", &session], launch),
-            session: Started {
-                session,
-                transcript: Some(transcript),
-            },
-        })
-    }
-
-    /// `claude --resume <session>`, as `launch` says.
-    fn resume(&self, session: &str, launch: &Launch) -> Result<Command> {
-        Ok(command(["--resume", session], launch))
-    }
+/// How a thread's session runs, new or resumed.
+pub struct Launch<'a> {
+    /// The folder it runs in.
+    pub dir: &'a Path,
+    /// Its name, as [`name`] gave it.
+    pub name: &'a str,
+    /// The thread's instructions, added to Claude Code's own.
+    pub instructions: Option<&'a str>,
+    /// The user's arguments for Claude Code, last, so that theirs win.
+    pub args: &'a [String],
+    /// The folder for its temporary files; `None` leaves them where its environment says.
+    pub tmp: Option<&'a Path>,
 }
 
-impl Naming for Claude {
-    /// `address` as the name of a Claude Code session, the name other sessions send messages
-    /// to; an error if Claude Code would cut it.
-    fn name<'a>(&self, address: &'a str) -> Result<&'a str> {
-        let n = address.chars().count();
-        if n > NAME_MAX {
-            bail!(
-                "Claude Code cuts a session's name at {NAME_MAX} characters, and this thread's \
-                 sessions would be named {address}, {n} characters: its address, \
-                 <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the \
-                 thread's. Give the thread, or the project's folder, a shorter name."
-            );
-        }
-        Ok(address)
-    }
+/// A session about to run: the command that runs it, and the session to attach before it does.
+pub struct Start {
+    pub command: Command,
+    /// Its id.
+    pub session: String,
+    /// The transcript that Claude Code will write it to.
+    pub transcript: PathBuf,
+}
 
-    /// `/rename <address>`, Claude Code's command that names the session it is typed in.
-    fn renaming(&self, address: &str) -> String {
-        format!("/rename {address}")
+/// A new session as `launch` says, which nothing has run yet: its id, made here, its transcript
+/// under the configuration folder `var` names ([`config_dir`]), and `claude --session-id <id>`.
+pub fn start(var: Env, launch: &Launch) -> Result<Start> {
+    let session = uuid::Uuid::new_v4().to_string();
+    let config = config_dir(var).context("No home directory: set CLAUDE_CONFIG_DIR.")?;
+    Ok(Start {
+        command: command(["--session-id", &session], launch),
+        transcript: transcript_path(&config, &session, launch.dir),
+        session,
+    })
+}
+
+/// `claude --resume <session>`, as `launch` says.
+pub fn resume(session: &str, launch: &Launch) -> Command {
+    command(["--resume", session], launch)
+}
+
+/// `address`, a thread's, as the name of a session, the name other sessions send messages to; an
+/// error if Claude Code would cut it. A session ai starts or resumes is given it ([`Launch::name`]),
+/// and one that runs keeps the name it has until the user names it again.
+pub fn name(address: &str) -> Result<&str> {
+    let n = address.chars().count();
+    if n > NAME_MAX {
+        bail!(
+            "Claude Code cuts a session's name at {NAME_MAX} characters, and this thread's \
+             sessions would be named {address}, {n} characters: its address, \
+             <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the \
+             thread's. Give the thread, or the project's folder, a shorter name."
+        );
     }
+    Ok(address)
+}
+
+/// What the user types in a running session to name it `address`: `/rename <address>`.
+pub fn renaming(address: &str) -> String {
+    format!("/rename {address}")
 }
 
 /// Claude Code's configuration folder, read through `var`: `$CLAUDE_CONFIG_DIR`, else
@@ -344,16 +344,14 @@ fn ran_in(path: &Path) -> Option<PathBuf> {
         })
 }
 
-/// `claude` in `launch`'s folder with `first`, the session's name if it is given one, the
-/// thread's instructions as an added system prompt, then the launcher's arguments, last so that
-/// a `--name` among them wins; its temporary files in `launch`'s folder for them, if it has one.
+/// `claude` in `launch`'s folder with `first`, the session's name, the thread's instructions as an
+/// added system prompt, then the user's arguments, last so that a `--name` among them wins; its
+/// temporary files in `launch`'s folder for them, if it has one.
 fn command(first: [&str; 2], launch: &Launch) -> Command {
     let mut claude = Command::new("claude");
     claude.args(first);
-    if let Some(name) = launch.name {
-        // One word, so that a name beginning with '-' is never read as an option.
-        claude.arg(format!("--name={name}"));
-    }
+    // One word, so that a name beginning with '-' is never read as an option.
+    claude.arg(format!("--name={}", launch.name));
     if let Some(text) = launch.instructions {
         claude.args(["--append-system-prompt", text]);
     }
@@ -416,15 +414,11 @@ mod tests {
     #[test]
     fn a_session_name_is_its_address_up_to_the_characters_claude_code_keeps() {
         let fits = format!("p.{}", "a".repeat(NAME_MAX - 2));
-        assert_eq!(Claude.name(&fits).unwrap(), fits);
+        assert_eq!(name(&fits).unwrap(), fits);
         let wide = format!("p.{}", "é".repeat(NAME_MAX - 2));
-        assert_eq!(
-            Claude.name(&wide).unwrap(),
-            wide,
-            "characters count, not bytes"
-        );
+        assert_eq!(name(&wide).unwrap(), wide, "characters count, not bytes");
         let over = format!("{fits}a");
-        let e = Claude.name(&over).unwrap_err().to_string();
+        let e = name(&over).unwrap_err().to_string();
         assert!(
             e.contains("at 200 characters") && e.contains(", 201 characters:"),
             "{e}"
@@ -432,46 +426,44 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_run_under_the_name_it_is_given_and_under_none_without() {
-        let args = |name: Option<&str>| -> Vec<String> {
-            let launch = Launch {
-                dir: Path::new("/r"),
-                name,
-                instructions: Some("Be brief."),
-                args: &["--model".to_string()],
-                tmp: None,
-            };
-            let claude = command(["--resume", "s-1"], &launch);
-            assert_eq!(claude.get_current_dir(), Some(Path::new("/r")));
-            claude
-                .get_args()
-                .map(|a| a.to_str().unwrap().to_string())
-                .collect()
+    fn a_session_is_run_under_the_name_it_is_given() {
+        let launch = Launch {
+            dir: Path::new("/r"),
+            name: "-p.dev",
+            instructions: Some("Be brief."),
+            args: &["--model".to_string()],
+            tmp: None,
         };
-        let rest = ["--append-system-prompt", "Be brief.", "--model"];
+        let claude = resume("s-1", &launch);
+        assert_eq!(claude.get_current_dir(), Some(Path::new("/r")));
+        let args: Vec<&str> = claude.get_args().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
-            args(Some("-p.dev")),
-            [&["--resume", "s-1", "--name=-p.dev"][..], &rest[..]].concat()
+            args,
+            [
+                "--resume",
+                "s-1",
+                "--name=-p.dev",
+                "--append-system-prompt",
+                "Be brief.",
+                "--model"
+            ]
         );
-        assert_eq!(args(None), [&["--resume", "s-1"][..], &rest[..]].concat());
     }
 
     #[test]
     fn a_new_session_is_written_under_the_folder_the_environment_names() {
         let launch = Launch {
             dir: Path::new("/work/app"),
-            name: Some("p.dev"),
+            name: "p.dev",
             instructions: None,
             args: &[],
             tmp: None,
         };
-        let start = Claude
-            .start(&|k| (k == CONFIG_DIR).then(|| "/c".to_string()), &launch)
-            .unwrap();
-        let session = start.session.session;
+        let start = start(&|k| (k == CONFIG_DIR).then(|| "/c".to_string()), &launch).unwrap();
+        let session = start.session;
         assert_eq!(
-            start.session.transcript,
-            Some(Path::new("/c/projects/-work-app").join(format!("{session}.jsonl")))
+            start.transcript,
+            Path::new("/c/projects/-work-app").join(format!("{session}.jsonl"))
         );
         let args: Vec<&str> = start
             .command
@@ -479,7 +471,7 @@ mod tests {
             .map(|a| a.to_str().unwrap())
             .collect();
         assert_eq!(args, ["--session-id", &session, "--name=p.dev"]);
-        let e = Claude.start(&|_| None, &launch).err().unwrap();
+        let e = super::start(&|_| None, &launch).err().unwrap();
         assert_eq!(e.to_string(), "No home directory: set CLAUDE_CONFIG_DIR.");
     }
 

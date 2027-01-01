@@ -7,8 +7,8 @@ Set up your memory, the harness threads start in, and this directory as a projec
 Usage: ai init [OPTIONS]
 
 Options:
-      --harness <HARNESS>  the harness a thread's first session starts in, written to ~/.ai/ai.toml
-                           without asking
+      --harness <HARNESS>  the harness a thread's first session starts in, claude only, written to
+                           ~/.ai/ai.toml in place of one it names
   -h, --help               Print help
 
 Each step is skipped when it is done already, and says what it did on a line of its own as it ends.
@@ -20,8 +20,8 @@ memory's instructions, to paste into your agent's AGENTS.md or CLAUDE.md. The me
 by ai's server, in ~/.ai. On a machine that is set up already it prints none.
 
 2. Harness: writes [thread] harness into ~/.ai/ai.toml, the harness a thread's first session starts
-in when no ai.toml names one, and ai thread resume names none: --harness names it; else, on a
-terminal, it asks, offering the harnesses ai can start that are on PATH; else the step is skipped. A
+in when no ai.toml names one, and ai thread resume names none: claude, if --harness names it, or if
+the file names none, claude is on PATH and ai init runs on a terminal; else the step is skipped. A
 harness the file names already is kept, unless --harness names another.
 
 3. Project: makes this directory a project, minting its id into its ai.toml, and links its private

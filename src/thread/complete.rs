@@ -35,13 +35,16 @@ pub fn threads() -> Vec<CompletionCandidate> {
     here().unwrap_or_default()
 }
 
-/// Every harness ai knows, by the name `--harness` takes, in the order of [`Harness::ALL`]. A
-/// harness ai cannot run sessions of yet is offered too: `--harness` takes it, and the command
-/// says what to run instead.
+/// Every harness ai knows, by the name `--harness` takes, in the order of [`Harness::ALL`].
 pub fn harnesses() -> Vec<CompletionCandidate> {
     Harness::ALL
         .map(|h| CompletionCandidate::new(h.name()))
         .into()
+}
+
+/// Claude Code, for a command that works with no other harness.
+pub fn claude() -> Vec<CompletionCandidate> {
+    vec![CompletionCandidate::new(Harness::Claude.name())]
 }
 
 /// What `ai thread move` reads as a project: the folders of `~/ai/projects` that a project's id

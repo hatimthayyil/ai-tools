@@ -22,8 +22,7 @@
 //! - `hookSpecificOutput.additionalContext`: the thread's view, for the model;
 //! - `hookSpecificOutput.instructions`: ai's own: the instructions for a fold's handoff, for the
 //!   model ([`Answer::instructions`]). For `Fold`, always: `/fold` leaves them to the model as
-//!   the command's context, this harness's opening, [`OPENING`], before what every harness's
-//!   fold asks for;
+//!   the command's context;
 //! - `hookSpecificOutput.thread`: ai's own: the thread the session is attached to after the
 //!   event, absent when it is attached to none;
 //! - `hookSpecificOutput.told`: ai's own: lines for the user beside what failed, such as a
@@ -36,14 +35,96 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::harness::{
-    claude::Claude,
-    hook::{Answer, Began, Event, Hook, Kind},
-};
+/// The instructions for a fold's handoff: how the user asked for it, where their direction is, and
+/// where the work goes on once it is written; then what to write, in which parts, how to cite it,
+/// and how to aim it at a direction.
+pub const INSTRUCTIONS: &str = include_str!("prompts/fold.txt");
 
-/// How `/fold` asks for the handoff, where the direction is, and that a new session goes on:
-/// the opening of the instructions for its handoff ([`crate::harness::hook::instructions`]).
-const OPENING: &str = include_str!("prompts/fold.txt");
+/// An event of a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    /// The session's id.
+    pub session: String,
+    /// Its transcript, when the hook names it.
+    pub transcript: Option<PathBuf>,
+    pub kind: Kind,
+}
+
+/// What happened to the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// It started, as `how` says. `after` is the session before it in the same window, when the
+    /// hook tells it: this one goes on from that one.
+    Start { how: Began, after: Option<String> },
+    /// A turn of it ended.
+    TurnEnd,
+    /// It ended.
+    End,
+    /// A fold of it asks for its thread's view and the instructions for its handoff.
+    Fold,
+}
+
+/// How a session started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Began {
+    /// New, at Claude Code's start.
+    New,
+    /// New, in a window whose session was cleared.
+    Cleared,
+    /// Resumed.
+    Resumed,
+    /// Anew after a compaction.
+    Compacted,
+    /// New, as a fork: a session that starts from a copy of another's turns, or of some of them.
+    /// It is one of its own beside the other, unless the end of the other's transcript says that
+    /// it went on in this one ([`crate::harness::Adapter::went_on_in`]).
+    Forked,
+}
+
+/// What ai answers an event.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// The thread the session is attached to, after the event; `None` when it is attached to
+    /// none, and when ai failed.
+    pub thread: Option<String>,
+    /// Text for the model: the thread's view.
+    pub context: Option<String>,
+    /// Text for the model: the instructions for a fold's handoff ([`INSTRUCTIONS`]). In an answer
+    /// to a fold ([`Kind::Fold`]): always, attached or not, failed or not. In any other answer:
+    /// absent.
+    pub instructions: Option<String>,
+    /// Lines for the user beside what failed, each once: warnings, such as that an earlier
+    /// commit of `~/ai` failed or that a file a thread read is gone, which a command other than
+    /// `ai thread hook` prints on stderr ([`crate::tell`]).
+    pub told: Vec<String>,
+    /// What failed, for the user: a line, and for some failures, such as a view's build whose
+    /// lines failed, a line for each part that failed after it. The rest of the answer is what
+    /// ai did all the same: a commit ai could not ask for leaves the thread and the view.
+    pub failed: Option<String>,
+}
+
+impl Answer {
+    /// The answer to an event of a session attached to no thread, or one ai did nothing for.
+    pub fn none() -> Answer {
+        Answer::default()
+    }
+
+    /// The answer to an event of a session attached to `thread`.
+    pub fn attached(thread: String) -> Answer {
+        Answer {
+            thread: Some(thread),
+            ..Answer::default()
+        }
+    }
+
+    /// The answer to an event ai failed at, `failed` saying how.
+    pub fn failed(failed: String) -> Answer {
+        Answer {
+            failed: Some(failed),
+            ..Answer::default()
+        }
+    }
+}
 
 /// Claude Code's hook input, as far as ai reads it.
 #[derive(Deserialize)]
@@ -55,74 +136,71 @@ struct Input {
     previous_session_id: Option<String>,
 }
 
-impl Hook for Claude {
-    fn event(&self, input: &[u8]) -> Result<Event> {
-        let i: Input = serde_json::from_slice(input)
-            .context("Cannot read the hook's input as Claude Code's hook JSON.")?;
-        let kind = match i.hook_event_name.as_str() {
-            "SessionStart" => {
-                let how = match i.source.as_deref() {
-                    Some("startup") => Began::New,
-                    Some("clear") => Began::Cleared,
-                    Some("resume") => Began::Resumed,
-                    Some("compact") => Began::Compacted,
-                    Some("fork") => Began::Forked,
-                    Some(other) => bail!("'{other}' is not a source of SessionStart ai knows."),
-                    None => bail!("The hook's SessionStart input has no source."),
-                };
-                let after = i.previous_session_id.filter(|s| !s.is_empty());
-                Kind::Start { how, after }
-            }
-            "Stop" => Kind::TurnEnd,
-            "SessionEnd" => Kind::End,
-            "Fold" => Kind::Fold,
-            other => bail!("'{other}' is not a hook event ai answers for Claude Code."),
-        };
-        if i.session_id.is_empty() {
-            bail!("The hook's input names no session: its session_id is empty.");
+/// The event `input` tells of: the JSON the hook gives on stdin. An error when it is not one, or
+/// lacks a field ai needs.
+pub fn event(input: &[u8]) -> Result<Event> {
+    let i: Input = serde_json::from_slice(input)
+        .context("Cannot read the hook's input as Claude Code's hook JSON.")?;
+    let kind = match i.hook_event_name.as_str() {
+        "SessionStart" => {
+            let how = match i.source.as_deref() {
+                Some("startup") => Began::New,
+                Some("clear") => Began::Cleared,
+                Some("resume") => Began::Resumed,
+                Some("compact") => Began::Compacted,
+                Some("fork") => Began::Forked,
+                Some(other) => bail!("'{other}' is not a source of SessionStart ai knows."),
+                None => bail!("The hook's SessionStart input has no source."),
+            };
+            let after = i.previous_session_id.filter(|s| !s.is_empty());
+            Kind::Start { how, after }
         }
-        Ok(Event {
-            session: i.session_id,
-            transcript: i
-                .transcript_path
-                .filter(|p| !p.is_empty())
-                .map(PathBuf::from),
-            usage: None,
-            kind,
-        })
+        "Stop" => Kind::TurnEnd,
+        "SessionEnd" => Kind::End,
+        "Fold" => Kind::Fold,
+        other => bail!("'{other}' is not a hook event ai answers for Claude Code."),
+    };
+    if i.session_id.is_empty() {
+        bail!("The hook's input names no session: its session_id is empty.");
     }
+    Ok(Event {
+        session: i.session_id,
+        transcript: i
+            .transcript_path
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from),
+        kind,
+    })
+}
 
-    fn answer(&self, event: &Event, answer: &Answer) -> Result<String> {
-        let mut specific = Map::new();
-        if let Some(context) = &answer.context {
-            specific.insert("additionalContext".into(), json!(context));
-        }
-        if let Some(instructions) = &answer.instructions {
-            specific.insert("instructions".into(), json!(instructions));
-        }
-        if let Some(thread) = &answer.thread {
-            specific.insert("thread".into(), json!(thread));
-        }
-        if !answer.told.is_empty() {
-            specific.insert("told".into(), json!(answer.told));
-        }
-        let mut out = Map::new();
-        if let Some(failed) = &answer.failed {
-            out.insert("systemMessage".into(), json!(failed));
-        }
-        if !specific.is_empty() {
-            specific.insert("hookEventName".into(), json!(name(&event.kind)));
-            out.insert("hookSpecificOutput".into(), Value::Object(specific));
-        }
-        if out.is_empty() {
-            return Ok(String::new());
-        }
-        Ok(format!("{}\n", Value::Object(out)))
+/// `answer` to `event` in the hook's output format, lines told to the user included; empty when it
+/// has nothing to say.
+pub fn output(event: &Event, answer: &Answer) -> Result<String> {
+    let mut specific = Map::new();
+    if let Some(context) = &answer.context {
+        specific.insert("additionalContext".into(), json!(context));
     }
-
-    fn fold_opening(&self) -> &'static str {
-        OPENING
+    if let Some(instructions) = &answer.instructions {
+        specific.insert("instructions".into(), json!(instructions));
     }
+    if let Some(thread) = &answer.thread {
+        specific.insert("thread".into(), json!(thread));
+    }
+    if !answer.told.is_empty() {
+        specific.insert("told".into(), json!(answer.told));
+    }
+    let mut out = Map::new();
+    if let Some(failed) = &answer.failed {
+        out.insert("systemMessage".into(), json!(failed));
+    }
+    if !specific.is_empty() {
+        specific.insert("hookEventName".into(), json!(name(&event.kind)));
+        out.insert("hookSpecificOutput".into(), Value::Object(specific));
+    }
+    if out.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!("{}\n", Value::Object(out)))
 }
 
 /// The name Claude Code's hooks, and the plugin's own `Fold`, give an event of `kind`.
@@ -140,7 +218,7 @@ mod tests {
     use super::*;
 
     fn event(input: &str) -> Result<Event> {
-        Claude.event(input.as_bytes())
+        super::event(input.as_bytes())
     }
 
     #[test]
@@ -154,7 +232,6 @@ mod tests {
             Event {
                 session: "s-1".into(),
                 transcript: Some("/t/s-1.jsonl".into()),
-                usage: None,
                 kind: Kind::Start {
                     how: Began::New,
                     after: None
@@ -224,7 +301,7 @@ mod tests {
     fn the_answer_says_only_what_there_is_to_say() {
         let fold = event(r#"{"hook_event_name":"Fold","session_id":"s-1"}"#).unwrap();
         let answer = |a: Answer| {
-            let text = Claude.answer(&fold, &a).unwrap();
+            let text = output(&fold, &a).unwrap();
             assert!(text.is_empty() || text.ends_with("}\n"), "{text:?}");
             (!text.is_empty()).then(|| serde_json::from_str::<Value>(&text).unwrap())
         };
@@ -289,12 +366,17 @@ mod tests {
     }
 
     #[test]
-    fn a_folds_handoff_opens_with_fold_and_its_direction_then_asks_what_every_harness_does() {
-        let text = crate::harness::hook::instructions(&Claude);
-        assert!(text.starts_with("Salam. The user ran /fold."), "{text}");
-        let (opening, rest) = text.split_once("\n\n").unwrap();
-        assert!(opening.contains("What\nfollows \"Next:\" in their message"));
+    fn a_folds_handoff_opens_with_fold_and_its_direction_then_asks_for_its_parts() {
+        let (opening, rest) = INSTRUCTIONS.split_once("\n\n").unwrap();
+        assert!(
+            opening.starts_with("Salam. The user ran /fold."),
+            "{opening}"
+        );
+        assert!(
+            opening.contains("What\nfollows \"Next:\" in their message"),
+            "{opening}"
+        );
         assert!(rest.starts_with("Write state, not history."), "{rest}");
-        assert!(text.ends_with("where things\nstand.\n"), "{text}");
+        assert!(rest.ends_with("where things\nstand.\n"), "{rest}");
     }
 }
