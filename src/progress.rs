@@ -148,7 +148,7 @@ impl Past {
 /// The average seconds and cost of `calls`; `None` without any.
 fn mean<'a>(calls: impl Iterator<Item = &'a (u32, f64, f64)>) -> Option<(f64, f64)> {
     let (n, secs, cost) = calls.fold((0.0, 0.0, 0.0), |(n, s, c), x| (n + 1.0, s + x.1, c + x.2));
-    (n > 0.0).then(|| (secs / n, cost / n))
+    (n > 0.0).then_some((secs / n, cost / n))
 }
 
 /// The level, seconds and cost of log line `line` when it is a `built` event, its id given a

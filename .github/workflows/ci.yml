@@ -84,6 +84,8 @@ jobs:
           .#checks.x86_64-linux.clippy
           .#checks.x86_64-linux.fmt
           .#checks.x86_64-linux.machete
+          .#checks.x86_64-linux.spec
+          .#checks.x86_64-linux.dev-pin
           --keep-going
           --print-build-logs
           --max-jobs 1
