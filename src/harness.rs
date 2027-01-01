@@ -9,7 +9,7 @@
 //! environment.
 
 mod claude;
-mod codex;
+pub(crate) mod codex;
 pub mod hook;
 mod notes;
 mod pi;

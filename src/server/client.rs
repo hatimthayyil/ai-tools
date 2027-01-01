@@ -166,7 +166,7 @@ fn first_need(
              installs it again, and `ai server run` runs a server without it."
         );
     }
-    let Some(program) = installed(this) else {
+    let Some(program) = installed(this).next() else {
         bail!(
             "No server runs for {folder}, and this ai, {}, is not installed on PATH, where its service \
              would find it. `ai server install` has the service run it from where it is, and `ai \
@@ -184,11 +184,11 @@ fn first_need(
     Ok(())
 }
 
-/// The path on the `PATH` of `this` by which it is installed, and so by which later versions will be. A
+/// The paths on the `PATH` of `this` by which it is installed, and so by which later versions will be. A
 /// build of cargo's in a `target` folder is not installed, nor is a path in Nix's store, which holds one
 /// version and may be removed.
-fn installed(this: &Program) -> Option<PathBuf> {
-    on_path(&this.search_path).find(|ai| {
+pub(super) fn installed(this: &Program) -> impl Iterator<Item = PathBuf> {
+    on_path(&this.search_path).filter(|ai| {
         is_same_program(ai, &this.path)
             && !ai.iter().any(|part| part == "target")
             && !ai.starts_with("/nix/store")

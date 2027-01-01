@@ -86,6 +86,11 @@ fn on_path(path: &OsStr) -> impl Iterator<Item = PathBuf> {
         .filter(|ai| ai.is_absolute() && ai.is_file())
 }
 
+/// The paths on `PATH` by which this `ai` is installed, first to last.
+pub(crate) fn installed() -> Result<Vec<PathBuf>> {
+    Ok(client::installed(&Program::this()?).collect())
+}
+
 /// Whether the programs `a` and `b` are one `ai`: in one folder, links followed. The Nix package wraps
 /// the program in a script beside it, so the files can differ.
 fn is_same_program(a: &Path, b: &Path) -> bool {

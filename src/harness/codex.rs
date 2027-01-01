@@ -1,10 +1,12 @@
 //! Codex: the variables it sets in the commands its sessions run, its home folder, where in it
 //! it keeps a session's transcript, one rollout file per session under `sessions/YYYY/MM/DD/`,
-//! how to read one, every record of it ([`entries`]) and what a thread takes of it ([`read`]), and
-//! which of its sessions run on this machine. ai can neither start nor resume a Codex session.
+//! how to read one, every record of it ([`entries`]) and what a thread takes of it ([`read`]),
+//! which of its sessions run on this machine, and the rules by which Codex runs commands of ai
+//! outside its sandbox ([`rules`]). ai can neither start nor resume a Codex session.
 
 mod entries;
 mod read;
+pub(crate) mod rules;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

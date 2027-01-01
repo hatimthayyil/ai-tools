@@ -265,8 +265,12 @@ fn without_a_server_a_memory_command_says_so_and_init_prints_the_instructions_on
              thread's first session needs --harness. Choose one with ai init --harness claude.\n\
              Project: skipped, as {} is not the top directory of a git checkout and holds no \
              ai.toml. To make it a project, run git init or create an empty ai.toml in it, then \
-             ai init again.\n",
-            s.path().display()
+             ai init again.\n\
+             Codex: no rules are offered. They name ai by the full path of its installed program, and \
+             this ai, {}, has none on PATH that is outside this project, a build folder and \
+             Nix's store.\n",
+            s.path().display(),
+            env!("CARGO_BIN_EXE_ai")
         )
     );
     assert!(
