@@ -394,6 +394,21 @@ struct Chain {
     calls: HashMap<String, usize>,
 }
 
+/// `e` as a thread takes it: without a command the user ran with `!`, which a thread leaves out.
+fn for_thread(mut e: Entry) -> Entry {
+    let is_bang = |kind: &Kind| matches!(kind, Kind::User(s) if s.starts_with('!'));
+    if !e.read().next().is_some_and(|(_, kind, _)| is_bang(kind)) {
+        return e;
+    }
+    let line = String::from_utf8_lossy(&e.line);
+    let v = serde_json::from_str::<Value>(&line).unwrap_or_default();
+    let words = text(&v["message"]["content"]);
+    if shell(&words).is_some() {
+        e.says = Says::Nothing;
+    }
+    e
+}
+
 /// An entry's place among the others.
 struct Link {
     parent: Option<String>,
@@ -408,7 +423,7 @@ impl Chain {
         self.session = session.into();
         let bytes = whole(bytes);
         for entry in parse(first_line(bytes), bytes, 0) {
-            self.push(&entry);
+            self.push(&for_thread(entry));
         }
     }
 
@@ -735,7 +750,8 @@ fn assistant(block: &Value) -> Option<Kind> {
 }
 
 /// What a user entry says: the results of tools, then the words, then the blocks this reader cannot
-/// tell. The words come before those, since they open the turn.
+/// tell. The words come before those, since they open the turn. Silent: context, a command of Claude
+/// Code's own such as `/model`, and the output of a command, whether the user ran it with `/` or `!`.
 fn user(v: &Value, notes: &mut Notes) -> Says {
     let content = &v["message"]["content"];
     if v["isCompactSummary"] == true {
@@ -754,6 +770,9 @@ fn user(v: &Value, notes: &mut Notes) -> Says {
             _ => unknown(notes, format!("a meta entry of origin {}", origin_of(v))),
         };
     }
+    // As Claude Code writes a command the user ran with `!`. Words that came from somewhere are read
+    // by where they came from, also when they hold its tag.
+    let is_unsigned = origin.is_none() && v["promptSource"].is_null();
     let blocks = content.as_array().into_iter().flatten();
     let mut kinds: Vec<Kind> = blocks.filter_map(|b| result(b, notes)).collect();
     if !kinds.is_empty() {
@@ -762,6 +781,8 @@ fn user(v: &Value, notes: &mut Notes) -> Says {
         }
     } else if prompt(v, &words) {
         kinds.push(Kind::User(command(&words).unwrap_or(words)));
+    } else if let Some(command) = shell(&words).filter(|_| is_unsigned) {
+        kinds.push(Kind::User(command));
     } else if words.starts_with(INTERRUPT) {
         kinds.push(Kind::Marker(Marker::Interrupt));
     } else {
@@ -975,6 +996,16 @@ fn command(s: &str) -> Option<String> {
     Some(format!("{name} {args}").trim_end().to_string())
 }
 
+/// A shell command the user ran with `!`, as Pi's reader gives one: `!command`. Claude Code
+/// writes the command as typed, nothing escaped, and its output in the entry after it. `None` unless
+/// `s` is one pair of its tags, with no other of them inside.
+fn shell(s: &str) -> Option<String> {
+    const TAGS: (&str, &str) = ("<bash-input>", "</bash-input>");
+    let typed = s.strip_prefix(TAGS.0)?.strip_suffix(TAGS.1)?;
+    let is_one = !typed.contains(TAGS.0) && !typed.contains(TAGS.1);
+    is_one.then(|| format!("!{}", typed.trim()))
+}
+
 /// The text of the first `<t>` element in `s`.
 fn tag<'a>(s: &'a str, t: &str) -> Option<&'a str> {
     let open = format!("<{t}>");
@@ -1108,6 +1139,86 @@ mod tests {
             first.ts,
             "2026-10-14T10:00:00Z".parse::<Timestamp>().unwrap()
         );
+    }
+
+    #[test]
+    fn a_shell_command_the_user_ran_is_their_message_and_its_output_is_passed_over() {
+        let text = fs::read_to_string(fixture("shell.jsonl")).unwrap();
+        let entries = found(&text);
+        let ids = |is: fn(&Entry) -> bool| -> Vec<&str> {
+            let entries = entries.iter().filter(|e| is(e));
+            entries.filter_map(|e| e.id.as_deref()).collect()
+        };
+        assert_eq!(
+            ids(Entry::opens),
+            ["u1", "b1", "b2", "u2"],
+            "each begins a turn"
+        );
+        let silent = ids(|e| e.says == Says::Nothing);
+        assert_eq!(
+            silent,
+            ["d1", "o1", "m1", "c1", "c2", "o2"],
+            "/model and every output"
+        );
+        let said: Vec<&Kind> = entries
+            .iter()
+            .filter(|e| e.opens())
+            .flat_map(|e| e.read().map(|(_, kind, _)| kind))
+            .collect();
+        let user = |words: &str| Kind::User(words.into());
+        assert_eq!(
+            said,
+            [
+                &user("Add a changelog entry."),
+                &user("!git status --short"),
+                &user("!make 2>&1 && echo \"<ok>\""),
+                &user("What does <bash-input> mean in a transcript?"),
+            ]
+        );
+        assert!(entries.iter().all(|e| e.unknown.is_empty()));
+
+        let thread = [
+            "u1<- user",
+            "a1<-u1 text",
+            "a2<-a1 text",
+            "u2<-a2 user",
+            "a3<-u2 call",
+            "r1<-a3 result",
+            "a4<-r1 text",
+        ];
+        assert_eq!(
+            shape(&items_in(SESSION, &text)),
+            thread,
+            "a thread leaves the commands out"
+        );
+    }
+
+    #[test]
+    fn words_that_name_an_origin_are_no_shell_command() {
+        const TAGGED: &str = "<bash-input>ls</bash-input>";
+        let says = |key: &str, value: Value, words: &str| {
+            let mut v = user_of(words.into());
+            v[key] = value;
+            super::says(&v, &mut Notes::default())
+        };
+        let user = |words: &str| Says::one(Kind::User(words.into()));
+        let of = |kind: &str| says("origin", json!({"kind": kind}), TAGGED);
+        assert_eq!(of("plugin"), Says::Nothing);
+        assert_eq!(of("brand-new"), Says::Unknown);
+        assert_eq!(of("human"), user(TAGGED), "typed");
+        assert_eq!(says("promptSource", "sdk".into(), TAGGED), user(TAGGED));
+        assert_eq!(
+            says("isSidechain", true.into(), TAGGED),
+            user(TAGGED),
+            "a subagent's task"
+        );
+        assert_eq!(says("origin", Value::Null, TAGGED), user("!ls"));
+        for more in [
+            "<bash-input>a</bash-input> b</bash-input>",
+            "<bash-input>a<bash-input></bash-input>",
+        ] {
+            assert_eq!(says("origin", Value::Null, more), Says::Unknown, "{more}");
+        }
     }
 
     #[test]
@@ -1366,6 +1477,7 @@ mod tests {
     fn a_growing_file_only_adds_items() {
         for name in [
             "plain.jsonl",
+            "shell.jsonl",
             "tools.jsonl",
             "parallel.jsonl",
             "rewind.jsonl",
@@ -1938,7 +2050,7 @@ mod tests {
         );
         assert_eq!(
             user(false, Value::Null, "<bash-input>ls</bash-input>"),
-            "unknown"
+            "read"
         );
         assert_eq!(user(true, plugin, "Go."), "silent");
         assert_eq!(user(true, task, "Go."), "silent");
@@ -2337,11 +2449,8 @@ mod tests {
                 {
                     let v: Value = serde_json::from_slice(&entry.line).unwrap();
                     let words = text(&v["message"]["content"]);
-                    // A command typed with `!` is told by its tag.
-                    if !words.starts_with("<bash-input>") {
-                        let first: Vec<&str> = words.split_whitespace().take(3).collect();
-                        nameless.entry(first.join(" ")).or_default().insert(path);
-                    }
+                    let first: Vec<&str> = words.split_whitespace().take(3).collect();
+                    nameless.entry(first.join(" ")).or_default().insert(path);
                 }
                 for what in entry.unknown {
                     *noted.entry(what).or_default() += 1;
