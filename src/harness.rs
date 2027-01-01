@@ -2,7 +2,6 @@
 //! [`Adapter`] is everything ai asks of one: the variables it sets in the sessions it runs, where
 //! it keeps their transcripts and how to read them, which of its sessions run and what they are
 //! named, through its [`Launcher`] if ai can run its sessions, how it starts and resumes one,
-//! through its [`Wire`] if ai can converse with a session of it, what the two say to each other,
 //! and through its [`Hook`] if ai answers its hooks, how their input is read and their answer
 //! written ([`hook`]). Each harness answers in its own module.
 //! [`detect`] tells which harness's session runs this process, from what each reads of the
@@ -13,7 +12,6 @@ pub(crate) mod codex;
 pub mod hook;
 mod notes;
 mod pi;
-pub mod wire;
 
 use std::{
     collections::BTreeMap,
@@ -28,7 +26,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use jiff::Timestamp;
 
-use self::{claude::Claude, codex::Codex, hook::Hook, pi::Pi, wire::Wire};
+use self::{claude::Claude, codex::Codex, hook::Hook, pi::Pi};
 use crate::thread::model::{Entry, Item, Reading, Transcript};
 #[cfg(test)]
 use crate::thread::model::{Says, What};
@@ -198,10 +196,6 @@ pub trait Adapter {
     /// How ai starts and resumes its sessions; `None` for a harness whose sessions ai can neither
     /// start nor resume, so that a command refuses one before it changes anything.
     fn launcher(&self) -> Option<&dyn Launcher>;
-
-    /// What passes between ai and one process of it that ai converses with, from its start to its
-    /// end; `None` for a harness ai cannot converse with.
-    fn wire(&self) -> Option<Box<dyn Wire>>;
 
     /// How `ai thread hook` reads its hooks' input and answers them; `None` for a harness whose
     /// hooks ai does not answer.
