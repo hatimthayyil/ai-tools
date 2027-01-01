@@ -6,7 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BranchId, ItemId, OperationId, SegmentId, SessionId, SidethreadId, ThreadId, TurnId};
+use super::{
+    BranchId, ItemId, OperationId, ProjectId, SegmentId, SessionId, SidethreadId, ThreadId, TurnId,
+};
 
 /// `POST` with [`Operations`]: does them and records them. It answers with [`Done`], or with 409 and a
 /// [`Refusal`] if one is refused.
@@ -104,8 +106,22 @@ pub struct ThreadOperation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum OnThread {
-    /// Makes the thread.
-    NewThread,
+    /// Makes the thread. Its name is one that [`check_thread_name`](super::check_thread_name) takes, and that
+    /// no other thread of the project has. For a child thread, `<thread>.<child>`, the project has the
+    /// thread `<thread>`. So it is after a rename or a move.
+    NewThread {
+        name: String,
+        project: ProjectId,
+    },
+    /// Refused, as a move is, while the thread has child threads: they are not carried along, and would be
+    /// left without it.
+    RenameThread {
+        name: String,
+    },
+    /// Moves the thread to another project. It keeps its name.
+    MoveThread {
+        project: ProjectId,
+    },
     StartBranch {
         branch: BranchId,
         name: String,

@@ -7,7 +7,7 @@ use ai_server::{
     Snapshots,
     api::{
         BranchId, HarnessOperation, Item, ItemId, NewSession, NewTurn, OnThread, Operation,
-        OperationId, SegmentId, SessionId, ThreadId, ThreadOperation, TurnId,
+        OperationId, ProjectId, SegmentId, SessionId, ThreadId, ThreadOperation, TurnId,
     },
     client::{Client, Error},
     server,
@@ -34,6 +34,7 @@ fn a_client_writes_and_reads_threads_and_has_them_exported() {
     let client = Client::new(folder.path()).unwrap();
 
     let (thread, branch) = (ThreadId::new(), BranchId::new());
+    let project = ProjectId::new();
     let (session, segment) = (SessionId::new(), SegmentId::new());
     let item = Item {
         id: ItemId::new(),
@@ -59,7 +60,10 @@ fn a_client_writes_and_reads_threads_and_has_them_exported() {
             session,
             first_item: item.clone(),
         })),
-        on(OnThread::NewThread),
+        on(OnThread::NewThread {
+            name: "main".to_owned(),
+            project,
+        }),
         on(OnThread::StartBranch { branch, name }),
         on(OnThread::OpenSegment {
             branch,

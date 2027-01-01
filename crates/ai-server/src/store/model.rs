@@ -23,7 +23,10 @@ use super::{
     reached,
     record::{Operation, Record, Wrote},
 };
-use crate::api::{self, AnyId, HarnessOperation, OnThread, ThreadId, ThreadOperation};
+use crate::api::{
+    self, AnyId, HarnessOperation, NotAThreadName, OnThread, ProjectId, ThreadId, ThreadOperation,
+    check_thread_name,
+};
 
 /// Where a record is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,11 +42,19 @@ pub struct Model {
     /// In the order in which they began to add to the store.
     devices: Vec<Device>,
     sessions: Sessions,
-    threads: BTreeMap<Id, Thread>,
+    threads: BTreeMap<Id, Named>,
     pub archived: super::block::Archived,
     /// How many operations are in the log.
     placed: u64,
     pub memory: Memory,
+}
+
+/// A thread, and what `ai_core` does not know of it.
+#[derive(Debug, PartialEq)]
+struct Named {
+    name: String,
+    project: ProjectId,
+    thread: Thread,
 }
 
 #[derive(Debug, PartialEq)]
@@ -115,6 +126,23 @@ impl Ids {
 enum Why {
     Rule(Refused),
     NoThread(Id),
+    Name(NotAThreadName),
+    /// Another thread of the project has the name.
+    NameIsTaken {
+        name: String,
+        project: ProjectId,
+        thread: Id,
+    },
+    /// It would be a child thread without its parent.
+    NoParent {
+        name: String,
+        parent: String,
+        project: ProjectId,
+    },
+    HasChildren {
+        name: String,
+        children: Vec<String>,
+    },
     /// `ai_core` leaves this to whoever keeps several threads.
     SessionIsInAnotherThread {
         session: Id,
@@ -131,6 +159,12 @@ enum Why {
 impl From<Refused> for Why {
     fn from(refused: Refused) -> Why {
         Why::Rule(refused)
+    }
+}
+
+impl From<NotAThreadName> for Why {
+    fn from(refused: NotAThreadName) -> Why {
+        Why::Name(refused)
     }
 }
 
@@ -327,9 +361,15 @@ impl Model {
             threads,
             ..
         } = self;
-        if let OnThread::NewThread = operation {
+        if let OnThread::NewThread { name, project } = operation {
             let id = ids.make(thread, at)?;
-            threads.insert(id, Thread::new(id));
+            can_be_named(threads, id, name, *project)?;
+            let named = Named {
+                name: name.clone(),
+                project: *project,
+                thread: Thread::new(id),
+            };
+            threads.insert(id, named);
             return Ok(());
         }
         let id = ids.find(thread, at);
@@ -339,6 +379,7 @@ impl Model {
             let session = ids.find(*session, at);
             let other = threads
                 .values()
+                .map(|other| &other.thread)
                 .find(|other| other.id != id && has_session(other, session));
             if let Some(other) = other {
                 return Err(Why::SessionIsInAnotherThread {
@@ -347,9 +388,26 @@ impl Model {
                 });
             }
         }
-        let thread = threads.get_mut(&id).ok_or(Why::NoThread(id))?;
+        let named = threads.get(&id).ok_or(Why::NoThread(id))?;
+        let renamed = match operation {
+            OnThread::RenameThread { name } => Some((name.clone(), named.project)),
+            OnThread::MoveThread { project } => Some((named.name.clone(), *project)),
+            _ => None,
+        };
+        if let Some((name, project)) = &renamed {
+            has_no_children(threads, named)?;
+            can_be_named(threads, id, name, *project)?;
+        }
+        let named = threads.get_mut(&id).ok_or(Why::NoThread(id))?;
+        if let Some((name, project)) = renamed {
+            (named.name, named.project) = (name, project);
+            return Ok(());
+        }
+        let thread = &mut named.thread;
         match operation {
-            OnThread::NewThread => unreachable!("it was done above"),
+            OnThread::NewThread { .. }
+            | OnThread::RenameThread { .. }
+            | OnThread::MoveThread { .. } => unreachable!("it was done above"),
             OnThread::StartBranch { branch, name } => {
                 thread.start_branch(ids.make(*branch, at)?, name.clone())
             }
@@ -411,6 +469,27 @@ impl Model {
         let id = |id| self.ids.id(id);
         match why {
             Why::NoThread(thread) => format!("there is no thread {}", id(thread)),
+            Why::Name(refused) => refused.to_string(),
+            Why::NameIsTaken {
+                name,
+                project,
+                thread,
+            } => format!(
+                "the project {project} has a thread named '{name}', {}",
+                id(thread)
+            ),
+            Why::NoParent {
+                name,
+                parent,
+                project,
+            } => format!(
+                "'{name}' names a child thread, and no other thread of the project {project} is named \
+                 '{parent}'"
+            ),
+            Why::HasChildren { name, children } => format!(
+                "the thread '{name}' has child threads, which would be left without it: {}",
+                children.join(", ")
+            ),
             Why::SessionIsInAnotherThread { session, thread } => {
                 format!(
                     "the session {} is in the thread {}",
@@ -447,7 +526,7 @@ impl Model {
     }
 
     pub fn told(&self, id: ThreadId) -> Option<api::Thread> {
-        let thread = self.threads.get(&self.ids.known(id)?)?;
+        let thread = &self.threads.get(&self.ids.known(id)?)?.thread;
         let told = Told {
             ids: &self.ids,
             addresses: addresses(thread),
@@ -458,7 +537,7 @@ impl Model {
     /// The items at an address of a thread: that item, or all of that turn, or of each in the run. `None`
     /// if the thread does not have all of them, or the address is of a whole branch or sidethread.
     pub fn items_at(&self, thread: ThreadId, address: Address) -> Option<Vec<api::ItemId>> {
-        let thread = self.threads.get(&self.ids.known(thread)?)?;
+        let thread = &self.threads.get(&self.ids.known(thread)?)?.thread;
         let (first, turns, first_item, items) = match address {
             Address::Branch(_) | Address::Sidethread(_) => return None,
             Address::Turn(turn) => (turn, 1, 0, None),
@@ -537,6 +616,58 @@ fn without_content(id: Id) -> Item {
         id,
         content: String::new(),
     }
+}
+
+/// Whether the thread `id` can have this name in this project: it is a thread's name, no other thread there
+/// has it, and for a child thread its parent is there.
+fn can_be_named(
+    threads: &BTreeMap<Id, Named>,
+    id: Id,
+    name: &str,
+    project: ProjectId,
+) -> Result<(), Why> {
+    check_thread_name(name)?;
+    let other = |name: &str| {
+        let mut others = threads.iter().filter(|&(&its, _)| its != id);
+        others.find(|(_, other)| other.project == project && other.name == name)
+    };
+    if let Some((&thread, _)) = other(name) {
+        return Err(Why::NameIsTaken {
+            name: name.to_owned(),
+            project,
+            thread,
+        });
+    }
+    match parent(name) {
+        Some(parent) if other(parent).is_none() => Err(Why::NoParent {
+            name: name.to_owned(),
+            parent: parent.to_owned(),
+            project,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a thread that has child threads in its project.
+fn has_no_children(threads: &BTreeMap<Id, Named>, named: &Named) -> Result<(), Why> {
+    let mut children: Vec<_> = threads
+        .values()
+        .filter(|its| its.project == named.project && parent(&its.name) == Some(&named.name))
+        .map(|its| its.name.clone())
+        .collect();
+    if children.is_empty() {
+        return Ok(());
+    }
+    children.sort();
+    Err(Why::HasChildren {
+        name: named.name.clone(),
+        children,
+    })
+}
+
+/// The name of the parent, if this is the name of a child thread.
+fn parent(name: &str) -> Option<&str> {
+    name.split_once('.').map(|(parent, _)| parent)
 }
 
 fn has_session(thread: &Thread, session: Id) -> bool {

@@ -10,8 +10,8 @@ use super::{Place, add, item, records, session_of};
 use crate::{
     api::{
         AnyId, BranchId, HarnessOperation, NewItem, NewSession, NewTurn, OnThread, Operation,
-        OperationId, SegmentId, SessionId, SidethreadId, ThreadId, ThreadOperation, TurnEnd,
-        TurnId,
+        OperationId, ProjectId, SegmentId, SessionId, SidethreadId, ThreadId, ThreadOperation,
+        TurnEnd, TurnId,
     },
     store::{Store, model::Model, record::Wrote},
 };
@@ -39,7 +39,7 @@ impl Replay {
             next: 1,
             ids: HashMap::new(),
         };
-        replay.on_thread(OnThread::NewThread);
+        replay.on_thread(named("main", ProjectId::new()));
         replay
     }
 
@@ -77,6 +77,20 @@ impl Replay {
             .rfind(|turn| turn.session == session);
         last.unwrap().id
     }
+}
+
+fn named(name: &str, project: ProjectId) -> OnThread {
+    let name = name.to_owned();
+    OnThread::NewThread { name, project }
+}
+
+fn renamed(name: &str) -> OnThread {
+    let name = name.to_owned();
+    OnThread::RenameThread { name }
+}
+
+fn moved(project: ProjectId) -> OnThread {
+    OnThread::MoveThread { project }
 }
 
 fn on(thread: ThreadId, operation: OnThread) -> Operation {
@@ -209,7 +223,8 @@ fn a_store_opened_again_elsewhere_has_the_same_threads_and_goes_on() {
         branch,
         name: "first".to_owned(),
     };
-    let operations = [on(thread, OnThread::NewThread), on(thread, first)];
+    let new = named("main", ProjectId::new());
+    let operations = [on(thread, new), on(thread, first)];
     store.operate(&operations).unwrap().unwrap();
     let before = store.thread(thread).unwrap();
     drop(store);
@@ -236,7 +251,7 @@ fn a_refused_operation_and_a_repeated_one_add_no_record() {
     let sync = |segment| on(thread, OnThread::Sync { segment });
     let nothing = SegmentId::new();
     let done = [
-        on(thread, OnThread::NewThread),
+        on(thread, named("main", ProjectId::new())),
         on(thread, OnThread::StartBranch { branch, name }),
     ];
     let wanted = [&done[..], &[sync(nothing), sync(nothing)]].concat();
@@ -284,5 +299,112 @@ fn records_that_the_model_has_not_seen_are_read_before_more_are_added() {
     let before = records(&here.connect());
     store.operate(&first).unwrap().unwrap();
     assert_eq!(records(&here.connect()), before);
+    compare(&store, &here);
+}
+
+/// Of two threads of a project with one name, whoever asks by name finds one, and the other is hidden.
+#[test]
+fn no_two_threads_of_a_project_have_one_name_also_once_the_records_are_read_again() {
+    let here = Place::new();
+    let store = here.open("here").unwrap();
+    let [project, other] = [ProjectId::new(), ProjectId::new()];
+    let [first, second, third] = [(); 3].map(|()| ThreadId::new());
+    let done = [
+        on(first, named("main", project)),
+        on(second, named("coding", project)),
+        on(third, named("main", other)),
+        on(first, renamed("old")),
+        on(third, moved(project)),
+        // The name and the project that it has are no other thread's.
+        on(third, renamed("main")),
+        on(third, moved(project)),
+        on(first, moved(other)),
+        on(first, renamed("main")),
+    ];
+    store.operate(&done).unwrap().unwrap();
+    let recorded = records(&here.connect());
+
+    let taken = |thread| format!("the project {project} has a thread named 'main', {thread}");
+    let not_a_name = "'a b' is not a thread name";
+    for (operation, why) in [
+        (on(ThreadId::new(), named("main", project)), taken(third)),
+        (on(second, renamed("main")), taken(third)),
+        (on(first, moved(project)), taken(third)),
+        (
+            on(ThreadId::new(), named("a b", project)),
+            not_a_name.to_owned(),
+        ),
+        (on(second, renamed("a b")), not_a_name.to_owned()),
+    ] {
+        let refusal = store.operate(&[operation]).unwrap().unwrap_err();
+        assert!(refusal.error.starts_with(&why), "{}", refusal.error);
+    }
+    assert_eq!(records(&here.connect()), recorded);
+    compare(&store, &here);
+    drop(store);
+
+    let store = here.open("there").unwrap();
+    store.operate(&done).unwrap().unwrap();
+    let refusal = store.operate(&[on(second, renamed("main"))]).unwrap();
+    assert_eq!(refusal.unwrap_err().error, taken(third));
+    store
+        .operate(&[on(second, renamed("old"))])
+        .unwrap()
+        .unwrap();
+    compare(&store, &here);
+}
+
+/// A child thread is looked for under its parent, so one without it is hidden.
+#[test]
+fn a_child_thread_always_has_its_parent_in_its_project() {
+    let here = Place::new();
+    let store = here.open("here").unwrap();
+    let [project, other] = [ProjectId::new(), ProjectId::new()];
+    let [main, pair, far] = [(); 3].map(|()| ThreadId::new());
+    let done = [
+        on(main, named("main", project)),
+        on(far, named("main", other)),
+        on(pair, named("main.pair", project)),
+        // Only the children in its own project hold a thread.
+        on(far, renamed("coding")),
+    ];
+    store.operate(&done).unwrap().unwrap();
+    let recorded = records(&here.connect());
+
+    let no_parent = |name: &str, parent: &str, project| {
+        format!(
+            "'{name}' names a child thread, and no other thread of the project {project} is named \
+             '{parent}'"
+        )
+    };
+    let has_children =
+        "the thread 'main' has child threads, which would be left without it: main.pair";
+    for (operation, why) in [
+        (
+            on(ThreadId::new(), named("old.pair", project)),
+            no_parent("old.pair", "old", project),
+        ),
+        (
+            on(pair, renamed("old.pair")),
+            no_parent("old.pair", "old", project),
+        ),
+        (
+            on(pair, moved(other)),
+            no_parent("main.pair", "main", other),
+        ),
+        (
+            on(far, renamed("coding.pair")),
+            no_parent("coding.pair", "coding", other),
+        ),
+        (on(main, renamed("old")), has_children.to_owned()),
+        (on(main, moved(other)), has_children.to_owned()),
+    ] {
+        let refusal = store.operate(&[operation]).unwrap().unwrap_err();
+        assert_eq!(refusal.error, why);
+    }
+    assert_eq!(records(&here.connect()), recorded);
+
+    let apart = [on(pair, renamed("pair")), on(main, moved(other))];
+    store.operate(&apart).unwrap().unwrap();
     compare(&store, &here);
 }
