@@ -4,7 +4,7 @@
 use std::{
     fs,
     io::Write,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
@@ -147,18 +147,15 @@ impl Listing {
             .map(|d| d.join("sh"))
             .find(|p| p.is_file())
             .expect("sh on PATH");
-        let claude = l.path("bin/claude");
-        fs::write(
-            &claude,
-            format!(
+        common::program(
+            &l.path("bin/claude"),
+            &format!(
                 "#!{sh}\nif [ \"$1\" = agents ]; then\n  sleep 600 &\n  echo $! > {out}/grandchild\n  \
                  echo $$ > {out}/claude\n  wait\nfi\n",
                 sh = sh.display(),
                 out = l.path("out").display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let out = l.ai(&["new", "dev"]).output().unwrap();
         assert!(out.status.success(), "{}", text(&out));
         let project = l

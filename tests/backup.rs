@@ -145,9 +145,7 @@ impl Machine {
     fn stand_in(&self, script: &str) -> String {
         let bin = self.root.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        let restic = bin.join("restic");
-        fs::write(&restic, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&restic, fs::Permissions::from_mode(0o755)).unwrap();
+        common::program(&bin.join("restic"), &format!("#!/bin/sh\n{script}\n"));
         format!("{}:{}", bin.display(), common::path())
     }
 

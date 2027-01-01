@@ -1,7 +1,7 @@
 //! `ai acp prompt`, against shell programs that stand in for the harnesses' adapters. None of them
 //! starts a harness.
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, path::Path};
 
 use tempfile::TempDir;
 
@@ -38,17 +38,12 @@ take
     script.replace("OPTIONS", options)
 }
 
-fn install(program: &Path, script: &str) {
-    fs::write(program, script).unwrap();
-    fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 /// Runs `ai acp prompt` in `root`, with `adapter` on the `PATH` as `program`, and both harnesses.
 fn prompt(root: &Path, args: &[&str], program: &str, adapter: &str) -> std::process::Output {
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
     for (name, script) in [("claude", ""), ("codex", ""), (program, adapter)] {
-        install(&bin.join(name), script);
+        common::program(&bin.join(name), script);
     }
     common::ai(root)
         .env("PATH", format!("{}:{}", bin.display(), common::path()))
@@ -115,8 +110,8 @@ fn a_harness_is_paid_by_the_users_login_and_knows_of_no_session_around_it() {
     let bin = tmp.path().join("bin");
     fs::create_dir(&bin).unwrap();
     for (harness, program) in [("claude", "claude-agent-acp"), ("codex", "codex-acp")] {
-        install(&bin.join(harness), "");
-        install(&bin.join(program), "#!/bin/sh\nenv > names\nexit 1\n");
+        common::program(&bin.join(harness), "");
+        common::program(&bin.join(program), "#!/bin/sh\nenv > names\nexit 1\n");
         common::ai(tmp.path())
             .env("PATH", format!("{}:{}", bin.display(), common::path()))
             .envs([
@@ -151,7 +146,7 @@ fn a_harness_is_paid_by_the_users_login_and_knows_of_no_session_around_it() {
 fn inside_a_session_of_a_harness_none_is_driven() {
     let tmp = TempDir::new().unwrap();
     for program in ["claude", "claude-agent-acp"] {
-        install(&tmp.path().join(program), "#!/bin/sh\necho > started\n");
+        common::program(&tmp.path().join(program), "#!/bin/sh\necho > started\n");
     }
     for (mark, harness) in [
         ("CLAUDECODE", "claude"),
@@ -198,7 +193,7 @@ fn what_is_missing_is_told() {
             harness,
             &format!("{harness} is not on the PATH, and ai runs the one that is installed there."),
         );
-        install(&tmp.path().join(harness), "");
+        common::program(&tmp.path().join(harness), "");
         fails(
             harness,
             &format!(
@@ -208,7 +203,7 @@ fn what_is_missing_is_told() {
     }
 
     // What lies in the directory that the harness works in is not run, whatever the PATH says.
-    install(&tmp.path().join("claude-agent-acp"), "");
+    common::program(&tmp.path().join("claude-agent-acp"), "");
     for path in ["", ":/nowhere", "."] {
         let o = common::ai(tmp.path())
             .env("PATH", path)

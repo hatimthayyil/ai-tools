@@ -1,6 +1,7 @@
 //! How the integration tests start `ai`, and the tools they run beside it, isolated from the
-//! tester's own homes, settings and session; waiting for the commits a run asked for; readings
-//! of what a run printed; and the thread store's writes as the tests build them.
+//! tester's own homes, settings and session; the scripts that stand in for programs; waiting for
+//! the commits a run asked for; readings of what a run printed; and the thread store's writes as the
+//! tests build them.
 
 // Each test crate uses a part of this module.
 #![allow(dead_code)]
@@ -8,9 +9,10 @@
 use std::{
     ffi::OsStr,
     fs,
+    io::Write,
     os::unix::process::{CommandExt, ExitStatusExt},
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -62,6 +64,22 @@ pub fn path() -> String {
         env!("CARGO_MANIFEST_DIR"),
         std::env::var("PATH").expect("PATH is set")
     )
+}
+
+/// Makes the program `path` of `script`. A process of its own writes it: the system refuses to run a
+/// file that is open for writing, and had this process had it open, one that another test is just
+/// starting might still hold it so.
+pub fn program(path: &Path, script: &str) {
+    let mut sh = Command::new("sh")
+        .args(["-c", r#"cat >"$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = sh.stdin.take().unwrap();
+    input.write_all(script.as_bytes()).unwrap();
+    drop(input);
+    assert!(sh.wait().unwrap().success());
 }
 
 /// Starts a server for `homes` in the test's own process. It writes no summary, so none reaches a model.
