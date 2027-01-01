@@ -10,13 +10,18 @@ use std::{
 };
 
 use ai_server::{
-    api::{Says, ToldItem},
-    client::Client,
+    api::{
+        BranchId, NameProject, OnThread, Operation, OperationId, ProjectId, Says, SegmentId,
+        ThreadId, ThreadOperation, ToldItem,
+    },
+    client::{Client, Error},
 };
 use rusqlite::Connection;
 use serde_json::json;
 use tempfile::TempDir;
 
+#[path = "ingest/beside.rs"]
+mod beside;
 mod common;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -321,12 +326,15 @@ fn what_is_left_out_of_a_tools_output_is_noted_and_a_failure_is_told_only_where_
     assert_eq!(of_codex, (result("Done.", None), vec![]));
 }
 
+/// An older ai cannot open a store that holds a record it does not know, and the user's memory is in it.
 #[test]
 fn the_store_of_the_users_own_home_takes_no_session() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     let file = root.join("session.jsonl");
     fs::write(&file, lines(&[said("1", "user", None)])).unwrap();
+    fs::create_dir_all(root.join("session/tool-results")).unwrap();
+    fs::write(root.join("session/tool-results/a.txt"), "a").unwrap();
     for names_home in [false, true] {
         // `common::ai` names the home by AI_HOME too.
         let ai = || {
@@ -341,6 +349,81 @@ fn the_store_of_the_users_own_home_takes_no_session() {
         assert_eq!(common::code(&refused), 1);
         let why = common::stderr(&refused);
         assert!(why.contains("your own home"), "{why}");
-        assert!(is_empty(&root.join("home/.ai")));
+        let machine = root.join("home/.ai");
+        let name = NameProject {
+            id: OperationId::new(),
+            project: ProjectId::new(),
+            name: "app".to_owned(),
+        };
+        let client = Client::new(&machine).unwrap();
+        let refused = client.operate(vec![name.into()], LIMIT).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                Error::Refused { status, message }
+                    if status.as_u16() == 403 && message.contains("your own home")
+            ),
+            "{refused}"
+        );
+        assert!(is_empty(&machine));
+    }
+}
+
+/// Each harness writes the folder in a form of its own. Another than the session's would have whoever goes on
+/// with its thread work in the wrong one.
+#[test]
+fn a_thread_tells_the_folder_that_the_session_of_each_harness_began_in() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let _server = Server::start(ai(root));
+    let client = Client::new(&root.join("moved/.ai")).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (harness, session, file, folder) in [
+        ("claude", "plain", "plain.jsonl", "/home/user/project"),
+        // Its last turn is in a folder of that one.
+        ("codex", "resume", "resume.jsonl", "/work/app"),
+        (
+            "pi",
+            "019d1e7c-5a00-7000-8000-00000000a1f0",
+            "plain.jsonl",
+            "/work/app",
+        ),
+    ] {
+        let file = fixtures.join(harness).join(file);
+        common::ok(&ingest(ai(root), harness, session, &file).output().unwrap());
+        let sessions = client.archived_sessions(LIMIT).unwrap();
+        let its = sessions.iter().find(|its| its.harness == harness).unwrap();
+        let (thread, branch) = (ThreadId::new(), BranchId::new());
+        let operations = [
+            OnThread::NewThread {
+                name: "main".to_owned(),
+                project: ProjectId::new(),
+            },
+            OnThread::StartBranch {
+                branch,
+                name: String::new(),
+            },
+            OnThread::OpenSegment {
+                branch,
+                session: its.files[0].file.session,
+                segment: SegmentId::new(),
+            },
+        ];
+        let operations = operations.map(|operation| {
+            Operation::Thread(ThreadOperation {
+                id: OperationId::new(),
+                thread,
+                operation,
+            })
+        });
+        client.operate(operations.into(), LIMIT).unwrap();
+        let latest = client.thread(thread, LIMIT).unwrap().latest_session;
+        let latest = latest.unwrap();
+        assert_eq!(latest.harness, harness);
+        assert_eq!(
+            latest.folder.as_deref(),
+            Some(Path::new(folder)),
+            "{harness}"
+        );
     }
 }

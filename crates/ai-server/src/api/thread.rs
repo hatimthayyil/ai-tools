@@ -1,5 +1,8 @@
 //! What the server tells of a thread: its model as `ai_core::thread` defines it, by permanent ids and
-//! with the addresses, and without the contents of items; and its items, as they are and in a form to read.
+//! with the addresses, and without the contents of items; its latest session; and its items, as they are and
+//! in a form to read.
+
+use std::path::PathBuf;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -21,9 +24,10 @@ pub const ITEMS: &str = "/v1/items";
 pub const LONGEST_ITEMS: usize = 4 << 20;
 
 /// How many bytes of the archive are read to tell the items of one answer at most, but for an item that
-/// takes more by itself: 16 MiB. An item may say far less than its line has, as one with a picture does. The
-/// archive is read in blocks of up to 1 MiB, each of which counts whole. Where this cuts an answer, the
-/// first item of the [`rest`](Items::rest) was read too.
+/// takes more by itself: 16 MiB. The others of its line are told with it, as they are read by then. An item
+/// may say far less than its line has, as one with a picture does. The archive is read in blocks of up to
+/// 1 MiB, each of which counts whole. Where this cuts an answer, the first item of the
+/// [`rest`](Items::rest) was read too.
 pub const LONGEST_READ: u64 = 16 << 20;
 
 /// The query that asks for the threads of one project. Without it, those of every project are told.
@@ -43,6 +47,8 @@ pub struct Threads {
 pub struct ListedThread {
     pub id: ThreadId,
     pub project: ProjectId,
+    /// Null where the project was given none.
+    pub project_name: Option<String>,
     pub name: String,
 }
 
@@ -145,6 +151,19 @@ pub struct Thread {
     pub deleted_branches: Vec<Branch>,
     /// By count.
     pub sidethreads: Vec<Sidethread>,
+    /// Null where no segment of a branch or of the trunk names one.
+    pub latest_session: Option<LatestSession>,
+}
+
+/// The session of a thread's segment that was opened last, of those on its trunk and its branches, the
+/// deleted ones too. That of a sidethread is a subagent's or a fork's, and is none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LatestSession {
+    pub id: SessionId,
+    pub harness: String,
+    /// The folder that it began in, as the first lines of its file in the archive tell it. Null where they
+    /// tell none in the first 4 MiB or cannot be read, or the session was never read in.
+    pub folder: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

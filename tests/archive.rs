@@ -52,14 +52,11 @@ impl Place {
             harness: "claude".to_owned(),
             key: "the/key".to_owned(),
         });
-        let server = common::server(&homes);
-        let client = Client::new(&homes.machine).unwrap();
-        let begun = vec![Operation::Harness(begun)];
-        client.operate(begun, LIMIT).unwrap();
+        common::operate(&homes, vec![Operation::Harness(begun)]);
         Place {
             root,
-            server: Some(server),
-            client,
+            server: Some(common::server(&homes)),
+            client: Client::new(&homes.machine).unwrap(),
             file: SessionFile::of(session),
         }
     }

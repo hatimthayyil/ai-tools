@@ -15,8 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ai_server::{server::Server, summaries::Setup};
-use ai_tools::{repo, settings_file::Homes, thread::write};
+use ai_server::{api::Operation, client::Client, server::Server, summaries::Setup};
+use ai_tools::{repo, settings_file::Homes, snapshots, thread::write};
 
 /// `ai`, as [`isolated`] runs a program.
 pub fn ai(root: &Path) -> Command {
@@ -67,6 +67,18 @@ pub fn path() -> String {
 /// Starts a server for `homes` in the test's own process. It writes no summary, so none reaches a model.
 pub fn server(homes: &Homes) -> Server {
     ai_tools::server::start_with(homes, Setup::none()).unwrap()
+}
+
+/// Does `operations` in the store of `homes`, for which no server may run. [`server`] refuses them, as it
+/// takes those homes for the user's own. This does them by one that knows nothing of homes.
+pub fn operate(homes: &Homes, operations: Vec<Operation>) {
+    let snapshots = snapshots::load(homes).unwrap();
+    let server =
+        ai_server::server::start(&homes.machine, "0.0.1", snapshots, Setup::none()).unwrap();
+    let client = Client::new(&homes.machine).unwrap();
+    let limit = Duration::from_secs(60);
+    client.operate(operations, limit).unwrap();
+    server.stop().unwrap();
 }
 
 /// Waits until no commit of `repo`, a user's repository, is queued or being made, up to a

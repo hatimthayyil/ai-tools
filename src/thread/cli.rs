@@ -262,7 +262,7 @@ enum Command {
     #[command(
         hide = true,
         about = "have ai's server read what a session wrote since it was last read, and its subagents, into its store.",
-        after_help = "It reads the session that runs this command, or the one that --harness, --session and --transcript name. The sessions that it goes on from are read before it, if it has links to files of their subagents. It changes no thread. The server reads no session into the store of your own home yet, only into one that AI_HOME names."
+        after_help = "It reads the session that runs this command, or the one that --harness, --session and --transcript name. The sessions that it goes on from are read before it, if it has links to files of their subagents. Every file that Claude Code keeps in the folder of one of them, such as a long tool result, is archived as it is, other than the subagents' files that are read. It changes no thread. The server reads no session into the store of your own home yet, only into one that AI_HOME names."
     )]
     Ingest {
         #[command(flatten)]
@@ -2215,7 +2215,7 @@ fn ingest(
         true => Compared::Whole,
         false => Compared::End,
     };
-    let done = ingest::ingest(&client, c.harness, &c.session, &path, compared)?;
+    let done = ingest::ingest(&client, homes, c.harness, &c.session, &path, compared)?;
     let mut tell = |of: String, its: Ingested| {
         writeln!(
             out,
@@ -2237,6 +2237,14 @@ fn ingest(
     if let (files @ 1.., its) = done.subagents {
         tell(plural(files as u64, "subagent file"), its)?;
     }
+    if done.beside.files > 0 {
+        writeln!(
+            out,
+            "{} beside: archived {} that were new or had changed.",
+            plural(done.beside.files as u64, "file"),
+            done.beside.archived
+        )?;
+    }
     let mut problems: Vec<String> = done.refused.iter().map(error::line).collect();
     if let Some(ingest::Stopped { why, left }) = done.stopped {
         problems.push(format!(
@@ -2245,6 +2253,7 @@ fn ingest(
             error::line(&why)
         ));
     }
+    problems.extend(done.beside.problems.iter().map(error::line));
     if !problems.is_empty() {
         bail!("{}", problems.join("\n"));
     }

@@ -43,8 +43,8 @@ use self::{
 use crate::{
     api::{
         self, AnyId, ArchiveStatus, Changes, HarnessOperation, Item, ItemId, ListedThread,
-        Operation, Point, ProjectId, Refusal, SnapshotStatus, StoreStatus, ThreadId,
-        ThreadOperation,
+        NameProject, Operation, OperationId, Point, ProjectId, Refusal, SnapshotStatus,
+        StoreStatus, ThreadId, ThreadOperation,
     },
     archive::{Archive, Checks},
     lock::{self, Lock},
@@ -214,6 +214,7 @@ impl Store {
         self.read(|model| Ok(model.changes(since)))
     }
 
+    /// The thread, but for the folder of its latest session, which the archive tells and not the records.
     pub fn thread(&self, id: ThreadId) -> Result<Option<api::Thread>> {
         self.read(|model| Ok(model.told(id)))
     }
@@ -303,11 +304,27 @@ impl Change<'_> {
             Err(why) => return Ok(Err(why)),
         };
         let record = Record::Operation(record::Operation::of(operation));
-        self.writer.add(&record)?;
-        let operation = operation.id;
-        let placement = Record::Placement(Placement { operation, place });
-        self.writer.add(&placement)?;
+        self.add_placed(&record, operation.id, place)?;
         Ok(Ok(()))
+    }
+
+    /// Does and records the naming of a project. Refused, it changes nothing and says why.
+    fn name_project(&mut self, operation: &NameProject) -> Result<Result<(), String>> {
+        let at = self.next()?;
+        let place = match self.model.name_project(operation, at) {
+            Ok(place) => place,
+            Err(why) => return Ok(Err(why)),
+        };
+        let record = Record::ProjectName(operation.clone());
+        self.add_placed(&record, operation.id, place)?;
+        Ok(Ok(()))
+    }
+
+    /// Records an operation with its place in the log.
+    fn add_placed(&mut self, record: &Record, operation: OperationId, place: u64) -> Result<()> {
+        self.writer.add(record)?;
+        let placement = Record::Placement(Placement { operation, place });
+        self.writer.add(&placement)
     }
 }
 
@@ -316,6 +333,7 @@ fn do_and_record(change: &mut Change, operations: &[Operation]) -> Result<Result
         let record = match operation {
             Operation::Harness(operation) => Record::of_harness(operation.clone().into()),
             Operation::Thread(operation) => Record::Operation(record::Operation::of(operation)),
+            Operation::NameProject(operation) => Record::ProjectName(operation.clone()),
         };
         if is_recorded(change.db, change.model, operation, &record)? {
             continue;
@@ -330,6 +348,7 @@ fn do_and_record(change: &mut Change, operations: &[Operation]) -> Result<Result
                 outcome
             }
             Operation::Thread(operation) => change.thread(operation)?,
+            Operation::NameProject(operation) => change.name_project(operation)?,
         };
         if let Err(error) = outcome {
             return Ok(Err(Refusal { error, done }));
@@ -393,6 +412,7 @@ fn is_recorded(
         Operation::Harness(HarnessOperation::AddItem(item)) => item.item.id.into(),
         Operation::Harness(HarnessOperation::EndTurn(end)) => return Ok(model.has_ended(end)),
         Operation::Thread(operation) => operation.id.into(),
+        Operation::NameProject(operation) => operation.id.into(),
     };
     let Some((device, sequence_number)) = model.record_of(makes) else {
         return Ok(false);
@@ -442,7 +462,7 @@ impl Shared {
         self.store.clone()
     }
 
-    /// How many operations on threads were done, which tells whoever waits that there is another.
+    /// How many operations on threads and projects were done, which tells whoever waits that there is another.
     pub fn placed(&self) -> watch::Receiver<u64> {
         self.store.placed.subscribe()
     }

@@ -6,6 +6,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use ai_server::api::{NotAProjectName, check_project_name};
 use anyhow::{Context, Result, anyhow, bail};
 use gix::bstr::ByteSlice;
 use mti::prelude::*;
@@ -432,30 +433,26 @@ const TMP: &str = ".ai/tmp";
 /// `~/ai`.
 pub const CONVERTER: &str = "ai convert";
 
-/// `name` if it can name a project's folder: letters, digits, `-` and `_`. No dot, since a
-/// thread's address, `<project>.<thread>`, ends the project's name at its first dot. `file` is the
-/// project's `ai.toml`, where `[project] name` gives the project another name.
+/// Refuses a `name` that cannot name a project, as [`check_project_name`] tells it: a project's folder has
+/// its name. `file` is the project's `ai.toml`, where `[project] name` gives the project another name.
 fn check_folder_name(name: &str, file: &Path) -> Result<()> {
-    let ok = !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    if !ok || matches!(name, "." | "..") {
-        bail!(
+    match check_project_name(name) {
+        Ok(()) => Ok(()),
+        Err(NotAProjectName::TooLong(why)) => {
+            bail!("{why}. Set [project] name in the project's {FILE}.")
+        }
+        Err(NotAProjectName::Characters(_)) => bail!(
             "The project name '{name}' cannot name a folder: use letters, digits, '-' and '_'. \
              Set [project] name in the project's {FILE}."
-        );
-    }
-    if name.contains('.') {
-        bail!(
+        ),
+        Err(NotAProjectName::HoldsADot(_)) => bail!(
             "The project name '{name}' holds a dot, which a thread's address keeps to end the \
              project's name: <project>.<thread>. Set [project] name in {} to a name without one, \
              such as name = \"{}\".",
             pretty(file),
             name.replace('.', "-")
-        );
+        ),
     }
-    Ok(())
 }
 
 /// The id of the project holding the folder `dir`; `None` if none holds it.

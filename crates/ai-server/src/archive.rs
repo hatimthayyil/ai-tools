@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize};
 pub use self::check::Checks;
 use self::folder::Folder;
 use crate::{
-    api::{Newest, Passage, SessionFile, SessionId, Span, Version, hex},
+    api::{
+        ArchivedFile, ArchivedSession, Newest, Passage, SessionFile, SessionId, Span, Version, hex,
+    },
     store::{Store, block::Block, export::gzip},
 };
 
@@ -115,6 +117,27 @@ impl Archive {
                 last: last.passage,
             }
         }))
+    }
+
+    /// The files of a session; `None` if there is no such session.
+    pub fn files(&self, store: &Store, session: SessionId) -> Result<Option<Vec<ArchivedFile>>> {
+        let mut files = store.archived(session)?;
+        self.tell_damage(files.iter_mut().flatten());
+        Ok(files)
+    }
+
+    /// Every session that has files here.
+    pub fn sessions(&self, store: &Store) -> Result<Vec<ArchivedSession>> {
+        let mut sessions = store.archived_sessions()?;
+        self.tell_damage(sessions.iter_mut().flat_map(|its| &mut its.files));
+        Ok(sessions)
+    }
+
+    fn tell_damage<'a>(&self, files: impl Iterator<Item = &'a mut ArchivedFile>) {
+        for its in files {
+            let newest = its.versions.last();
+            its.damage = newest.and_then(|newest| self.damage(&its.file, newest.number));
+        }
     }
 
     /// Adds `bytes` to a version of `file`, all or none, and tells the version as it is then. `at` is its
@@ -247,6 +270,7 @@ impl Archive {
         Reader {
             archive: self,
             store,
+            blocks: None,
             last: None,
             lost: HashMap::new(),
             bytes_read: 0,
@@ -325,6 +349,8 @@ impl Archive {
 pub struct Reader<'a> {
     archive: &'a Archive,
     store: &'a Store,
+    /// From the first block that is looked for.
+    blocks: Option<crate::store::block::BlockReader<'a>>,
     /// Where the block begins and ends in its file, and its bytes.
     last: Option<(Span, Vec<u8>)>,
     /// The blocks that cannot be read, and why, so that none is read again.
@@ -340,10 +366,16 @@ impl Reader<'_> {
 
     /// The bytes of `span`; or why the archive does not have them.
     pub fn read(&mut self, span: &Span) -> Result<Result<Vec<u8>, String>> {
+        let mut bytes = Vec::new();
+        Ok(self.read_into(&mut bytes, span)?.map(|()| bytes))
+    }
+
+    /// Adds the bytes of `span` to `bytes`. Where a block cannot be read, those before it are added all the
+    /// same.
+    pub fn read_into(&mut self, bytes: &mut Vec<u8>, span: &Span) -> Result<Result<(), String>> {
         let Some(end) = span.from.checked_add(span.length) else {
             return Ok(Err(missing(span)));
         };
-        let mut bytes = Vec::new();
         let mut at = span.from;
         while at < end {
             match self.behind(&span.file, span.version, at)? {
@@ -355,7 +387,7 @@ impl Reader<'_> {
                 Err(why) => return Ok(Err(why)),
             }
         }
-        Ok(Ok(bytes))
+        Ok(Ok(()))
     }
 
     /// The first line of a version of a file, with its newline; or why the archive does not have it.
@@ -398,7 +430,11 @@ impl Reader<'_> {
                 from: at,
                 length: 1,
             };
-            let block = self.store.blocks(&byte)?.and_then(|mut its| its.pop());
+            let blocks = match &mut self.blocks {
+                Some(blocks) => blocks,
+                none => none.insert(self.store.block_reader()?),
+            };
+            let block = blocks.blocks(&byte)?.and_then(|mut its| its.pop());
             let Some(block) = block else {
                 return Ok(Err(missing(&byte)));
             };

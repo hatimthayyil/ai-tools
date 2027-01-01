@@ -91,9 +91,9 @@ impl<'a> Teller<'a> {
 
     /// The entry of a line of the file of a session; or why it cannot be read.
     fn entry(&mut self, held: &HeldItem, line: &Passage) -> Result<Result<Entry, String>> {
-        let readers = match self.setup {
-            Setup::Reads(readers) => readers,
-            Setup::Refuses(why) => return Ok(Err(why.clone())),
+        let readers = match self.setup.readers() {
+            Ok(readers) => readers,
+            Err(why) => return Ok(Err(why.to_owned())),
         };
         let mut bytes = match self.archive.read(&line.span)? {
             Ok(bytes) if line.is(&bytes) => bytes,
@@ -155,11 +155,14 @@ pub fn at(
     let mut left = portion.most.unwrap_or(LONGEST_ITEMS).min(LONGEST_ITEMS);
     let mut items = Vec::new();
     for id in ids {
+        let read_before = teller.archive.bytes_read();
         let item = teller
             .tell(id)?
             .with_context(|| format!("The item {id} is gone"))?;
         let length = serde_json::to_string(&item)?.len();
-        let is_over = length > left || teller.archive.bytes_read() > LONGEST_READ;
+        let read = teller.archive.bytes_read();
+        // An item of the line that is held takes no reading, and in the next answer it would.
+        let is_over = length > left || (read > read_before && read > LONGEST_READ);
         if is_over && !items.is_empty() {
             return Ok(Ok(Items {
                 items,

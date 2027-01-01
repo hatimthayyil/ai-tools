@@ -28,4 +28,5 @@ pub use store::{
     export::{
         Snapshots, hold_to_read as hold_export, try_hold_to_read as try_hold_export, write_text,
     },
+    ingest::session_of,
 };
