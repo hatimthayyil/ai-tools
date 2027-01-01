@@ -12,7 +12,8 @@ use super::{
 };
 
 /// `POST` with [`Operations`]: does them and records them. It answers with [`Done`], or with 409 and a
-/// [`Refusal`] if one is refused.
+/// [`Refusal`] if one is refused. It answers 403, with the reason, where the store takes no operation at all,
+/// and records nothing then.
 pub const OPERATIONS: &str = "/v1/operations";
 
 /// Operations to do one after another, up to the first that is refused.

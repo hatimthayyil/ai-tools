@@ -97,14 +97,26 @@ pub struct Part {
 /// What ingest is given where the server starts.
 pub enum Setup {
     Reads(Box<dyn Readers>),
-    /// This server reads no session, and why.
+    /// This server has no reader, so it reads no session. Whoever has operations to do may ask it to do them.
+    NoReader,
+    /// The store takes nothing of sessions, threads and projects, whether it is read or asked for as an
+    /// operation, and why.
     Refuses(String),
 }
 
 impl Setup {
     /// For a server that is not asked to.
     pub fn none() -> Setup {
-        Setup::Refuses("This server has no reader of sessions.".to_owned())
+        Setup::NoReader
+    }
+
+    /// The readers; or why no session is read.
+    pub fn readers(&self) -> Result<&dyn Readers, &str> {
+        match self {
+            Setup::Reads(readers) => Ok(&**readers),
+            Setup::NoReader => Err("This server has no reader of sessions."),
+            Setup::Refuses(why) => Err(why),
+        }
     }
 }
 
@@ -230,9 +242,7 @@ pub fn began_in(
     harness: &str,
     id: SessionId,
 ) -> Option<PathBuf> {
-    let Setup::Reads(readers) = setup else {
-        return None;
-    };
+    let readers = setup.readers().ok()?;
     let file = SessionFile::of(id);
     let read = store.read_to(&file).ok()??;
     let mut archived = archive.reader(store);
@@ -273,9 +283,9 @@ fn may_read<'a>(
     store: &Store,
     file: &HarnessFile,
 ) -> Result<Result<(&'a dyn Readers, u64), Refused>> {
-    let readers = match setup {
-        Setup::Reads(readers) => &**readers,
-        Setup::Refuses(why) => return Ok(Err(Refused::Here(why.clone()))),
+    let readers = match setup.readers() {
+        Ok(readers) => readers,
+        Err(why) => return Ok(Err(Refused::Here(why.to_owned()))),
     };
     if readers.rewrites(&file.harness, Path::new(&file.path))? {
         return Ok(Err(Refused::Rewritten(file.path.clone())));

@@ -28,8 +28,8 @@ mod beside;
 /// How long the server may take for one piece of a file.
 const LIMIT: Duration = Duration::from_secs(10 * 60);
 
-/// What the server for `homes` reads sessions with. It reads none for the user's own home, but only for
-/// one that `AI_HOME` names, as long as the form of what ingest records may change.
+/// What the server for `homes` reads sessions with. For the user's own home it reads none and takes no
+/// operation, but only for one that `AI_HOME` names, as long as the form of those records may change.
 pub fn setup(homes: &Homes) -> Setup {
     let is_own = std::env::var_os(HOME_VAR).is_none()
         || same(&homes.machine, &Homes::at(&homes.home).machine)
@@ -37,9 +37,9 @@ pub fn setup(homes: &Homes) -> Setup {
         || homes.machine.parent().is_some_and(|dir| same(dir, &homes.home));
     match is_own {
         true => Setup::Refuses(
-            "Sessions are not read into the store of your own home yet. The form of their records may \
-             still change, and a store that holds them in an older form would not open, with your memory in \
-             it. Set AI_HOME to another folder, and run `ai server run` with it."
+            "Sessions, threads and projects are not recorded in the store of your own home yet. The form of \
+             their records may still change, and a store that holds them in an older form would not open, \
+             with your memory in it. Set AI_HOME to another folder, and run `ai server run` with it."
                 .to_owned(),
         ),
         false => Setup::Reads(Box::new(Adapters)),

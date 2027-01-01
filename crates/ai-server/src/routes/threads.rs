@@ -16,7 +16,7 @@ use axum::{
 use super::{Answer, Failed, Shared, failed, failure, found, read};
 use crate::{
     api::{self, Done, ItemId, Items, OfProject, Operations, Portion, ThreadId, Threads, ToldItem},
-    ingest,
+    ingest::{self, Setup},
     items::{self, Teller},
     store::Store,
 };
@@ -45,6 +45,9 @@ async fn operate(
     State(shared): State<Arc<Shared>>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Failed> {
+    if let Setup::Refuses(why) = &*shared.ingest {
+        return Err(failure(StatusCode::FORBIDDEN, why));
+    }
     let body = body.map_err(|e| failure(e.status(), e.body_text()))?;
     let work = move |store: &Store| {
         let operations = match serde_json::from_slice::<Operations>(&body) {

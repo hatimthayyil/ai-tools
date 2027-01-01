@@ -11,10 +11,10 @@ use std::{
 
 use ai_server::{
     api::{
-        BranchId, OnThread, Operation, OperationId, ProjectId, Says, SegmentId, ThreadId,
-        ThreadOperation, ToldItem,
+        BranchId, NameProject, OnThread, Operation, OperationId, ProjectId, Says, SegmentId,
+        ThreadId, ThreadOperation, ToldItem,
     },
-    client::Client,
+    client::{Client, Error},
 };
 use rusqlite::Connection;
 use serde_json::json;
@@ -326,6 +326,7 @@ fn what_is_left_out_of_a_tools_output_is_noted_and_a_failure_is_told_only_where_
     assert_eq!(of_codex, (result("Done.", None), vec![]));
 }
 
+/// An older ai cannot open a store that holds a record it does not know, and the user's memory is in it.
 #[test]
 fn the_store_of_the_users_own_home_takes_no_session() {
     let tmp = TempDir::new().unwrap();
@@ -348,7 +349,23 @@ fn the_store_of_the_users_own_home_takes_no_session() {
         assert_eq!(common::code(&refused), 1);
         let why = common::stderr(&refused);
         assert!(why.contains("your own home"), "{why}");
-        assert!(is_empty(&root.join("home/.ai")));
+        let machine = root.join("home/.ai");
+        let name = NameProject {
+            id: OperationId::new(),
+            project: ProjectId::new(),
+            name: "app".to_owned(),
+        };
+        let client = Client::new(&machine).unwrap();
+        let refused = client.operate(vec![name.into()], LIMIT).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                Error::Refused { status, message }
+                    if status.as_u16() == 403 && message.contains("your own home")
+            ),
+            "{refused}"
+        );
+        assert!(is_empty(&machine));
     }
 }
 
