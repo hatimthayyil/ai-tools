@@ -2,7 +2,7 @@
 
 `ai` is a command-line tool for people who work with AI coding agents over many sessions. It gives agents a memory that lasts, keeps each conversation whole across sessions, and backs up the transcripts.
 
-Threads run in Claude Code for now. A Codex or Pi session can be attached to a thread by hand, but `ai` cannot start or continue one yet.
+Threads run in Claude Code for now. A Codex or Pi session can be attached to a thread by hand, but `ai thread resume` cannot start or continue one yet.
 
 `ai` keeps its data in two folders:
 
@@ -29,7 +29,7 @@ In Claude Code, the plugin shows the agent the rules on the acts that a Bash com
 
 A thread is a named, long-running conversation in a project, such as `main` or `review`. Sessions attach to it, and every message, reply and tool call is recorded. The thread's view shows the newest turns in full and the older ones as summaries you can open. `ai thread index` lists keywords as `ai memory index` does, for a word or a span of turns. `/fold` ends a full session with a handoff and goes on in a new one, which starts from the memory and the thread's view.
 
-`ai app` shows every project's threads in a browser. A click opens a thread at its newest part, with its Markdown rendered. It reads and never writes, and only the browser that opens the address it prints is answered.
+`ai app` shows every project's threads in a browser. A click opens a thread at its newest part, with its Markdown rendered. Under it you write to Claude Code or Codex, in a new session. It writes nothing to `~/ai`, and only the browser that opens the address it prints is answered.
 
 ### Backup
 
@@ -169,7 +169,7 @@ ai backup check                # have restic check the repositories
 
 # Projects and the rest
 ai view                        # the whole memory, the project's threads, then the thread's view
-ai app                         # every project and its threads in a browser, to open and read, for this machine only
+ai app                         # every project and its threads in a browser, to read and to write to a harness from, for this machine only
 ai git status                  # the GitButler workspace in plain text, from but status --json
 ai page <view>:<part>          # print one part of a long output
 ai commit                      # commit what waits to be committed to ~/ai
