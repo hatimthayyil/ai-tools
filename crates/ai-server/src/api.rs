@@ -3,6 +3,7 @@
 
 mod archive;
 mod id;
+mod ingest;
 mod memory;
 mod name;
 mod operation;
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::{id::*, memory::*, name::*, operation::*, status::*, store::*, thread::*};
 
-pub use self::archive::*;
+pub use self::{archive::*, ingest::*};
 
 pub mod conversation;
 

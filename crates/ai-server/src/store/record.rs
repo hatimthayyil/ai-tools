@@ -7,15 +7,19 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::memory::MemoryRecord;
-use crate::api::{HarnessOperation, Item, OnThread, OperationId, ThreadId, ThreadOperation};
+use crate::api::{
+    Aside, Content, HarnessOperation, Item, OnThread, OperationId, ThreadId, ThreadOperation,
+};
 
 const MISMATCH: &str = "Its body is not as its kind says";
 
 /// `C` is how the content of an item is held.
-pub enum Record<C = String> {
+pub enum Record<C = Content> {
     Device(Device),
     /// What a harness wrote. Each of its operations is a kind of its own.
     Harness(Wrote<HarnessOperation<C>>),
+    /// An item that is in no turn.
+    Aside(Aside<C>),
     /// Bytes that the archive has.
     Block(super::block::Block),
     Operation(Operation),
@@ -115,6 +119,7 @@ impl<C: DeserializeOwned> Record<C> {
             "turn" => wrote(body, HarnessOperation::BeginTurn)?,
             "item" => wrote(body, HarnessOperation::AddItem)?,
             "turn-end" => wrote(body, HarnessOperation::EndTurn)?,
+            "aside" => Record::Aside(of(body)?),
             "block" => Record::Block(of(body)?),
             "operation" => Record::Operation(of(body)?),
             "placement" => Record::Placement(of(body)?),
@@ -137,8 +142,10 @@ impl Record {
 
     /// The item that it makes, if it makes one.
     pub fn into_item(self) -> Option<Item> {
-        let Record::Harness(Wrote { wrote, .. }) = self else {
-            return None;
+        let wrote = match self {
+            Record::Harness(Wrote { wrote, .. }) => wrote,
+            Record::Aside(aside) => return Some(aside.item),
+            _ => return None,
         };
         match wrote {
             HarnessOperation::BeginTurn(turn) => Some(turn.first_item),
@@ -155,6 +162,7 @@ impl Record {
         }
         Ok(match self {
             Record::Device(device) => ("device", serde_json::to_string(device)?),
+            Record::Aside(aside) => ("aside", serde_json::to_string(aside)?),
             Record::Block(block) => ("block", serde_json::to_string(block)?),
             Record::Operation(operation) => ("operation", serde_json::to_string(operation)?),
             Record::Placement(placement) => ("placement", serde_json::to_string(placement)?),

@@ -1,7 +1,10 @@
 use serde_json::json;
 
 use super::*;
-use crate::thread::model::{Tree, turns};
+use crate::{
+    harness::reads_on,
+    thread::model::{Tree, What, turns},
+};
 
 const SESSION: &str = "019d1e7c-5a00-7000-8000-00000000a1f0";
 
@@ -43,8 +46,15 @@ fn file(entries: &[Value]) -> String {
 }
 
 fn read_text(text: &str) -> Result<Vec<Item>> {
-    Ok(parse(SESSION, Path::new(PATH), text.as_bytes())?.0)
+    items_in(SESSION, Path::new(PATH), text.as_bytes())
 }
+
+/// The entries of the session file `text`.
+fn found(text: &str) -> Vec<Entry> {
+    let bytes = whole(text.as_bytes());
+    parse(first_line(bytes), bytes, 0)
+}
+
 /// The items of a session file that holds `entries` after its header.
 fn made(entries: &[Value]) -> Vec<Item> {
     read_text(&file(entries)).unwrap()
@@ -57,8 +67,54 @@ fn passed(entries: &[Value]) -> (Vec<String>, Vec<(String, usize)>) {
 }
 
 fn passed_in(text: &str) -> (Vec<String>, Vec<(String, usize)>) {
-    let (items, passed) = parse(SESSION, Path::new(PATH), text.as_bytes()).unwrap();
-    (shape(&items), passed.0.into_iter().collect())
+    checked(SESSION, Path::new(PATH), first_line(text.as_bytes())).unwrap();
+    let entries = found(text);
+    let (items, ties) = placed(SESSION, &entries);
+    let mut passed: BTreeMap<String, usize> = BTreeMap::new();
+    for what in entries.into_iter().flat_map(|e| e.unknown).chain(ties.0) {
+        *passed.entry(what).or_default() += 1;
+    }
+    (shape(&items), passed.into_iter().collect())
+}
+
+/// The entries of the session file `text` after its header, `entry<-the one Pi says it follows`
+/// each, `?` where it says none, then what it says: `silent`, `unknown`, or the mark of each part,
+/// none for the one that has the entry's name, with `read` or `unknown`, `!` after one that ends
+/// the model's last reply.
+fn handed(text: &str) -> Vec<String> {
+    let part = |p: &EntryPart| {
+        let what = match p.what {
+            What::Read { is_final, .. } => ["read", "read!"][usize::from(is_final)],
+            What::Unknown => "unknown",
+        };
+        let mark = p.mark.as_ref().map(|m| format!("{m} "));
+        format!("{}{what}", mark.unwrap_or_default())
+    };
+    let entry = |e: &Entry| {
+        let says = match &e.says {
+            Says::Nothing => "silent".into(),
+            Says::Unknown => "unknown".into(),
+            Says::Parts(parts) => parts.iter().map(part).collect::<Vec<_>>().join(", "),
+        };
+        assert!(
+            !says.contains("unknown") || !e.unknown.is_empty(),
+            "what is unknown is named"
+        );
+        let parent = match &e.parent {
+            Parent::Root => "",
+            Parent::Entry(parent) => parent,
+            Parent::Untold => "?",
+        };
+        format!("{}<-{parent} {says}", e.id.as_deref().unwrap_or("?"))
+    };
+    found(text)[1..].iter().map(entry).collect()
+}
+
+/// What the one entry `entry` says, as [`handed`] writes it.
+fn says(entry: Value) -> String {
+    let handed = handed(&file(&[entry]));
+    assert_eq!(handed.len(), 1);
+    handed[0].strip_prefix("e2<- ").unwrap().into()
 }
 
 /// What a read passed over, `what` once each.
@@ -66,7 +122,6 @@ fn once(what: &[&str]) -> Vec<(String, usize)> {
     what.iter().map(|w| (w.to_string(), 1)).collect()
 }
 
-/// A `message` entry of `message`.
 /// A `message` entry of `message`.
 fn message(message: Value) -> Value {
     json!({"type": "message", "message": message})
@@ -434,6 +489,14 @@ fn entries_that_carry_nothing_for_the_thread_make_no_item() {
         ],
         "an item hangs on the nearest item above its entry"
     );
+    let text = fs::read_to_string(fixture("passed-over.jsonl")).unwrap();
+    let handed = handed(&text);
+    let silent = handed.iter().filter(|e| e.ends_with(" silent")).count();
+    assert_eq!(
+        (handed.len(), silent),
+        (15, 11),
+        "each entry is handed over"
+    );
 }
 
 #[test]
@@ -556,11 +619,12 @@ fn only_a_model_that_stopped_of_itself_ends_the_turn() {
     );
 }
 
-/// What ai does not know is passed over: an entry whole, a content block alone, and of a field or
-/// a stop reason nothing but itself. The items after it hang on those before it.
+/// What ai does not know is handed over as unknown: an entry whole, and a content block as a part.
+/// Of a field or a stop reason nothing but itself is passed over, and of a tool's result a block. A
+/// thread holds what is read.
 #[test]
-fn what_ai_does_not_know_is_passed_over_and_the_rest_reads_on() {
-    let (items, over) = passed(&[
+fn what_ai_does_not_know_is_handed_over_as_unknown_and_the_rest_reads_on() {
+    let entries = [
         prompt("Go."),
         json!({"type": "bookmark", "words": "x"}),
         message(json!({"role": "observer", "content": "x", "timestamp": 1})),
@@ -579,7 +643,23 @@ fn what_ai_does_not_know_is_passed_over_and_the_rest_reads_on() {
         ),
         json!({"words": "x"}),
         answer("Done."),
-    ]);
+        json!({"type": "custom_message", "customType": "new-report", "content": "x"}),
+    ];
+    assert_eq!(
+        handed(&file(&entries)),
+        [
+            "e2<- read",
+            "e3<-e2 unknown",
+            "e4<-e3 unknown",
+            "e5<-e4 read, b0 unknown",
+            "e6<-e5 read, b1 unknown, 2 read",
+            "e7<-e6 read",
+            "e8<-e7 unknown",
+            "e9<-e8 read!",
+            "e10<-e9 unknown",
+        ]
+    );
+    let (items, over) = passed(&entries);
     assert_eq!(
         items,
         [
@@ -599,10 +679,243 @@ fn what_ai_does_not_know_is_passed_over_and_the_rest_reads_on() {
             "unknown content type 'audio' of an 'assistant' message",
             "unknown content type 'file' of a 'user' message",
             "unknown content type 'video' of a 'toolResult' message",
+            "unknown customType 'new-report'",
             "unknown entry type 'bookmark'",
             "unknown role 'observer'",
             "unknown stop reason 'refused'",
         ])
+    );
+}
+
+/// The `customType`s of extensions' messages that are unknown on purpose: nobody has looked at what
+/// they say.
+const UNKNOWN_CUSTOM: &[&str] = &[
+    "blackhole-recall",
+    "plan-mode-execute",
+    "plan-todo-list",
+    "subagent-incremental-child-notify",
+    "subagent_supervisor_request",
+];
+
+/// Which entries are read, silent and unknown, each kind by its name.
+#[test]
+fn what_holds_no_conversation_is_told_from_what_is_unknown() {
+    for silent in [
+        "branch_summary",
+        "context_edit",
+        "custom",
+        "label",
+        "model_change",
+        "session_info",
+        "thinking_level_change",
+        "usage",
+    ] {
+        assert_eq!(says(json!({"type": silent})), "silent", "{silent}");
+    }
+    assert_eq!(says(json!({"type": "brand_new"})), "unknown");
+    assert_eq!(says(json!({"type": 7})), "unknown");
+    assert_eq!(says(json!({"words": "x"})), "unknown", "no type");
+
+    let of = |role: &str| says(message(json!({"role": role, "content": "x"})));
+    assert_eq!(of("system"), "silent");
+    assert_eq!(of("user"), "read");
+    assert_eq!(of("observer"), "unknown");
+
+    // An extension's message, in an entry of its own and as Pi wrote it before.
+    let custom = |kind: &str| {
+        let mut fields = json!({"customType": kind, "content": "x"});
+        let mut entry = fields.clone();
+        entry["type"] = "custom_message".into();
+        fields["role"] = "custom".into();
+        [says(entry), says(message(fields))]
+    };
+    assert_eq!(custom("subagent-notify"), ["read"; 2]);
+    for silent in [
+        "ai.view",
+        "ai.brand-new",
+        "claude-hook-context",
+        "plan-execution-context",
+        "plan-mode-context",
+    ] {
+        assert_eq!(custom(silent), ["silent"; 2], "{silent}");
+    }
+    let new = [
+        "brand-new",
+        "aim",
+        "my-ai.view",
+        "plan-mode-brand-new",
+        "subagent-notify-2",
+    ];
+    for unknown in UNKNOWN_CUSTOM.iter().chain(&new) {
+        assert_eq!(custom(unknown), ["unknown"; 2], "{unknown}");
+    }
+
+    let user = |content: Value| says(message(json!({"role": "user", "content": content})));
+    for nothing in [
+        json!(null),
+        json!(" \n"),
+        json!([]),
+        json!([{"type": "text", "text": ""}]),
+    ] {
+        assert_eq!(user(nothing.clone()), "silent", "{nothing}");
+        assert_eq!(says(reply(nothing.clone(), "stop")), "silent", "{nothing}");
+    }
+    let thinking = json!([{"type": "thinking", "thinking": "Hm."}]);
+    assert_eq!(says(reply(thinking, "stop")), "silent");
+}
+
+/// An entry of a kind ai knows that is not written as Pi writes it is unknown when nothing of it
+/// can be read.
+#[test]
+fn an_entry_ai_can_read_nothing_of_is_unknown() {
+    let odd = || json!({"x": 1});
+    for (entry, what) in [
+        (json!({"type": "message"}), "no message"),
+        (message(json!("x")), "a message that is no object"),
+        (message(json!({"content": "x"})), "no role"),
+        (
+            message(json!({"role": "user", "content": odd()})),
+            "a prompt",
+        ),
+        (reply(odd(), "stop"), "a reply"),
+        (message(json!({"role": "bashExecution"})), "no command"),
+        (
+            json!({"type": "custom_message", "content": "x"}),
+            "no customType",
+        ),
+        (
+            json!({"type": "custom_message", "customType": "subagent-notify", "content": odd()}),
+            "a report",
+        ),
+    ] {
+        assert_eq!(says(entry), "unknown", "{what}");
+    }
+    assert_eq!(says(reply(odd(), "aborted")), "read", "its marker");
+    let mut result = result("c1");
+    result["message"]["content"] = odd();
+    assert_eq!(says(result), "read", "a tool's output, with no words");
+}
+
+/// A block's name comes from its place alone. The words of a user's message are one part at place 0.
+#[test]
+fn an_unknown_block_is_a_part_named_by_its_place() {
+    let new = || json!({"type": "brand_new"});
+    let word = |text: &str| json!({"type": "text", "text": text});
+    let blocks = json!([new(), word("One."), word(" "), new(), word("Two."), new()]);
+    assert_eq!(
+        says(reply(blocks.clone(), "stop")),
+        "b0 unknown, 1 read, b3 unknown, 4 read!, b5 unknown",
+        "the last part that is read ends the model's last reply"
+    );
+    assert_eq!(
+        says(reply(blocks.clone(), "aborted")),
+        "b0 unknown, 1 read, b3 unknown, 4 read, b5 unknown, 6 read",
+        "the marker's place is after every block"
+    );
+    assert_eq!(says(reply(json!("One."), "aborted")), "read, 1 read");
+    assert_eq!(
+        says(reply(json!(" "), "aborted")),
+        "read",
+        "a blank text has no place"
+    );
+    assert_eq!(says(reply(json!([new()]), "stop")), "b0 unknown");
+    // Blocks of a type ai knows, that it can't read, and blocks of no type.
+    let broken = json!([
+        {"type": "text"}, {"type": "text", "text": 7}, {"type": "toolCall", "id": "c1"},
+        {"text": "x"}, 7, word("One."),
+    ]);
+    assert_eq!(
+        says(reply(broken.clone(), "stop")),
+        "b0 unknown, b1 unknown, b2 unknown, b3 unknown, b4 unknown, 5 read!"
+    );
+
+    let user = |content: Value| says(message(json!({"role": "user", "content": content})));
+    let report = |content: Value| {
+        says(
+            json!({"type": "custom_message", "customType": "subagent-notify",
+                    "content": content}),
+        )
+    };
+    let old_report = |content: Value| {
+        says(message(
+            json!({"role": "custom", "customType": "subagent-notify",
+                            "content": content}),
+        ))
+    };
+    for says in [&user as &dyn Fn(Value) -> String, &report, &old_report] {
+        assert_eq!(
+            says(blocks.clone()),
+            "read, b0 unknown, b3 unknown, b5 unknown",
+            "after the words"
+        );
+        assert_eq!(says(json!([word(" "), new()])), "b1 unknown", "no words");
+        assert_eq!(
+            says(broken.clone()),
+            "read, b0 unknown, b1 unknown, b2 unknown, b3 unknown, b4 unknown"
+        );
+    }
+    let mut result = result("c1");
+    result["message"]["content"] = blocks;
+    assert_eq!(says(result), "read", "a tool's output is one part");
+}
+
+/// An entry says the one Pi names, read or not, and an item hangs on the nearest item above.
+#[test]
+fn an_entry_that_is_not_read_stands_between_two_that_are() {
+    let on = |parent: Value, mut entry: Value| {
+        entry["parentId"] = parent;
+        entry
+    };
+    let text = file(&[
+        json!({"type": "model_change"}),
+        json!({"type": "bookmark"}),
+        prompt("Go."),
+        json!({"type": "label"}),
+        json!({"type": "bookmark"}),
+        reply(json!([{"type": "audio"}]), "stop"),
+        answer("Gone."),
+        // The user goes back to an entry that is not read, twice, then before the first message.
+        on("e6".into(), prompt("Again.")),
+        on("e5".into(), json!({"type": "bookmark"})),
+        prompt("And again."),
+        on("e3".into(), prompt("From the start.")),
+        // An entry that names no entry before it hangs where the one before it does.
+        json!({"type": "usage"}),
+        on("lost".into(), prompt("Found.")),
+        on(Value::Null, json!({"type": "bookmark"})),
+        on("lost".into(), prompt("Another root.")),
+    ]);
+    assert_eq!(
+        handed(&text),
+        [
+            "e2<- silent",
+            "e3<-e2 unknown",
+            "e4<-e3 read",
+            "e5<-e4 silent",
+            "e6<-e5 unknown",
+            "e7<-e6 b0 unknown",
+            "e8<-e7 read!",
+            "e9<-e6 read",
+            "e10<-e5 unknown",
+            "e11<-e10 read",
+            "e12<-e3 read",
+            "e13<-e12 silent",
+            "e14<-lost read",
+            "e15<- unknown",
+            "e16<-lost read",
+        ]
+    );
+    assert_eq!(
+        shape(&read_text(&text).unwrap()),
+        [
+            "e4<- user",
+            "e8<-e4 text!",
+            "e9<-e4 user",
+            "e11<-e4 user",
+            "e12<- user",
+            "e14<-e12 user",
+            "e16<- user",
+        ]
     );
 }
 
@@ -656,7 +969,10 @@ fn a_field_ai_does_not_know_is_noted_and_its_entry_reads() {
         json!({"type": "branch_summary", "said": "x"}),
         json!({"type": "custom", "customType": "x", "data": {"at": "all"}, "more": true}),
         json!({"type": "custom_message", "customType": "ai.view", "content": 7, "extra": 1}),
-        message(json!({"role": "custom", "customType": "hook", "content": {}, "x": 1})),
+        message(
+            json!({"role": "custom", "customType": "claude-hook-context",
+                       "content": {}, "x": 1}),
+        ),
         message(json!({"role": "system", "content": "", "newField": 1})),
         reply(
             json!([{"type": "thinking", "thinking": "Hm.", "newField": 1}]),
@@ -803,7 +1119,7 @@ fn an_entry_whose_parent_is_not_found_hangs_where_the_one_before_it_does() {
         ),
         (
             r#""parentId":7,"#,
-            "a parent that is no entry before its child",
+            "field 'parentId' of a 'message' entry is a number",
         ),
         ("", "no field 'parentId' in a 'message' entry"),
     ] {
@@ -851,6 +1167,22 @@ fn an_entry_whose_parent_is_not_found_hangs_where_the_one_before_it_does() {
             once(&["an id an entry before it has"])
         )
     );
+    // An entry that is not read has its id too, silent or unknown.
+    let bookmark = label.replace("label", "bookmark");
+    let taken = "an id an entry before it has";
+    for (first, over) in [
+        (label, &[taken][..]),
+        (&bookmark, &[taken, "unknown entry type 'bookmark'"]),
+    ] {
+        let again = say(r#""id":"e3","#, r#""parentId":"e3","#);
+        assert_eq!(
+            passed_in(&text(&[&e2, first, &again])),
+            (
+                vec!["e2<- user".into(), format!("{SESSION}:4<-e2 user")],
+                once(over)
+            )
+        );
+    }
 }
 
 #[test]
@@ -868,6 +1200,33 @@ fn an_entry_of_no_time_has_that_of_the_entry_before_it() {
         ),
         "it is named by its line"
     );
+
+    // One that is not read has its own time, or that of the one before it, and hands it on.
+    let untimed = |mut entry: Value| {
+        entry["timestamp"] = "today".into();
+        entry
+    };
+    let (label, bookmark) = (json!({"type": "label"}), json!({"type": "bookmark"}));
+    let text = file(&[
+        prompt("First."),
+        label.clone(),
+        untimed(prompt("Second.")),
+        bookmark.clone(),
+        untimed(prompt("Third.")),
+        prompt("Fourth."),
+        untimed(label),
+        untimed(bookmark),
+        untimed(prompt("Fifth.")),
+    ]);
+    let start = items[0].ts.as_second();
+    let own: Vec<Option<i64>> = (found(&text)[1..].iter())
+        .map(|e| e.ts.map(|ts| ts.as_second() - start))
+        .collect();
+    let (no, at) = (None, Some);
+    assert_eq!(own, [at(0), at(1), no, at(3), no, at(5), no, no, no]);
+    let items = read_text(&text).unwrap();
+    let seconds: Vec<i64> = items.iter().map(|i| i.ts.as_second() - start).collect();
+    assert_eq!(seconds, [0, 1, 3, 5, 5]);
 }
 
 #[test]
@@ -883,6 +1242,10 @@ fn a_line_that_is_json_and_no_entry_is_passed_over() {
             once(&["a header after the first line", "a line that is no entry"])
         )
     );
+    let text = text.replace("2026-12-14T10:00:02.000Z", "today");
+    let text = text.replacen("2026-12-14T10:00:00.000Z", "2026-12-14T09:00:00.000Z", 1);
+    let items = read_text(&text).unwrap();
+    assert_eq!(items[1].ts, items[0].ts, "such a header gives no time");
 }
 
 /// The header says whose session the file is of. A file a newer Pi wrote reads as far as ai knows
@@ -966,10 +1329,34 @@ fn a_forks_file_reads_as_its_own_with_the_entries_it_copied() {
     let text = file(&[prompt("Go."), answer("Gone.")]);
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let mut fork = header(3);
-    fork["parentSession"] = "/h/.pi/agent/sessions/--work-app--/x.jsonl".into();
+    fork["parentSession"] =
+        "/h/.pi/agent/sessions/--work-app--/2026-12-14T09-00-00-000Z_s_parent.jsonl".into();
     lines[0] = fork.to_string();
-    let items = read_text(&(lines.join("\n") + "\n")).unwrap();
+    let text = lines.join("\n") + "\n";
+    let items = read_text(&text).unwrap();
     assert_eq!(shape(&items), ["e2<- user", "e3<-e2 text!"]);
+
+    // A copy is older than the file's header.
+    let belongs = |fork: &Value| -> Vec<Belongs> {
+        let text = [&[fork.to_string()], &lines[1..]].concat().join("\n") + "\n";
+        found(&text).into_iter().map(|e| e.belongs).collect()
+    };
+    let (main, copy) = (Belongs::Main, |of: Option<&str>| {
+        Belongs::Copy(of.map(String::from))
+    });
+    assert_eq!(
+        belongs(&fork),
+        [Belongs::Main, Belongs::Main, Belongs::Main]
+    );
+    fork["timestamp"] = "2026-12-14T10:00:02.000Z".into();
+    assert_eq!(
+        belongs(&fork),
+        [main.clone(), copy(Some("s_parent")), main.clone()]
+    );
+    fork["parentSession"] = "x.jsonl".into();
+    assert_eq!(belongs(&fork)[1], copy(None), "a file not named as Pi does");
+    fork.as_object_mut().unwrap().remove("parentSession");
+    assert_eq!(belongs(&fork)[1], main, "a file made from no other");
 }
 
 #[test]
@@ -987,8 +1374,8 @@ fn a_file_cut_at_any_byte_reads_to_the_first_of_its_items() {
     .map(|name| (name, fs::read(fixture(name)).unwrap()))
     .into();
     for (name, bytes) in &files {
-        let (_, passed) = parse(SESSION, Path::new(PATH), bytes).unwrap();
-        assert_eq!(passed, Passed::default(), "{name} holds nothing unknown");
+        let (_, passed) = passed_in(std::str::from_utf8(bytes).unwrap());
+        assert_eq!(passed, [], "{name} holds nothing unknown");
     }
     let mut orphan = prompt("Second.");
     orphan["parentId"] = "e9".into();
@@ -1005,7 +1392,7 @@ fn a_file_cut_at_any_byte_reads_to_the_first_of_its_items() {
     ]);
     files.push(("a file with what ai does not know", unknown.into()));
     for (name, bytes) in files {
-        let read = |bytes: &[u8]| parse(SESSION, Path::new(PATH), bytes).unwrap().0;
+        let read = |bytes: &[u8]| items_in(SESSION, Path::new(PATH), bytes).unwrap();
         let all = read(&bytes);
         let mut seen = 0;
         for cut in 0..=bytes.len() {
@@ -1047,7 +1434,7 @@ fn a_line_pi_was_killed_in_is_passed_over() {
     inside.extend([0xC3, b'\n']);
     inside.extend(lines[1].as_bytes());
     assert_eq!(
-        shape(&parse(SESSION, Path::new(PATH), &inside).unwrap().0),
+        shape(&items_in(SESSION, Path::new(PATH), &inside).unwrap()),
         ["e2<- user"],
         "a line torn inside a character"
     );
@@ -1093,6 +1480,50 @@ fn a_session_reads_as_its_one_file() {
     assert_eq!(items(SESSION, &path).unwrap(), whole.items);
 }
 
+/// Every fixture, and a file no thread takes, as an old Pi wrote one, with entries, blocks and lines
+/// ai does not know and a last line that is still being written.
+#[test]
+fn a_read_from_any_line_on_gives_what_a_read_of_the_whole_file_gives() {
+    for name in fs::read_dir(fixture("")).unwrap() {
+        reads_on(Harness::Pi, &name.unwrap().path());
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("odd.jsonl");
+    let mut old = header(1);
+    old["timestamp"] = "2026-12-14T10:00:02.000Z".into();
+    old["parentSession"] = "2026-12-14T09-00-00-000Z_s-parent.jsonl".into();
+    let text = file(&[
+        prompt("Copied."),
+        json!({"type": "bookmark"}),
+        reply(
+            json!([{"type": "audio"}, {"type": "text", "text": "Yes."}]),
+            "stop",
+        ),
+    ]);
+    let (_, body) = text.split_once('\n').unwrap();
+    let odd = r#"{"type":"message","message":{"role":"user","content":"No id."}}"#;
+    fs::write(
+        &path,
+        format!("{old}\n{body}{odd}\nnot json\n\n{old}\n{{\"type\""),
+    )
+    .unwrap();
+    assert!(items(SESSION, &path).is_err(), "a thread takes none");
+    reads_on(Harness::Pi, &path);
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        handed(&text),
+        [
+            "e2<- read",
+            "e3<-e2 unknown",
+            "e4<-e3 b0 unknown, 1 read!",
+            "?<-? read",
+            "?<-? unknown",
+            "?<-? silent",
+            "?<-? unknown",
+        ]
+    );
+}
+
 #[test]
 fn a_session_ran_in_the_folder_its_header_names() {
     assert_eq!(
@@ -1124,10 +1555,12 @@ fn a_session_ran_in_the_folder_its_header_names() {
 
 /// Reads every session file in the folders of the sessions folder `AI_TEST_PI_SESSIONS` names,
 /// such as `~/.pi/agent/sessions`, and prints how many read, how many are of a version before
-/// the one ai reads, and how many failed. It fails when one failed, or when a read passed over
-/// anything, as after a Pi update wrote what ai does not know: ai tells its user nothing of
-/// that, so this is where its developers hear of it. It reads no folder it is not given:
-/// without the variable, or in a folder with no session, it fails and says so.
+/// the one ai reads, and how many failed, then how many entries are read, silent and unknown. It
+/// fails when one failed, or when a read noted anything, as after a Pi update wrote what ai does
+/// not know: ai tells its user nothing of that, so this is where its developers hear of it. Only
+/// the `customType`s that are unknown on purpose may be noted. It prints how often each is there,
+/// and fails when the reader calls one something else. It reads no folder it is not given: without
+/// the variable, or in a folder with no session, it fails and says so.
 ///
 /// It prints the names of fields and types, and counts: no text of a session, no id and no path.
 #[test]
@@ -1146,21 +1579,52 @@ fn the_testers_own_sessions_read() {
         }
     }
     let (mut read, mut items, mut old, mut failed) = (0, 0, 0, 0);
+    let (mut said, mut with_unknown, mut silent, mut unknown) = (0, 0, 0, 0);
     let mut over: BTreeMap<String, usize> = BTreeMap::new();
+    // How many messages are of each `customType` that is unknown on purpose.
+    let mut on_purpose: BTreeMap<String, usize> = BTreeMap::new();
     for path in &files {
         let name = path.file_name().unwrap().to_str().unwrap();
         let Some(session) = super::super::session_of(name) else {
             continue;
         };
-        let parsed = fs::read(path)
-            .map_err(Into::into)
-            .and_then(|bytes| parse(session, path, &bytes));
-        match parsed {
-            Ok((made, passed)) => {
+        let Ok(bytes) = fs::read(path) else {
+            failed += 1;
+            continue;
+        };
+        match items_in(session, path, &bytes) {
+            Ok(made) => {
                 read += 1;
                 items += made.len();
-                for (what, n) in passed.0 {
-                    *over.entry(what).or_default() += n;
+                let bytes = whole(&bytes);
+                let entries = parse(first_line(bytes), bytes, 0);
+                for entry in &entries[1..] {
+                    match &entry.says {
+                        Says::Nothing => silent += 1,
+                        Says::Unknown => unknown += 1,
+                        Says::Parts(parts) => {
+                            said += 1;
+                            with_unknown +=
+                                usize::from(parts.iter().any(|p| p.what == What::Unknown));
+                        }
+                    }
+                }
+                let ties = placed(session, &entries).1;
+                for what in entries.into_iter().flat_map(|e| e.unknown).chain(ties.0) {
+                    *over.entry(what).or_default() += 1;
+                }
+                for line in bytes.split(|&b| b == b'\n') {
+                    let v: Value = serde_json::from_slice(line).unwrap_or_default();
+                    let kind = match v["type"].as_str() {
+                        Some("custom_message") => &v["customType"],
+                        Some("message") if v["message"]["role"] == "custom" => {
+                            &v["message"]["customType"]
+                        }
+                        _ => continue,
+                    };
+                    if let Some(kind) = kind.as_str().filter(|k| UNKNOWN_CUSTOM.contains(k)) {
+                        *on_purpose.entry(kind.into()).or_default() += 1;
+                    }
                 }
             }
             Err(e) if e.to_string().starts_with("Cannot read pi session") => old += 1,
@@ -1172,10 +1636,31 @@ fn the_testers_own_sessions_read() {
         "{DIR} names a folder that holds no Pi session file in its folders."
     );
     println!("{read} read, {items} items; {old} of an older version; {failed} failed");
+    println!(
+        "{said} entries read, {with_unknown} of them with an unknown part, {silent} silent, \
+         {unknown} unknown. Unknown on purpose: {on_purpose:?}"
+    );
+    for (kind, n) in &on_purpose {
+        let noted = over.remove(&format!("unknown customType '{kind}'"));
+        assert_eq!(
+            noted,
+            Some(*n),
+            "called something else than unknown: {kind}"
+        );
+    }
     let over: Vec<String> = over
         .iter()
         .map(|(what, n)| format!("{n} times {what}"))
         .collect();
-    assert!(over.is_empty(), "Passed over:\n{}", over.join("\n"));
+    assert!(
+        over.is_empty(),
+        "On no list, or not as Pi writes it:\n{}",
+        over.join("\n")
+    );
+    assert_eq!(
+        unknown,
+        on_purpose.values().sum::<usize>(),
+        "unknown entries that were not noted"
+    );
     assert_eq!(failed, 0, "files that did not read");
 }

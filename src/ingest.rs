@@ -1,0 +1,333 @@
+//! Ingest: what `ai` asks of the server so that the store has what a session's files say, and what it
+//! hands the server to read them with. The crate `ai-server` does the rest.
+
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use ai_server::{
+    api::{HarnessFile, Ingested},
+    client::{Client, Compared},
+    ingest::{Entry, EntryId, Of, Part, Readers, Setup},
+};
+use anyhow::{Context, Result, anyhow};
+
+use crate::{
+    file::pretty,
+    harness::Harness,
+    settings_file::{HOME_VAR, Homes, same},
+    thread::model::{self, Belongs, Says, What},
+};
+
+/// How long the server may take for one piece of a file.
+const LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// What the server for `homes` reads sessions with. It reads none for the user's own home, but only for
+/// one that `AI_HOME` names, as long as the form of what ingest records may change.
+pub fn setup(homes: &Homes) -> Setup {
+    let is_own = std::env::var_os(HOME_VAR).is_none()
+        || same(&homes.machine, &Homes::at(&homes.home).machine)
+        // While it is not made yet.
+        || homes.machine.parent().is_some_and(|dir| same(dir, &homes.home));
+    match is_own {
+        true => Setup::Refuses(
+            "Sessions are not read into the store of your own home yet. The form of their records may \
+             still change, and a store that holds them in an older form would not open, with your memory in \
+             it. Set AI_HOME to another folder, and run `ai server run` with it."
+                .to_owned(),
+        ),
+        false => Setup::Reads(Box::new(Adapters)),
+    }
+}
+
+/// The readers of the harnesses' adapters.
+struct Adapters;
+
+impl Readers for Adapters {
+    fn rewrites(&self, harness: &str, file: &Path) -> Result<bool> {
+        Ok(harness.parse::<Harness>()?.adapter().rewrites(file))
+    }
+
+    fn check(&self, harness: &str, key: &str, file: &Path, first: &[u8]) -> Result<()> {
+        let harness: Harness = harness.parse()?;
+        harness.adapter().check(key, file, first)
+    }
+
+    fn read(
+        &self,
+        harness: &str,
+        key: &str,
+        first: &[u8],
+        bytes: &[u8],
+        from: u64,
+    ) -> Result<Vec<Entry>> {
+        let harness: Harness = harness.parse()?;
+        let entries = harness.adapter().entries_of(first, bytes, from);
+        Ok(entries
+            .into_iter()
+            .map(|e| entry(harness, key, e))
+            .collect())
+    }
+}
+
+/// What ingest asks of an entry of the file of `harness`'s session `key`.
+fn entry(harness: Harness, key: &str, entry: model::Entry) -> Entry {
+    Entry {
+        offset: entry.offset,
+        id: entry.id.map(|id| match harness {
+            // A UUID, which a copy keeps.
+            Harness::Claude => EntryId::Anywhere(id),
+            // A number that each session counts from 0, and one of 8 hex digits. Both tell of a copy.
+            Harness::Codex | Harness::Pi => EntryId::InSession(id),
+        }),
+        of: match entry.belongs {
+            Belongs::Main => Of::Session,
+            Belongs::Copy(_) => Of::Another,
+            Belongs::Subagent(agent) => match harness {
+                Harness::Claude if !is_file_of(key, agent.as_deref()) => Of::Subagent,
+                // The file of a Codex subagent has no other's entries but copies.
+                Harness::Claude | Harness::Codex | Harness::Pi => Of::Session,
+            },
+        },
+        parts: match entry.says {
+            Says::Nothing => Vec::new(),
+            Says::Unknown => vec![Part {
+                mark: None,
+                opens: false,
+            }],
+            Says::Parts(parts) => parts
+                .into_iter()
+                .map(|part| Part {
+                    mark: part.mark,
+                    opens: matches!(part.what, What::Read { kind, .. } if kind.opens()),
+                })
+                .collect(),
+        },
+    }
+}
+
+/// The folder of a Claude Code session's subagents, in the folder that has the session's name.
+const SUBAGENTS: &str = "subagents";
+
+/// Whether `key` is that of a file of `agent`, or of any subagent if the entry names none.
+fn is_file_of(key: &str, agent: Option<&str>) -> bool {
+    let name = key.split_once(&format!("/{SUBAGENTS}/agent-"));
+    name.is_some_and(|(_, name)| agent.is_none_or(|agent| name == agent))
+}
+
+/// The file of a subagent, links followed.
+struct OfSubagent {
+    /// The path from the folder of the project, without its extension. An agent's id alone would not do, as
+    /// one that runs on through a `/clear` has a file in the folder of each session.
+    key: String,
+    /// The key of the session whose folder it is in, and where that session's own file is.
+    session: String,
+    session_file: PathBuf,
+}
+
+impl OfSubagent {
+    fn of(path: &Path) -> Option<OfSubagent> {
+        let folder = path.parent()?;
+        let session = folder.parent()?;
+        let session_file = session.with_extension("jsonl");
+        let session = session.file_name()?.to_str()?;
+        let name = path.file_stem()?.to_str()?;
+        (folder.file_name()? == SUBAGENTS).then(|| OfSubagent {
+            key: format!("{session}/{SUBAGENTS}/{name}"),
+            session: session.to_owned(),
+            session_file,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    /// The session, and its own file.
+    Session,
+    /// Another session, which the session goes on from.
+    Earlier,
+    Subagent,
+}
+
+/// A file that is read in a call.
+struct ToRead {
+    of: Whose,
+    key: String,
+    path: PathBuf,
+    made: SystemTime,
+    /// How far it is read.
+    length: u64,
+}
+
+impl ToRead {
+    fn new(of: Whose, key: String, path: &Path) -> Result<ToRead> {
+        let about = fs::metadata(path).with_context(|| cannot_read(path))?;
+        Ok(ToRead {
+            of,
+            key,
+            path: path.to_owned(),
+            made: about.created().or_else(|_| about.modified())?,
+            length: 0,
+        })
+    }
+}
+
+fn cannot_read(path: &Path) -> String {
+    format!("Cannot read {}", pretty(path))
+}
+
+/// The files of subagents that go with the session file at `path`, as Claude Code keeps them: no other
+/// harness has files there. A link leads to the file of another session's subagent, which goes on in this
+/// one. One that leads nowhere is passed over.
+fn subagent_files_of(path: &Path) -> Result<Vec<PathBuf>> {
+    let folder = path.with_extension("").join(SUBAGENTS);
+    let cannot = || cannot_read(&folder);
+    let names = match fs::read_dir(&folder) {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
+        names => names.with_context(cannot)?,
+    };
+    let mut files = Vec::new();
+    for name in names {
+        let path = name.with_context(cannot)?.path();
+        let is_one = path.extension() == Some("jsonl".as_ref())
+            && (path.file_name().and_then(|name| name.to_str()))
+                .is_some_and(|name| name.starts_with("agent-"));
+        if !is_one {
+            continue;
+        }
+        match fs::canonicalize(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            path => files.push(path.with_context(cannot)?),
+        }
+    }
+    Ok(files)
+}
+
+/// The files to read for the session `key`, whose own file is at `path`, in order, and why others that go
+/// with it are never read.
+///
+/// A file can begin with a copy of entries from one made before it, and an entry is recorded where the
+/// store first meets it. So each file is read after those that it may have copies from: first the sessions
+/// that this one goes on from, whose subagents' files it has links to, then its own, then its subagents',
+/// each kind in the order they were made. And each is read to where it ended before any of those ended, so
+/// that it has no copy of what they are not read to.
+fn files_of(key: &str, path: &Path) -> Result<(Vec<ToRead>, Vec<anyhow::Error>)> {
+    let mut earlier = BTreeMap::new();
+    let mut subagents = Vec::new();
+    let mut problems = Vec::new();
+    for file in subagent_files_of(path)? {
+        let Some(its) = OfSubagent::of(&file) else {
+            problems.push(anyhow!("{} is no subagent's file.", pretty(&file)));
+            continue;
+        };
+        // Where the own file of that session is gone, the copies are all there is of it.
+        let is_linked = !same(&its.session_file, path)
+            && its
+                .session_file
+                .try_exists()
+                .with_context(|| cannot_read(&its.session_file))?;
+        if is_linked && !earlier.contains_key(&its.session) {
+            let key = its.session.clone();
+            let session = ToRead::new(Whose::Earlier, key.clone(), &its.session_file)?;
+            earlier.insert(key, session);
+        }
+        subagents.push(ToRead::new(Whose::Subagent, its.key, &file)?);
+    }
+    let mut earlier: Vec<ToRead> = earlier.into_values().collect();
+    for files in [&mut earlier, &mut subagents] {
+        files.sort_by(|a, b| (a.made, &a.key).cmp(&(b.made, &b.key)));
+    }
+    let own = ToRead::new(Whose::Session, key.to_owned(), path)?;
+    let mut files: Vec<ToRead> = earlier.into_iter().chain([own]).chain(subagents).collect();
+    for file in files.iter_mut().rev() {
+        let about = fs::metadata(&file.path).with_context(|| cannot_read(&file.path))?;
+        file.length = about.len();
+    }
+    Ok((files, problems))
+}
+
+/// What a call read.
+#[derive(Default)]
+pub struct Done {
+    /// From the session's own file, if that was come to.
+    pub own: Option<Ingested>,
+    /// From how many files of the sessions that it goes on from, and from them all.
+    pub earlier: (usize, Ingested),
+    /// From how many files of its subagents, and from them all.
+    pub subagents: (usize, Ingested),
+    /// Why files were refused, which asking again does not change. Those after them were read.
+    pub refused: Vec<anyhow::Error>,
+    /// Where a file could not be read for now, and nothing after it was read.
+    pub stopped: Option<Stopped>,
+}
+
+pub struct Stopped {
+    pub why: anyhow::Error,
+    /// How many files were to be read after that one.
+    pub left: usize,
+}
+
+/// Has the server of `client` read what the file of `harness`'s session `key` at `path`, those of its
+/// subagents and those of the sessions that it goes on from gained since they were last read.
+pub fn ingest(
+    client: &Client,
+    harness: Harness,
+    key: &str,
+    path: &Path,
+    compared: Compared,
+) -> Result<Done> {
+    let (files, refused) = files_of(key, path)?;
+    let mut done = Done {
+        refused,
+        ..Done::default()
+    };
+    let mut files = files.into_iter();
+    while let Some(file) = files.next() {
+        let Some(path) = file.path.to_str() else {
+            let path = pretty(&file.path);
+            done.refused
+                .push(anyhow!("{path} was not read: its name is not text."));
+            continue;
+        };
+        let of = HarnessFile {
+            harness: harness.name().to_owned(),
+            key: file.key.clone(),
+            path: path.to_owned(),
+        };
+        let its = match client.ingest(&of, Some(file.length), compared, LIMIT) {
+            Ok(its) => its,
+            // To wait for it would never end, so what comes after it is read, copies of it too: they are
+            // the only record of what was not read of it.
+            Err(why) if why.is_of_the_file() => {
+                done.refused.push(why.into());
+                continue;
+            }
+            Err(why) => {
+                let left = files.len();
+                let why = why.into();
+                done.stopped = Some(Stopped { why, left });
+                break;
+            }
+        };
+        let of_all = match file.of {
+            Whose::Session => {
+                done.own = Some(its);
+                continue;
+            }
+            Whose::Earlier => &mut done.earlier,
+            Whose::Subagent => &mut done.subagents,
+        };
+        *of_all = (of_all.0 + 1, of_all.1.and(its));
+    }
+    Ok(done)
+}

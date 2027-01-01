@@ -24,8 +24,8 @@ use super::{
     record::{Operation, Record, Wrote},
 };
 use crate::api::{
-    self, AnyId, HarnessOperation, NotAThreadName, OnThread, ProjectId, ThreadId, ThreadOperation,
-    check_thread_name,
+    self, AnyId, Aside, HarnessOperation, NotAThreadName, OnThread, ProjectId, ThreadId,
+    ThreadOperation, check_thread_name,
 };
 
 /// Where a record is.
@@ -222,6 +222,7 @@ impl Model {
                 knows(rules)?;
                 self.harness(&wrote, at)
             }
+            Record::Aside(aside) => self.put_aside(&aside, at),
             Record::Block(block) => self.archive(&block, at),
             Record::Operation(operation) => {
                 knows(operation.rules)?;
@@ -297,6 +298,25 @@ impl Model {
             return Err(format!("there is no session {session}"));
         }
         self.archived.take_in(block, at)
+    }
+
+    /// Takes in an item that is in no turn of its session, which the record at `at` holds. Refused, it
+    /// changes nothing and says why.
+    pub fn put_aside<C>(&mut self, aside: &Aside<C>, at: At) -> Result<(), String> {
+        self.try_to(|Model { ids, sessions, .. }| {
+            let session = ids.find(aside.session, at);
+            if sessions.get(session).is_none() {
+                return Err(Refused::NoSession(session).into());
+            }
+            ids.make(aside.item.id, at)?;
+            Ok(())
+        })
+    }
+
+    /// The turn that a session is in.
+    pub fn open_turn(&self, session: api::SessionId) -> Option<api::TurnId> {
+        let last = self.sessions.get(self.ids.known(session)?)?.turns.last()?;
+        (last.state == State::Open).then(|| self.ids.of(last.id))
     }
 
     /// Does what a harness did, which the record at `at` says. Refused, it changes nothing and says why.

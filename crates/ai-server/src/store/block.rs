@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::{RECORD, Store, model::At, reader, record::Record};
+use super::{Change, RECORD, Store, model::At, reader, record::Record};
 use crate::{
     api::{ArchivedFile, ArchivedSession, Passage, SessionFile, SessionId, Span, Version},
     archive::{Form, Location},
@@ -20,6 +20,14 @@ pub struct Block {
     pub version_sha256: String,
     /// Whether the version ends here as far as its sender knew. If not, more was to follow.
     pub completes: bool,
+    /// Whether what its lines say was recorded with it, in the same change, as ingest does. So a version
+    /// whose blocks all are has been read up to its end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_read: bool,
+    /// Whether ingest passed over entries of the bytes it was read with, as they are copies from another
+    /// session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_copies: bool,
     pub form: Form,
     pub location: Location,
 }
@@ -47,6 +55,10 @@ pub struct Archived {
 #[derive(Debug, PartialEq)]
 struct Listed {
     version: Version,
+    /// Whether all of them were read.
+    is_read: bool,
+    /// Whether copies were passed over in any of them.
+    has_copies: bool,
     /// Where in the version each begins, and its record.
     blocks: Vec<(u64, At)>,
 }
@@ -62,12 +74,16 @@ impl Archived {
         match versions.last_mut() {
             _ if is_new => versions.push(Listed {
                 version,
+                is_read: block.is_read,
+                has_copies: block.has_copies,
                 blocks: vec![(0, at)],
             }),
             Some(last)
                 if (last.version.number, last.version.length) == (span.version, span.from) =>
             {
                 last.version = version;
+                last.is_read &= block.is_read;
+                last.has_copies |= block.has_copies;
                 last.blocks.push((span.from, at));
             }
             _ => return Err("the block is not the next of its file".to_owned()),
@@ -94,10 +110,27 @@ impl Archived {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// How far ingest has read `file`, whose first version is the only one that it reads. `None` if the
+    /// archive has more of it, which was added in another way.
+    fn read_to(&self, file: &SessionFile) -> Option<u64> {
+        match self.versions(file) {
+            [] => Some(0),
+            [only] if only.is_read => Some(only.version.length),
+            _ => None,
+        }
+    }
+
+    /// Whether ingest passed over copies from another session in `file`.
+    pub fn has_copies(&self, file: &SessionFile) -> bool {
+        self.versions(file).iter().any(|its| its.has_copies)
+    }
+
     /// The records of the blocks that hold `span`; `None` if they do not hold all of it.
     fn holding(&self, span: &Span) -> Option<Vec<At>> {
         let version = usize::try_from(span.version).ok()?;
-        let Listed { version, blocks } = self.versions(&span.file).get(version)?;
+        let Listed {
+            version, blocks, ..
+        } = self.versions(&span.file).get(version)?;
         let end = span.from.checked_add(span.length)?;
         if end > version.length {
             return None;
@@ -109,7 +142,21 @@ impl Archived {
     }
 }
 
+impl Change<'_> {
+    pub fn add_block(&mut self, block: Block) -> Result<()> {
+        let at = self.next()?;
+        let taken = self.model.archive(&block, at);
+        taken.map_err(anyhow::Error::msg)?;
+        self.writer.add(&Record::Block(block))
+    }
+}
+
 impl Store {
+    /// [`Archived::read_to`].
+    pub fn read_to(&self, file: &SessionFile) -> Result<Option<u64>> {
+        self.read(|model| Ok(model.archived.read_to(file)))
+    }
+
     pub fn has_session(&self, id: SessionId) -> Result<bool> {
         self.read(|model| Ok(model.record_of(id).is_some()))
     }
@@ -117,13 +164,9 @@ impl Store {
     /// Records blocks that the archive has on the disk, in one change.
     pub fn add_blocks(&self, blocks: Vec<Block>) -> Result<()> {
         self.change(|change| {
-            for block in blocks {
-                let at = change.next()?;
-                let taken = change.model.archive(&block, at);
-                taken.map_err(anyhow::Error::msg)?;
-                change.writer.add(&Record::Block(block))?;
-            }
-            Ok(())
+            blocks
+                .into_iter()
+                .try_for_each(|block| change.add_block(block))
         })
     }
 

@@ -10,6 +10,7 @@
 
 pub mod block;
 pub mod export;
+pub mod ingest;
 mod memory;
 mod model;
 pub mod place;
@@ -275,7 +276,7 @@ impl Change<'_> {
 fn do_and_record(change: &mut Change, operations: &[Operation]) -> Result<Result<(), Refusal>> {
     for (done, operation) in operations.iter().enumerate() {
         let record = match operation {
-            Operation::Harness(operation) => Record::of_harness(operation.clone()),
+            Operation::Harness(operation) => Record::of_harness(operation.clone().into()),
             Operation::Thread(operation) => Record::Operation(record::Operation::of(operation)),
         };
         if is_recorded(change.db, change.model, operation, &record)? {

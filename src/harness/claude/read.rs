@@ -7,6 +7,16 @@
 //! link, so its transcript is one file, in the first session's folder. It is read from either
 //! session, as the first one's: the first may never run again, and a thread knows an entry by its
 //! id, whichever session it met it in. It is a file of the first session alone.
+//!
+//! Every line is handed over ([`entries`]): read, silent, which is known to hold no conversation,
+//! or unknown. What is read and what is silent is named here, one by one, so what a newer Claude
+//! Code writes is unknown until it is named. A line of the conversation has an id, its `uuid`; the
+//! others are Claude Code's own books and are never read. A thread takes its items from the
+//! entries ([`Chain`]).
+//!
+//! A session begun as a copy of another, by a fork or a move to the background, holds the other's
+//! entries under their own ids. Nothing in the line or the file says where the copy ends, so they
+//! read as the session's: what tells one is that another session holds an entry of the same id.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -15,12 +25,14 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::{
-    harness::{Harness, Onward, capture_at, tail, whole},
-    thread::model::{Item, Kind, Marker, SourceId, Subagent, Transcript},
+    harness::{Harness, Onward, capture_at, first_line, lines, notes::Notes, read_on, tail, whole},
+    thread::model::{
+        Belongs, Entry, EntryPart, Item, Kind, Marker, Parent, Reading, Says, SourceId, Subagent,
+        Transcript, TurnEnd,
+    },
 };
 
 const INTERRUPT: &str = "[Request interrupted by user";
@@ -59,6 +71,11 @@ pub(super) fn read(session: &str, path: &Path) -> Result<Transcript> {
 pub(super) fn items(session: &str, path: &Path) -> Result<Vec<Item>> {
     let bytes = fs::read(path).with_context(|| format!("Cannot read {}.", path.display()))?;
     Ok(parse_bytes(session, &bytes))
+}
+
+/// The entries of the transcript at `path`, a session's or a subagent's, from byte `from` on.
+pub(super) fn entries(path: &Path, from: u64) -> Result<Reading> {
+    read_on(path, from, parse)
 }
 
 /// The files of a session, by their path in the transcript's directory.
@@ -149,13 +166,67 @@ fn parse_bytes(session: &str, bytes: &[u8]) -> Vec<Item> {
     chain.items
 }
 
+/// The entries of `bytes`, whole lines of a transcript from its byte `from` on.
+pub(super) fn parse(_first: &[u8], bytes: &[u8], from: u64) -> Vec<Entry> {
+    lines(bytes, from)
+        .map(|(offset, line)| entry(offset, line))
+        .collect()
+}
+
+/// The entry of the line `line`, which starts at byte `offset`.
+fn entry(offset: u64, line: &[u8]) -> Entry {
+    let mut notes = Notes::default();
+    let text = String::from_utf8_lossy(line);
+    let v = serde_json::from_str::<Value>(&text).ok();
+    let says = match &v {
+        None if text.trim().is_empty() => Says::Nothing,
+        None => {
+            notes.note("a line that is no JSON");
+            Says::Unknown
+        }
+        Some(v) if v["uuid"].is_string() => says(v, &mut notes),
+        Some(v) => book(v, &mut notes),
+    };
+    let v = v.unwrap_or_default();
+    let ts = v["timestamp"].as_str().and_then(|t| t.parse().ok());
+    if ts.is_none() && v["uuid"].is_string() {
+        notes.note("an entry of no time that can be read");
+    }
+    // Claude Code ends a subagent's turn at a tool's output with this. ai does not read it as an end.
+    if v.get("toolEndsTurn").is_some() {
+        notes.note("unknown field 'toolEndsTurn' of an entry");
+    }
+    let agent = v["agentId"].as_str().map(String::from);
+    Entry {
+        offset,
+        line: line.into(),
+        id: v["uuid"].as_str().map(String::from),
+        parent: match v["parentUuid"].as_str().or(v["logicalParentUuid"].as_str()) {
+            Some(parent) => Parent::Entry(parent.into()),
+            None if v.get("parentUuid").is_some() => Parent::Root,
+            None => Parent::Untold,
+        },
+        ts,
+        belongs: match agent.is_some() || v["isSidechain"] == true {
+            true => Belongs::Subagent(agent),
+            false => Belongs::Main,
+        },
+        says,
+        // Written once the turn is over, after its Stop hooks: in a session in the terminal, and
+        // neither in a subagent's transcript nor by `claude -p`.
+        turn_end: (v["type"] == "system" && v["subtype"] == "turn_duration")
+            .then_some(TurnEnd::Over),
+        unknown: notes.0,
+    }
+}
+
 /// The sessions the last 64 KB of the transcript at `path` say its session went on in, each with
 /// its transcript beside this one. A session starts just after the one before it says so, which
 /// is then near the end. It is not found once the one before, resumed, has written more than
 /// that: a session moved on from one no thread met is then on no thread.
 pub(super) fn went_on_in(path: &Path) -> Vec<Onward> {
     let is_id = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    entries(&tail(path).unwrap_or_default())
+    values(&tail(path).unwrap_or_default())
         .filter(|v| v["type"] == "continued-in")
         .filter_map(|v| {
             let session = v["continuedInSessionId"].as_str()?;
@@ -240,8 +311,8 @@ fn subagents_from(
     Ok(out)
 }
 
-/// The entries of a transcript's whole lines; a line that is no JSON is skipped.
-fn entries(bytes: &[u8]) -> impl Iterator<Item = Value> {
+/// Each of a transcript's whole lines as JSON; a line that is none is skipped.
+fn values(bytes: &[u8]) -> impl Iterator<Item = Value> {
     whole(bytes)
         .split(|&b| b == b'\n')
         .filter_map(|l| serde_json::from_slice(l).ok())
@@ -251,7 +322,7 @@ fn entries(bytes: &[u8]) -> impl Iterator<Item = Value> {
 /// its conversation, the last entry written before a `/clear` where a subagent ran on through
 /// it.
 fn first_parent(bytes: &[u8]) -> Option<String> {
-    let first = entries(bytes).find(|v| v["uuid"].is_string())?;
+    let first = values(bytes).find(|v| v["uuid"].is_string())?;
     first["parentUuid"]
         .as_str()
         .or(first["logicalParentUuid"].as_str())
@@ -296,7 +367,7 @@ fn earlier(
     while let Some(p) = parent {
         let holds = |bytes: &[u8]| {
             memchr::memmem::find(bytes, p.as_bytes()).is_some()
-                && entries(bytes).any(|v| v["uuid"] == p.as_str())
+                && values(bytes).any(|v| v["uuid"] == p.as_str())
         };
         let Some(at) = parts.iter().position(|(_, bytes)| holds(bytes)) else {
             break;
@@ -309,12 +380,13 @@ fn earlier(
     Ok(out)
 }
 
-/// The transcript read so far: every chain entry by uuid, and the items made from them.
+/// The items a thread holds of a transcript, as far as it is read: every entry with an id, by it,
+/// and the items made of what is read of them.
 #[derive(Default)]
 struct Chain {
     /// The session that wrote the part being read.
     session: String,
-    entries: HashMap<String, Entry>,
+    entries: HashMap<String, Link>,
     /// The last chain entry read: the parent of an entry whose parent was never written.
     previous: Option<String>,
     items: Vec<Item>,
@@ -322,9 +394,25 @@ struct Chain {
     calls: HashMap<String, usize>,
 }
 
-struct Entry {
+/// `e` as a thread takes it: without a command the user ran with `!`, which a thread leaves out.
+fn for_thread(mut e: Entry) -> Entry {
+    let is_bang = |kind: &Kind| matches!(kind, Kind::User(s) if s.starts_with('!'));
+    if !e.read().next().is_some_and(|(_, kind, _)| is_bang(kind)) {
+        return e;
+    }
+    let line = String::from_utf8_lossy(&e.line);
+    let v = serde_json::from_str::<Value>(&line).unwrap_or_default();
+    let words = text(&v["message"]["content"]);
+    if shell(&words).is_some() {
+        e.says = Says::Nothing;
+    }
+    e
+}
+
+/// An entry's place among the others.
+struct Link {
     parent: Option<String>,
-    /// The last item made from it; none for a dropped entry.
+    /// The last item made from it; none for an entry nothing is read of.
     item: Option<usize>,
 }
 
@@ -333,38 +421,29 @@ impl Chain {
     /// the parts read before it.
     fn read(&mut self, session: &str, bytes: &[u8]) {
         self.session = session.into();
-        for line in String::from_utf8_lossy(whole(bytes)).lines() {
-            self.push(line);
+        let bytes = whole(bytes);
+        for entry in parse(first_line(bytes), bytes, 0) {
+            self.push(&for_thread(entry));
         }
     }
 
-    fn push(&mut self, line: &str) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-        let Some(uuid) = v["uuid"].as_str() else {
+    /// Makes an item of each part of `e` that is read. An entry without an id makes none, nor does
+    /// one whose id an entry before it has, nor one without a time.
+    fn push(&mut self, e: &Entry) {
+        let Some(uuid) = &e.id else {
             return;
         };
         if self.entries.contains_key(uuid) {
             return;
         }
-        let parent = v["parentUuid"]
-            .as_str()
-            .or(v["logicalParentUuid"].as_str())
-            .and_then(|p| match self.entries.contains_key(p) {
-                true => Some(p.to_string()),
-                false => self.previous.clone(),
-            });
-        let ts = v["timestamp"]
-            .as_str()
-            .and_then(|t| t.parse::<Timestamp>().ok());
-        let (ts, kinds) = match ts {
-            Some(ts) => (ts, kinds(&v)),
-            None => (Timestamp::UNIX_EPOCH, Vec::new()),
+        let parent = match &e.parent {
+            Parent::Entry(p) if self.entries.contains_key(p) => Some(p.clone()),
+            Parent::Entry(_) => self.previous.clone(),
+            Parent::Root | Parent::Untold => None,
         };
         let mut last = None;
-        for (k, kind) in kinds.into_iter().enumerate() {
-            let up = match (last, &kind) {
+        for (part, kind, is_final) in e.read().filter(|_| e.ts.is_some()) {
+            let up = match (last, kind) {
                 (Some(prev), _) => Some(prev),
                 (None, Kind::ToolResult { id, .. }) if self.calls.contains_key(id) => {
                     Some(self.tip(self.calls[id]))
@@ -372,19 +451,19 @@ impl Chain {
                 _ => self.anchor(parent.as_deref()).map(|a| self.settle(a)),
             };
             let i = self.items.len();
-            if let Kind::ToolCall { id, .. } = &kind {
+            if let Kind::ToolCall { id, .. } = kind {
                 self.calls.insert(id.clone(), i);
             }
-            let entry = match k {
-                0 => uuid.to_string(),
-                k => format!("{uuid}.{k}"),
+            let entry = match &part.mark {
+                None => uuid.clone(),
+                Some(mark) => format!("{uuid}.{mark}"),
             };
             self.items.push(Item {
                 id: self.id(entry),
                 parent: up.map(|p| self.items[p].id.clone()),
-                ts,
-                kind,
-                ends_turn: false,
+                ts: e.ts.unwrap_or_default(),
+                kind: kind.clone(),
+                ends_turn: is_final,
             });
             self.children.push(Vec::new());
             if let Some(p) = up {
@@ -392,15 +471,9 @@ impl Chain {
             }
             last = Some(i);
         }
-        if let Some(i) = last
-            && v["type"] == "assistant"
-            && v["message"]["stop_reason"] == "end_turn"
-        {
-            self.items[i].ends_turn = true;
-        }
         self.entries
-            .insert(uuid.to_string(), Entry { parent, item: last });
-        self.previous = Some(uuid.to_string());
+            .insert(uuid.clone(), Link { parent, item: last });
+        self.previous = Some(uuid.clone());
     }
 
     fn id(&self, entry: String) -> SourceId {
@@ -411,7 +484,7 @@ impl Chain {
         }
     }
 
-    /// The nearest item at or above the entry `uuid`, past dropped entries.
+    /// The nearest item at or above the entry `uuid`, past those nothing is read of.
     fn anchor<'a>(&'a self, mut uuid: Option<&'a str>) -> Option<usize> {
         for _ in 0..=self.entries.len() {
             let e = self.entries.get(uuid?)?;
@@ -446,30 +519,227 @@ impl Chain {
     }
 }
 
-/// What one entry says, in block order; nothing for a dropped entry.
-fn kinds(v: &Value) -> Vec<Kind> {
+/// The attachments that hold no conversation, by their type: what Claude Code tells the model of
+/// its settings, tools and surroundings, and what hooks printed.
+const SILENT_ATTACHMENTS: &[&str] = &[
+    "agent_listing_delta",
+    "auto_mode",
+    "auto_mode_exit",
+    "batching_reminder_sent",
+    "command_permissions",
+    "credential_org",
+    "critical_system_reminder",
+    "date",
+    "date_change",
+    "deferred_tools_delta",
+    "deferred_tools_record",
+    "environment",
+    "hook_additional_context",
+    "hook_blocking_error",
+    "hook_cancelled",
+    "hook_non_blocking_error",
+    "hook_success",
+    "hook_system_message",
+    "instructions",
+    "invoked_skills",
+    "mcp_instructions_delta",
+    "model",
+    "nested_memory",
+    "output_style",
+    "output_style_instructions",
+    "peer_mention",
+    "plan_mode",
+    "plan_mode_exit",
+    "plan_mode_reentry",
+    "plugin_note",
+    "prompt_snapshot",
+    "read_truncation_notice",
+    "remote_session_change",
+    "session_context",
+    "session_cron_carry",
+    "silent_turn_reminder",
+    "skill_listing",
+    "skill_mention",
+    "task_reminder",
+    "task_status",
+    "thinking_drop",
+    "total_tokens_reminder",
+    "unknown_command_fallback",
+    "workflow_size_guideline_change",
+];
+
+/// The `system` entries that hold no conversation, by their `subtype`.
+const SILENT_SYSTEM: &[&str] = &[
+    "agents_killed",
+    "away_summary",
+    "bridge_status",
+    "local_command",
+    "stop_hook_summary",
+    "turn_duration",
+];
+
+/// How the user entries marked `isMeta` begin that name no origin and hold no conversation.
+const SILENT_META: &[&str] = &[
+    "<system-reminder>",
+    "Base directory for this skill:",
+    "<local-command-caveat>",
+    // ai's own requests.
+    "Salam. The user ran /",
+    "Salam. The user has been away",
+    "## Context Usage",
+    "[Image: ",
+    "[handback-send-enforce] ",
+    "Your response above was ",
+    "Continue from where you left off.",
+    "Stop hook feedback:",
+    "[Cross-session idle notice] ",
+    "The previous response failed to produce a valid tool call.",
+    "The user declined to install the Claude in Chrome extension",
+];
+
+/// How the other user entries begin that name no origin and hold no conversation.
+const SILENT_USER: &[&str] = &[
+    "<command-name>",
+    "<local-command-stdout>",
+    "<local-command-stderr>",
+    "<bash-stdout>",
+    "<bash-stderr>",
+    // ai's own view, before Claude Code marked what a plugin added.
+    "# Memory\n",
+    "# Thread `",
+    "You've inherited the conversation context above from a parent agent working in ",
+];
+
+/// The lines without an id that hold no conversation, by their type. Some repeat what an entry
+/// says, as it was queued, shown in a list or sent to the model.
+const SILENT_BOOKS: &[&str] = &[
+    "agent-name",
+    "agent-setting",
+    "ai-title",
+    "api-request",
+    "api-request-blob",
+    "api-request-route",
+    "api-request-shape",
+    "bridge-session",
+    "call-started",
+    "continued-in",
+    "cost-state",
+    "custom-title",
+    "derived-from",
+    "file-history-delta",
+    "file-history-snapshot",
+    "fork-context-ref",
+    "last-prompt",
+    "mode",
+    "permission-mode",
+    "pr-link",
+    // A message put in the queue or taken out. One the assistant got is an entry of its own.
+    "queue-operation",
+    "session-owner",
+    "tools-used",
+];
+
+/// What the line `v`, which has no id, says: nothing of it is ever read.
+fn book(v: &Value, notes: &mut Notes) -> Says {
     match v["type"].as_str() {
-        Some("assistant") if v["message"]["model"] != "<synthetic>" => v["message"]["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(assistant)
-            .collect(),
-        Some("user") => user(v),
-        Some("attachment") => queued(&v["attachment"]).into_iter().collect(),
-        Some("system") if v["subtype"] == "compact_boundary" => {
-            vec![Kind::Marker(Marker::Compaction)]
-        }
-        _ => Vec::new(),
+        Some(kind) if SILENT_BOOKS.contains(&kind) => Says::Nothing,
+        Some(kind) => unknown(notes, format!("unknown line type '{kind}'")),
+        None => unknown(notes, "a line of no type"),
     }
 }
 
+/// An entry that is unknown as a whole, for `what`.
+fn unknown(notes: &mut Notes, what: impl Into<String>) -> Says {
+    notes.note(what);
+    Says::Unknown
+}
+
+/// The tag `v` as a note names it.
+fn named(v: &Value) -> String {
+    match v.as_str() {
+        Some(tag) => format!("'{tag}'"),
+        None => "none".into(),
+    }
+}
+
+/// What the entry of the line `v` says.
+fn says(v: &Value, notes: &mut Notes) -> Says {
+    match v["type"].as_str() {
+        Some("assistant") => reply(v, notes),
+        Some("user") => user(v, notes),
+        Some("attachment") => attachment(&v["attachment"], notes),
+        Some("system") => match v["subtype"].as_str() {
+            Some("compact_boundary") => Says::one(Kind::Marker(Marker::Compaction)),
+            Some(kind) if SILENT_SYSTEM.contains(&kind) => Says::Nothing,
+            _ => unknown(
+                notes,
+                format!("unknown system subtype {}", named(&v["subtype"])),
+            ),
+        },
+        _ => unknown(notes, format!("unknown entry type {}", named(&v["type"]))),
+    }
+}
+
+/// The part made of the block `block` at `place` of its entry's, which this reader cannot tell.
+fn unknown_part(place: usize, block: &Value, notes: &mut Notes) -> EntryPart {
+    let tag = &block["type"];
+    notes.note(match tag.as_str() {
+        Some("text" | "tool_use" | "tool_result") => {
+            format!("a {} block that cannot be read", named(tag))
+        }
+        _ => format!("unknown block type {}", named(tag)),
+    });
+    EntryPart::unknown(place)
+}
+
+/// Whether a block is the model's thinking, which is never a part.
+fn is_thinking(block: &Value) -> bool {
+    matches!(
+        block["type"].as_str(),
+        Some("thinking" | "redacted_thinking")
+    )
+}
+
+/// What a reply says, in the order of its blocks. A blank text is never a part, and neither is a
+/// text of Claude Code's own, whose model is `<synthetic>`.
+fn reply(v: &Value, notes: &mut Notes) -> Says {
+    let is_synthetic = v["message"]["model"] == "<synthetic>";
+    // A failed run, which ai doesn't read yet.
+    if is_synthetic && v["isApiErrorMessage"] == true {
+        return unknown(notes, "the error of a failed run");
+    }
+    let Some(blocks) = v["message"]["content"].as_array() else {
+        return unknown(notes, "a reply whose content is no list");
+    };
+    let is_never = |b: &Value| {
+        let is_blank = || b["text"].as_str().is_some_and(|t| t.trim().is_empty());
+        is_thinking(b) || b["type"] == "text" && (is_synthetic || is_blank())
+    };
+    let (mut parts, mut n) = (Vec::new(), 0);
+    for (place, block) in blocks.iter().enumerate().filter(|(_, b)| !is_never(b)) {
+        match assistant(block) {
+            // A call Claude Code made in the model's place, which ai doesn't read yet.
+            Some(_) if is_synthetic => {
+                notes.note("a tool call Claude Code made itself");
+                parts.push(EntryPart::unknown(place));
+            }
+            Some(kind) => {
+                parts.push(EntryPart::read(n, kind));
+                n += 1;
+            }
+            None => parts.push(unknown_part(place, block, notes)),
+        }
+    }
+    if v["message"]["stop_reason"] == "end_turn" {
+        EntryPart::mark_final(&mut parts);
+    }
+    Says::of(parts)
+}
+
+/// What a block of a reply says; `None` for one this reader cannot tell.
 fn assistant(block: &Value) -> Option<Kind> {
     match block["type"].as_str()? {
-        "text" => block["text"]
-            .as_str()
-            .filter(|t| !t.trim().is_empty())
-            .map(|t| Kind::Text(t.into())),
+        "text" => Some(Kind::Text(block["text"].as_str()?.into())),
         "tool_use" => Some(Kind::ToolCall {
             id: block["id"].as_str()?.into(),
             name: block["name"].as_str()?.into(),
@@ -479,49 +749,125 @@ fn assistant(block: &Value) -> Option<Kind> {
     }
 }
 
-fn user(v: &Value) -> Vec<Kind> {
-    if v["isCompactSummary"] == true {
-        return vec![Kind::Marker(Marker::Summary)];
-    }
-    if let Some(work) = work(&v["origin"], &v["message"]["content"]) {
-        return vec![work];
-    }
-    if v["isMeta"] == true {
-        return Vec::new();
-    }
+/// What a user entry says: the results of tools, then the words, then the blocks this reader cannot
+/// tell. The words come before those, since they open the turn. Silent: context, a command of Claude
+/// Code's own such as `/model`, and the output of a command, whether the user ran it with `/` or `!`.
+fn user(v: &Value, notes: &mut Notes) -> Says {
     let content = &v["message"]["content"];
-    let blocks = content.as_array().map_or(&[][..], Vec::as_slice);
-    let mut out: Vec<Kind> = blocks
-        .iter()
-        .filter(|b| b["type"] == "tool_result")
-        .filter_map(|b| {
-            Some(Kind::ToolResult {
-                id: b["tool_use_id"].as_str()?.into(),
-                output: text(&b["content"]),
-                is_error: b["is_error"] == true,
-            })
-        })
-        .collect();
-    let words = match content.as_str() {
-        Some(s) => s.to_string(),
-        None => text(&Value::Array(
-            blocks
-                .iter()
-                .filter(|b| b["type"] != "tool_result")
-                .cloned()
-                .collect(),
-        )),
-    };
-    if !out.is_empty() {
+    if v["isCompactSummary"] == true {
+        return message(Kind::Marker(Marker::Summary), content, notes);
+    }
+    if let Some(work) = work(&v["origin"], content) {
+        return message(work, content, notes);
+    }
+    let origin = v["origin"]["kind"].as_str();
+    let words = text(content);
+    let begins = |known: &[&str]| known.iter().any(|b| words.starts_with(b));
+    if v["isMeta"] == true {
+        return match origin {
+            Some("plugin" | "task-notification" | "auto-continuation") => Says::Nothing,
+            None if begins(SILENT_META) || is_empty(content) => Says::Nothing,
+            _ => unknown(notes, format!("a meta entry of origin {}", origin_of(v))),
+        };
+    }
+    // As Claude Code writes a command the user ran with `!`. Words that came from somewhere are read
+    // by where they came from, also when they hold its tag.
+    let is_unsigned = origin.is_none() && v["promptSource"].is_null();
+    let blocks = content.as_array().into_iter().flatten();
+    let mut kinds: Vec<Kind> = blocks.filter_map(|b| result(b, notes)).collect();
+    if !kinds.is_empty() {
         if !words.trim().is_empty() {
-            out.push(Kind::User(words));
+            kinds.push(Kind::User(words));
         }
     } else if prompt(v, &words) {
-        out.push(Kind::User(command(&words).unwrap_or(words)));
+        kinds.push(Kind::User(command(&words).unwrap_or(words)));
+    } else if let Some(command) = shell(&words).filter(|_| is_unsigned) {
+        kinds.push(Kind::User(command));
     } else if words.starts_with(INTERRUPT) {
-        out.push(Kind::Marker(Marker::Interrupt));
+        kinds.push(Kind::Marker(Marker::Interrupt));
+    } else {
+        let is_silent = match origin {
+            Some("plugin" | "auto-continuation") => true,
+            Some("task-notification") => is_notification(&words),
+            // The command `/compact` is also written as the user typed it.
+            None => begins(SILENT_USER) || words == "/compact" || is_empty(content),
+            _ => false,
+        };
+        return match is_silent {
+            true => Says::Nothing,
+            false => unknown(notes, format!("a user entry of origin {}", origin_of(v))),
+        };
     }
-    out
+    let read = kinds.into_iter().enumerate();
+    let mut parts: Vec<EntryPart> = read.map(|(n, kind)| EntryPart::read(n, kind)).collect();
+    let is_result = |b: &Value| b["type"] == "tool_result" && b["tool_use_id"].is_string();
+    parts.extend(others(content, |b| is_word(b) || is_result(b), notes));
+    Says::Parts(parts)
+}
+
+/// The origin of a user entry or a queued command `v`, as a note names it.
+fn origin_of(v: &Value) -> String {
+    named(&v["origin"]["kind"])
+}
+
+/// Whether `content` is a text or a list of blocks that holds no words and nothing else.
+fn is_empty(content: &Value) -> bool {
+    match content {
+        Value::String(s) => s.trim().is_empty(),
+        Value::Array(blocks) => {
+            text(content).trim().is_empty() && blocks.iter().all(|b| is_word(b) || is_thinking(b))
+        }
+        _ => false,
+    }
+}
+
+/// The output of a tool that `block` holds.
+fn result(block: &Value, notes: &mut Notes) -> Option<Kind> {
+    if block["type"] != "tool_result" {
+        return None;
+    }
+    let id = block["tool_use_id"].as_str()?;
+    for inner in block["content"].as_array().into_iter().flatten() {
+        // Passed over: a `tool_reference`, a tool that a search for tools found.
+        if !is_word(inner) && inner["type"] != "tool_reference" {
+            notes.note(format!(
+                "unknown block type {} of a tool's output",
+                named(&inner["type"])
+            ));
+        }
+    }
+    Some(Kind::ToolResult {
+        id: id.into(),
+        output: text(&block["content"]),
+        is_error: block["is_error"] == true,
+    })
+}
+
+/// An entry that says `kind`, made of the words of `content`, then the blocks of `content` that are
+/// none.
+fn message(kind: Kind, content: &Value, notes: &mut Notes) -> Says {
+    let mut parts = vec![EntryPart::read(0, kind)];
+    parts.extend(others(content, is_word, notes));
+    Says::Parts(parts)
+}
+
+/// Whether [`text`] takes in a block: the words of a message are all of these together.
+fn is_word(block: &Value) -> bool {
+    match block["type"].as_str() {
+        Some("text") => block["text"].is_string(),
+        Some("image") => true,
+        _ => false,
+    }
+}
+
+/// A part of its own for each block of `content` that is not among those `known`, and is no
+/// thinking.
+fn others(content: &Value, known: impl Fn(&Value) -> bool, notes: &mut Notes) -> Vec<EntryPart> {
+    let blocks = content.as_array().into_iter().flatten().enumerate();
+    blocks
+        .filter(|(_, b)| !known(b) && !is_thinking(b))
+        .map(|(place, b)| unknown_part(place, b, notes))
+        .collect()
 }
 
 /// A message from another agent: a peer's report or hand-back (its body, from its name), a
@@ -566,13 +912,37 @@ fn as_user(origin: &Value) -> bool {
     origin["kind"] == "plugin" && origin["asUser"] == true
 }
 
+/// What an attachment says.
+fn attachment(a: &Value, notes: &mut Notes) -> Says {
+    match a["type"].as_str() {
+        Some("queued_command") => {}
+        Some(kind) if SILENT_ATTACHMENTS.contains(&kind) => return Says::Nothing,
+        _ => {
+            let what = format!("unknown attachment type {}", named(&a["type"]));
+            return unknown(notes, what);
+        }
+    }
+    if let Some(kind) = queued(a) {
+        return message(kind, &a["prompt"], notes);
+    }
+    match a["commandMode"].as_str() {
+        // A plugin's prompt that is not the user's own words: context.
+        Some("prompt") if a["origin"]["kind"] == "plugin" => Says::Nothing,
+        Some("task-notification") if is_notification(&text(&a["prompt"])) => Says::Nothing,
+        _ => {
+            let (mode, origin) = (named(&a["commandMode"]), origin_of(a));
+            unknown(
+                notes,
+                format!("a queued command of mode {mode} and origin {origin}"),
+            )
+        }
+    }
+}
+
 /// A message that arrived while the agent ran: one the user sent, another agent's message
 /// as it reads when the agent is idle, or a fork's report. The coordinator's message to a
 /// subagent has no `commandMode`.
 fn queued(a: &Value) -> Option<Kind> {
-    if a["type"] != "queued_command" {
-        return None;
-    }
     let origin = &a["origin"];
     if let Some(work) = work(origin, &a["prompt"]) {
         return Some(work);
@@ -610,6 +980,12 @@ fn report(s: &str) -> Option<Kind> {
     })
 }
 
+/// Whether `s` is the notice of a task that holds no agent's report ([`report`]). Claude Code writes
+/// a notice as a text, and a report in a list of blocks is not read.
+fn is_notification(s: &str) -> bool {
+    tag(s, "summary").is_some() && report(s).is_none()
+}
+
 /// A prompt command as the user typed it: `/name args`.
 fn command(s: &str) -> Option<String> {
     if !s.starts_with("<command-message>") {
@@ -618,6 +994,16 @@ fn command(s: &str) -> Option<String> {
     let name = tag(s, "command-name")?;
     let args = tag(s, "command-args").unwrap_or_default();
     Some(format!("{name} {args}").trim_end().to_string())
+}
+
+/// A shell command the user ran with `!`, as Pi's reader gives one: `!command`. Claude Code
+/// writes the command as typed, nothing escaped, and its output in the entry after it. `None` unless
+/// `s` is one pair of its tags, with no other of them inside.
+fn shell(s: &str) -> Option<String> {
+    const TAGS: (&str, &str) = ("<bash-input>", "</bash-input>");
+    let typed = s.strip_prefix(TAGS.0)?.strip_suffix(TAGS.1)?;
+    let is_one = !typed.contains(TAGS.0) && !typed.contains(TAGS.1);
+    is_one.then(|| format!("!{}", typed.trim()))
 }
 
 /// The text of the first `<t>` element in `s`.
@@ -653,9 +1039,15 @@ pub(super) fn text(content: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use jiff::Timestamp;
+    use serde_json::json;
+
     use super::*;
+    use crate::harness::reads_on;
     use crate::thread::{
-        model::{Tree, turns},
+        model::{Tree, What, turns},
         record::Key,
         rollup,
     };
@@ -674,7 +1066,7 @@ mod tests {
     }
 
     /// The items of a transcript's text, in file order.
-    fn parse(session: &str, text: &str) -> Vec<Item> {
+    fn items_in(session: &str, text: &str) -> Vec<Item> {
         parse_bytes(session, text.as_bytes())
     }
 
@@ -750,6 +1142,86 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_command_the_user_ran_is_their_message_and_its_output_is_passed_over() {
+        let text = fs::read_to_string(fixture("shell.jsonl")).unwrap();
+        let entries = found(&text);
+        let ids = |is: fn(&Entry) -> bool| -> Vec<&str> {
+            let entries = entries.iter().filter(|e| is(e));
+            entries.filter_map(|e| e.id.as_deref()).collect()
+        };
+        assert_eq!(
+            ids(Entry::opens),
+            ["u1", "b1", "b2", "u2"],
+            "each begins a turn"
+        );
+        let silent = ids(|e| e.says == Says::Nothing);
+        assert_eq!(
+            silent,
+            ["d1", "o1", "m1", "c1", "c2", "o2"],
+            "/model and every output"
+        );
+        let said: Vec<&Kind> = entries
+            .iter()
+            .filter(|e| e.opens())
+            .flat_map(|e| e.read().map(|(_, kind, _)| kind))
+            .collect();
+        let user = |words: &str| Kind::User(words.into());
+        assert_eq!(
+            said,
+            [
+                &user("Add a changelog entry."),
+                &user("!git status --short"),
+                &user("!make 2>&1 && echo \"<ok>\""),
+                &user("What does <bash-input> mean in a transcript?"),
+            ]
+        );
+        assert!(entries.iter().all(|e| e.unknown.is_empty()));
+
+        let thread = [
+            "u1<- user",
+            "a1<-u1 text",
+            "a2<-a1 text",
+            "u2<-a2 user",
+            "a3<-u2 call",
+            "r1<-a3 result",
+            "a4<-r1 text",
+        ];
+        assert_eq!(
+            shape(&items_in(SESSION, &text)),
+            thread,
+            "a thread leaves the commands out"
+        );
+    }
+
+    #[test]
+    fn words_that_name_an_origin_are_no_shell_command() {
+        const TAGGED: &str = "<bash-input>ls</bash-input>";
+        let says = |key: &str, value: Value, words: &str| {
+            let mut v = user_of(words.into());
+            v[key] = value;
+            super::says(&v, &mut Notes::default())
+        };
+        let user = |words: &str| Says::one(Kind::User(words.into()));
+        let of = |kind: &str| says("origin", json!({"kind": kind}), TAGGED);
+        assert_eq!(of("plugin"), Says::Nothing);
+        assert_eq!(of("brand-new"), Says::Unknown);
+        assert_eq!(of("human"), user(TAGGED), "typed");
+        assert_eq!(says("promptSource", "sdk".into(), TAGGED), user(TAGGED));
+        assert_eq!(
+            says("isSidechain", true.into(), TAGGED),
+            user(TAGGED),
+            "a subagent's task"
+        );
+        assert_eq!(says("origin", Value::Null, TAGGED), user("!ls"));
+        for more in [
+            "<bash-input>a</bash-input> b</bash-input>",
+            "<bash-input>a<bash-input></bash-input>",
+        ] {
+            assert_eq!(says("origin", Value::Null, more), Says::Unknown, "{more}");
+        }
+    }
+
+    #[test]
     fn a_tool_run_is_cut_into_steps_at_each_text() {
         let items = load("tools.jsonl");
         assert_eq!(
@@ -792,7 +1264,7 @@ mod tests {
         let text = fs::read_to_string(fixture("parallel.jsonl")).unwrap();
         let mut lines: Vec<&str> = text.lines().collect();
         lines.swap(5, 6);
-        let items = parse(SESSION, &(lines.join("\n") + "\n"));
+        let items = items_in(SESSION, &(lines.join("\n") + "\n"));
         assert_eq!(Tree::new(items.clone()).tips(), [8], "results out of order");
         assert_eq!(
             shape(&items)[5..8],
@@ -990,7 +1462,7 @@ mod tests {
         ]
         .map(|l| l + "\n")
         .concat();
-        let items = parse(SESSION, &text);
+        let items = items_in(SESSION, &text);
         assert_eq!(shape(&items), ["s1<- user", "sa1<-s1 text", "c1<-sa1 work"]);
         assert_eq!(
             items[2].kind,
@@ -1005,6 +1477,7 @@ mod tests {
     fn a_growing_file_only_adds_items() {
         for name in [
             "plain.jsonl",
+            "shell.jsonl",
             "tools.jsonl",
             "parallel.jsonl",
             "rewind.jsonl",
@@ -1017,14 +1490,14 @@ mod tests {
             "report.jsonl",
         ] {
             let text = fs::read_to_string(fixture(name)).unwrap();
-            let all = parse(SESSION, &text);
+            let all = items_in(SESSION, &text);
             let mut at = 0;
             for line in text.split_inclusive('\n') {
-                let before = parse(SESSION, &text[..at]);
-                let part = parse(SESSION, &text[..at + line.len() / 2]);
+                let before = items_in(SESSION, &text[..at]);
+                let part = items_in(SESSION, &text[..at + line.len() / 2]);
                 assert_eq!(part, before, "{name}: a partial line");
                 at += line.len();
-                let whole = parse(SESSION, &text[..at]);
+                let whole = items_in(SESSION, &text[..at]);
                 assert_eq!(all[..whole.len()], whole[..], "{name}");
             }
         }
@@ -1193,7 +1666,7 @@ mod tests {
         ]
         .map(|l| l + "\n")
         .concat();
-        assert_eq!(shape(&parse(SESSION, &text)), ["u1<- user"]);
+        assert_eq!(shape(&items_in(SESSION, &text)), ["u1<- user"]);
     }
 
     #[test]
@@ -1229,7 +1702,7 @@ mod tests {
         ]
         .map(|l| l + "\n")
         .concat();
-        let items = parse(SESSION, &text);
+        let items = items_in(SESSION, &text);
         assert_eq!(
             shape(&items),
             ["u1<- user", "a1<-u1 text", "a2<-a1 text", "q1<-a2 user"],
@@ -1284,6 +1757,558 @@ mod tests {
                 vec![vec!["q1"], vec!["r2"], vec!["a5"]],
             ]
         );
+    }
+
+    /// The text of a transcript of `entries`, each its id, its parent's, empty for none, and the
+    /// rest of its line. Each is written a second after the one before.
+    fn transcript(entries: &[(&str, &str, Value)]) -> String {
+        let line = |(n, (id, parent, v)): (usize, &(&str, &str, Value))| {
+            let mut v = v.clone();
+            v["uuid"] = (*id).into();
+            v["parentUuid"] = Some(*parent).filter(|p| !p.is_empty()).into();
+            v["timestamp"] = format!("2026-12-01T10:00:{n:02}Z").into();
+            format!("{v}\n")
+        };
+        entries.iter().enumerate().map(line).collect()
+    }
+
+    /// A reply of the blocks `blocks`.
+    fn reply_of(blocks: Value) -> Value {
+        json!({"type": "assistant", "message": {"model": "m", "content": blocks}})
+    }
+
+    /// A user entry of no origin that says `content`.
+    fn user_of(content: Value) -> Value {
+        json!({"type": "user", "message": {"role": "user", "content": content}})
+    }
+
+    fn call(id: &str) -> Value {
+        json!({"type": "tool_use", "id": id, "name": "Bash", "input": {}})
+    }
+
+    fn output(id: &str) -> Value {
+        json!({"type": "tool_result", "tool_use_id": id, "content": "Done."})
+    }
+
+    fn words(text: &str) -> Value {
+        json!({"type": "text", "text": text})
+    }
+
+    /// What the entry `entry` says: `silent`, `unknown`, or its parts, each `read` or `unknown` after
+    /// its mark, with a `!` where it ends the
+    /// model's last reply, or that the turn is over.
+    fn told(entry: &Entry) -> String {
+        let part = |p: &EntryPart| {
+            let what = match p.what {
+                What::Read { is_final, .. } => ["read", "read!"][usize::from(is_final)],
+                What::Unknown => "unknown",
+            };
+            let mark = p.mark.as_ref().map(|m| format!("{m} "));
+            format!("{}{what}", mark.unwrap_or_default())
+        };
+        match &entry.says {
+            Says::Nothing => "silent".into(),
+            Says::Unknown => "unknown".into(),
+            Says::Parts(parts) => parts.iter().map(part).collect::<Vec<_>>().join(", "),
+        }
+    }
+
+    /// The entries of the transcript `text`.
+    fn found(text: &str) -> Vec<Entry> {
+        super::parse(b"", text.as_bytes(), 0)
+    }
+
+    /// What the line `v` says, as [`told`] writes it. What is unknown is named, and nothing else is.
+    fn is(v: Value) -> String {
+        let entry = entry(0, v.to_string().as_bytes());
+        let told = told(&entry);
+        assert_eq!(told.contains("unknown"), !entry.unknown.is_empty(), "{v}");
+        told
+    }
+
+    #[test]
+    fn a_part_is_named_by_its_line_alone() {
+        let text = transcript(&[
+            (
+                "a1",
+                "",
+                reply_of(json!([
+                    {"type": "brand_new"},
+                    {"type": "redacted_thinking", "data": "x"},
+                    words("First."),
+                    words(" \n"),
+                    {"type": "brand_new"},
+                    call("1"),
+                    {"type": "tool_use", "id": "2"},
+                    words("Second."),
+                ])),
+            ),
+            (
+                "u1",
+                "a1",
+                user_of(json!([words("And the tests."), {"type": "document"}, output("1")])),
+            ),
+            (
+                "u2",
+                "u1",
+                user_of(json!([{"type": "tool_result"}, output("2")])),
+            ),
+            (
+                "a2",
+                "u2",
+                reply_of(json!([{"type": "thinking", "thinking": "Hm."}])),
+            ),
+            ("a3", "a2", reply_of(json!("Done."))),
+            ("p1", "a3", {
+                let mut v = user_of(json!([{"type": "document"}, words("Done.")]));
+                v["origin"] = json!({"kind": "peer", "name": "project.review"});
+                v
+            }),
+            (
+                "q1",
+                "p1",
+                json!({"type": "attachment", "attachment": {"type": "queued_command",
+                    "commandMode": "prompt", "prompt": [words("Go."), {"type": "document"}]}}),
+            ),
+            ("s1", "q1", {
+                let mut v = user_of(json!([words("So far."), {"type": "document"}]));
+                v["isCompactSummary"] = true.into();
+                v
+            }),
+        ]);
+        assert_eq!(
+            found(&text).iter().map(told).collect::<Vec<_>>(),
+            [
+                "b0 unknown, read, b4 unknown, 1 read, b6 unknown, 2 read",
+                "read, 1 read, b1 unknown",
+                "read, b0 unknown",
+                "silent",
+                "unknown",
+                "read, b0 unknown",
+                "read, b1 unknown",
+                "read, b1 unknown",
+            ],
+            "of a user's entry the output, the words, then what is unknown"
+        );
+        assert_eq!(
+            shape(&items_in(SESSION, &text)),
+            [
+                "a1<- text",
+                "a1.1<-a1 call",
+                "a1.2<-a1.1 text",
+                "u1<-a1.2 result",
+                "u1.1<-u1 user",
+                "u2<-u1.1 result",
+                "p1<-u2 work",
+                "q1<-p1 user",
+                "s1<-q1 summary",
+            ],
+            "a thread holds what is read"
+        );
+    }
+
+    #[test]
+    fn the_last_part_that_is_read_ends_the_models_last_reply() {
+        let reply = |blocks: Value| {
+            let mut v = reply_of(blocks);
+            v["message"]["stop_reason"] = "end_turn".into();
+            v
+        };
+        let text = transcript(&[
+            (
+                "a1",
+                "",
+                reply(json!([words("One."), words("Two."), {"type": "brand_new"}])),
+            ),
+            ("a2", "a1", reply(json!([{"type": "brand_new"}]))),
+        ]);
+        let entries = found(&text);
+        assert_eq!(told(&entries[0]), "read, 1 read!, b2 unknown");
+        assert_eq!(told(&entries[1]), "b0 unknown");
+        assert!(entries[0].is_final_reply() && !entries[1].is_final_reply());
+    }
+
+    #[test]
+    fn an_entry_without_a_time_is_handed_over_and_makes_no_item() {
+        let text = transcript(&[
+            ("u1", "", user_of(json!([output("1")]))),
+            ("a1", "u1", reply_of(json!([words("Done.")]))),
+            ("a2", "a1", reply_of(json!([words("And checked.")]))),
+        ]);
+        let text = text.replace("2026-12-01T10:00:01Z", "soon");
+        let entries = found(&text);
+        assert_eq!((told(&entries[1]).as_str(), entries[1].ts), ("read", None));
+        assert_eq!(entries[1].unknown, ["an entry of no time that can be read"]);
+        assert_eq!(
+            shape(&items_in(SESSION, &text)),
+            ["u1<- result", "a2<-u1 text"]
+        );
+    }
+
+    /// The attachments that are unknown on purpose, by their type: what the user pointed at.
+    const UNKNOWN_ATTACHMENTS: &[&str] = &[
+        "already_read_file",
+        "at_mention_reference",
+        "compact_file_reference",
+        "directory",
+        "edited_text_file",
+        "file",
+        "opened_file_in_ide",
+        "selected_lines_in_ide",
+    ];
+
+    /// The `system` entries that are unknown on purpose, by their `subtype`.
+    const UNKNOWN_SYSTEM: &[&str] = &["informational", "permission_retry"];
+
+    /// Which entries are read, silent and unknown, each kind by its name.
+    #[test]
+    fn what_holds_no_conversation_is_told_from_what_is_unknown() {
+        let is = |mut v: Value| {
+            v["uuid"] = "e1".into();
+            v["timestamp"] = "2026-12-01T10:00:00Z".into();
+            super::tests::is(v)
+        };
+        let queued = |mode: Value, origin: Value, prompt: &str| {
+            is(
+                json!({"type": "attachment", "attachment": {"type": "queued_command",
+                "commandMode": mode, "origin": origin, "prompt": prompt}}),
+            )
+        };
+        let plugin = json!({"kind": "plugin", "name": "ai"});
+        let as_user = json!({"kind": "plugin", "name": "ai", "asUser": true});
+        let done = "<summary>Command \"make\" finished</summary>";
+        assert_eq!(queued(json!("prompt"), Value::Null, "Go."), "read");
+        assert_eq!(
+            queued(json!("prompt"), json!({"kind": "human"}), "Go."),
+            "read"
+        );
+        assert_eq!(queued(json!("prompt"), as_user, "Go."), "read");
+        assert_eq!(queued(json!("prompt"), plugin.clone(), "Go."), "silent");
+        assert_eq!(
+            queued(json!("prompt"), json!({"kind": "new"}), "Go."),
+            "unknown"
+        );
+        assert_eq!(
+            queued(json!("task-notification"), Value::Null, done),
+            "silent"
+        );
+        assert_eq!(
+            queued(json!("task-notification"), Value::Null, "Go."),
+            "unknown"
+        );
+        assert_eq!(queued(json!("new"), Value::Null, "Go."), "unknown");
+        assert_eq!(
+            queued(Value::Null, json!({"kind": "unclassified"}), "Go."),
+            "unknown"
+        );
+        assert_eq!(
+            queued(Value::Null, json!({"kind": "human"}), "Go."),
+            "unknown"
+        );
+        assert_eq!(
+            queued(json!("prompt"), json!({}), "Go."),
+            "read",
+            "an origin of no kind counts as none"
+        );
+        assert_eq!(
+            is(
+                json!({"type": "attachment", "attachment": {"type": "queued_command",
+                "commandMode": "task-notification", "prompt": [words(done)]}})
+            ),
+            "silent",
+            "the prompt a list of blocks"
+        );
+
+        let user = |is_meta: bool, origin: Value, words: &str| {
+            let mut v = user_of(words.into());
+            v["isMeta"] = is_meta.into();
+            v["origin"] = origin;
+            is(v)
+        };
+        let task = json!({"kind": "task-notification"});
+        assert_eq!(user(false, json!({"kind": "human"}), "Go."), "read");
+        assert_eq!(user(false, plugin.clone(), "Go."), "silent");
+        assert_eq!(user(false, task.clone(), done), "silent");
+        assert_eq!(user(false, task.clone(), "Go."), "unknown");
+        assert_eq!(user(false, json!({"kind": "new"}), "Go."), "unknown");
+        assert_eq!(
+            user(false, Value::Null, "<command-name>/clear</command-name>"),
+            "silent"
+        );
+        assert_eq!(
+            user(false, Value::Null, "# Memory\n\nYou are awake."),
+            "silent"
+        );
+        assert_eq!(
+            user(false, Value::Null, "# Memory use of the parser"),
+            "unknown"
+        );
+        assert_eq!(user(false, Value::Null, "/compact"), "silent");
+        assert_eq!(
+            user(false, Value::Null, "/compact Keep the plan."),
+            "unknown"
+        );
+        assert_eq!(
+            user(false, Value::Null, "<bash-input>ls</bash-input>"),
+            "read"
+        );
+        assert_eq!(user(true, plugin, "Go."), "silent");
+        assert_eq!(user(true, task, "Go."), "silent");
+        assert_eq!(user(true, json!({"kind": "human"}), "Go."), "unknown");
+        assert_eq!(user(true, Value::Null, "<system-reminder>Go."), "silent");
+        assert_eq!(user(true, Value::Null, "Go."), "unknown");
+
+        for begins in [
+            "<local-command-stdout>",
+            "<local-command-stderr>",
+            "<bash-stdout>",
+            "<bash-stderr>",
+            "# Thread `dev`",
+            "You've inherited the conversation context above from a parent agent working in ",
+        ] {
+            assert_eq!(user(false, Value::Null, begins), "silent", "{begins}");
+        }
+        for begins in [
+            "Base directory for this skill:",
+            "<local-command-caveat>",
+            "Salam. The user ran /",
+            "[Image: ",
+            "Stop hook feedback:",
+        ] {
+            assert_eq!(user(true, Value::Null, begins), "silent", "{begins}");
+        }
+        for is_meta in [false, true] {
+            let go_on = json!({"kind": "auto-continuation"});
+            assert_eq!(user(is_meta, go_on, "Go."), "silent");
+            assert_eq!(user(is_meta, Value::Null, " \n"), "silent", "blank");
+        }
+        assert_eq!(user(false, json!({}), "/compact"), "silent");
+        assert_eq!(is(user_of(json!([]))), "silent", "no words");
+        assert_eq!(is(user_of(json!([{"type": "document"}]))), "unknown");
+        assert_eq!(is(user_of(Value::Null)), "unknown");
+        assert_eq!(
+            is(user_of(
+                json!([words("<bash-stdout>"), {"type": "document"}])
+            )),
+            "silent",
+            "as a whole, with all its blocks"
+        );
+
+        let synthetic = |is_error: bool, blocks: Value| {
+            let mut v = reply_of(blocks);
+            v["message"]["model"] = "<synthetic>".into();
+            v["isApiErrorMessage"] = is_error.into();
+            is(v)
+        };
+        assert_eq!(synthetic(false, json!([words("No response.")])), "silent");
+        assert_eq!(synthetic(true, json!([words("Overloaded.")])), "unknown");
+        assert_eq!(
+            synthetic(false, json!([words("Wait."), call("1"), call("2")])),
+            "b1 unknown, b2 unknown"
+        );
+
+        let system = |kind: &str| is(json!({"type": "system", "subtype": kind}));
+        assert_eq!(system("compact_boundary"), "read");
+        for kind in ["away_summary", "local_command", "stop_hook_summary"] {
+            assert_eq!(system(kind), "silent", "{kind}");
+        }
+        for kind in UNKNOWN_SYSTEM.iter().chain(&["brand_new"]) {
+            assert_eq!(system(kind), "unknown", "{kind}");
+        }
+        let attachment =
+            |kind: &str| is(json!({"type": "attachment", "attachment": {"type": kind}}));
+        for kind in [
+            "hook_blocking_error",
+            "hook_success",
+            "invoked_skills",
+            "nested_memory",
+            "session_cron_carry",
+            "skill_listing",
+            "task_status",
+        ] {
+            assert_eq!(attachment(kind), "silent", "{kind}");
+        }
+        for kind in UNKNOWN_ATTACHMENTS
+            .iter()
+            .chain(&["brand_new", "hook_brand_new"])
+        {
+            assert_eq!(attachment(kind), "unknown", "{kind}");
+        }
+        assert_eq!(is(json!({"type": "brand_new"})), "unknown");
+
+        // A line without an id.
+        let book = |kind: &str| super::tests::is(json!({"type": kind}));
+        for kind in [
+            "api-request-blob",
+            "continued-in",
+            "custom-title",
+            "queue-operation",
+        ] {
+            assert_eq!(book(kind), "silent", "{kind}");
+        }
+        for kind in ["brand-new", "user", "assistant"] {
+            assert_eq!(book(kind), "unknown", "{kind}");
+        }
+        assert_eq!(super::tests::is(json!([1])), "unknown");
+    }
+
+    /// Claude Code's own record is the end, whatever the model marked as its last reply, and a
+    /// subagent's transcript has none.
+    #[test]
+    fn a_turn_ends_where_claude_code_writes_that_it_is_over() {
+        let reply = |text: &str| {
+            let mut v = reply_of(json!([words(text)]));
+            v["message"]["stop_reason"] = "end_turn".into();
+            v
+        };
+        let mut handed_back = user_of(json!([output("1")]));
+        handed_back["toolEndsTurn"] = true.into();
+        let text = transcript(&[
+            ("a1", "", reply("Done.")),
+            (
+                "h1",
+                "a1",
+                json!({"type": "system", "subtype": "stop_hook_summary"}),
+            ),
+            ("a2", "h1", reply("And now it is.")),
+            (
+                "d1",
+                "a2",
+                json!({"type": "system", "subtype": "turn_duration"}),
+            ),
+            ("r1", "d1", handed_back),
+        ]);
+        let entries = found(&text);
+        assert_eq!(
+            entries.iter().map(told).collect::<Vec<_>>(),
+            ["read!", "silent", "read!", "silent", "read"]
+        );
+        let ends: Vec<Option<TurnEnd>> = entries.iter().map(|e| e.turn_end).collect();
+        assert_eq!(ends, [None, None, None, Some(TurnEnd::Over), None]);
+        assert_eq!(
+            entries[4].unknown,
+            ["unknown field 'toolEndsTurn' of an entry"],
+            "no end, and named"
+        );
+        let items = items_in(SESSION, &text);
+        let ends: Vec<bool> = items.iter().map(|i| i.ends_turn).collect();
+        assert_eq!(
+            ends,
+            [true, true, false],
+            "a thread goes by the model's mark"
+        );
+    }
+
+    /// Claude Code writes a notice as a text, and one in a list of blocks is not read as a report.
+    #[test]
+    fn a_fork_report_in_a_list_of_blocks_is_unknown() {
+        let report = "<summary>Agent \"Fix the parser\" finished</summary><result>Fixed.</result>";
+        let entry = |content: Value| {
+            let mut v = user_of(content);
+            v["uuid"] = "e1".into();
+            v["timestamp"] = "2026-12-01T10:00:00Z".into();
+            v["origin"] = json!({"kind": "task-notification"});
+            is(v)
+        };
+        assert_eq!(entry(report.into()), "read");
+        assert_eq!(entry(json!([words(report)])), "unknown");
+        assert_eq!(
+            entry(json!([output("1"), words(report)])),
+            "read, 1 read",
+            "beside a tool's output"
+        );
+    }
+
+    #[test]
+    fn an_entry_tells_where_it_belongs_and_what_it_follows() {
+        let tell = |v: Value| {
+            let e = entry(0, v.to_string().as_bytes());
+            (e.belongs, e.parent)
+        };
+        let named = || Parent::Entry("a1".into());
+        assert_eq!(
+            tell(json!({"uuid": "u1", "parentUuid": null, "isSidechain": false})),
+            (Belongs::Main, Parent::Root)
+        );
+        assert_eq!(
+            tell(json!({"uuid": "u1", "parentUuid": "a1"})),
+            (Belongs::Main, named())
+        );
+        assert_eq!(
+            tell(json!({"uuid": "u1", "parentUuid": null, "logicalParentUuid": "a1"})),
+            (Belongs::Main, named()),
+            "after a compaction"
+        );
+        assert_eq!(
+            tell(json!({"type": "mode"})),
+            (Belongs::Main, Parent::Untold)
+        );
+        assert_eq!(
+            tell(json!({"type": "api-request", "agentId": "a7"})).0,
+            Belongs::Subagent(Some("a7".into()))
+        );
+        assert_eq!(
+            tell(json!({"uuid": "s1", "isSidechain": true})).0,
+            Belongs::Subagent(None)
+        );
+    }
+
+    /// Every fixture, subagents' too, and a transcript with entries, blocks and lines ai does not know
+    /// and a last line that is still being written.
+    #[test]
+    fn a_read_from_any_line_on_gives_what_a_read_of_the_whole_file_gives() {
+        let mut files = Vec::new();
+        below(&fixture(""), &mut files);
+        assert!(files.len() > 15);
+        for path in files {
+            reads_on(Harness::Claude, &path);
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("s-1.jsonl");
+        let text = transcript(&[
+            (
+                "u1",
+                "",
+                user_of(json!([output("1"), {"type": "document"}])),
+            ),
+            ("x1", "u1", json!({"type": "brand_new"})),
+            ("a1", "gone", reply_of(json!([call("2"), words("Done.")]))),
+            ("u2", "a1", user_of(json!([output("2")]))),
+            ("u2", "a1", user_of(json!([output("2")]))),
+        ]);
+        let mut bytes = text.into_bytes();
+        bytes.extend(b"{\"type\":\"mode\"}\r\n{\"type\":\"new\"}\n\nnot json\n");
+        bytes.extend(b"{\"uuid\":\"b\xC3\"}\n{\"uuid\":\"to");
+        fs::write(&path, bytes).unwrap();
+        let entries = reads_on(Harness::Claude, &path);
+        assert_eq!(
+            entries.iter().map(told).collect::<Vec<_>>(),
+            [
+                "read, b1 unknown",
+                "unknown",
+                "read, 1 read",
+                "read",
+                "read",
+                "silent",
+                "unknown",
+                "silent",
+                "unknown",
+                "unknown",
+            ]
+        );
+    }
+
+    /// Adds every `.jsonl` file under `dir` to `files`.
+    fn below(dir: &Path, files: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(dir).unwrap().flatten() {
+            match e.file_type().unwrap() {
+                t if t.is_dir() => below(&e.path(), files),
+                t if t.is_file() && e.path().extension() == Some("jsonl".as_ref()) => {
+                    files.push(e.path());
+                }
+                _ => {}
+            }
+        }
     }
 
     #[test]
@@ -1351,6 +2376,99 @@ mod tests {
             error
                 .to_string()
                 .contains("A transcript must be a regular file")
+        );
+    }
+
+    /// Reads every transcript of a Claude Code projects folder, subagents' too: `~/.claude/projects`
+    /// is the default one. `AI_TEST_CLAUDE_PROJECTS` names the folder; without it, or in a folder with
+    /// no transcript, it fails and says so.
+    ///
+    /// It fails on everything that is unknown and not so on purpose: a new Claude Code has begun to
+    /// write it. Of the user's entries that are unknown and name no origin, it counts those that begin
+    /// with the same three words, and fails on such a group in five files or more, as Claude Code's own
+    /// texts are in many. It prints names and counts: no text of a session, no id and no path.
+    #[test]
+    #[ignore = "reads the projects folder that AI_TEST_CLAUDE_PROJECTS names"]
+    fn the_testers_own_sessions_read() {
+        const DIR: &str = "AI_TEST_CLAUDE_PROJECTS";
+        /// What is unknown on purpose, beside the kinds of the lists above.
+        const ON_PURPOSE: &[&str] = &[
+            "a meta entry of origin none",
+            // A copy of a message of the user's, in a subagent's transcript.
+            "a queued command of mode none and origin 'unclassified'",
+            "a tool call Claude Code made itself",
+            "a user entry of origin none",
+            "the error of a failed run",
+            "unknown field 'toolEndsTurn' of an entry",
+            // Nobody has looked at what these are for.
+            "a meta entry of origin 'human'",
+            "a queued command of mode 'task-notification' and origin none",
+            "a queued command of mode none and origin 'human'",
+            "unknown attachment type 'budget_usd'",
+            "unknown line type 'artifact-autoreact-ledger'",
+            "unknown line type 'artifact-comment-monitor'",
+            "unknown line type 'atis-latch'",
+            "unknown line type 'data-flow-incomplete'",
+            "unknown line type 'data-flow-records'",
+            "unknown line type 'frame-link'",
+        ];
+        let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) else {
+            panic!("Set {DIR} to the projects folder this test reads, such as ~/.claude/projects.");
+        };
+        let of = |what: &str, names: &[&str]| -> Vec<String> {
+            names
+                .iter()
+                .map(|n| format!("unknown {what} '{n}'"))
+                .collect()
+        };
+        let mut known: BTreeSet<String> = ON_PURPOSE.iter().map(|n| n.to_string()).collect();
+        known.extend(of("attachment type", UNKNOWN_ATTACHMENTS));
+        known.extend(of("system subtype", UNKNOWN_SYSTEM));
+        let mut files = Vec::new();
+        below(&dir, &mut files);
+        assert!(
+            !files.is_empty(),
+            "{DIR} names a folder that holds no transcript."
+        );
+        let mut counts = [0; 3];
+        let mut noted: BTreeMap<String, usize> = BTreeMap::new();
+        // The files that hold each group of nameless entries.
+        let mut nameless: HashMap<String, BTreeSet<&Path>> = HashMap::new();
+        for path in &files {
+            let bytes = fs::read(path).unwrap();
+            for entry in super::parse(b"", whole(&bytes), 0) {
+                counts[match &entry.says {
+                    Says::Parts(_) if entry.read().next().is_some() => 0,
+                    Says::Nothing => 1,
+                    Says::Parts(_) | Says::Unknown => 2,
+                }] += 1;
+                if entry
+                    .unknown
+                    .iter()
+                    .any(|n| n.ends_with(" entry of origin none"))
+                {
+                    let v: Value = serde_json::from_slice(&entry.line).unwrap();
+                    let words = text(&v["message"]["content"]);
+                    let first: Vec<&str> = words.split_whitespace().take(3).collect();
+                    nameless.entry(first.join(" ")).or_default().insert(path);
+                }
+                for what in entry.unknown {
+                    *noted.entry(what).or_default() += 1;
+                }
+            }
+        }
+        let [read, silent, unknown] = counts;
+        let widest = nameless.values().map(BTreeSet::len).max().unwrap_or(0);
+        println!(
+            "{} files: {read} entries read, {silent} silent, {unknown} unknown. {noted:#?}",
+            files.len()
+        );
+        noted.retain(|what, _| !known.contains(what));
+        assert!(noted.is_empty(), "On no list: {noted:#?}");
+        assert!(
+            widest < 5,
+            "Unknown user entries that begin alike are in {widest} files: Claude Code may write \
+             them."
         );
     }
 }

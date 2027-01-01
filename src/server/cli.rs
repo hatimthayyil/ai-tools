@@ -5,12 +5,15 @@ use std::{
     process::ExitCode,
 };
 
-use ai_server::service::{SERVICE, SOCKET, Service};
+use ai_server::{
+    server::Harnesses,
+    service::{SERVICE, SOCKET, Service},
+};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 
 use super::{VERSION, connect, install, service, stop, told};
-use crate::{acp, file::pretty, memory, settings_file::Homes, snapshots};
+use crate::{acp, file::pretty, ingest, memory, settings_file::Homes, snapshots};
 
 /// `ai server`.
 #[derive(Args)]
@@ -53,7 +56,10 @@ impl Cli {
         match self.command {
             Command::Run => {
                 let (snapshots, summaries) = (snapshots::load(&homes)?, memory::setup(&homes));
-                let harnesses = acp::harnesses();
+                let harnesses = Harnesses {
+                    conversations: acp::harnesses(),
+                    ingest: ingest::setup(&homes),
+                };
                 ai_server::server::run(
                     data_folder,
                     VERSION,

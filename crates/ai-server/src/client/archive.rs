@@ -26,6 +26,19 @@ pub enum Compared {
     Whole,
 }
 
+impl Compared {
+    /// The byte that what is compared starts at, which goes on to the end of `newest`, and its hash.
+    pub(super) fn part(self, newest: &Newest) -> (u64, &str) {
+        match self {
+            // An empty block says nothing of what is before it.
+            Compared::End if newest.last.span.length > 0 => {
+                (newest.last.span.from, &newest.last.sha256)
+            }
+            _ => (0, &newest.version.sha256),
+        }
+    }
+}
+
 /// A file as the archive has it after an addition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Archived {
@@ -177,22 +190,16 @@ fn lacking(path: &Path, newest: Option<&Newest>, compared: Compared) -> io::Resu
         Ok::<_, io::Error>(bytes)
     };
     let mut next = 0;
-    if let Some(Newest {
-        version,
-        last,
-        damage,
-    }) = newest
-    {
+    if let Some(newest) = newest {
+        let Newest {
+            version, damage, ..
+        } = newest;
         next = version.number + 1;
-        // An empty block says nothing of what is before it.
-        let (start, hash) = match compared {
-            Compared::End if last.span.length > 0 => (last.span.from, &last.sha256),
-            _ => (0, &version.sha256),
-        };
+        let (start, hash) = compared.part(newest);
         if damage.is_none() {
             let mut bytes = from(start)?;
             let known = (version.length - start) as usize;
-            if bytes.get(..known).is_some_and(|its| sha256(its) == *hash) {
+            if bytes.get(..known).is_some_and(|its| sha256(its) == hash) {
                 bytes.drain(..known);
                 return Ok(Lacking {
                     version: version.number,

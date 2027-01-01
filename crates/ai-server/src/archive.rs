@@ -128,6 +128,26 @@ impl Archive {
         bytes: &[u8],
         completes: bool,
     ) -> Result<Result<Version, Refused>> {
+        // Sessions are never removed, so it holds for what follows.
+        if !store.has_session(file.session)? {
+            return Ok(Err(Refused::NoSession(file.session)));
+        }
+        self.put(store, file, at, bytes, completes, |blocks| {
+            store.add_blocks(blocks)
+        })
+    }
+
+    /// [`Self::add`], where `record` records the blocks, which are on the disk then. It may make the
+    /// session too. It is not asked to where there is nothing to add.
+    pub fn put(
+        &self,
+        store: &Store,
+        file: &SessionFile,
+        at: (u64, u64),
+        bytes: &[u8],
+        completes: bool,
+        record: impl FnOnce(Vec<Block>) -> Result<()>,
+    ) -> Result<Result<Version, Refused>> {
         let (version, from) = at;
         // Asked first: a block that is written and then gets no record takes up room for nothing.
         store.takes_records()?;
@@ -140,9 +160,6 @@ impl Archive {
         let compressed: Vec<Vec<u8>> = compressed.collect::<std::io::Result<_>>()?;
 
         let mut hashed = self.hashed.lock().unwrap_or_else(PoisonError::into_inner);
-        if !store.has_session(file.session)? {
-            return Ok(Err(Refused::NoSession(file.session)));
-        }
         let last = store.last_block(file)?;
         let newest = last.as_ref().map(Block::version_to_here);
         let goes_on = matches!(&newest, Some(its) if (its.number, its.length) == at);
@@ -189,6 +206,8 @@ impl Archive {
                 passage: Passage::new(file.clone(), version, length, piece),
                 version_sha256: hex(&context.clone().finish()),
                 completes: false,
+                is_read: false,
+                has_copies: false,
                 form: Form::Gzip,
                 location: Location::Folder(location),
             });
@@ -198,7 +217,7 @@ impl Archive {
         last.completes = completes;
         let made = last.version_to_here();
         // Where this fails, the blocks stay: it may be that their records are there all the same.
-        store.add_blocks(blocks)?;
+        record(blocks)?;
         let its = Hashed {
             version,
             length,
