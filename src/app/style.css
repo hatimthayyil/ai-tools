@@ -622,6 +622,7 @@
      line that names the speaker, and it opens below that line. */
   .by {
     display: grid;
+    isolation: isolate; /* the name passes under the turn's bar */
   }
 
   .harness {
