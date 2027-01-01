@@ -17,6 +17,9 @@
     pkgs.mermaid-cli
     (pkgs.callPackage ./nix/plantuml.nix { })
     (pkgs.callPackage ./nix/likec4.nix { })
+    # The adapters through which `ai acp` drives Claude Code and Codex.
+    pkgs.claude-agent-acp
+    pkgs.codex-acp
   ];
 
   # https://devenv.sh/languages/

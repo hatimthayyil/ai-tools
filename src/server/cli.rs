@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 
 use super::{VERSION, connect, install, service, stop, told};
-use crate::{file::pretty, memory, settings_file::Homes, snapshots};
+use crate::{acp, file::pretty, memory, settings_file::Homes, snapshots};
 
 /// `ai server`.
 #[derive(Args)]
@@ -53,16 +53,24 @@ impl Cli {
         match self.command {
             Command::Run => {
                 let (snapshots, summaries) = (snapshots::load(&homes)?, memory::setup(&homes));
-                ai_server::server::run(data_folder, VERSION, snapshots, summaries, || {
-                    writeln!(
-                        out,
-                        "ai server {VERSION} for {}, process {}, listens on {}.",
-                        pretty(data_folder),
-                        std::process::id(),
-                        pretty(&ai_server::socket_path(data_folder)),
-                    )?;
-                    Ok(())
-                })?
+                let harnesses = acp::harnesses();
+                ai_server::server::run(
+                    data_folder,
+                    VERSION,
+                    snapshots,
+                    summaries,
+                    harnesses,
+                    || {
+                        writeln!(
+                            out,
+                            "ai server {VERSION} for {}, process {}, listens on {}.",
+                            pretty(data_folder),
+                            std::process::id(),
+                            pretty(&ai_server::socket_path(data_folder)),
+                        )?;
+                        Ok(())
+                    },
+                )?
             }
             Command::Status => {
                 let client = connect(&homes)?;

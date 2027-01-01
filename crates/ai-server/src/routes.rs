@@ -6,6 +6,9 @@ mod store;
 mod threads;
 
 mod archive;
+mod conversations;
+
+pub use self::conversations::Connection;
 
 use std::{path::PathBuf, str::FromStr, sync::Arc};
 
@@ -16,6 +19,7 @@ use tokio::sync::Notify;
 
 use crate::{
     api::{Failure, Identity},
+    conversations::Conversations,
     summaries::Summaries,
 };
 
@@ -26,6 +30,7 @@ pub struct Shared {
     pub started: Timestamp,
     pub store: crate::store::Shared,
     pub summaries: Summaries,
+    pub conversations: Conversations,
     /// Told when a client asks the server to stop.
     pub stop: Arc<Notify>,
 }
@@ -37,6 +42,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .merge(store::routes())
         .merge(threads::routes())
         .merge(archive::routes())
+        .merge(conversations::routes())
         .fallback(missing)
         .with_state(shared)
 }

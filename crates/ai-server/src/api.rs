@@ -16,6 +16,8 @@ pub use self::{id::*, memory::*, name::*, operation::*, status::*, store::*, thr
 
 pub use self::archive::*;
 
+pub mod conversation;
+
 /// The body of every answer that is not a success.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Failure {

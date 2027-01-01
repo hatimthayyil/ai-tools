@@ -128,6 +128,17 @@ enum Command {
     },
     #[command(
         hide = true,
+        about = "A harness driven through the Agent Client Protocol."
+    )]
+    Acp(ai_tools::acp::Cli),
+    #[command(
+        hide = true,
+        about = "Conversations with harnesses that ai's server holds.",
+        after_help = "It does not run inside a session of a harness."
+    )]
+    Conversation(ai_tools::conversation::Cli),
+    #[command(
+        hide = true,
         about = "Write a man page for each command into a directory."
     )]
     Man {
@@ -170,6 +181,8 @@ fn main() -> ExitCode {
             Command::Git(cli) => cli.exec(),
             Command::Convert(cli) => cli.exec(),
             Command::Completions { shell } => completions(&shell),
+            Command::Acp(cli) => cli.exec(),
+            Command::Conversation(cli) => cli.exec(),
             Command::Man { dir } => man(&dir),
         },
         _ => notices(),

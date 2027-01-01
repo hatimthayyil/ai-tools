@@ -9,3 +9,7 @@ imports:
   - dev/envs/kache
   - dev/envs/quint
   - dev/envs/rust
+nixpkgs:
+  # The package of claude-agent-acp brings it along, and it is not free software.
+  permitted_unfree_packages:
+    - claude-code
