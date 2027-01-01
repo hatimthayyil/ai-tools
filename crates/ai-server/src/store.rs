@@ -42,7 +42,7 @@ use self::{
 use crate::{
     api::{
         self, AnyId, ArchiveStatus, HarnessOperation, Item, ItemId, ListedThread, Operation,
-        ProjectId, Refusal, SnapshotStatus, StoreStatus, ThreadId,
+        ProjectId, Refusal, SnapshotStatus, StoreStatus, ThreadId, ThreadOperation,
     },
     archive::{Archive, Checks},
     lock::{self, Lock},
@@ -276,6 +276,21 @@ impl Change<'_> {
     fn next(&self) -> Result<At> {
         self.model.at(self.writer.device, self.writer.next)
     }
+
+    /// Does and records an operation on a thread. Refused, it changes nothing and says why.
+    fn thread(&mut self, operation: &ThreadOperation) -> Result<Result<(), String>> {
+        let at = self.next()?;
+        let place = match self.model.thread(operation, at) {
+            Ok(place) => place,
+            Err(why) => return Ok(Err(why)),
+        };
+        let record = Record::Operation(record::Operation::of(operation));
+        self.writer.add(&record)?;
+        let operation = operation.id;
+        let placement = Record::Placement(Placement { operation, place });
+        self.writer.add(&placement)?;
+        Ok(Ok(()))
+    }
 }
 
 fn do_and_record(change: &mut Change, operations: &[Operation]) -> Result<Result<(), Refusal>> {
@@ -287,20 +302,19 @@ fn do_and_record(change: &mut Change, operations: &[Operation]) -> Result<Result
         if is_recorded(change.db, change.model, operation, &record)? {
             continue;
         }
-        let at = change.next()?;
-        let place = match operation {
-            Operation::Harness(operation) => change.model.harness(operation, at).map(|()| None),
-            Operation::Thread(operation) => change.model.thread(operation, at).map(Some),
+        let outcome = match operation {
+            Operation::Harness(operation) => {
+                let at = change.next()?;
+                let outcome = change.model.harness(operation, at);
+                if outcome.is_ok() {
+                    change.writer.add(&record)?;
+                }
+                outcome
+            }
+            Operation::Thread(operation) => change.thread(operation)?,
         };
-        let place = match place {
-            Ok(place) => place,
-            Err(error) => return Ok(Err(Refusal { error, done })),
-        };
-        change.writer.add(&record)?;
-        if let (Operation::Thread(operation), Some(place)) = (operation, place) {
-            let operation = operation.id;
-            let placement = Record::Placement(Placement { operation, place });
-            change.writer.add(&placement)?;
+        if let Err(error) = outcome {
+            return Ok(Err(Refusal { error, done }));
         }
     }
     Ok(Ok(()))

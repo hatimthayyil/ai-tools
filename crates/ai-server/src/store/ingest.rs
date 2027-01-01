@@ -11,8 +11,9 @@ use super::{
 };
 use crate::{
     api::{
-        Aside, HarnessOperation, Ingested, Item, ItemId, NewItem, NewSession, NewTurn, Passage,
-        Said, SessionFile, SessionId, TurnEnd, TurnId, WhyAside,
+        Aside, HarnessOperation, Ingested, Item, ItemId, NewItem, NewSession, NewTurn, OnThread,
+        OperationId, Passage, Said, SessionFile, SessionId, ThreadOperation, TurnEnd, TurnId,
+        WhyAside,
     },
     ingest::{Entry, EntryId, Of},
 };
@@ -35,7 +36,8 @@ fn name(parts: &impl Serialize) -> String {
 
 impl Store {
     /// Records `blocks`, which are of the file of the session `key` and hold `lines`, and what the lines
-    /// say, in one change. It begins the session if it is not there.
+    /// say, in one change. It begins the session if it is not there, and the threads that have it open take
+    /// in what it gained.
     pub fn record_lines(
         &self,
         harness: &str,
@@ -66,6 +68,10 @@ impl Store {
                 reading.line(change, line)?;
             }
             let done = reading.done;
+            // What is aside is in no turn, so no thread takes it in.
+            if done.items > done.aside {
+                change.sync(id)?;
+            }
             for block in blocks {
                 change.add_block(Block {
                     is_read: true,
@@ -85,6 +91,21 @@ impl Change<'_> {
         let done = self.model.harness(&operation, at);
         done.map_err(anyhow::Error::msg)?;
         self.writer.add(&Record::of_harness(operation))
+    }
+
+    /// Syncs each open segment that names the session.
+    fn sync(&mut self, session: SessionId) -> Result<()> {
+        for (thread, segment) in self.model.open_segments_of(session) {
+            let id = OperationId::new();
+            let operation = OnThread::Sync { segment };
+            let done = self.thread(&ThreadOperation {
+                id,
+                thread,
+                operation,
+            })?;
+            done.map_err(anyhow::Error::msg)?;
+        }
+        Ok(())
     }
 
     fn put_aside(&mut self, aside: Aside) -> Result<()> {

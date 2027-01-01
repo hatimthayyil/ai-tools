@@ -319,6 +319,18 @@ impl Model {
         (last.state == State::Open).then(|| self.ids.of(last.id))
     }
 
+    /// The open segments that name a session, each with its thread.
+    pub fn open_segments_of(&self, session: api::SessionId) -> Vec<(ThreadId, api::SegmentId)> {
+        let session = self.ids.known(session);
+        let is_its = |its: &&Segment| its.state == State::Open && Some(its.session_id) == session;
+        let of = |(&thread, named): (&Id, &Named)| {
+            let its = segments(&named.thread).filter(is_its);
+            its.map(|its| (self.ids.of(thread), self.ids.of(its.id)))
+                .collect::<Vec<_>>()
+        };
+        self.threads.iter().flat_map(of).collect()
+    }
+
     /// Does what a harness did, which the record at `at` says. Refused, it changes nothing and says why.
     pub fn harness<C>(&mut self, operation: &HarnessOperation<C>, at: At) -> Result<(), String> {
         self.try_to(|Model { ids, sessions, .. }| {
@@ -702,13 +714,14 @@ fn parent(name: &str) -> Option<&str> {
 }
 
 fn has_session(thread: &Thread, session: Id) -> bool {
+    segments(thread).any(|segment| segment.session_id == session)
+}
+
+fn segments(thread: &Thread) -> impl Iterator<Item = &Segment> {
     let on_trunk = thread.trunk.iter().map(|landed| &landed.segment);
     let on_stacks = branches(thread).flat_map(|branch| &branch.stack);
     let of_sidethreads = thread.sidethreads.values().map(|its| &its.segment);
-    on_trunk
-        .chain(on_stacks)
-        .chain(of_sidethreads)
-        .any(|segment| segment.session_id == session)
+    on_trunk.chain(on_stacks).chain(of_sidethreads)
 }
 
 /// The branches, the deleted ones too.
