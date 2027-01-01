@@ -33,4 +33,20 @@
     cargo-machete ${common.src}
     touch $out
   '';
+  # CI builds with flake.lock, the development shell with devenv.lock.
+  dev-pin =
+    let
+      rev = lock: (pkgs.lib.importJSON lock).nodes.dev.locked.rev;
+      flake = rev ../flake.lock;
+      devenv = rev ../devenv.lock;
+    in
+    pkgs.runCommand "ai-dev-pin" { } ''
+      if [[ ${flake} != ${devenv} ]]; then
+        echo "dev is at ${flake} in flake.lock and at ${devenv} in devenv.lock."
+        echo "To give flake.lock the commit in devenv.lock, run:"
+        echo "  nix flake lock --override-input dev github:hatimthayyil/dev/${devenv}"
+        exit 1
+      fi >&2
+      touch $out
+    '';
 }
