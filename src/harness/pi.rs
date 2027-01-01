@@ -111,7 +111,7 @@ impl Adapter for Pi {
     }
 
     /// No file: Pi only appends to a session's file. The one it rewrites is a file older than
-    /// version 3, once, when it opens it, and the reader refuses such a file.
+    /// version 3, once, when it opens it, and a thread takes no such file.
     fn rewrites(&self, _path: &Path) -> bool {
         false
     }
