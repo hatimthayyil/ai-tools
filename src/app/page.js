@@ -79,6 +79,15 @@ document.addEventListener('click', (event) => {
 const here = () => location.pathname + location.search
 addEventListener('popstate', () => pick(here()))
 
+// The button that brings the sidebar back goes as it does. A reader with a keyboard goes on from the one
+// that hides it again.
+let isByKey = false
+byId('show-sidebar').addEventListener('click', (event) => { isByKey = event.detail === 0 })
+byId('show-sidebar').addEventListener('toggle', ({ newState }) => {
+  if (newState === 'closed' && isByKey) document.querySelector('.sidebar-head button').focus()
+  isByKey = false
+})
+
 // The message field of the open thread. The server draws it and its buttons; what is typed stays in the
 // page until it is sent. `drafts` has for each thread, by its address, the text and the harness as they are
 // in its field, or were when another thread took its place, whether a message is on its way to `ai app`, the
