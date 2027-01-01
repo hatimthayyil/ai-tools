@@ -23,7 +23,11 @@ pub fn whole(thread: Option<&ThreadId>) -> Html {
                 script type="module" src="/page.js" {}
             }
             body.app {
-                (sidebar(view, None))
+                button.icon-button.show-sidebar #show-sidebar autofocus popover="manual" aria-label="Show the sidebar"
+                    popovertarget="show-sidebar" popovertargetaction="hide" {
+                    (sidebar_icon())
+                }
+                (sidebar(view))
                 (main(view, |_| None))
                 p #lost role="status" hidden {
                     "No answer from the server; trying again. If ai app was started anew, open the \
@@ -45,24 +49,34 @@ pub fn title(thread: Option<&ThreadId>) -> Html {
     }
 }
 
-/// Every project, and under it its threads, each a link to its address. `read` is when the index was
-/// read. In a narrow window it is a drawer: a popover, whose state is the browser's and outlives a merge.
-pub fn sidebar(view: &View, read: Option<&Timestamp>) -> Html {
+/// Every project, and under it its threads, each a link to its address. Its state is the browser's, needs no
+/// script and outlives a merge. In a narrow window it is a drawer: a popover. In a wide one it shows except
+/// while `#show-sidebar` does: the button that brings it back, which is a popover too, and which the button
+/// at the sidebar's head opens.
+pub fn sidebar(view: &View) -> Html {
     html! {
         nav.sidebar #sidebar aria-label="Threads" popover {
-            @match &view.index {
-                Load::Waiting => p.quiet { "Loading…" },
-                Load::Failed(_) => p.quiet { "Not loaded" },
-                Load::Loaded(projects) => {
-                    @for p in projects.iter() { (project(p, view.open.as_ref())) }
-                    @if let Some(read) = read {
-                        p.quiet {
-                            "Read at " (time(read, full(read))) " and not since. Times are in UTC. Start "
-                            code { "ai app" } " again to see newer threads."
-                        }
+            header.sidebar-head {
+                button.icon-button aria-label="Hide the sidebar"
+                    popovertarget="show-sidebar" popovertargetaction="show" { (sidebar_icon()) }
+            }
+            div.sidebar-scroll {
+                @match &view.index {
+                    Load::Waiting => p.quiet { "Loading…" },
+                    Load::Failed(_) => p.quiet { "Not loaded" },
+                    Load::Loaded(projects) => {
+                        @for p in projects.iter() { (project(p, view.open.as_ref())) }
                     }
                 }
             }
+        }
+    }
+}
+
+fn sidebar_icon() -> Html {
+    html! {
+        svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" {
+            path d="M3.5 4h13a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM7.5 4v12" {}
         }
     }
 }
@@ -81,6 +95,8 @@ fn project(p: &Project, open: Option<&ThreadId>) -> Html {
     }
 }
 
+/// A thread's row. Its turns and its time are not shown: the style sheet hides them. They are here because
+/// the index of `spec/app.qnt` has them, and its replay reads that index from the rows.
 fn row(p: &Project, t: &Thread, open: Option<&ThreadId>) -> Html {
     let id = ThreadId {
         project: p.folder.clone(),
@@ -91,7 +107,7 @@ fn row(p: &Project, t: &Thread, open: Option<&ThreadId>) -> Html {
             a.name href=(address::of(&id)) dir="auto"
                 aria-current=[(open == Some(&id)).then_some("page")] { (t.name) }
             @if let Some(n) = t.turns { span.turns { (plural(n as u64, "turn")) } }
-            @if let Some(at) = &t.last_active { (time(at, short(at, &Timestamp::now()))) }
+            @if let Some(at) = &t.last_active { (time(at, full(at))) }
         }
         @if let Some(e) = &t.error { p.error dir="auto" { (e) } }
     }
@@ -101,7 +117,7 @@ fn row(p: &Project, t: &Thread, open: Option<&ThreadId>) -> Html {
 pub fn main(view: &View, html: impl FnMut(&app_core::BlockView) -> Option<Html>) -> Html {
     html! {
         main #thread {
-            (heading(view))
+            (heading(view.open.as_ref()))
             @match (&view.index, &view.list) {
                 (Load::Waiting, _) => p.notice role="status" { "Loading the list of threads…" },
                 (Load::Failed(e), _) => {
@@ -116,7 +132,7 @@ pub fn main(view: &View, html: impl FnMut(&app_core::BlockView) -> Option<Html>)
                             than the list."
                         }
                     }
-                    None => p.notice { "No thread is open. Choose one from the list." },
+                    None => p.notice { "No thread is open." },
                 },
                 (Load::Loaded(_), Some(list)) => @match &list.window {
                     Load::Waiting => p.notice role="status" { "Loading the thread…" },
@@ -144,32 +160,16 @@ pub fn failed(what: &str, error: &str, again: &str) -> Html {
     }
 }
 
-/// The open thread's name, its turns and when it was last active. In a narrow window it has the button
-/// that opens the drawer.
-fn heading(view: &View) -> Html {
-    let projects = match &view.index {
-        Load::Loaded(projects) => &projects[..],
-        _ => &[],
-    };
-    let open = view.open.as_ref();
-    let thread = open.and_then(|id| {
-        let mut own = projects.iter().filter(|p| p.folder == id.project);
-        own.find_map(|p| p.threads.iter().find(|t| t.name == id.name))
-    });
+/// The title bar: the open thread's name. In a narrow window it has the button that opens the drawer.
+fn heading(open: Option<&ThreadId>) -> Html {
     html! {
-        header.head {
+        header.title-bar {
             button.toggle popovertarget="sidebar" { "Threads" }
             @if let Some(id) = open {
                 h1 { span.quiet dir="auto" { (id.project) } " " span dir="auto" { (id.name) } }
                 a href=(super::shape::of(id)) { "Trunk and branches" }
             } @else {
                 h1 { "Threads" }
-            }
-            @if let Some(Thread { turns, last_active, .. }) = thread {
-                p.quiet {
-                    @if let Some(n) = turns { (plural(*n as u64, "turn")) }
-                    @if let Some(at) = last_active { ", last active " (time(at, full(at))) }
-                }
             }
         }
     }
@@ -248,18 +248,7 @@ pub fn time(at: &Timestamp, words: String) -> Html {
     html! { time datetime=(at) { (words) } }
 }
 
-/// The minute of `at`, in UTC.
+/// The minute of `at`, and the zone it is given in, UTC.
 pub fn full(at: &Timestamp) -> String {
-    at.strftime("%-d %b %Y, %H:%M").to_string()
-}
-
-/// As much of `at` as tells it from `now`, in UTC: the time, the day, or the day and the year.
-fn short(at: &Timestamp, now: &Timestamp) -> String {
-    let same = |unit: &str| at.strftime(unit).to_string() == now.strftime(unit).to_string();
-    let words = match (same("%F"), same("%Y")) {
-        (true, _) => "%H:%M",
-        (_, true) => "%-d %b",
-        _ => "%-d %b %Y",
-    };
-    at.strftime(words).to_string()
+    at.strftime("%-d %b %Y, %H:%M UTC").to_string()
 }

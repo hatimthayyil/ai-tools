@@ -44,8 +44,9 @@
   --on-accent: light-dark(#ffffff, #10151b);
   --bad: light-dark(#a8141a, #ff9c93);
 
-  --sidebar: 20rem;
+  --sidebar: 17.5rem;
   --feed: 57rem;
+  --head: 2.6667rem; /* 40 pixels at the usual text size */
   --pad: 0.75rem;
   --gap: 0.4rem;
   --radius: 4px;
@@ -159,7 +160,7 @@
   .app {
     block-size: 100dvh;
     display: grid;
-    grid-template: minmax(0, 1fr) / var(--sidebar) minmax(0, 1fr);
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 
     main {
       display: flex;
@@ -168,23 +169,97 @@
     }
   }
 
-  /* The sidebar. It is a popover, which the browser opens and closes without a script; where there
-     is room it always shows. */
+  /* The sidebar: its head stays, and its projects scroll. It is a popover, which the browser opens and closes
+     without a script; where there is room it always shows, unless the button that brings it back does. It is
+     fixed there too, so that a drawer that is open when the window widens stands as the sidebar does. */
   .sidebar {
     background: var(--page);
-    block-size: auto;
+    block-size: 100dvh;
     border: 0;
     border-inline-end: 1px solid var(--line);
     color: inherit;
-    display: block;
-    inline-size: auto;
-    inset: auto;
+    display: flex;
+    flex-direction: column;
+    inline-size: var(--sidebar);
+    inset-block: 0;
+    inset-inline: 0 auto;
+    overflow: hidden;
+    position: fixed;
+
+    ~ main {
+      margin-inline-start: var(--sidebar);
+    }
+  }
+
+  .sidebar-head {
+    align-items: center;
+    block-size: var(--head);
+    border-block-end: 1px solid var(--line);
+    display: flex;
+    flex: none;
+    justify-content: end;
+    padding-inline: 5px;
+  }
+
+  .sidebar-scroll {
+    flex: 1;
+    min-block-size: 0;
     overflow-y: auto;
     padding-block-end: 1rem;
-    position: static;
 
     > .quiet {
       padding: var(--gap) var(--pad);
+    }
+  }
+
+  /* A button that is an icon alone has no edge, and a background only while the pointer is on it. */
+  .icon-button {
+    align-items: center;
+    background: none;
+    block-size: calc(0.8 * var(--head));
+    border: 0;
+    border-radius: 5px;
+    color: var(--quiet);
+    display: flex;
+    flex: none;
+    padding: 0 6px;
+
+    &:hover {
+      background: var(--hover);
+      color: var(--text);
+    }
+
+    &:active {
+      background: var(--line);
+    }
+
+    svg {
+      block-size: calc(0.5 * var(--head));
+      inline-size: calc(0.5 * var(--head));
+    }
+  }
+
+  /* It stands at the start of the title bar, which makes room for it. */
+  .show-sidebar {
+    inset: calc(0.1 * var(--head)) auto auto 5px;
+    margin: 0;
+
+    &:not(:popover-open) {
+      display: none;
+    }
+
+    &:popover-open {
+      ~ .sidebar {
+        display: none;
+      }
+
+      ~ main {
+        margin-inline-start: 0;
+
+        > .title-bar {
+          padding-inline-start: calc(0.5 * var(--head) + 21px);
+        }
+      }
     }
   }
 
@@ -192,28 +267,16 @@
     display: none;
   }
 
-  /* A row of the sidebar: its name, and small beside it its turns and its time. The whole row answers to
-     the link on its name. */
+  /* A row of the sidebar. The whole row answers to the link on its name. */
   .row {
-    align-items: baseline;
     border-radius: var(--radius);
-    display: grid;
-    gap: 0 0.5rem;
-    grid-template-columns: minmax(0, 1fr) auto minmax(3rem, auto);
     isolation: isolate;
     margin-inline: 0.35rem;
     padding: 0.15rem 0.35rem 0.15rem 1.35rem;
     position: relative;
 
-    .turns,
-    time {
-      color: var(--quiet);
-      font-size: 0.875rem;
-    }
-
-    time {
-      grid-column: 3;
-      text-align: end;
+    > :is(.turns, time) {
+      display: none;
     }
   }
 
@@ -254,6 +317,54 @@
     }
   }
 
+  /* The title bar of the open thread, level with the sidebar's head. Where there is not room for all of it, the
+     project's name gives way first, then the link takes two lines, and last the thread's name is cut short. */
+  .title-bar {
+    align-items: center;
+    background: var(--surface);
+    border-block-end: 1px solid var(--line);
+    display: flex;
+    flex: none;
+    gap: 1rem;
+    min-block-size: var(--head);
+    padding-inline: 1rem;
+
+    h1 {
+      display: flex;
+      flex: 1 1 auto;
+      font: 700 1.125rem/1.8 var(--text-font);
+      gap: 0.25em;
+      min-inline-size: 0;
+      white-space: nowrap;
+
+      > span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      /* It takes what room the rest leaves, up to its own length. */
+      > .quiet {
+        flex: 1 1 0;
+        inline-size: 0;
+        max-inline-size: max-content;
+
+        &::after {
+          content: " /";
+        }
+      }
+    }
+
+    > .toggle {
+      flex: none;
+    }
+
+    > a {
+      flex: 0 1000000 auto;
+      font: 0.875rem/1.2 var(--text-font);
+    }
+  }
+
+  /* The head of a page of a thread's shape. */
   .head {
     align-items: baseline;
     background: var(--surface);
@@ -320,11 +431,16 @@
     flex: 1;
     min-block-size: 0;
     overflow-y: auto;
-    padding: 0 1rem 1.5rem;
+    padding: 0.75rem 1rem 1.5rem;
 
     > * {
       margin-inline: auto;
       max-inline-size: var(--feed);
+    }
+
+    /* It stays at the edge, and not where the padding ends. */
+    .turn {
+      inset-block-start: -0.75rem;
     }
 
     &:focus-visible {
@@ -337,11 +453,6 @@
     font-size: 0.875rem;
     padding-block: 0.6rem;
     text-align: center;
-  }
-
-  /* A page of a thread's shape has no sidebar. */
-  .app.alone {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   /* What came while the reader was further up. */
@@ -622,6 +733,7 @@
      line that names the speaker, and it opens below that line. */
   .by {
     display: grid;
+    isolation: isolate; /* the name passes under the turn's bar */
   }
 
   .harness {
@@ -764,20 +876,20 @@
 /* A narrow window: one column, and the sidebar is a drawer. */
 @layer narrow {
   @container (inline-size < 48rem) {
-    .app {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
     .toggle {
       display: inline-block;
     }
 
     .sidebar {
-      block-size: 100dvh;
       inline-size: min(20rem, 85vi);
-      inset-block: 0;
-      inset-inline: 0 auto;
-      position: fixed;
+
+      ~ main {
+        margin-inline-start: 0;
+      }
+
+      &:popover-open {
+        display: flex;
+      }
 
       &:not(:popover-open) {
         display: none;
@@ -788,8 +900,18 @@
       }
     }
 
-    .head {
+    .sidebar-head,
+    .show-sidebar {
+      display: none;
+    }
+
+    .head,
+    .app main > .title-bar {
       padding-inline: 0.6rem;
+    }
+
+    .title-bar {
+      gap: 0.6rem;
     }
 
     .feed {
@@ -805,7 +927,7 @@
 }
 
 @layer states {
-  .row:hover {
+  li > .row:hover {
     background: var(--hover);
   }
 

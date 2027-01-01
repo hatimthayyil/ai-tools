@@ -80,7 +80,7 @@ pub fn branch(read: &Read, name: &str) -> Option<Page> {
     };
     let head = html! {
         p { "Branch " b { (shape.holder(holder)) } " " span dir="auto" { (name) } }
-        p.quiet { "Read at " (time(&read.at, full(&read.at))) ", in UTC" }
+        p.quiet { "Read at " (time(&read.at, full(&read.at))) }
     };
     let body = html! {
         h2.turn { span { "Trunk, up to the base: " (plural(trunk.len() as u64, "segment")) } }

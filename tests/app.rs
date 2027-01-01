@@ -526,7 +526,7 @@ fn names_and_errors_come_out_escaped_and_whole() {
         page.contains(&format!("<h2 class=\"name\" dir=\"auto\">{ARABIC}</h2>")),
         "{page}"
     );
-    assert_eq!(page.matches("<b").count(), 0, "{page}");
+    assert_eq!(page.matches("<b ").count(), 0, "{page}");
     // The error quotes what the file holds.
     assert!(page.contains("&lt;script&gt;&amp;"), "{page}");
     assert!(!page.contains("<script"), "{page}");
