@@ -55,7 +55,7 @@ pub(super) fn entries(path: &Path, from: u64) -> Result<Reading> {
 
 /// The entries of `bytes`, whole lines of a rollout file from its byte `from` on. `first` is the
 /// file's first line.
-fn parse(first: &[u8], bytes: &[u8], from: u64) -> Vec<Entry> {
+pub(super) fn parse(first: &[u8], bytes: &[u8], from: u64) -> Vec<Entry> {
     let head = Head::of(first);
     lines(bytes, from)
         .map(|(offset, line)| entry(&head, offset, line))
