@@ -164,6 +164,18 @@ impl Adapter for Codex {
         read::ran_in(path)
     }
 
+    /// The `cwd` of the first `session_meta` record that names one. A later turn may have run in another
+    /// folder.
+    fn began_in(&self, lines: &[u8]) -> Option<PathBuf> {
+        lines.split(|&b| b == b'\n').find_map(|line| {
+            let record: serde_json::Value = serde_json::from_slice(line).ok()?;
+            let cwd = record["payload"]["cwd"]
+                .as_str()
+                .filter(|d| !d.is_empty())?;
+            (record["type"] == "session_meta").then(|| cwd.into())
+        })
+    }
+
     /// None: ai knows no way to start or resume a Codex session yet.
     fn launcher(&self) -> Option<&dyn Launcher> {
         None

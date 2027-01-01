@@ -164,6 +164,15 @@ impl Adapter for Claude {
         Ok(ran_in(path))
     }
 
+    /// The `cwd` of the first entry that records one.
+    fn began_in(&self, lines: &[u8]) -> Option<PathBuf> {
+        lines.split(|&b| b == b'\n').find_map(|line| {
+            let entry: Value = serde_json::from_slice(line).ok()?;
+            let cwd = entry["cwd"].as_str().filter(|d| !d.is_empty())?;
+            Some(cwd.into())
+        })
+    }
+
     fn launcher(&self) -> Option<&dyn Launcher> {
         Some(self)
     }

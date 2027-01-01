@@ -149,6 +149,14 @@ impl Adapter for Pi {
         read::ran_in(path)
     }
 
+    /// The `cwd` of the header, the first line.
+    fn began_in(&self, lines: &[u8]) -> Option<PathBuf> {
+        let header = lines.split(|&b| b == b'\n').next()?;
+        let header: serde_json::Value = serde_json::from_slice(header).ok()?;
+        let cwd = header["cwd"].as_str().filter(|d| !d.is_empty())?;
+        (header["type"] == "session").then(|| cwd.into())
+    }
+
     /// None: ai knows no way to start or resume a Pi session yet.
     fn launcher(&self) -> Option<&dyn Launcher> {
         None

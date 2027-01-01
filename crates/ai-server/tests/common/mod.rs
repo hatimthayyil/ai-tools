@@ -18,7 +18,7 @@ use ai_server::{
     Snapshots,
     api::{
         BranchId, HarnessFile, Ingested, OnThread, Operation, OperationId, ProjectId, Says,
-        SegmentId, Span, ThreadId, ThreadOperation,
+        SegmentId, SessionId, Span, ThreadId, ThreadOperation,
     },
     client::{Client, Compared, Error},
     ingest::{Entry, EntryId, Of, Part, Readers, Setup},
@@ -35,7 +35,8 @@ pub const LIMIT: Duration = Duration::from_secs(60);
 /// Reads lines of `<id> <parts>`, and what comes behind another space says nothing. An id that starts with
 /// `#` is one that other sessions have too, and `-` is none. Of the parts, `U` opens a turn, and `t` and `p`
 /// do not. `>` says that the entry is a copy. What a part says is its number and its line, and of `p`, a
-/// picture, its number alone. Its time is where the line starts.
+/// picture, its number alone. Its time is where the line starts. What begins with `/` behind the parts is the
+/// folder that the session was in.
 #[derive(Default)]
 struct Reader {
     /// Whether it gives two parts of an entry one mark, which the store cannot take.
@@ -95,6 +96,14 @@ impl Readers for Reader {
             Ok(entry)
         };
         lines.map(entry).collect()
+    }
+
+    fn began_in(&self, _: &str, lines: &[u8]) -> Option<PathBuf> {
+        let lines = str::from_utf8(lines).unwrap().split_terminator('\n');
+        let folder = lines.filter_map(|line| line.split(' ').nth(2));
+        folder
+            .map(PathBuf::from)
+            .find(|folder| folder.is_absolute())
     }
 }
 
@@ -249,34 +258,59 @@ impl Place {
         self.client.archived_bytes(&span, LIMIT).unwrap()
     }
 
-    /// Makes a thread, whose branch has the session open. It was read before.
-    pub fn attach(&self, session: &str) -> ThreadId {
+    /// The id of a session that was read.
+    pub fn id_of(&self, session: &str) -> SessionId {
         let sessions = self.client.archived_sessions(LIMIT).unwrap();
         let its = sessions.into_iter().find(|its| its.key == session).unwrap();
-        let (thread, branch) = (ThreadId::new(), BranchId::new());
-        let on = |operation| {
-            Operation::Thread(ThreadOperation {
-                id: OperationId::new(),
-                thread,
-                operation,
-            })
+        its.files[0].file.session
+    }
+
+    pub fn new_thread(&self) -> ThreadId {
+        let thread = ThreadId::new();
+        let new = OnThread::NewThread {
+            name: "main".to_owned(),
+            project: ProjectId::new(),
         };
-        let operations = vec![
-            on(OnThread::NewThread {
-                name: "main".to_owned(),
-                project: ProjectId::new(),
-            }),
-            on(OnThread::StartBranch {
-                branch,
-                name: String::new(),
-            }),
-            on(OnThread::OpenSegment {
-                branch,
-                session: its.files[0].file.session,
-                segment: SegmentId::new(),
-            }),
-        ];
-        self.client.operate(operations, LIMIT).unwrap();
+        self.client.operate(vec![on(thread, new)], LIMIT).unwrap();
         thread
     }
+
+    /// Opens a session on a new branch of a thread.
+    pub fn open(&self, thread: ThreadId, session: SessionId) -> BranchId {
+        let branch = BranchId::new();
+        let operations = vec![
+            on(
+                thread,
+                OnThread::StartBranch {
+                    branch,
+                    name: String::new(),
+                },
+            ),
+            on(
+                thread,
+                OnThread::OpenSegment {
+                    branch,
+                    session,
+                    segment: SegmentId::new(),
+                },
+            ),
+        ];
+        self.client.operate(operations, LIMIT).unwrap();
+        branch
+    }
+
+    /// Makes a thread, whose branch has the session open. It was read before.
+    pub fn attach(&self, session: &str) -> ThreadId {
+        let thread = self.new_thread();
+        self.open(thread, self.id_of(session));
+        thread
+    }
+}
+
+pub fn on(thread: ThreadId, operation: OnThread) -> Operation {
+    Operation::Thread(ThreadOperation {
+        id: OperationId::new(),
+        thread,
+        operation,
+    })
 }

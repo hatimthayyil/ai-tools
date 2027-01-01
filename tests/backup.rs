@@ -266,9 +266,11 @@ struct Server(Child);
 
 impl Server {
     /// Starts it, and waits for its first snapshot, so that what a backup finds does not depend on when that
-    /// was taken.
+    /// was taken. Its user has another home than the one whose stores it has, as it takes no operation for the
+    /// user's own.
     fn start(m: &Machine) -> Server {
         let mut c = m.command(&["server", "run"]);
+        c.env("HOME", m.root.join("other"));
         let server = Server(c.stdout(Stdio::null()).spawn().unwrap());
         until("the first snapshot of the store", || {
             let status = m.command(&["server", "status"]).output().unwrap();

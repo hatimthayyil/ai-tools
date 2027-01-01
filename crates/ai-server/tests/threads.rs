@@ -10,10 +10,13 @@ use std::{
 };
 
 use ai_server::{
-    api::{Changes, ItemId, Items, Point, Portion, Says, ThreadId},
+    api::{
+        Changes, HarnessOperation, ItemId, Items, NewSession, OnThread, Operation, Point, Portion,
+        Says, SegmentId, SessionId, SidethreadId, ThreadId,
+    },
     client::{Client, Error},
 };
-use common::{LIMIT, Place, says, time};
+use common::{LIMIT, Place, on, says, time};
 use jiff::Timestamp;
 
 /// Everything at an address, in answers of `most` bytes, none of which has more unless it is of one item.
@@ -149,6 +152,106 @@ fn an_item_whose_line_the_archive_lost_is_told_as_unknown_among_the_others() {
         second.says == Says::Unknown && second.notes[0].contains("lost"),
         "{second:?}"
     );
+}
+
+/// Whoever goes on with a thread does so in the folder that is told here. A session or a folder of another
+/// thread would have them work in the wrong one, and no fault of the archive may hide the thread, or a folder
+/// that is told before the fault.
+#[test]
+fn a_thread_tells_its_own_latest_session_and_the_folder_that_it_began_in() {
+    let mut here = Place::new();
+    let long = |length: usize| "said ".repeat(length / 5);
+    for (session, before) in [
+        ("a", String::new()),
+        ("b", String::new()),
+        ("c", String::new()),
+        ("subagent", String::new()),
+        ("long", long(3 << 20)),
+        ("too-long", long(5 << 20)),
+    ] {
+        here.write(session, &format!("{session}1 U {before}\n"));
+        here.ingest(session);
+        // In another block of the archive.
+        let folders = format!("{session}2 t /{session}\n{session}3 t /later\n");
+        here.write(session, &folders);
+        here.ingest(session);
+    }
+    let latest = |here: &Place, thread: ThreadId| {
+        let latest = here.client.thread(thread, LIMIT).unwrap().latest_session;
+        latest.map(|its| {
+            let folder = its.folder.map(|folder| folder.to_str().unwrap().to_owned());
+            (its.id, its.harness, folder)
+        })
+    };
+    let told = |id: SessionId, folder: Option<&str>| {
+        let folder = folder.map(str::to_owned);
+        Some((id, "made-up".to_owned(), folder))
+    };
+    let of = |here: &Place, session: &str| told(here.id_of(session), Some(&format!("/{session}")));
+
+    let [one, other, third, fourth] = ["a", "b", "long", "too-long"].map(|its| here.attach(its));
+    assert_eq!(latest(&here, one), of(&here, "a"));
+    assert_eq!(latest(&here, third), of(&here, "long"));
+    let without = told(here.id_of("too-long"), None);
+    assert_eq!(latest(&here, fourth), without);
+    here.open(one, here.id_of("c"));
+    assert_eq!(latest(&here, one), of(&here, "c"));
+    // Nobody goes on in the session of a subagent, though its segment is opened after.
+    let branches = here.client.thread(one, LIMIT).unwrap().branches;
+    let sidethread = OnThread::StartSidethread {
+        session: here.id_of("subagent"),
+        sender: branches[0].stack[0].turns[0].items[0],
+        sidethread: SidethreadId::new(),
+        segment: SegmentId::new(),
+    };
+    let start = vec![on(one, sidethread)];
+    here.client.operate(start, LIMIT).unwrap();
+    assert_eq!(latest(&here, one), of(&here, "c"));
+
+    // One that was not read has no folder. With its segment gone it is none of the thread's.
+    let id = SessionId::new();
+    let unread = Operation::Harness(HarnessOperation::BeginSession(NewSession {
+        id,
+        harness: "made-up".to_owned(),
+        key: "unread".to_owned(),
+    }));
+    here.client.operate(vec![unread], LIMIT).unwrap();
+    let branch = here.open(one, id);
+    assert_eq!(latest(&here, one), told(id, None));
+    let fold = on(one, OnThread::FoldBranch { branch });
+    here.client.operate(vec![fold], LIMIT).unwrap();
+    here.restart();
+    assert_eq!(latest(&here, one), of(&here, "c"));
+    assert_eq!(latest(&here, other), of(&here, "b"));
+    assert_eq!(latest(&here, here.new_thread()), None);
+
+    here.write("cut", "cut1 U /cut\n");
+    here.ingest("cut");
+    here.write("cut", "cut2 t\n");
+    here.ingest("cut");
+    let cut = here.attach("cut");
+    let archive = ai_server::archive_path(here.folder.path());
+    let folders = fs::read_dir(archive)
+        .unwrap()
+        .map(|its| its.unwrap().path());
+    let files: Vec<_> = folders
+        .filter(|path| path.is_dir())
+        .flat_map(|folder| fs::read_dir(folder).unwrap())
+        .map(|file| file.unwrap().path())
+        .collect();
+    // The last block of each is lost, and those before it are sound.
+    for file in &files {
+        let file = fs::File::options().write(true).open(file).unwrap();
+        file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+    }
+    assert_eq!(latest(&here, cut), of(&here, "cut"));
+    assert_eq!(latest(&here, one), told(here.id_of("c"), None));
+    // Something is in the way of each, which does not say that it is lost.
+    for file in &files {
+        fs::remove_file(file).unwrap();
+        fs::create_dir(file).unwrap();
+    }
+    assert_eq!(latest(&here, cut), told(here.id_of("cut"), None));
 }
 
 /// The threads that changed, and the point to ask from next.

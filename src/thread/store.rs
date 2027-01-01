@@ -252,13 +252,9 @@ pub(super) fn folder_id(homes: &Homes, folder: &str) -> Result<Option<String>> {
     read_id(&homes.repo.join(PROJECTS).join(folder))
 }
 
-/// Whether `name` can name a project's folder in an address: letters, digits, `-` and `_`. No
-/// dot, which ends the project's name in an address.
+/// Whether `name` can name a project's folder in an address, as it names a project.
 fn folder_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    ai_server::api::check_project_name(name).is_ok()
 }
 
 /// Refuses the project folder `folder` of `~/ai/projects` in `homes` while its name holds a dot, as

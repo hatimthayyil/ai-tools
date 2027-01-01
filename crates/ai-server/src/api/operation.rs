@@ -1,5 +1,5 @@
-//! The operations that a client asks the server to do, those that `ai_core::thread` defines. What the
-//! store records of them has the same form.
+//! The operations that a client asks the server to do: those that `ai_core::thread` defines, and the naming
+//! of a project. What the store records of them has the same form.
 //!
 //! The client gives the ids of what an operation makes. So a request can name what an earlier
 //! operation in it made, and one that is sent again is known for what it is.
@@ -12,7 +12,8 @@ use super::{
 };
 
 /// `POST` with [`Operations`]: does them and records them. It answers with [`Done`], or with 409 and a
-/// [`Refusal`] if one is refused.
+/// [`Refusal`] if one is refused. It answers 403, with the reason, where the store takes no operation at all,
+/// and records nothing then.
 pub const OPERATIONS: &str = "/v1/operations";
 
 /// Operations to do one after another, up to the first that is refused.
@@ -44,6 +45,7 @@ pub enum Operation {
     /// an item that points into the archive.
     Harness(HarnessOperation<String>),
     Thread(ThreadOperation),
+    NameProject(NameProject),
 }
 
 /// What a harness did on a session of its own, read from what it wrote. `C` is how the content of an
@@ -166,6 +168,17 @@ pub enum OnThread {
     },
 }
 
+/// Gives a project its name, in place of the one it had. The store knows a project by its id alone, so it can
+/// have a name before it has a thread. The name is one that
+/// [`check_project_name`](super::check_project_name) takes, and that no other project has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameProject {
+    pub id: OperationId,
+    pub project: ProjectId,
+    pub name: String,
+}
+
 impl From<HarnessOperation<String>> for Operation {
     fn from(operation: HarnessOperation<String>) -> Operation {
         Operation::Harness(operation)
@@ -202,5 +215,11 @@ impl From<Item<String>> for Item {
 impl From<ThreadOperation> for Operation {
     fn from(operation: ThreadOperation) -> Operation {
         Operation::Thread(operation)
+    }
+}
+
+impl From<NameProject> for Operation {
+    fn from(operation: NameProject) -> Operation {
+        Operation::NameProject(operation)
     }
 }

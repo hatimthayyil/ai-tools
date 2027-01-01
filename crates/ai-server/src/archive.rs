@@ -366,10 +366,16 @@ impl Reader<'_> {
 
     /// The bytes of `span`; or why the archive does not have them.
     pub fn read(&mut self, span: &Span) -> Result<Result<Vec<u8>, String>> {
+        let mut bytes = Vec::new();
+        Ok(self.read_into(&mut bytes, span)?.map(|()| bytes))
+    }
+
+    /// Adds the bytes of `span` to `bytes`. Where a block cannot be read, those before it are added all the
+    /// same.
+    pub fn read_into(&mut self, bytes: &mut Vec<u8>, span: &Span) -> Result<Result<(), String>> {
         let Some(end) = span.from.checked_add(span.length) else {
             return Ok(Err(missing(span)));
         };
-        let mut bytes = Vec::new();
         let mut at = span.from;
         while at < end {
             match self.behind(&span.file, span.version, at)? {
@@ -381,7 +387,7 @@ impl Reader<'_> {
                 Err(why) => return Ok(Err(why)),
             }
         }
-        Ok(Ok(bytes))
+        Ok(Ok(()))
     }
 
     /// The first line of a version of a file, with its newline; or why the archive does not have it.

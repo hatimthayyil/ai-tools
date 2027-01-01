@@ -91,9 +91,9 @@ impl<'a> Teller<'a> {
 
     /// The entry of a line of the file of a session; or why it cannot be read.
     fn entry(&mut self, held: &HeldItem, line: &Passage) -> Result<Result<Entry, String>> {
-        let readers = match self.setup {
-            Setup::Reads(readers) => readers,
-            Setup::Refuses(why) => return Ok(Err(why.clone())),
+        let readers = match self.setup.readers() {
+            Ok(readers) => readers,
+            Err(why) => return Ok(Err(why.to_owned())),
         };
         let mut bytes = match self.archive.read(&line.span)? {
             Ok(bytes) if line.is(&bytes) => bytes,
