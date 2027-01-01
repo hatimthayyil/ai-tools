@@ -40,8 +40,8 @@ use self::{
 };
 use crate::{
     api::{
-        self, AnyId, ArchiveStatus, HarnessOperation, Item, ItemId, Operation, Refusal,
-        SnapshotStatus, StoreStatus, ThreadId,
+        self, AnyId, ArchiveStatus, HarnessOperation, Item, ItemId, ListedThread, Operation,
+        ProjectId, Refusal, SnapshotStatus, StoreStatus, ThreadId,
     },
     archive::{Archive, Checks},
     lock::{self, Lock},
@@ -190,8 +190,9 @@ impl Store {
         Ok(outcome)
     }
 
-    pub fn threads(&self) -> Result<Vec<ThreadId>> {
-        self.read(|model| Ok(model.threads()))
+    /// The threads of `project`, or of every project.
+    pub fn threads(&self, project: Option<ProjectId>) -> Result<Vec<ListedThread>> {
+        self.read(|model| Ok(model.threads(project)))
     }
 
     pub fn thread(&self, id: ThreadId) -> Result<Option<api::Thread>> {

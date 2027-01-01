@@ -3,18 +3,36 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BranchId, Item, ItemId, SegmentId, SessionId, SidethreadId, ThreadId, TurnId};
+use super::{
+    BranchId, Item, ItemId, ProjectId, SegmentId, SessionId, SidethreadId, ThreadId, TurnId,
+};
 
-/// `GET`: the [`Threads`]. Under it, `/<thread>` is a [`Thread`], and `/<thread>/items/<address>` the
-/// [`Items`] at an address of it, which is of a turn, of an item, or of a run of either.
+/// `GET`, with [`OfProject`] as its query: the [`Threads`]. Under it, `/<thread>` is a [`Thread`], and
+/// `/<thread>/items/<address>` the [`Items`] at an address of it, which is of a turn, of an item, or of a
+/// run of either.
 pub const THREADS: &str = "/v1/threads";
 
 /// `GET` of `/<item>` under it: the [`Item`].
 pub const ITEMS: &str = "/v1/items";
 
+/// The query that asks for the threads of one project. Without it, those of every project are told.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfProject {
+    pub project: Option<ProjectId>,
+}
+
+/// In the order in which they were made.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Threads {
-    pub threads: Vec<ThreadId>,
+    pub threads: Vec<ListedThread>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedThread {
+    pub id: ThreadId,
+    pub project: ProjectId,
+    pub name: String,
 }
 
 /// Items with their contents, in the order of the thread.
@@ -26,6 +44,8 @@ pub struct Items {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thread {
     pub id: ThreadId,
+    pub project: ProjectId,
+    pub name: String,
     pub trunk: Vec<LandedSegment>,
     /// By count.
     pub branches: Vec<Branch>,

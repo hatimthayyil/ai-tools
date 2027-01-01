@@ -4,7 +4,10 @@ use ai_core::thread::Address;
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State, rejection::BytesRejection},
+    extract::{
+        DefaultBodyLimit, Path, Query, State,
+        rejection::{BytesRejection, QueryRejection},
+    },
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -12,7 +15,7 @@ use axum::{
 
 use super::{Answer, Failed, Shared, failed, failure, found, read};
 use crate::{
-    api::{self, Done, ItemId, Items, Operations, ThreadId, Threads},
+    api::{self, Done, ItemId, Items, OfProject, Operations, ThreadId, Threads},
     store::Store,
 };
 
@@ -56,8 +59,12 @@ async fn operate(
     }
 }
 
-async fn threads(State(shared): State<Arc<Shared>>) -> Answer<Threads> {
-    let threads = shared.store.with(|store| store.threads()).await;
+async fn threads(
+    State(shared): State<Arc<Shared>>,
+    query: Result<Query<OfProject>, QueryRejection>,
+) -> Answer<Threads> {
+    let Query(OfProject { project }) = query.map_err(|e| failure(e.status(), e.body_text()))?;
+    let threads = shared.store.with(move |store| store.threads(project)).await;
     Ok(Json(Threads {
         threads: threads.map_err(failed)?,
     }))

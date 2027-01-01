@@ -183,22 +183,10 @@ pub(super) enum LineOp {
 /// as a thread's. One level only: a child has no children. On disk a child is a thread like any
 /// other, beside its parent; the name alone ties it to the parent ([`parent`]).
 pub fn check_name(name: &str) -> Result<&str> {
-    let one = |s: &str| {
-        s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    };
-    let ok = match name.split_once('.') {
-        Some((parent, child)) => one(parent) && one(child),
-        None => one(name),
-    };
-    if !ok {
-        bail!(
-            "'{name}' is not a thread name: letters, digits, '-' and '_'; <thread>.<child> for a \
-             child thread."
-        );
+    match ai_server::api::check_thread_name(name) {
+        Ok(()) => Ok(name),
+        Err(e) => bail!("{e}."),
     }
-    Ok(name)
 }
 
 /// The parent of thread `name`, when it is a child thread, `<thread>.<child>`.

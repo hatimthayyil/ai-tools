@@ -6,8 +6,8 @@ use std::{fs, process::Command, slice, time::Duration};
 use ai_server::{
     Snapshots,
     api::{
-        BranchId, HarnessOperation, Item, ItemId, NewSession, NewTurn, OnThread, Operation,
-        OperationId, SegmentId, SessionId, ThreadId, ThreadOperation, TurnId,
+        BranchId, HarnessOperation, Item, ItemId, ListedThread, NewSession, NewTurn, OnThread,
+        Operation, OperationId, ProjectId, SegmentId, SessionId, ThreadId, ThreadOperation, TurnId,
     },
     client::{Client, Error},
     server,
@@ -34,6 +34,7 @@ fn a_client_writes_and_reads_threads_and_has_them_exported() {
     let client = Client::new(folder.path()).unwrap();
 
     let (thread, branch) = (ThreadId::new(), BranchId::new());
+    let project = ProjectId::new();
     let (session, segment) = (SessionId::new(), SegmentId::new());
     let item = Item {
         id: ItemId::new(),
@@ -59,7 +60,10 @@ fn a_client_writes_and_reads_threads_and_has_them_exported() {
             session,
             first_item: item.clone(),
         })),
-        on(OnThread::NewThread),
+        on(OnThread::NewThread {
+            name: "main".to_owned(),
+            project,
+        }),
         on(OnThread::StartBranch { branch, name }),
         on(OnThread::OpenSegment {
             branch,
@@ -80,8 +84,17 @@ fn a_client_writes_and_reads_threads_and_has_them_exported() {
         "{refused}"
     );
 
-    assert_eq!(client.threads(LIMIT).unwrap(), [thread]);
+    let listed = ListedThread {
+        id: thread,
+        project,
+        name: "main".to_owned(),
+    };
+    for of in [None, Some(project)] {
+        assert_eq!(client.threads(of, LIMIT).unwrap(), slice::from_ref(&listed));
+    }
+    assert_eq!(client.threads(Some(ProjectId::new()), LIMIT).unwrap(), []);
     let told = client.thread(thread, LIMIT).unwrap();
+    assert_eq!((told.project, &*told.name), (project, "main"));
     let turn = &told.branches[0].stack[0].turns[0];
     assert_eq!((&*turn.addresses[0], &turn.items), ("b0.0", &vec![item.id]));
     let at = "b0.0.0".parse().unwrap();
