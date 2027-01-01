@@ -20,7 +20,11 @@
       perSystem = lib.genAttrs [ "x86_64-linux" "aarch64-darwin" ] (
         system:
         let
-          pkgs = nixpkgs.legacyPackages.${system};
+          # Nothing unfree but the adapter for Claude Code, which contains Anthropic's Claude Agent SDK.
+          pkgs = import nixpkgs {
+            inherit system;
+            config.allowUnfreePredicate = package: lib.getName package == "claude-agent-acp";
+          };
           # The shell's compiler: dev/envs/rust takes the same channel.
           craneLib = (crane.mkLib pkgs).overrideToolchain (
             pkgs:
