@@ -14,6 +14,7 @@ use ai_server::{
     ingest::{Entry, EntryId, Of, Part, Readers, Setup},
 };
 use anyhow::{Context, Result, anyhow};
+use axum::http::StatusCode;
 
 use crate::{
     file::pretty,
@@ -21,6 +22,8 @@ use crate::{
     settings_file::{HOME_VAR, Homes, same},
     thread::model::{self, Belongs, Kind, Marker, Says, What},
 };
+
+mod beside;
 
 /// How long the server may take for one piece of a file.
 const LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -226,6 +229,14 @@ fn cannot_read(path: &Path) -> String {
     format!("Cannot read {}", pretty(path))
 }
 
+/// Whether `path` is named as the file of a subagent is.
+fn is_of_subagent(path: &Path) -> bool {
+    path.parent().and_then(Path::file_name) == Some(SUBAGENTS.as_ref())
+        && path.extension() == Some("jsonl".as_ref())
+        && (path.file_name().and_then(|name| name.to_str()))
+            .is_some_and(|name| name.starts_with("agent-"))
+}
+
 /// The files of subagents that go with the session file at `path`, as Claude Code keeps them: no other
 /// harness has files there. A link leads to the file of another session's subagent, which goes on in this
 /// one. One that leads nowhere is passed over.
@@ -246,10 +257,7 @@ fn subagent_files_of(path: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for name in names {
         let path = name.with_context(cannot)?.path();
-        let is_one = path.extension() == Some("jsonl".as_ref())
-            && (path.file_name().and_then(|name| name.to_str()))
-                .is_some_and(|name| name.starts_with("agent-"));
-        if !is_one {
+        if !is_of_subagent(&path) {
             continue;
         }
         match fs::canonicalize(&path) {
@@ -316,6 +324,8 @@ pub struct Done {
     pub refused: Vec<anyhow::Error>,
     /// Where a file could not be read for now, and nothing after it was read.
     pub stopped: Option<Stopped>,
+    /// The files beside the sessions, which are archived and not read.
+    pub beside: beside::Done,
 }
 
 pub struct Stopped {
@@ -324,22 +334,30 @@ pub struct Stopped {
     pub left: usize,
 }
 
-/// Has the server of `client` read what the file of `harness`'s session `key` at `path`, those of its
-/// subagents and those of the sessions that it goes on from gained since they were last read.
+/// Has the server of `client`, which is that for `homes`, read what the file of `harness`'s session `key` at
+/// `path`, those of its subagents and those of the sessions that it goes on from gained since they were last
+/// read. Then it archives the files that Claude Code keeps beside them, so that it has each that a line which
+/// was read names.
 pub fn ingest(
     client: &Client,
+    homes: &Homes,
     harness: Harness,
     key: &str,
     path: &Path,
     compared: Compared,
 ) -> Result<Done> {
+    use ai_server::client::Error;
+
     let (files, refused) = files_of(key, path)?;
     let mut done = Done {
         refused,
         ..Done::default()
     };
-    let mut files = files.into_iter();
-    while let Some(file) = files.next() {
+    // Whether the server reads sessions, which it says at the first file. Nothing else is sent before.
+    let mut reads = false;
+    // How many of the files have sessions whose files beside are archived.
+    let mut come_to = files.len();
+    for (at, file) in files.iter().enumerate() {
         let Some(path) = file.path.to_str() else {
             let path = pretty(&file.path);
             done.refused
@@ -351,7 +369,16 @@ pub fn ingest(
             key: file.key.clone(),
             path: path.to_owned(),
         };
-        let its = match client.ingest(&of, Some(file.length), compared, LIMIT) {
+        let its = client.ingest(&of, Some(file.length), compared, LIMIT);
+        reads = match &its {
+            // The server had answered before the file was opened.
+            Ok(_) | Err(Error::FileUnreadable { .. }) => true,
+            Err(Error::Refused { status, .. }) if *status == StatusCode::FORBIDDEN => false,
+            // It fails only at what it does once it has seen that it reads them.
+            Err(Error::Refused { status, .. }) if status.is_server_error() => true,
+            Err(why) => reads || why.is_of_the_file(),
+        };
+        let its = match its {
             Ok(its) => its,
             // To wait for it would never end, so what comes after it is read, copies of it too: they are
             // the only record of what was not read of it.
@@ -360,7 +387,11 @@ pub fn ingest(
                 continue;
             }
             Err(why) => {
-                let left = files.len();
+                let left = files.len() - at - 1;
+                // One that cannot be opened says nothing of the server, which the others are sent to.
+                if !matches!(why, Error::FileUnreadable { .. }) {
+                    come_to = at + 1;
+                }
                 let why = why.into();
                 done.stopped = Some(Stopped { why, left });
                 break;
@@ -375,6 +406,10 @@ pub fn ingest(
             Whose::Subagent => &mut done.subagents,
         };
         *of_all = (of_all.0 + 1, of_all.1.and(its));
+    }
+    if harness == Harness::Claude {
+        let (read, left) = files.split_at(if reads { come_to } else { 0 });
+        done.beside = beside::archive(client, homes, (key, path), read, left, compared);
     }
     Ok(done)
 }

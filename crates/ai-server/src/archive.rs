@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize};
 pub use self::check::Checks;
 use self::folder::Folder;
 use crate::{
-    api::{Newest, Passage, SessionFile, SessionId, Span, Version, hex},
+    api::{
+        ArchivedFile, ArchivedSession, Newest, Passage, SessionFile, SessionId, Span, Version, hex,
+    },
     store::{Store, block::Block, export::gzip},
 };
 
@@ -115,6 +117,27 @@ impl Archive {
                 last: last.passage,
             }
         }))
+    }
+
+    /// The files of a session; `None` if there is no such session.
+    pub fn files(&self, store: &Store, session: SessionId) -> Result<Option<Vec<ArchivedFile>>> {
+        let mut files = store.archived(session)?;
+        self.tell_damage(files.iter_mut().flatten());
+        Ok(files)
+    }
+
+    /// Every session that has files here.
+    pub fn sessions(&self, store: &Store) -> Result<Vec<ArchivedSession>> {
+        let mut sessions = store.archived_sessions()?;
+        self.tell_damage(sessions.iter_mut().flat_map(|its| &mut its.files));
+        Ok(sessions)
+    }
+
+    fn tell_damage<'a>(&self, files: impl Iterator<Item = &'a mut ArchivedFile>) {
+        for its in files {
+            let newest = its.versions.last();
+            its.damage = newest.and_then(|newest| self.damage(&its.file, newest.number));
+        }
     }
 
     /// Adds `bytes` to a version of `file`, all or none, and tells the version as it is then. `at` is its

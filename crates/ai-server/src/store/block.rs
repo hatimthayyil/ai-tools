@@ -99,6 +99,7 @@ impl Archived {
                 beside: beside.clone(),
             },
             versions: versions.iter().map(|its| its.version.clone()).collect(),
+            damage: None,
         };
         files.map(file).collect()
     }
@@ -170,7 +171,7 @@ impl Store {
         })
     }
 
-    /// The archived files of a session; `None` if there is no such session.
+    /// The archived files of a session; `None` if there is no such session. Of damage the archive tells.
     pub fn archived(&self, id: SessionId) -> Result<Option<Vec<ArchivedFile>>> {
         self.read(|model| {
             if model.record_of(id).is_none() {
@@ -180,7 +181,7 @@ impl Store {
         })
     }
 
-    /// Every session that has archived files.
+    /// Every session that has archived files. Of damage the archive tells.
     pub fn archived_sessions(&self) -> Result<Vec<ArchivedSession>> {
         self.read(|model| {
             let sessions = model.archived.sessions.keys().map(|id| {
