@@ -620,11 +620,14 @@ const SILENT_BOOKS: &[&str] = &[
     "api-request-blob",
     "api-request-route",
     "api-request-shape",
+    "atis-latch",
     "bridge-session",
     "call-started",
     "continued-in",
     "cost-state",
     "custom-title",
+    "data-flow-incomplete",
+    "data-flow-records",
     "derived-from",
     "file-history-delta",
     "file-history-snapshot",
@@ -2152,6 +2155,29 @@ mod tests {
         assert_eq!(super::tests::is(json!([1])), "unknown");
     }
 
+    /// Lines without an id, as a main file holds them and, with an `agentId`, a subagent's.
+    #[test]
+    fn what_claude_code_keeps_for_itself_is_silent_in_every_file() {
+        let drawn_on = json!([
+            {"response_id": "msg_1", "listed": ["msg_0"]},
+            {"tool_use_id": "toolu_1", "tool_name": "Read"},
+        ]);
+        for line in [
+            json!({"type": "atis-latch", "atis": "", "sessionId": SESSION}),
+            json!({"type": "atis-latch", "atis": "0123456789abcdef", "sessionId": SESSION}),
+            json!({"type": "data-flow-records", "v": 1, "sessionId": SESSION, "records": drawn_on}),
+            json!({"type": "data-flow-records", "v": 1, "sessionId": SESSION, "records": [],
+                "snapshot": true, "agentId": "a1"}),
+            json!({"type": "data-flow-incomplete", "v": 1, "sessionId": SESSION, "codes": [16]}),
+            json!({"type": "data-flow-incomplete", "v": 1, "sessionId": SESSION, "codes": [2, 9],
+                "agentId": "a1"}),
+        ] {
+            let entry = entry(0, line.to_string().as_bytes());
+            assert_eq!(entry.says, Says::Nothing, "{line}");
+            assert!(entry.unknown.is_empty(), "{line}: {:?}", entry.unknown);
+        }
+    }
+
     /// Claude Code's own record is the end, whatever the model marked as its last reply, and a
     /// subagent's transcript has none.
     #[test]
@@ -2407,9 +2433,6 @@ mod tests {
             "unknown attachment type 'budget_usd'",
             "unknown line type 'artifact-autoreact-ledger'",
             "unknown line type 'artifact-comment-monitor'",
-            "unknown line type 'atis-latch'",
-            "unknown line type 'data-flow-incomplete'",
-            "unknown line type 'data-flow-records'",
             "unknown line type 'frame-link'",
         ];
         let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) else {
