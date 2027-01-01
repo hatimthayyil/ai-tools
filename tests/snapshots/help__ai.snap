@@ -13,7 +13,7 @@ Commands:
   thread       Named threads that span harness sessions, kept in this project.
   resume       Continue a thread's newest session, else start one: ai thread resume.
   view         Your whole memory, the project's threads, then a thread's view: one read to wake on.
-  app          Your projects and threads in a browser, from a server only this machine reaches.
+  app          The threads of ai's server in a browser, from a web server only this machine reaches.
   server       The server that is to own ai's store: run it here, or ask it which it is.
   export       Write every record of ai's store to its export, compressed, and print where.
   page         Print a part of a long output, as the part before it names it: ai page 17:2.

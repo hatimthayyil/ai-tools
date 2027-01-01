@@ -2,7 +2,7 @@
 source: tests/help.rs
 expression: help
 ---
-Your projects and threads in a browser, from a server only this machine reaches.
+The threads of ai's server in a browser, from a web server only this machine reaches.
 
 Usage: ai app [OPTIONS]
 
@@ -10,11 +10,12 @@ Options:
       --port <N>  the port to listen on; 0 for any free one [default: 7424]
   -h, --help      Print help
 
-It lists the projects and threads of ~/ai, prints an address, and answers there until Ctrl-C ends
-it. A click on a thread opens it at its newest part, up to 250 messages, replies and runs of tool
-calls. The list is read once, at the start, and a thread when a page first opens it: what changes in
-~/ai after that shows once ai app is started again, and in a thread once its page is loaded again.
-It writes nothing to ~/ai. The first message you send can install ai's server as a service.
+It lists the threads in the store of ai's server, under their projects, prints an address, and
+answers there until Ctrl-C ends it. The threads of ai thread are not in that store yet, so for now
+the list is empty, and the field described below cannot be reached. A click on a thread opens it at
+its end, and scrolling up brings what was earlier. What changes in the list and in an open thread
+shows as it comes. It writes nothing to ~/ai. When it starts, it can install or start the service of
+ai's server, or stop an older server.
 
 The field under a thread writes to Claude Code or Codex, in a new session of it, in the folder where
 the thread's latest session worked. ai's server runs it. What is said is shown under the thread

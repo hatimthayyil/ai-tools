@@ -29,7 +29,7 @@ In Claude Code, the plugin shows the agent the rules on the acts that a Bash com
 
 A thread is a named, long-running conversation in a project, such as `main` or `review`. Sessions attach to it, and every message, reply and tool call is recorded. The thread's view shows the newest turns in full and the older ones as summaries you can open. `ai thread index` lists keywords as `ai memory index` does, for a word or a span of turns. `/fold` ends a full session with a handoff and goes on in a new one, which starts from the memory and the thread's view.
 
-`ai app` shows every project's threads in a browser. A click opens a thread at its newest part, with its Markdown rendered. Under it you write to Claude Code or Codex, in a new session. It writes nothing to `~/ai`, and only the browser that opens the address it prints is answered.
+`ai app` shows the threads in the store of `ai`'s server in a browser, under their projects. The threads of `ai thread` are not in that store yet, so for now the list is empty, and the field to write in, which stands under an open thread, cannot be reached. A click opens a thread at its newest part, with its Markdown rendered, and what comes to it shows at once. Under it you write to Claude Code or Codex, in a new session. It writes nothing to `~/ai`, and only the browser that opens the address it prints is answered. When it starts, it can install or start the server's service, or stop an older server.
 
 ### Backup
 
@@ -170,7 +170,7 @@ ai backup check                # have restic check the repositories
 
 # Projects and the rest
 ai view                        # the whole memory, the project's threads, then the thread's view
-ai app                         # every project and its threads in a browser, to read and to write to a harness from, for this machine only
+ai app                         # the threads in the store of ai's server, which has none of ai thread's yet, in a browser, for this machine only
 ai git status                  # the GitButler workspace in plain text, from but status --json
 ai page <view>:<part>          # print one part of a long output
 ai commit                      # commit what waits to be committed to ~/ai
