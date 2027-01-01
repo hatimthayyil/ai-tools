@@ -36,6 +36,7 @@ use tokio::{net::UnixStream, runtime::Runtime, time::timeout};
 
 use crate::{
     api::{Failure, Passage},
+    ingest::Refused,
     lock::{self, Holder},
     socket,
 };
@@ -99,6 +100,15 @@ pub enum Error {
     OtherBytes(Passage),
     #[error("The server's answer cannot be read")]
     Unreadable(#[source] serde_json::Error),
+    /// Of the server, where it reads the file of a session by itself.
+    #[error(transparent)]
+    NotRead(#[from] Refused),
+    /// Of the server too.
+    #[error(transparent)]
+    Failed(anyhow::Error),
+    /// Of the server too, as it stops.
+    #[error("The file was not read on, as the server stops.")]
+    GivenUp,
 }
 
 /// A client of the server for one data folder. Each request has a connection of its own.
@@ -120,6 +130,12 @@ impl Error {
                     status: StatusCode::UNPROCESSABLE_ENTITY,
                     ..
                 }
+                | Error::NotRead(
+                    Refused::Rewritten(_)
+                        | Refused::NotOfSession(_)
+                        | Refused::Unread(_)
+                        | Refused::Damaged { .. }
+                )
         )
     }
 }

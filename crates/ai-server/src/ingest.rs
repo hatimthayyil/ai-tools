@@ -9,7 +9,10 @@ mod file;
 
 pub(crate) use self::file::read_on;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::{Result, ensure};
 use jiff::Timestamp;
@@ -184,6 +187,57 @@ pub enum Refused {
     Unread(String),
     #[error("What was read of {path} before is damaged in the archive: {damage}")]
     Damaged { path: String, damage: String },
+}
+
+/// The server's own store, which it reads sessions into by itself.
+pub(crate) struct Here<'a> {
+    pub setup: &'a Setup,
+    pub store: &'a Store,
+    pub archive: &'a Archive,
+    /// Once it is set, no further piece of a file is read.
+    pub gives_up: &'a AtomicBool,
+}
+
+/// How many bytes of a file the server reads at once by itself, and the rest of the line that they end in.
+/// Nobody else writes to the store meanwhile, and a read can be given up only after it.
+const PIECE: u64 = 4 << 20;
+
+impl Here<'_> {
+    fn goes_on(&self) -> Result<(), client::Error> {
+        match self.gives_up.load(Ordering::Relaxed) {
+            true => Err(client::Error::GivenUp),
+            false => Ok(()),
+        }
+    }
+}
+
+impl Ingests for Here<'_> {
+    fn ingest(
+        &self,
+        file: &HarnessFile,
+        end: Option<u64>,
+        compared: Compared,
+    ) -> Result<Ingested, client::Error> {
+        let Here {
+            setup,
+            store,
+            archive,
+            ..
+        } = self;
+        let newest = || {
+            self.goes_on()?;
+            let read = read_of(setup, store, archive, file);
+            Ok(read.map_err(client::Error::Failed)??)
+        };
+        read_on(file, end, compared, PIECE, newest, |new, bytes| {
+            self.goes_on()?;
+            let ingested = ingest(setup, store, archive, &new, &bytes);
+            match ingested.map_err(client::Error::Failed)? {
+                Err(Refused::NotNext(_)) => Ok(None),
+                ingested => Ok(Some(ingested?)),
+            }
+        })
+    }
 }
 
 /// Reads `new`, the bytes that the file of a session gained, and records them and what they say, all or

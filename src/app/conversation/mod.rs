@@ -375,6 +375,7 @@ impl Conversations {
                 harness: harness.name().into(),
                 directory,
                 session: None,
+                landing: None,
             };
             if phase == Phase::None {
                 inner.started.push(id);

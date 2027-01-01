@@ -7,10 +7,12 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
+    process::Command,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
+    thread::sleep,
     time::Duration,
 };
 
@@ -21,6 +23,7 @@ use ai_server::{
         SegmentId, SessionId, Span, ThreadId, ThreadOperation,
     },
     client::{Client, Compared, Error},
+    conversations,
     ingest::{Entry, EntryId, Ingests, Of, OwnFile, Part, Readers, SessionRead, Setup},
     server::{self, Harnesses, Server},
     summaries,
@@ -41,6 +44,8 @@ pub const LIMIT: Duration = Duration::from_secs(60);
 struct Reader {
     /// Whether it gives two parts of an entry one mark, which the store cannot take.
     errs: Arc<AtomicBool>,
+    /// Whether it waits before it reads a session.
+    holds: Arc<AtomicBool>,
 }
 
 impl Readers for Reader {
@@ -122,6 +127,9 @@ impl Readers for Reader {
             key: key.to_owned(),
             path: path.to_str().unwrap().to_owned(),
         };
+        while self.holds.load(SeqCst) {
+            sleep(Duration::from_millis(5));
+        }
         let length = fs::metadata(&path)?.len();
         let read = into.ingest(&file, Some(length), Compared::End);
         Ok(Some(SessionRead {
@@ -156,12 +164,14 @@ pub fn says(line: &str, nth: usize, part: char) -> Says {
     }
 }
 
-/// A server on a folder of its own, and the files of sessions.
+/// A server on a folder of its own, and the files of sessions. The harness that it converses with is the
+/// shell program `harness` in the folder.
 pub struct Place {
     /// It goes before its folder.
     pub server: Option<Server>,
     pub client: Client,
     pub errs: Arc<AtomicBool>,
+    pub holds: Arc<AtomicBool>,
     pub folder: TempDir,
 }
 
@@ -172,6 +182,7 @@ impl Place {
             server: None,
             client: Client::new(folder.path()).unwrap(),
             errs: Arc::default(),
+            holds: Arc::default(),
             folder,
         };
         place.restart();
@@ -182,7 +193,14 @@ impl Place {
         if let Some(server) = self.server.take() {
             server.stop().unwrap();
         }
-        let errs = self.errs.clone();
+        let (errs, holds) = (self.errs.clone(), self.holds.clone());
+        let program = self.folder.path().join("harness");
+        let harness = conversations::Harnesses::new(move |name| {
+            anyhow::ensure!(name == "fake", "There is no harness {name}.");
+            let mut command = Command::new("/bin/sh");
+            command.arg(&program);
+            Ok(command)
+        });
         let server = server::start_with(
             self.folder.path(),
             "1.0.0",
@@ -192,8 +210,8 @@ impl Place {
             },
             summaries::Setup::none(),
             Harnesses {
-                ingest: Setup::Reads(Box::new(Reader { errs })),
-                ..Harnesses::none()
+                conversations: harness,
+                ingest: Setup::Reads(Box::new(Reader { errs, holds })),
             },
         );
         self.server = Some(server.unwrap());
@@ -336,6 +354,15 @@ impl Place {
         let thread = self.new_thread();
         self.open(thread, self.id_of(session));
         thread
+    }
+
+    /// Makes a thread, with a branch that has nothing.
+    pub fn new_branch(&self) -> (ThreadId, BranchId) {
+        let (thread, branch) = (self.new_thread(), BranchId::new());
+        let name = String::new();
+        let start = on(thread, OnThread::StartBranch { branch, name });
+        self.client.operate(vec![start], LIMIT).unwrap();
+        (thread, branch)
     }
 }
 

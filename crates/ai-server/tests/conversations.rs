@@ -1,9 +1,12 @@
 //! A client that converses, through the server, with a harness that is a shell program.
 
+mod common;
+
 use std::{
     fs,
     path::Path,
     process::Command,
+    sync::atomic::Ordering::SeqCst,
     thread::{self, sleep},
     time::{Duration, Instant},
 };
@@ -11,9 +14,9 @@ use std::{
 use ai_server::{
     Snapshots,
     api::{
-        ConversationId, MessageId,
+        ConversationId, MessageId, SegmentId, ThreadId,
         conversation::{
-            Answer, Conversation, Event, Message, Outcome, Question, Start, State, What,
+            Answer, Conversation, Event, Landing, Message, Outcome, Question, Start, State, What,
         },
     },
     client::{Client, Error, Events},
@@ -21,6 +24,7 @@ use ai_server::{
     server::{self, Server},
     summaries::Setup,
 };
+use common::Place;
 use tempfile::TempDir;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -86,6 +90,7 @@ fn asked(folder: &Path, session: Option<&str>) -> Start {
         harness: "fake".into(),
         directory: folder.to_path_buf(),
         session: session.map(Into::into),
+        landing: None,
     }
 }
 
@@ -405,4 +410,366 @@ take
         "{:?}",
         asked.elapsed()
     );
+}
+
+/// Writes each message into the file `s1`, as an item of the user's, and its reply `a`. Words in a message
+/// have it do otherwise, and where the file `mute` is, it writes and says nothing. Once it ends, there is one
+/// more item.
+const WRITES: &str = r#"
+trap "echo 'last t' >> s1; echo > gone" EXIT
+while :; do
+    [ -e s1 ] || echo '- ' > s1
+    if [ -e mute ]; then
+        answer '{"stopReason":"cancelled"}'
+        take
+        continue
+    fi
+    text=$(printf '%s' "$line" | sed 's/.*"text":"0 \([^"]*\)".*/\1/')
+    case $text in *nothing*) ;; *) echo "$text" >> s1 ;; esac
+    case $text in *unsaid*) ;; *) say a ;; esac
+    case $text in
+        *torn*) printf 'a t' >> s1; trap - EXIT; exit 1 ;;
+        *late*|*nothing*|*unsaid*) ;;
+        *) echo 'a t' >> s1 ;;
+    esac
+    answer '{"stopReason":"end_turn"}'
+    take
+    case $text in *late*) echo 'a t' >> s1 ;; esac
+done
+"#;
+
+/// A message of an id and what its harness is to do. Its text is as the reader tells its line.
+fn says(id: &str, what: &str) -> Message {
+    message(&format!("0 {id} U {what}"))
+}
+
+/// A place whose harness does `script`, and a start that lands on a new branch there.
+fn landing(script: &str, session: Option<&str>) -> (Place, Start) {
+    let here = Place::new();
+    fs::write(here.path("harness"), format!("{WORDS}{script}")).unwrap();
+    let start = lands(&here, session);
+    (here, start)
+}
+
+/// A start that lands on a new branch.
+fn lands(here: &Place, session: Option<&str>) -> Start {
+    let (thread, branch) = here.new_branch();
+    Start {
+        landing: Some(Landing {
+            thread,
+            branch,
+            segment: SegmentId::new(),
+        }),
+        ..asked(here.folder.path(), session)
+    }
+}
+
+/// How many items each turn has in the thread, in the segment that `start` names.
+fn landed(here: &Place, start: &Start) -> Vec<usize> {
+    let landing = start.landing.unwrap();
+    let thread = here.client.thread(landing.thread, LIMIT).unwrap();
+    let [segment] = &thread.branches[0].stack[..] else {
+        panic!("{thread:?}")
+    };
+    assert_eq!(segment.id, landing.segment);
+    segment.turns.iter().map(|turn| turn.items.len()).collect()
+}
+
+/// Sends `message`, and takes its events up to the end of its turn. It says something, unless it is not to.
+fn converse(here: &Place, start: &Start, events: &mut Events, message: &Message) {
+    here.client.send_message(start.id, message, LIMIT).unwrap();
+    assert_sent(&next(events), message);
+    if !message.text.contains("unsaid") {
+        assert_says(&next(events), "a");
+    }
+    let ended = next(events);
+    assert!(matches!(ended.what, What::TurnEnded { .. }), "{ended:?}");
+}
+
+fn assert_kept(event: &Event, of: Option<&Message>) {
+    assert!(
+        matches!(&event.what, What::Kept { message, left_out }
+            if *message == of.map(|of| of.id) && left_out.is_empty()),
+        "{event:?}"
+    );
+}
+
+fn assert_not_kept(event: &Event, of: Option<&Message>, reason: &str) {
+    assert!(
+        matches!(&event.what, What::NotKept { message, why }
+            if *message == of.map(|of| of.id) && why.contains(reason)),
+        "{event:?}"
+    );
+}
+
+#[test]
+fn each_turn_lands_in_the_thread_and_what_is_written_at_the_end_too() {
+    let (here, start) = landing(&format!("{OPENS}{WRITES}"), None);
+    let told = here.client.start_conversation(&start, LIMIT).unwrap();
+    assert_eq!(told.landing, start.landing);
+    assert_eq!(here.client.conversations(LIMIT).unwrap(), [told]);
+    let mut events = here.client.events(start.id, 0, LIMIT).unwrap();
+    for turns in 1..=2 {
+        let hello = says(&format!("u{turns}"), "");
+        converse(&here, &start, &mut events, &hello);
+        assert_kept(&next(&mut events), Some(&hello));
+        assert_eq!(landed(&here, &start), vec![2; turns]);
+    }
+    here.client.end_conversation(start.id, LIMIT).unwrap();
+    assert_kept(&next(&mut events), None);
+    assert!(matches!(next(&mut events).what, What::Ended(_)));
+    assert_eq!(landed(&here, &start), [2, 3]);
+}
+
+/// Where it cannot be read, the harness is not started.
+#[test]
+fn a_session_that_is_continued_is_read_to_its_end_before_its_harness_starts() {
+    let opens = OPENS.replace(r#"{"sessionId":"s1"}"#, "{}").replace(
+        r#"{"protocolVersion":1}"#,
+        r#"{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}"#,
+    );
+    let (here, start) = landing(&format!("echo > started\n{opens}{WRITES}"), Some("s1"));
+    assert_refused(
+        here.client.start_conversation(&start, LIMIT),
+        "No file of the fake session s1",
+    );
+    here.write("s1", "u1 U\na1 t\n");
+    here.errs.store(true, SeqCst);
+    here.write("s1", "b1 tt\n");
+    let refused = here.client.start_conversation(&start, LIMIT);
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(!here.path("started").exists());
+
+    here.errs.store(false, SeqCst);
+    here.client.start_conversation(&start, LIMIT).unwrap();
+    let mut events = here.client.events(start.id, 0, LIMIT).unwrap();
+    assert_kept(&next(&mut events), None);
+    assert_eq!(landed(&here, &start), [4]);
+    let more = says("u2", "");
+    converse(&here, &start, &mut events, &more);
+    assert_kept(&next(&mut events), Some(&more));
+    assert_eq!(landed(&here, &start), [4, 2]);
+}
+
+#[test]
+fn a_turn_is_kept_only_once_the_file_has_its_message_and_its_reply() {
+    let (here, start) = landing(&format!("{OPENS}{WRITES}"), None);
+    here.client.start_conversation(&start, LIMIT).unwrap();
+    let mut events = here.client.events(start.id, 0, LIMIT).unwrap();
+    let late = says("u1", "late");
+    converse(&here, &start, &mut events, &late);
+    assert_not_kept(&next(&mut events), Some(&late), "and no reply to it.");
+
+    // The reply comes with the next turn, of which there is nothing.
+    let nothing = says("u2", "nothing");
+    converse(&here, &start, &mut events, &nothing);
+    assert_kept(&next(&mut events), Some(&late));
+    assert_not_kept(
+        &next(&mut events),
+        Some(&nothing),
+        "after it was sent, 1 item.",
+    );
+    assert_eq!(landed(&here, &start), [2]);
+
+    let nothing = says("u3", "nothing");
+    converse(&here, &start, &mut events, &nothing);
+    assert_not_kept(
+        &next(&mut events),
+        Some(&nothing),
+        "has nothing of the turn.",
+    );
+    let unsaid = says("u4", "unsaid");
+    converse(&here, &start, &mut events, &unsaid);
+    // The reason for the first that is missing is another now.
+    assert!(matches!(next(&mut events).what, What::NotKept { .. }));
+    assert!(matches!(next(&mut events).what, What::NotKept { .. }));
+    assert_kept(&next(&mut events), Some(&unsaid));
+}
+
+#[test]
+fn a_turn_whose_reply_the_harness_dies_in_is_not_kept() {
+    let (here, start) = landing(&format!("{OPENS}{WRITES}"), None);
+    here.client.start_conversation(&start, LIMIT).unwrap();
+    let mut events = here.client.events(start.id, 0, LIMIT).unwrap();
+    // The store refuses what the reader makes of two parts of an entry.
+    here.write("s1", "b tt\n");
+    here.errs.store(true, SeqCst);
+    let first = says("u1", "");
+    converse(&here, &start, &mut events, &first);
+    let told = next(&mut events);
+    assert_not_kept(&told, Some(&first), "");
+    assert_eq!(state(&here.client), State::Idle);
+
+    here.errs.store(false, SeqCst);
+    let torn = says("u2", "torn");
+    converse(&here, &start, &mut events, &torn);
+    let unfinished = "ends in an unfinished line of 3 bytes.";
+    assert_not_kept(&next(&mut events), Some(&first), unfinished);
+    assert_not_kept(&next(&mut events), Some(&torn), unfinished);
+    let mut last = next(&mut events);
+    if matches!(
+        &last.what,
+        What::NotKept {
+            message: Some(_),
+            ..
+        }
+    ) {
+        last = next(&mut events);
+    }
+    assert_not_kept(&last, None, unfinished);
+    assert!(matches!(next(&mut events).what, What::Ended(end) if !end.is_asked));
+    assert_eq!(landed(&here, &start), [2, 1]);
+}
+
+#[test]
+fn a_held_read_holds_up_no_turn_and_no_harness_but_the_answer_to_an_end() {
+    let (here, start) = landing(&format!("{OPENS}{WRITES}"), None);
+    here.client.start_conversation(&start, LIMIT).unwrap();
+    let mut events = here.client.events(start.id, 0, LIMIT).unwrap();
+    here.holds.store(true, SeqCst);
+    let turns = ["u1", "u2"].map(|id| says(id, ""));
+    for turn in &turns {
+        converse(&here, &start, &mut events, turn);
+    }
+    thread::scope(|scope| {
+        let end = scope.spawn(|| {
+            let client = Client::new(here.folder.path()).unwrap();
+            client.end_conversation(start.id, LIMIT).unwrap()
+        });
+        wait_until("the harness ends", || here.path("gone").exists());
+        assert_eq!(state(&here.client), State::Ending);
+        for other in [
+            asked(here.folder.path(), Some("s1")),
+            Start {
+                id: ConversationId::new(),
+                ..start.clone()
+            },
+        ] {
+            assert_refused(
+                here.client.start_conversation(&other, LIMIT),
+                "has not ended",
+            );
+        }
+        assert!(!end.is_finished());
+        here.holds.store(false, SeqCst);
+        assert!(end.join().unwrap().is_asked);
+    });
+    for turn in &turns {
+        assert_kept(&next(&mut events), Some(turn));
+    }
+    assert_kept(&next(&mut events), None);
+    assert!(matches!(next(&mut events).what, What::Ended(_)));
+    assert_eq!(landed(&here, &start), [2, 3]);
+}
+
+#[test]
+fn a_start_that_cannot_land_is_refused_before_its_harness_starts_and_reads_nothing() {
+    let (here, start) = landing("echo > started\n", Some("s1"));
+    here.write("s1", "u1 U\na1 t\n");
+    let (at, other) = (start.landing.unwrap(), here.new_branch().1);
+    let thread = ThreadId::new();
+    let to = |landing| Start {
+        landing: Some(landing),
+        ..start.clone()
+    };
+    let records = here.records();
+    for (start, why) in [
+        (
+            to(Landing { thread, ..at }),
+            format!("there is no thread {thread}"),
+        ),
+        (
+            to(Landing {
+                branch: other,
+                ..at
+            }),
+            format!("has no branch {other}"),
+        ),
+        (
+            Start {
+                harness: "other".into(),
+                ..start.clone()
+            },
+            "no harness other".into(),
+        ),
+        (
+            Start {
+                directory: here.path("gone"),
+                ..start.clone()
+            },
+            "not a directory".into(),
+        ),
+    ] {
+        let refused = here.client.start_conversation(&start, LIMIT).unwrap_err();
+        assert!(refused.to_string().contains(&why), "{refused}");
+    }
+    assert!(!here.path("started").exists());
+    assert_eq!(here.records(), records);
+
+    let folder = TempDir::new().unwrap();
+    let _server = start_whole(folder.path(), "");
+    let client = Client::new(&folder.path().join("data")).unwrap();
+    assert_refused(
+        client.start_conversation(&start, LIMIT),
+        "no reader of sessions",
+    );
+}
+
+#[test]
+fn two_conversations_do_not_land_in_one_place() {
+    let (here, start) = landing(&format!("{OPENS}{WRITES}"), None);
+    here.client.start_conversation(&start, LIMIT).unwrap();
+    let (at, mut other) = (start.landing.unwrap(), lands(&here, None));
+    let free = other.landing.unwrap();
+    for (landing, why) in [
+        (
+            Landing {
+                segment: free.segment,
+                ..at
+            },
+            format!("lands on the branch {}, and has not ended", at.branch),
+        ),
+        (
+            Landing {
+                segment: at.segment,
+                ..free
+            },
+            format!("lands in the segment {}, and has not ended", at.segment),
+        ),
+    ] {
+        other.landing = Some(landing);
+        assert_refused(here.client.start_conversation(&other, LIMIT), &why);
+    }
+    here.client.end_conversation(start.id, LIMIT).unwrap();
+    other.landing = Some(at);
+    here.client.start_conversation(&other, LIMIT).unwrap();
+}
+
+/// The first is stopped before its message is written, and the second is written before the first is looked
+/// for.
+#[test]
+fn a_turn_is_not_kept_on_the_message_of_another_with_the_same_text() {
+    let (here, start) = landing(&format!("{OPENS}{WRITES}"), None);
+    here.client.start_conversation(&start, LIMIT).unwrap();
+    let mut events = here.client.events(start.id, 0, LIMIT).unwrap();
+    here.holds.store(true, SeqCst);
+    fs::write(here.path("mute"), "").unwrap();
+    let [first, second] = ["", ""].map(|what| says("u1", what));
+    here.client.send_message(start.id, &first, LIMIT).unwrap();
+    assert_sent(&next(&mut events), &first);
+    assert!(matches!(next(&mut events).what, What::TurnEnded { .. }));
+    fs::remove_file(here.path("mute")).unwrap();
+    converse(&here, &start, &mut events, &second);
+
+    here.holds.store(false, SeqCst);
+    let why = "was sent 2 times, and the session's file has it 1 time,";
+    assert_not_kept(&next(&mut events), Some(&first), why);
+    assert_not_kept(&next(&mut events), Some(&second), why);
+    let other = says("u2", "");
+    converse(&here, &start, &mut events, &other);
+    assert_kept(&next(&mut events), Some(&other));
+    here.client.end_conversation(start.id, LIMIT).unwrap();
+    assert_kept(&next(&mut events), None);
+    assert!(matches!(next(&mut events).what, What::Ended(_)));
+    assert_eq!(landed(&here, &start), [2, 3]);
 }

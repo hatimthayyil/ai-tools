@@ -79,7 +79,10 @@ enum Cmd {
     },
     #[command(about = "stop the turn that runs.")]
     Stop { conversation: ConversationId },
-    #[command(about = "end a conversation, and its harness.")]
+    #[command(
+        about = "end a conversation, and its harness.",
+        after_help = "It returns once the harness has ended and, where the conversation lands in a thread, its session is read to the end."
+    )]
     End { conversation: ConversationId },
     #[command(about = "print those that live.")]
     List,
@@ -105,6 +108,7 @@ impl Cli {
                     harness: harness.name().into(),
                     directory: directory.context("Cannot tell the directory.")?,
                     session,
+                    landing: None,
                 };
                 print(&client.start_conversation(&start, HARNESS)?)?;
             }
