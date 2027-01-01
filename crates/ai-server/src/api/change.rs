@@ -32,7 +32,7 @@ pub struct Changes {
     /// place. `threads` is then every thread that there is, which may be none, and comes at once: whoever
     /// asked forgets those that are not in it, and all that was told of the others.
     pub is_whole: bool,
-    /// The threads whose model changed, in the order in which they were made: none where the wait ended
-    /// first, or the server stops. One may be as it was.
+    /// The threads whose model changed, or whose project was given a name, in the order in which they were
+    /// made: none where the wait ended first, or the server stops. One may be as it was.
     pub threads: Vec<ListedThread>,
 }

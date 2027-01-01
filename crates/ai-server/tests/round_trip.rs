@@ -6,8 +6,8 @@ use std::{fs, process::Command, slice, time::Duration};
 use ai_server::{
     Snapshots,
     api::{
-        BranchId, HarnessOperation, Item, ItemId, ListedThread, NewSession, NewTurn, OnThread,
-        Operation, OperationId, Portion, ProjectId, SegmentId, SessionId, ThreadId,
+        BranchId, HarnessOperation, Item, ItemId, ListedThread, NameProject, NewSession, NewTurn,
+        OnThread, Operation, OperationId, Portion, ProjectId, SegmentId, SessionId, ThreadId,
         ThreadOperation, TurnId,
     },
     client::{Client, Error},
@@ -72,6 +72,11 @@ fn a_client_writes_and_reads_threads_and_has_them_exported() {
             session,
             segment,
         }),
+        Operation::NameProject(NameProject {
+            id: OperationId::new(),
+            project,
+            name: "app".to_owned(),
+        }),
     ];
     client.operate(operations.clone(), LIMIT).unwrap();
     let records = || client.status(LIMIT).unwrap().store.records;
@@ -82,13 +87,14 @@ fn a_client_writes_and_reads_threads_and_has_them_exported() {
     operations.push(on(OnThread::FoldBranch { branch }));
     let refused = client.operate(operations, LIMIT).unwrap_err();
     assert!(
-        matches!(&refused, Error::OperationRefused { done: 5, of: 6, why } if why.contains("is open")),
+        matches!(&refused, Error::OperationRefused { done: 6, of: 7, why } if why.contains("is open")),
         "{refused}"
     );
 
     let listed = ListedThread {
         id: thread,
         project,
+        project_name: Some("app".to_owned()),
         name: "main".to_owned(),
     };
     for of in [None, Some(project)] {

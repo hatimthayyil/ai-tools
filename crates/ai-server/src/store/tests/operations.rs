@@ -9,9 +9,9 @@ use serde::de::IgnoredAny;
 use super::{Place, add, item, records, session_of};
 use crate::{
     api::{
-        AnyId, BranchId, HarnessOperation, NewItem, NewSession, NewTurn, OnThread, Operation,
-        OperationId, ProjectId, SegmentId, SessionId, SidethreadId, ThreadId, ThreadOperation,
-        TurnEnd, TurnId,
+        AnyId, BranchId, HarnessOperation, NameProject, NewItem, NewSession, NewTurn, OnThread,
+        Operation, OperationId, ProjectId, SegmentId, SessionId, SidethreadId, ThreadId,
+        ThreadOperation, TurnEnd, TurnId,
     },
     store::{Store, model::Model, record::Wrote},
 };
@@ -91,6 +91,11 @@ fn renamed(name: &str) -> OnThread {
 
 fn moved(project: ProjectId) -> OnThread {
     OnThread::MoveThread { project }
+}
+
+fn names(project: ProjectId, name: &str) -> Operation {
+    let (id, name) = (OperationId::new(), name.to_owned());
+    NameProject { id, project, name }.into()
 }
 
 fn on(thread: ThreadId, operation: OnThread) -> Operation {
@@ -406,5 +411,70 @@ fn a_child_thread_always_has_its_parent_in_its_project() {
 
     let apart = [on(pair, renamed("pair")), on(main, moved(other))];
     store.operate(&apart).unwrap().unwrap();
+    compare(&store, &here);
+}
+
+/// A person tells a project by its name. If two had one, or an old naming that is sent again undid a later
+/// one, threads would be shown under a project that is not theirs.
+#[test]
+fn no_two_projects_have_one_name_and_a_thread_is_listed_with_the_last_of_its_own() {
+    let here = Place::new();
+    let store = here.open("here").unwrap();
+    let [project, other] = [ProjectId::new(), ProjectId::new()];
+    let [first, second] = [ThreadId::new(), ThreadId::new()];
+    let done = [
+        names(project, "app"),
+        on(first, named("main", project)),
+        on(second, named("main", other)),
+        names(project, "old"),
+        names(other, "app"),
+        names(other, "app"),
+    ];
+    store.operate(&done).unwrap().unwrap();
+    let recorded = records(&here.connect());
+    let listed = |store: &Store| {
+        let threads = store.threads(None).unwrap().into_iter();
+        threads
+            .map(|its| (its.id, its.project_name))
+            .collect::<Vec<_>>()
+    };
+    let name = |name: &str| Some(name.to_owned());
+
+    let taken = format!("the project {other} has the name 'app'");
+    let long = "a".repeat(256);
+    for (name, why) in [
+        (&*long, "'aaaaaaaaaaaaaaaaaaaa…' is too long"),
+        ("app", &*taken),
+        ("my.app", "'my.app' is not a project name"),
+        ("my app", "'my app' is not a project name"),
+        ("", "'' is not a project name"),
+    ] {
+        let refusal = store.operate(&[names(project, name)]).unwrap();
+        let why_not = refusal.unwrap_err().error;
+        assert!(why_not.starts_with(why), "{why_not}");
+    }
+    store.operate(&done).unwrap().unwrap();
+    assert_eq!(records(&here.connect()), recorded);
+    compare(&store, &here);
+    let before = [(first, name("old")), (second, name("app"))];
+    assert_eq!(listed(&store), before);
+    drop(store);
+
+    let store = here.open("there").unwrap();
+    assert_eq!(listed(&store), before);
+    let refusal = store.operate(&[names(project, "app")]).unwrap();
+    assert_eq!(refusal.unwrap_err().error, taken);
+
+    // Whoever shows threads is told of those that have another name for their project now.
+    let point = store.changes(None).unwrap().point;
+    store.operate(&[names(other, "new")]).unwrap().unwrap();
+    let changed = store.changes(Some(&point)).unwrap().threads;
+    let [only] = &changed[..] else {
+        panic!("{changed:?}");
+    };
+    assert_eq!((only.id, &only.project_name), (second, &name("new")));
+    let left = [names(project, "app"), on(second, moved(ProjectId::new()))];
+    store.operate(&left).unwrap().unwrap();
+    assert_eq!(listed(&store), [(first, name("app")), (second, None)]);
     compare(&store, &here);
 }

@@ -44,6 +44,8 @@ pub struct Threads {
 pub struct ListedThread {
     pub id: ThreadId,
     pub project: ProjectId,
+    /// Null where the project was given none.
+    pub project_name: Option<String>,
     pub name: String,
 }
 

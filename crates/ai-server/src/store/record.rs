@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::memory::MemoryRecord;
 use crate::api::{
-    Aside, Content, HarnessOperation, Item, OnThread, OperationId, SessionId, ThreadId,
-    ThreadOperation,
+    Aside, Content, HarnessOperation, Item, NameProject, OnThread, OperationId, SessionId,
+    ThreadId, ThreadOperation,
 };
 
 const MISMATCH: &str = "Its body is not as its kind says";
@@ -24,6 +24,8 @@ pub enum Record<C = Content> {
     /// Bytes that the archive has.
     Block(super::block::Block),
     Operation(Operation),
+    /// An operation too, with a place in the same log.
+    ProjectName(NameProject),
     Placement(Placement),
     /// One of the user's memory, which has kinds of its own.
     Memory(MemoryRecord),
@@ -123,6 +125,7 @@ impl<C: DeserializeOwned> Record<C> {
             "aside" => Record::Aside(of(body)?),
             "block" => Record::Block(of(body)?),
             "operation" => Record::Operation(of(body)?),
+            "project-name" => Record::ProjectName(of(body)?),
             "placement" => Record::Placement(of(body)?),
             _ => match MemoryRecord::read(kind, body).context(MISMATCH)? {
                 Some(record) => Record::Memory(record),
@@ -166,6 +169,7 @@ impl Record {
             Record::Aside(aside) => ("aside", serde_json::to_string(aside)?),
             Record::Block(block) => ("block", serde_json::to_string(block)?),
             Record::Operation(operation) => ("operation", serde_json::to_string(operation)?),
+            Record::ProjectName(name) => ("project-name", serde_json::to_string(name)?),
             Record::Placement(placement) => ("placement", serde_json::to_string(placement)?),
             Record::Memory(record) => record.write()?,
             Record::Harness(Wrote {

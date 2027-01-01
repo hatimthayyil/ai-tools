@@ -24,8 +24,9 @@ use super::{
     record::{Operation, Record, Wrote},
 };
 use crate::api::{
-    self, AnyId, Aside, HarnessOperation, NotAThreadName, OnThread, OperationId, Point, ProjectId,
-    ThreadId, ThreadOperation, check_thread_name,
+    self, AnyId, Aside, HarnessOperation, NameProject, NotAProjectName, NotAThreadName, OnThread,
+    OperationId, Point, ProjectId, ThreadId, ThreadOperation, check_project_name,
+    check_thread_name,
 };
 
 /// Where a record is.
@@ -43,8 +44,10 @@ pub struct Model {
     devices: Vec<Device>,
     sessions: Sessions,
     threads: BTreeMap<Id, Named>,
+    /// Of each project that was given one.
+    project_names: HashMap<ProjectId, String>,
     pub archived: super::block::Archived,
-    /// The log of operations on threads, by their places.
+    /// The log of operations on threads and of the namings of projects, by their places.
     log: Vec<Id>,
     pub memory: Memory,
 }
@@ -55,7 +58,8 @@ struct Named {
     name: String,
     project: ProjectId,
     thread: Thread,
-    /// The place in the log of the last operation on it. Nothing else changes a thread.
+    /// The place in the log of the last operation on it, or the last naming of its project. Nothing else
+    /// changes what is told of a thread.
     changed: u64,
 }
 
@@ -124,6 +128,21 @@ impl Ids {
     }
 }
 
+/// A record that waits for its place in the log.
+enum Unplaced {
+    Operation(Operation),
+    ProjectName(NameProject),
+}
+
+impl Unplaced {
+    fn id(&self) -> OperationId {
+        match self {
+            Unplaced::Operation(operation) => operation.id,
+            Unplaced::ProjectName(name) => name.id,
+        }
+    }
+}
+
 /// Why an operation was not done.
 enum Why {
     Rule(Refused),
@@ -134,6 +153,12 @@ enum Why {
         name: String,
         project: ProjectId,
         thread: Id,
+    },
+    ProjectName(NotAProjectName),
+    /// Another project has the name.
+    ProjectNameIsTaken {
+        name: String,
+        project: ProjectId,
     },
     /// It would be a child thread without its parent.
     NoParent {
@@ -167,6 +192,12 @@ impl From<Refused> for Why {
 impl From<NotAThreadName> for Why {
     fn from(refused: NotAThreadName) -> Why {
         Why::Name(refused)
+    }
+}
+
+impl From<NotAProjectName> for Why {
+    fn from(refused: NotAProjectName) -> Why {
+        Why::ProjectName(refused)
     }
 }
 
@@ -205,7 +236,7 @@ impl Model {
             }
             ensure!(next == last + 1, "Record {next} of {device} is missing.");
             if let Some((operation, _)) = waiting {
-                bail!("The operation {} has no place in the log.", operation.id);
+                bail!("The operation {} has no place in the log.", operation.id());
             }
         }
         Ok(model)
@@ -216,8 +247,15 @@ impl Model {
         &mut self,
         record: Record<IgnoredAny>,
         at: At,
-        waiting: &mut Option<(Operation, At)>,
+        waiting: &mut Option<(Unplaced, At)>,
     ) -> Result<()> {
+        let mut wait = |unplaced| {
+            ensure!(
+                waiting.replace((unplaced, at)).is_none(),
+                "The operation before it has no place in the log."
+            );
+            Ok(())
+        };
         let done = match record {
             Record::Device(_) => bail!("A device begins once."),
             Record::Harness(Wrote { rules, wrote }) => {
@@ -228,21 +266,22 @@ impl Model {
             Record::Block(block) => self.archive(&block, at),
             Record::Operation(operation) => {
                 knows(operation.rules)?;
-                ensure!(
-                    waiting.replace((operation, at)).is_none(),
-                    "The operation before it has no place in the log."
-                );
-                return Ok(());
+                return wait(Unplaced::Operation(operation));
             }
+            Record::ProjectName(name) => return wait(Unplaced::ProjectName(name)),
             Record::Placement(placement) => {
                 let Some((operation, at)) = waiting.take() else {
                     bail!("No operation waits for a place in the log.");
                 };
                 ensure!(
-                    placement.operation == operation.id && placement.place == self.placed(),
+                    placement.operation == operation.id() && placement.place == self.placed(),
                     "It is not the next in the log."
                 );
-                self.thread(&operation.into(), at).map(|_| ())
+                let placed = match operation {
+                    Unplaced::Operation(operation) => self.thread(&operation.into(), at),
+                    Unplaced::ProjectName(name) => self.name_project(&name, at),
+                };
+                placed.map(|_| ())
             }
             Record::Memory(record) => self.remember(record, at),
         };
@@ -375,6 +414,32 @@ impl Model {
             model.log.push(id);
             let thread = model.ids.find(operation.thread, at);
             if let Some(named) = model.threads.get_mut(&thread) {
+                named.changed = place;
+            }
+            Ok(())
+        })?;
+        Ok(place)
+    }
+
+    /// Names a project, which the record at `at` says, and tells the place of that in the log. Refused, it
+    /// changes nothing and says why.
+    pub fn name_project(&mut self, operation: &NameProject, at: At) -> Result<u64, String> {
+        let place = self.placed();
+        self.try_to(|model| {
+            let NameProject { id, project, name } = operation;
+            let id = model.ids.make(*id, at)?;
+            check_project_name(name)?;
+            let mut names = model.project_names.iter();
+            if let Some((&other, _)) = names.find(|&(its, other)| its != project && other == name) {
+                return Err(Why::ProjectNameIsTaken {
+                    name: name.clone(),
+                    project: other,
+                });
+            }
+            model.project_names.insert(*project, name.clone());
+            model.log.push(id);
+            let threads = model.threads.values_mut();
+            for named in threads.filter(|named| named.project == *project) {
                 named.changed = place;
             }
             Ok(())
@@ -560,6 +625,10 @@ impl Model {
                 "the project {project} has a thread named '{name}', {}",
                 id(thread)
             ),
+            Why::ProjectName(refused) => refused.to_string(),
+            Why::ProjectNameIsTaken { name, project } => {
+                format!("the project {project} has the name '{name}'")
+            }
             Why::NoParent {
                 name,
                 parent,
@@ -616,6 +685,7 @@ impl Model {
         api::ListedThread {
             id: self.ids.of(id),
             project: named.project,
+            project_name: self.project_names.get(&named.project).cloned(),
             name: named.name.clone(),
         }
     }
