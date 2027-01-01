@@ -1,5 +1,6 @@
-//! The harness-neutral model of a session: its items, the tree their parents make, its turns,
-//! its subagents, and the transcript a harness's adapter reads them into.
+//! The harness-neutral model of a session: the entries its reader hands over, its items, the tree
+//! their parents make, its turns, its subagents, and the transcript a harness's adapter reads them
+//! into.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -65,16 +66,216 @@ impl Kind {
     pub fn opens(&self) -> bool {
         matches!(self, Kind::User(_) | Kind::Work { .. })
     }
+
+    /// Who says it.
+    pub fn sender(&self) -> Sender<'_> {
+        match self {
+            Kind::User(_) => Sender::User,
+            Kind::Work { from, .. } => Sender::Agent(from),
+            Kind::Text(_) | Kind::ToolCall { .. } => Sender::Assistant,
+            Kind::ToolResult { .. } => Sender::Tool,
+            Kind::Marker(_) => Sender::Harness,
+        }
+    }
 }
 
-/// One normalised source entry.
+/// Who says what an item says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sender<'a> {
+    /// The user; in a subagent's transcript, whoever gave it its task.
+    User,
+    /// Another agent, by the name its message came under.
+    Agent(&'a str),
+    Assistant,
+    Tool,
+    Harness,
+}
+
+/// One entry of a harness's session file, a line of it, as its reader hands it over. A reader
+/// hands over every line, whatever it can make of it, and makes it of the line and the file's
+/// first line alone, so an entry is the same wherever the read began.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// The byte its line starts at, counted from the file's start.
+    pub offset: u64,
+    /// Its line as the harness wrote it, without the newline.
+    pub line: Vec<u8>,
+    /// The harness's own id of it; `None` when it has none.
+    pub id: Option<String>,
+    pub parent: Parent,
+    /// Its time; `None` when the line tells none, or none that can be read.
+    pub ts: Option<Timestamp>,
+    pub belongs: Belongs,
+    pub says: Says,
+    /// How a turn ended, when it is the harness's own record that one is over, whatever else it says.
+    pub turn_end: Option<TurnEnd>,
+    /// What of it the reader does not know, or does not find as the harness writes it, by name:
+    /// `unknown entry type 'bookmark'`. Never what was said in the session. An entry that is
+    /// unknown, or has an unknown part, has at least one; one that is read can have some too, as
+    /// for a field the harness began to write.
+    pub unknown: Vec<String>,
+}
+
+/// What a harness says an entry follows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Parent {
+    /// Nothing: it begins a conversation.
+    Root,
+    /// The entry of this id, which may be in no line before it.
+    Entry(String),
+    /// The harness does not say. Where it says so of no entry, each follows the one before it.
+    Untold,
+}
+
+/// Where an entry belongs, as far as its harness tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Belongs {
+    /// The session's own line, or any other for want of a mark.
+    Main,
+    /// A subagent, by its id when the entry names it.
+    Subagent(Option<String>),
+    /// Another session: the harness copied the entry from there. By the session's id when the file
+    /// names it.
+    Copy(Option<String>),
+}
+
+/// How a turn ended, as the harness's own record of its end tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnEnd {
+    /// It is over, and the harness does not say that it was stopped.
+    Over,
+    /// It was stopped before the assistant was done.
+    Stopped,
+}
+
+/// What an entry says.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Says {
+    /// Its reader knows that it holds no conversation.
+    Nothing,
+    /// Its reader cannot tell what it says.
+    Unknown,
+    /// Its parts, in their order: at least one.
+    Parts(Vec<EntryPart>),
+}
+
+/// One thing an entry says, such as a text or a tool call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntryPart {
+    /// What tells it from the other parts of its entry; `None` for the part that has the entry's
+    /// own name.
+    pub mark: Option<String>,
+    pub what: What,
+}
+
+/// What a part says.
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    Read {
+        kind: Kind,
+        /// The model marked the reply it is of as the last of its turn, and it is the end of that
+        /// reply. This is no record of the harness's: the turn can go on, as after a hook that
+        /// asks for more, and can end without one ([`Entry::turn_end`]).
+        is_final: bool,
+    },
+    /// Its reader cannot tell what it says.
+    Unknown,
+}
+
+impl Says {
+    /// An entry of `parts`, which says nothing when it has none.
+    pub(crate) fn of(parts: Vec<EntryPart>) -> Says {
+        match parts.is_empty() {
+            true => Says::Nothing,
+            false => Says::Parts(parts),
+        }
+    }
+
+    /// An entry that says `kind` alone.
+    pub(crate) fn one(kind: Kind) -> Says {
+        Says::Parts(vec![EntryPart::read(0, kind)])
+    }
+}
+
+impl EntryPart {
+    /// The part that says `kind`, numbered `n` in its entry: the one numbered 0 has the entry's own
+    /// name.
+    pub(crate) fn read(n: usize, kind: Kind) -> EntryPart {
+        EntryPart {
+            mark: (n > 0).then(|| n.to_string()),
+            what: What::Read {
+                kind,
+                is_final: false,
+            },
+        }
+    }
+
+    /// The part made of the block at `place` of its entry's, counted from 0 over them all, which
+    /// its reader cannot tell. Its mark is unlike that of any part that is numbered.
+    pub(crate) fn unknown(place: usize) -> EntryPart {
+        EntryPart {
+            mark: Some(format!("b{place}")),
+            what: What::Unknown,
+        }
+    }
+
+    /// Marks the last of `parts` that is read as the end of the model's last reply of its turn.
+    pub(crate) fn mark_final(parts: &mut [EntryPart]) {
+        let last = parts.iter_mut().rev().find_map(|p| match &mut p.what {
+            What::Read { is_final, .. } => Some(is_final),
+            What::Unknown => None,
+        });
+        if let Some(is_final) = last {
+            *is_final = true;
+        }
+    }
+}
+
+impl Entry {
+    /// Its parts; none when it holds no conversation, or is unknown as a whole.
+    pub fn parts(&self) -> &[EntryPart] {
+        match &self.says {
+            Says::Parts(parts) => parts,
+            Says::Nothing | Says::Unknown => &[],
+        }
+    }
+
+    /// The parts of it that are read, each with what it says and whether it ends the model's last
+    /// reply of its turn ([`What::Read`]).
+    pub fn read(&self) -> impl DoubleEndedIterator<Item = (&EntryPart, &Kind, bool)> {
+        self.parts().iter().filter_map(|p| match &p.what {
+            What::Read { kind, is_final } => Some((p, kind, *is_final)),
+            What::Unknown => None,
+        })
+    }
+
+    /// Whether it opens a turn of a thread: a part of it is a message from the user or from another
+    /// agent ([`Kind::opens`]). That is the thread's rule, and not what the harness says: a harness
+    /// can take such a message into the turn it is in, or keep it for the record alone.
+    pub fn opens(&self) -> bool {
+        self.read().any(|(_, kind, _)| kind.opens())
+    }
+
+    /// Whether it is the harness's own record that a turn is over, stopped or not. A file without
+    /// such a record has no end of a turn, and neither has a turn the harness did not live to end.
+    pub fn ends_turn(&self) -> bool {
+        self.turn_end.is_some()
+    }
+
+    /// Whether the model marked it as its last reply of the turn.
+    pub fn is_final_reply(&self) -> bool {
+        self.read().any(|(_, _, is_final)| is_final)
+    }
+}
+
+/// One item of a conversation: what one part of an entry says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: SourceId,
     pub parent: Option<SourceId>,
     pub ts: Timestamp,
     pub kind: Kind,
-    /// The harness marks it as the end of the assistant's turn.
+    /// The model marked the reply it ends as the last of its turn, and there a thread ends the turn.
     pub ends_turn: bool,
 }
 
@@ -297,6 +498,53 @@ mod tests {
 
     fn entries(path: &[&Item]) -> Vec<String> {
         path.iter().map(|i| i.id.entry.clone()).collect()
+    }
+
+    #[test]
+    fn an_entry_tells_whether_it_opens_a_turn_and_whether_it_ends_one() {
+        let entry = |says: Says| Entry {
+            offset: 0,
+            line: Vec::new(),
+            id: None,
+            parent: Parent::Untold,
+            ts: None,
+            belongs: Belongs::Main,
+            says,
+            turn_end: None,
+            unknown: Vec::new(),
+        };
+        let text = || EntryPart::read(0, Kind::Text("Done.".into()));
+        let from = "reviewer".to_string();
+        let work = Kind::Work {
+            from: from.clone(),
+            text: String::new(),
+        };
+        assert_eq!(work.sender(), Sender::Agent(&from));
+        let tells = |says: Says| {
+            let e = entry(says);
+            [e.opens(), e.is_final_reply(), e.ends_turn()]
+        };
+        assert_eq!(tells(Says::one(work)), [true, false, false]);
+        for end in [TurnEnd::Over, TurnEnd::Stopped] {
+            let turn_end = Some(end);
+            let e = Entry {
+                turn_end,
+                ..entry(Says::Nothing)
+            };
+            assert!(e.ends_turn() && !e.is_final_reply());
+        }
+        assert_eq!(
+            tells(Says::one(Kind::Marker(Marker::Interrupt))),
+            [false; 3]
+        );
+        assert_eq!(tells(Says::Unknown), [false; 3]);
+        assert_eq!(tells(Says::of(Vec::new())), [false; 3]);
+        let mut parts = vec![text(), EntryPart::unknown(1)];
+        EntryPart::mark_final(&mut parts);
+        assert_eq!(tells(Says::of(parts)), [false, true, false]);
+        let mut unknown = vec![EntryPart::unknown(0)];
+        EntryPart::mark_final(&mut unknown);
+        assert_eq!(tells(Says::of(unknown)), [false; 3]);
     }
 
     #[test]

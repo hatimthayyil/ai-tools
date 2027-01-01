@@ -27,7 +27,10 @@ pub use cli::{
     VIEW_HELP, thread_view,
 };
 pub use id::Id;
-pub use model::{Item, Kind, Marker, Place, SourceId, Transcript, Tree, Turn, turns};
+pub use model::{
+    Belongs, Entry, EntryPart, Item, Kind, Marker, Parent, Place, Says, Sender, SourceId,
+    Transcript, Tree, Turn, TurnEnd, What, turns,
+};
 pub use record::{Agent, Binding, Head, Key, Line, LineKind, check_name, pair, paired, parent};
 pub use rollup::{Branch, Part, Rollup, Source};
 pub use source::{Version, restore};

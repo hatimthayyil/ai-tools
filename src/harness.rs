@@ -11,6 +11,7 @@
 mod claude;
 mod codex;
 pub mod hook;
+mod notes;
 mod pi;
 pub mod wire;
 
@@ -373,6 +374,21 @@ fn capture_at(
 /// `bytes` up to its last newline: a last line without one is still being written.
 fn whole(bytes: &[u8]) -> &[u8] {
     &bytes[..crate::jsonl::complete(bytes)]
+}
+
+/// The first line of `bytes`, whole lines, with its newline; empty when there is none.
+fn first_line(bytes: &[u8]) -> &[u8] {
+    &bytes[..memchr::memchr(b'\n', bytes).map_or(0, |i| i + 1)]
+}
+
+/// Each of the whole lines `bytes` without its newline, with the byte of the file it starts at:
+/// `bytes` starts at `from`.
+fn lines(bytes: &[u8], from: u64) -> impl Iterator<Item = (u64, &[u8])> {
+    crate::jsonl::lines(bytes).scan(from, |at, line| {
+        let offset = *at;
+        *at += line.len() as u64 + 1;
+        Some((offset, line))
+    })
 }
 
 /// How far back from a transcript's end [`last_model`] looks first, and how much of it [`tail`]
