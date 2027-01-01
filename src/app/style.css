@@ -473,6 +473,347 @@
     }
   }
 
+  /* What was said from the page, under the stored turns. */
+  .live .turn {
+    margin-block-start: 1rem;
+  }
+
+  .question {
+    color: var(--text);
+
+    .inside pre {
+      max-block-size: 40dvh;
+      overflow-y: auto;
+    }
+  }
+
+  .options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-block-start: 0.5rem;
+  }
+
+  .no-field {
+    border-block-start: 1px solid var(--line);
+    padding: 0.5rem 1rem;
+    text-align: center;
+  }
+
+  /* The message field, after the compose box of Zulip: a tinted panel at the foot of the thread, as wide as
+     the messages. The text stands in a box of its own, over a row with the harness, the folder and Send. The
+     measures and colours are Zulip's (web/styles/compose.css and app_variables.css there). */
+  .compose {
+    --panel: light-dark(hsl(232deg 30% 92%), hsl(228deg 11% 17%));
+    --panel-line: light-dark(hsl(0deg 0% 0% / 10%), hsl(0deg 0% 0% / 40%));
+    --entry: light-dark(hsl(0deg 0% 100%), hsl(228deg 11% 13.6%));
+    --entry-line: light-dark(hsl(0deg 0% 0% / 10%), hsl(0deg 0% 0% / 80%));
+    --entry-line-focus: light-dark(hsl(0deg 0% 57%), hsl(0deg 0% 100% / 27%));
+    --send: light-dark(hsl(240deg 80% 66%), hsl(245deg 55% 50%));
+    --send-hover: light-dark(hsl(240deg 63% 59%), hsl(245deg 60% 58%));
+
+    container-type: inline-size;
+    flex: none;
+    /* The script measures the scrollbar of the messages. */
+    padding-inline: 1rem calc(1rem + var(--scrollbar, 0px));
+
+    button {
+      border: 0;
+      padding: 0;
+
+      &:focus-visible {
+        outline-offset: 1px;
+      }
+    }
+
+    svg {
+      block-size: 1.125rem;
+      display: block;
+      inline-size: 1.125rem;
+    }
+  }
+
+  .compose-box {
+    background: var(--panel);
+    border: 1px solid var(--panel-line);
+    border-block-end: 0;
+    border-radius: 9px 9px 0 0;
+    display: grid;
+    gap: 5px;
+    grid-template-columns: minmax(0, 1fr);
+    margin-inline: auto;
+    max-inline-size: var(--feed);
+    padding: 8px 4px 6px; /* the handle has the space above the text */
+    position: relative;
+  }
+
+  /* The edge that is dragged to make the field taller. */
+  .resize-handle {
+    block-size: 9px;
+    cursor: ns-resize;
+    display: grid;
+    inset: -4px 0 auto;
+    outline: 0;
+    place-items: center;
+    position: absolute;
+    touch-action: none;
+    z-index: 1;
+
+    &::before {
+      background: var(--quiet);
+      block-size: 3px;
+      border-radius: 2px;
+      content: "";
+      inline-size: 32px;
+      opacity: 0.35;
+      translate: 0 2px;
+    }
+
+    &:hover::before,
+    &:active::before {
+      opacity: 0.8;
+    }
+
+    &:focus-visible::before {
+      background: var(--accent);
+      opacity: 1;
+    }
+  }
+
+  .compose-entry {
+    background: var(--entry);
+    border: 1px solid var(--entry-line);
+    border-radius: 4px;
+    display: grid;
+    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) auto;
+    overflow: clip;
+
+    &:focus-within {
+      border-color: var(--entry-line-focus);
+    }
+
+    /* The script makes it as tall as its text, from two lines or the size that was set by dragging, up to
+       where the field takes two fifths of the window. */
+    textarea {
+      background: none;
+      border: 0;
+      color: var(--text);
+      display: block;
+      font: 1em/1.5 var(--text-font);
+      inline-size: 100%;
+      max-block-size: max(40dvh - 53px, var(--least, 0px));
+      min-block-size: max(2lh + 10px, var(--least, 0px));
+      outline: 0;
+      padding: 5px 7px;
+      resize: none;
+    }
+  }
+
+  .compose-corner {
+    display: flex;
+
+    button {
+      background: none;
+      block-size: 24px;
+      border-radius: 3px;
+      color: var(--quiet);
+      display: grid;
+      inline-size: 24px;
+      margin: 1px;
+      place-items: center;
+
+      &:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+
+      &:focus-visible {
+        outline-offset: -2px;
+      }
+    }
+
+    path {
+      fill: none;
+      stroke: currentColor;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    [aria-pressed="false"] .when-tall,
+    [aria-pressed="true"] .when-low {
+      display: none;
+    }
+  }
+
+  .compose-notes {
+    font-size: 0.875rem;
+    grid-column: 1 / -1;
+    max-block-size: 30dvh;
+    overflow-y: auto;
+
+    p {
+      padding: 2px 7px;
+
+      &:empty {
+        display: none;
+      }
+    }
+  }
+
+  .compose-actions {
+    display: flex;
+    gap: 2px;
+    justify-content: end;
+    min-inline-size: 0;
+  }
+
+  /* What a message goes through. */
+  .through {
+    align-items: center;
+    display: flex;
+    gap: 5px;
+    min-inline-size: 0;
+    white-space: nowrap;
+
+    select {
+      appearance: none;
+      background: none;
+      border: 1px solid transparent;
+      cursor: pointer;
+      field-sizing: content;
+      padding-inline-end: 24px;
+    }
+
+    .choose {
+      block-size: 16px;
+      fill: none;
+      flex: none;
+      inline-size: 16px;
+      margin-inline-start: -26px; /* over the end of the choice */
+      pointer-events: none;
+      stroke: currentColor;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    select,
+    .harness-name {
+      block-size: 32px;
+      border-radius: var(--radius);
+      color: var(--text);
+      flex: none;
+      font: 600 1em/30px var(--text-font);
+      padding-inline-start: 7px;
+    }
+
+    select:is(:hover, :focus-visible) {
+      background: var(--entry);
+      border-color: var(--entry-line-focus);
+    }
+
+    option {
+      background: var(--surface);
+      font-weight: normal;
+    }
+  }
+
+  /* Cut at its start, as the last of it tells the most. */
+  .folder {
+    color: var(--quiet);
+    direction: rtl;
+    font-size: 0.875rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .compose .send {
+    background: var(--send);
+    block-size: 32px;
+    color: #ffffff;
+    display: grid;
+    flex: none;
+    inline-size: 74px;
+    place-items: center;
+
+    &:hover,
+    &:active {
+      background: var(--send-hover);
+    }
+
+    path {
+      fill: currentColor;
+    }
+  }
+
+  @container (inline-size < 34rem) {
+    .compose .send {
+      inline-size: 40px;
+    }
+  }
+
+  /* The maximised field takes the place of the messages, which keep their place in the thread. */
+  .app main.writes {
+    > .feed {
+      flex: 0 0 0;
+      padding-block: 0;
+      visibility: hidden;
+    }
+
+    > .compose {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      min-block-size: 0;
+      padding-block-start: 8px;
+    }
+
+    .compose-box {
+      flex: 1;
+      grid-template-rows: minmax(0, 1fr) auto;
+      inline-size: 100%;
+      min-block-size: 0;
+    }
+
+    textarea {
+      block-size: 100%;
+      max-block-size: none;
+      min-block-size: 0;
+    }
+  }
+
+  /* The closed field is a bar in the panel, and no more. */
+  .compose:not(.closed) .compose-bar,
+  .closed .compose-box > :not(.compose-bar) {
+    display: none;
+  }
+
+  .closed .compose-box {
+    padding: 4px 4px 6px;
+  }
+
+  .compose .compose-bar {
+    background: light-dark(hsl(0deg 0% 100%), hsl(0deg 0% 0% / 20%));
+    border: 1px solid light-dark(hsl(0deg 0% 80%), hsl(0deg 0% 0% / 60%));
+    border-radius: 4px;
+    color: var(--quiet);
+    cursor: text;
+    font: 1rem/1.5 var(--text-font);
+    overflow: hidden;
+    padding: 3px 10px;
+    text-align: start;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &:hover {
+      background: light-dark(hsl(0deg 0% 100%), hsl(0deg 0% 0% / 15%));
+      border-color: light-dark(hsl(0deg 0% 60%), hsl(0deg 0% 0% / 60%));
+    }
+
+    &.held {
+      color: var(--text);
+    }
+  }
+
   /* The number of an item, at the far end of its block's first line. */
   .place {
     color: var(--quiet);
@@ -916,6 +1257,10 @@
 
     .feed {
       padding-inline: 0;
+    }
+
+    .compose {
+      padding-inline: 5px calc(5px + var(--scrollbar, 0px));
     }
 
     .turn,

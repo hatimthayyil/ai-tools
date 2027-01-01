@@ -13,12 +13,13 @@
 use std::{
     collections::HashMap,
     convert::Infallible,
+    mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
 use app_core::{
-    BlockId, Event, Limits, ThreadId, View,
+    BlockId, BlockView, Event, Limits, Load, ThreadId, View,
     tabs::{Answer, Drawing, Input, ReadId, StreamId, TabId, TabLimits, Tabs as Machine},
 };
 use axum::{
@@ -34,7 +35,7 @@ use datastar::{
     consts::ElementPatchMode,
     prelude::{PatchElements, PatchSignals},
 };
-use maud::Html;
+use maud::{Html, html};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::{
@@ -46,9 +47,10 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::{
     Index, address,
     blocks::{self, List, Text},
-    page,
+    conversation::{self, Conversations, Field},
+    page::{self, Foot},
 };
-use crate::{error, settings_file::Homes};
+use crate::{error, harness::Harness, settings_file::Homes};
 
 /// The most blocks a page holds, and the least it keeps on each side of the selected one. Until the
 /// window moves, the reader reaches no more than these.
@@ -63,8 +65,13 @@ const KEEP: Duration = Duration::from_secs(8 * 60 * 60);
 /// How often the machine is told the time.
 const TICK: Duration = Duration::from_secs(60);
 
-/// The most events one drawing sends: the sidebar, the title, the thread, and the signals.
-const EVENTS: usize = 4;
+/// The most events one drawing sends: the sidebar, the title, the thread, what has changed of its
+/// conversation, what is new of it, and the signals.
+const EVENTS: usize = 6;
+
+/// How long a stream waits after it has sent something of a conversation, before it sends more of it. A
+/// reply comes in many small pieces, and each time the page takes in the whole of it.
+const PACE: Duration = Duration::from_millis(50);
 
 /// The tabs of all pages, as the server's routes share them.
 pub struct Tabs {
@@ -74,8 +81,20 @@ pub struct Tabs {
     name: String,
     began: Instant,
     state: Mutex<Inner>,
-    /// Told of every change to the machine, for each stream to ask whether there is something for it.
+    conversations: Arc<Conversations>,
+    /// Told of every change to the machine and to a conversation, for each stream to ask whether there is
+    /// something for it.
     news: watch::Sender<()>,
+}
+
+/// What a page has of the conversation of its open thread.
+#[derive(Default)]
+struct Has {
+    /// Its message field; `None` while no thread stands on the page, and then no more of it either.
+    field: Option<Field>,
+    /// How many parts of the exchange it has, and up to which revision.
+    len: usize,
+    revision: u64,
 }
 
 struct Inner {
@@ -108,7 +127,9 @@ impl Tabs {
             idle: IDLE,
             keep: KEEP,
         };
+        let news = watch::Sender::new(());
         Tabs {
+            conversations: Arc::new(Conversations::new(homes.clone(), news.clone(), None)),
             homes,
             name: format!("{:x}", index.read.as_nanosecond()),
             began: Instant::now(),
@@ -116,12 +137,23 @@ impl Tabs {
                 machine: Machine::new(index.projects, limits),
                 streams: HashMap::new(),
             }),
-            news: watch::Sender::new(()),
+            news,
         }
+    }
+
+    /// The same of an `ai app` that runs inside a session of `harness`, if it does: then it only reads.
+    pub fn within(mut self, harness: Option<Harness>) -> Tabs {
+        let (homes, news) = (self.homes.clone(), self.news.clone());
+        self.conversations = Arc::new(Conversations::new(homes, news, harness));
+        self
     }
 
     pub fn homes(&self) -> &Homes {
         &self.homes
+    }
+
+    pub fn conversations(&self) -> &Arc<Conversations> {
+        &self.conversations
     }
 
     fn state(&self) -> MutexGuard<'_, Inner> {
@@ -172,8 +204,14 @@ impl Tabs {
         let tabs = self.clone();
         tokio::spawn(async move {
             let homes = tabs.homes.clone();
-            let result = match spawn_blocking(move || blocks::read(&homes, &thread)).await {
-                Ok(Ok(List { blocks, texts })) => {
+            let of = thread.clone();
+            let result = match spawn_blocking(move || blocks::read(&homes, &of)).await {
+                Ok(Ok(List {
+                    blocks,
+                    texts,
+                    place,
+                })) => {
+                    tabs.conversations.read(&thread, place);
                     let html = Mutex::default();
                     Ok((blocks, Arc::new(Read { texts, html })))
                 }
@@ -190,28 +228,48 @@ impl Tabs {
     /// Sends what `stream` is to say, until its page has closed it or the machine ends it.
     async fn say(self: Arc<Self>, stream: StreamId, out: mpsc::Sender<Result<Sent, Infallible>>) {
         let mut news = self.news.subscribe();
-        let mut before = None;
+        let mut before: Option<View> = None;
+        let mut has = Has::default();
+        // When it may send more of a conversation.
+        let mut from = tokio::time::Instant::now();
         // The page has taken all of the last drawing once there is room for another. One that falls
         // behind is sent the latest view, and not each on the way to it.
         while let Ok(room) = out.reserve_many(EVENTS).await {
             news.mark_unchanged();
             let drawing = self.state().machine.draw(stream);
-            let Some(drawing) = drawing else {
+            let open = before.as_ref().and_then(|view| view.open.as_ref());
+            if drawing.is_none() && !open.is_some_and(|thread| self.has_more(thread, &has)) {
                 drop(room);
                 tokio::select! {
                     _ = news.changed() => continue,
                     () = out.closed() => break,
                 }
-            };
-            let (tabs, last) = (self.clone(), before.take());
-            let made = spawn_blocking(move || {
-                let events = tabs.events(last.as_ref(), &drawing);
-                (events, drawing.view)
+            }
+            if drawing.is_none() && tokio::time::Instant::now() < from {
+                drop(room);
+                tokio::select! {
+                    () = tokio::time::sleep_until(from) => continue,
+                    _ = news.changed() => continue,
+                    () = out.closed() => break,
+                }
+            }
+            let (tabs, last, mut had) = (self.clone(), before.take(), mem::take(&mut has));
+            let made = spawn_blocking(move || match drawing {
+                Some(drawing) => {
+                    let events = tabs.events(last.as_ref(), &drawing, &mut had);
+                    (events, Some(drawing.view), had)
+                }
+                None => {
+                    let open = last.as_ref().and_then(|view| view.open.as_ref());
+                    let events = open.map(|thread| tabs.more(thread, &mut had));
+                    (events.unwrap_or_default(), last, had)
+                }
             });
-            let Ok((events, view)) = made.await else {
+            let Ok((events, view, now)) = made.await else {
                 break;
             };
-            before = Some(view);
+            (before, has) = (view, now);
+            from = tokio::time::Instant::now() + PACE;
             room.zip(events).for_each(|(place, e)| place.send(Ok(e)));
         }
         let mut state = self.state();
@@ -221,7 +279,12 @@ impl Tabs {
 
     /// What brings a page to `drawing`, at most [`EVENTS`]. `before` is the view this stream sent last;
     /// at first it knows nothing of what is on the page.
-    fn events(&self, before: Option<&View>, drawing: &Drawing<Arc<Read>>) -> Vec<Sent> {
+    fn events(
+        &self,
+        before: Option<&View>,
+        drawing: &Drawing<Arc<Read>>,
+        has: &mut Has,
+    ) -> Vec<Sent> {
         let view = &drawing.view;
         let mut events = Vec::new();
         let is_opened = before.is_none_or(|b| b.open != view.open);
@@ -236,7 +299,9 @@ impl Tabs {
         }
         let shown = |v: &View| (v.index.clone(), v.missing.clone(), v.list.clone());
         if before.is_none_or(|b| shown(b) != shown(view)) {
-            let main = page::main(view, |b| drawing.text.as_ref()?.html(&b.id));
+            let foot = self.foot(view, has);
+            let html = |b: &BlockView| drawing.text.as_ref()?.html(&b.id);
+            let main = page::main(view, foot.as_ref(), html);
             // A page that comes back has most of this on it, and merging leaves alone what is the same,
             // with the reader's place in it. Later another list takes the place of the last one, and to
             // look for what stays would take about 0.1 s.
@@ -245,6 +310,8 @@ impl Tabs {
                 Some(_) => ElementPatchMode::Replace,
             };
             events.push(elements(main, mode));
+        } else if let Some(thread) = &view.open {
+            events.extend(self.more(thread, has));
         }
         let mut signals = json!({});
         if let Some(tab) = drawing.tab {
@@ -255,6 +322,67 @@ impl Tabs {
             signals["show"] = json!({"number": show.number, "block": page::element(&show.block)});
         }
         events.push(PatchSignals::new(signals.to_string()).into());
+        events
+    }
+
+    /// The whole of the conversation of the thread that `view` shows, once its blocks are there, and its
+    /// message field. `has` is then what the page has.
+    fn foot(&self, view: &View, has: &mut Has) -> Option<Foot> {
+        *has = Has::default();
+        let list = view.list.as_ref()?;
+        let Load::Loaded(_) = &list.window else {
+            return None;
+        };
+        let now = self.conversations.drawing(&list.thread, 0)?;
+        let foot = Foot {
+            exchange: conversation::exchange(&now.parts),
+            field: conversation::field(&list.thread, &now.field),
+        };
+        *has = Has {
+            field: Some(now.field),
+            len: now.len,
+            revision: now.revision,
+        };
+        Some(foot)
+    }
+
+    /// Whether there is more of the conversation of `thread` than the page has.
+    fn has_more(&self, thread: &ThreadId, has: &Has) -> bool {
+        let field = has.field.as_ref();
+        field.is_some_and(|field| self.conversations.has_more(thread, has.revision, field))
+    }
+
+    /// What of the conversation of `thread` the page does not have yet: what has changed of it, and the
+    /// parts that are new, which go at its end.
+    fn more(&self, thread: &ThreadId, has: &mut Has) -> Vec<Sent> {
+        let now = has
+            .field
+            .as_ref()
+            .and_then(|_| self.conversations.drawing(thread, has.revision));
+        let Some(now) = now else {
+            return Vec::new();
+        };
+        let (new, changed): (Vec<_>, Vec<_>) =
+            now.parts.into_iter().partition(|(at, _)| *at >= has.len);
+        let mut events = Vec::new();
+        let mut html = conversation::parts(&changed);
+        let is_same = has.field.as_ref() == Some(&now.field);
+        if !is_same {
+            html = html! { (html) (conversation::pieces(thread, &now.field)) };
+        }
+        if !changed.is_empty() || !is_same {
+            events.push(elements(html, ElementPatchMode::Outer));
+        }
+        if !new.is_empty() {
+            let new = PatchElements::new(one_line(conversation::parts(&new)));
+            let at_end = new.selector("#live").mode(ElementPatchMode::Append);
+            events.push(at_end.into());
+        }
+        *has = Has {
+            field: Some(now.field),
+            len: now.len,
+            revision: now.revision,
+        };
         events
     }
 }

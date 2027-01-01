@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use app_core::{Block, BlockId, Kind, ThreadId, Turn};
 use jiff::Timestamp;
 
+use super::conversation::Place;
 use crate::{
     file::pretty,
     harness::{Framed, Harness},
@@ -22,6 +23,8 @@ pub struct List {
     pub blocks: Vec<Block>,
     /// What each block says.
     pub texts: HashMap<BlockId, Text>,
+    /// Where a conversation goes on from it, or why that is not known.
+    pub place: Result<Place, String>,
 }
 
 /// What a block says. A message is never split.
@@ -65,11 +68,10 @@ pub fn read(homes: &Homes, thread: &ThreadId) -> Result<List> {
             pretty(&root)
         )
     })?;
-    let tree = Store::in_folder(homes, root, id, &homes.repo)?
+    let snapshot = Store::in_folder(homes, root, id, &homes.repo)?
         .existing(&thread.name)?
-        .snapshot()?
-        .tree()?;
-    Ok(List::new(&tree))
+        .snapshot()?;
+    Ok(List::new(&snapshot.tree()?, Place::of(&snapshot)))
 }
 
 impl List {
@@ -78,7 +80,7 @@ impl List {
     /// A block's id is the number of its first item in the store, and its revision that of its last.
     /// The store only adds items, so an id stays, and a run of tool calls that grew has a higher
     /// revision. Each item has one parent, so the two say exactly which items a block covers.
-    fn new(tree: &Tree) -> List {
+    fn new(tree: &Tree, place: Result<Place, String>) -> List {
         let newest = tree.items().len().checked_sub(1);
         let mut turn = Turn {
             number: 0,
@@ -130,6 +132,7 @@ impl List {
         List {
             texts: blocks.iter().map(|b| b.id.clone()).zip(texts).collect(),
             blocks,
+            place,
         }
     }
 }
