@@ -1,4 +1,4 @@
-use std::fs;
+use std::{fs, path::Path};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -422,6 +422,36 @@ fn a_session_attached_after_a_report_has_its_link() {
         [(id("k1"), id("ub")), (id("b1"), id("ur"))]
     );
     assert_eq!(shape.misfits, []);
+}
+
+/// A Codex session in the thread can have an agent say what a subagent of Claude Code said.
+#[test]
+fn a_report_is_not_linked_to_a_subagent_of_another_harness_that_said_the_same() {
+    let stored = Stored::new();
+    let says = "The kiln is cold.\n\nPayload:\nNone.";
+    stored.agent(
+        "outer",
+        "call",
+        &[brief("ub", "", EARLY), entry("b1", "ub", EARLY, says)],
+    );
+    stored.attach(
+        "s1",
+        &[
+            entry("u1", "", EARLY, "one"),
+            call("k1", "u1", EARLY, "call"),
+            output("uo1", "k1", EARLY, "call", "outer"),
+        ],
+    );
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/envelopes.jsonl");
+    let session = "0199c0de-0001-7000-8000-00000000c0de";
+    let attach = attach("t", "codex", session, Some(&file));
+    attach.apply(&stored.store).unwrap();
+
+    let shape = stored.shape();
+    let [sidethread] = &shape.thread.sidethreads[..] else {
+        panic!("{shape}")
+    };
+    assert_eq!(sidethread.links, [(stored_id("k1"), stored_id("ub"))]);
 }
 
 /// A thread that is held while its files grow, and the length that each of them had.

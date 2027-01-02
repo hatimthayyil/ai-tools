@@ -475,3 +475,46 @@ fn an_open_page_becomes_what_a_new_one_is_by_what_is_new_alone() {
     let ended = runtime.block_on(async { timeout(Duration::from_secs(20), ends).await });
     ended.expect("no page is open, so no file is looked at");
 }
+
+/// Codex's envelope is its own, and not the agent's words.
+#[test]
+fn a_message_of_a_codex_agent_has_its_words_as_text_and_its_envelope_as_the_harnesss() {
+    let pages = Pages::new();
+    let file =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/envelopes.jsonl");
+    let attach = Attach {
+        thread: "main".into(),
+        harness: "codex".into(),
+        session: "0199c0de-0001-7000-8000-00000000c0de".into(),
+        transcript: Some(file),
+    };
+    attach.apply(&pages.store).unwrap();
+
+    let page = pages.open(&format!("{BRANCH}/0/1"));
+    let message = Regex::new(
+        "(?s)Agent: <span dir=\"auto\">/root/kiln</span></p>(?:<details[^>]*><summary>From the harness</summary>\
+         <p dir=\"auto\">([^<]*)</p></details>)?</div><div class=\"text\">(.*?)</div>",
+    )
+    .unwrap();
+    let of = |kind: &str, sender: &str| {
+        format!("Message Type: {kind}\nTask name: /root\nSender: {sender}\nPayload:")
+    };
+    let shown: Vec<(&str, &str)> = message
+        .captures_iter(&page)
+        .map(|c| (c.get(1), c.get(2).unwrap().as_str()))
+        .map(|(notice, text)| (notice.map_or("", |notice| notice.as_str()), text))
+        .collect();
+    let of_kiln = |kind: &str| of(kind, "/root/kiln");
+    let sealed = "<p dir=\"ltr\">[encrypted]</p>";
+    // It names another sender than its author.
+    let envelope = of("FINAL_ANSWER", "/root/glaze");
+    let whole = format!("<p dir=\"ltr\">{envelope}\nThe kiln is hot.</p>");
+    let answer = "<p dir=\"ltr\">The kiln is cold.</p><p dir=\"ltr\">Payload:\nNone.</p>";
+    let expected = [
+        (&*of_kiln("FINAL_ANSWER"), answer),
+        (&*of_kiln("MESSAGE"), sealed),
+        (&*of_kiln("NEW_TASK"), sealed),
+        ("", &*whole),
+    ];
+    assert_eq!(shown, expected);
+}

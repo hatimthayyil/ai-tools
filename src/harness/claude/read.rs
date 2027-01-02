@@ -192,10 +192,6 @@ fn entry(offset: u64, line: &[u8]) -> Entry {
     if ts.is_none() && v["uuid"].is_string() {
         notes.note("an entry of no time that can be read");
     }
-    // Claude Code ends a subagent's turn at a tool's output with this. ai does not read it as an end.
-    if v.get("toolEndsTurn").is_some() {
-        notes.note("unknown field 'toolEndsTurn' of an entry");
-    }
     let agent = v["agentId"].as_str().map(String::from);
     Entry {
         offset,
@@ -207,17 +203,50 @@ fn entry(offset: u64, line: &[u8]) -> Entry {
             None => Parent::Untold,
         },
         ts,
-        belongs: match agent.is_some() || v["isSidechain"] == true {
+        belongs: match is_of_subagent(&v) {
             true => Belongs::Subagent(agent),
             false => Belongs::Main,
         },
         says,
-        // Written once the turn is over, after its Stop hooks: in a session in the terminal, and
-        // neither in a subagent's transcript nor by `claude -p`.
-        turn_end: (v["type"] == "system" && v["subtype"] == "turn_duration")
-            .then_some(TurnEnd::Over),
+        turn_end: turn_end(&v),
         unknown: notes.0,
     }
+}
+
+/// Whether the line `v` is of a subagent, as it tells itself.
+fn is_of_subagent(v: &Value) -> bool {
+    v["agentId"].is_string() || v["isSidechain"] == true
+}
+
+/// How a turn ended, when the line `v` is Claude Code's own record of its end.
+fn turn_end(v: &Value) -> Option<TurnEnd> {
+    // Written once the turn is over, after its Stop hooks: in a session in the terminal, and
+    // neither in a subagent's transcript nor by `claude -p`.
+    let is_over = v["type"] == "system" && v["subtype"] == "turn_duration";
+    if is_over || is_last_output(v) {
+        return Some(TurnEnd::Over);
+    }
+    // Where the model had made a tool call before the error, the tool still runs and the turn goes on.
+    let goes_on = v["message"]["stop_reason"] == "tool_use";
+    (is_failed_run(v) && !goes_on).then_some(TurnEnd::Stopped)
+}
+
+/// Whether the line `v` is the output of a tool that ends the turn, such as the one a subagent hands
+/// its report back with. Claude Code passes over the mark on an error, and the turn goes on.
+fn is_last_output(v: &Value) -> bool {
+    let blocks = v["message"]["content"].as_array().into_iter().flatten();
+    let mut outputs = blocks.filter(|b| b["type"] == "tool_result").peekable();
+    v["type"] == "user"
+        && v["toolEndsTurn"] == true
+        && outputs.peek().is_some()
+        && outputs.all(|output| output["is_error"] != true)
+}
+
+/// Whether the line `v` is the error that Claude Code wrote in place of a reply when the run failed.
+fn is_failed_run(v: &Value) -> bool {
+    v["type"] == "assistant"
+        && v["message"]["model"] == "<synthetic>"
+        && v["isApiErrorMessage"] == true
 }
 
 /// The sessions the last 64 KB of the transcript at `path` say its session went on in, each with
@@ -394,16 +423,30 @@ struct Chain {
     calls: HashMap<String, usize>,
 }
 
-/// `e` as a thread takes it: without a command the user ran with `!`, which a thread leaves out.
+/// `e` as a thread takes it. A thread leaves out a command the user ran with `!` and the error of a
+/// failed run, and has an agent's notice that asks no reply of the model ([`is_for_the_record`]).
 fn for_thread(mut e: Entry) -> Entry {
     let is_bang = |kind: &Kind| matches!(kind, Kind::User(s) if s.starts_with('!'));
-    if !e.read().next().is_some_and(|(_, kind, _)| is_bang(kind)) {
+    let is_failed = |kind: &Kind| matches!(kind, Kind::Marker(Marker::Failed(_)));
+    let first = e.read().next().map(|(_, kind, _)| kind);
+    if first.is_some_and(is_failed) {
+        e.says = Says::Nothing;
+        return e;
+    }
+    let is_kept = e.says == Says::Nothing
+        && memchr::memmem::find(&e.line, FOR_THE_RECORD.as_bytes()).is_some();
+    if !is_kept && !first.is_some_and(is_bang) {
         return e;
     }
     let line = String::from_utf8_lossy(&e.line);
     let v = serde_json::from_str::<Value>(&line).unwrap_or_default();
-    let words = text(&v["message"]["content"]);
-    if shell(&words).is_some() {
+    let content = &v["message"]["content"];
+    if is_kept {
+        let is_user = v["type"] == "user" && is_for_the_record(&v);
+        if let Some(work) = work(&v["origin"], content).filter(|_| is_user) {
+            e.says = message(work, content, &mut Notes::default());
+        }
+    } else if shell(&text(content)).is_some() {
         e.says = Says::Nothing;
     }
     e
@@ -520,7 +563,8 @@ impl Chain {
 }
 
 /// The attachments that hold no conversation, by their type: what Claude Code tells the model of
-/// its settings, tools and surroundings, and what hooks printed.
+/// its settings, tools and surroundings, of files the user named and files that changed, and what
+/// hooks printed.
 const SILENT_ATTACHMENTS: &[&str] = &[
     "agent_listing_delta",
     "auto_mode",
@@ -533,7 +577,9 @@ const SILENT_ATTACHMENTS: &[&str] = &[
     "date_change",
     "deferred_tools_delta",
     "deferred_tools_record",
+    "edited_text_file",
     "environment",
+    "file",
     "hook_additional_context",
     "hook_blocking_error",
     "hook_cancelled",
@@ -573,6 +619,8 @@ const SILENT_SYSTEM: &[&str] = &[
     "agents_killed",
     "away_summary",
     "bridge_status",
+    // What Claude Code shows the user.
+    "informational",
     "local_command",
     "stop_hook_summary",
     "turn_duration",
@@ -670,7 +718,7 @@ fn says(v: &Value, notes: &mut Notes) -> Says {
     match v["type"].as_str() {
         Some("assistant") => reply(v, notes),
         Some("user") => user(v, notes),
-        Some("attachment") => attachment(&v["attachment"], notes),
+        Some("attachment") => attachment(v, notes),
         Some("system") => match v["subtype"].as_str() {
             Some("compact_boundary") => Says::one(Kind::Marker(Marker::Compaction)),
             Some(kind) if SILENT_SYSTEM.contains(&kind) => Says::Nothing,
@@ -704,14 +752,16 @@ fn is_thinking(block: &Value) -> bool {
 }
 
 /// What a reply says, in the order of its blocks. A blank text is never a part, and neither is a
-/// text of Claude Code's own, whose model is `<synthetic>`.
+/// text of Claude Code's own, whose model is `<synthetic>`. The error of a failed run is one, and marks
+/// where the run failed.
 fn reply(v: &Value, notes: &mut Notes) -> Says {
-    let is_synthetic = v["message"]["model"] == "<synthetic>";
-    // A failed run, which ai doesn't read yet.
-    if is_synthetic && v["isApiErrorMessage"] == true {
-        return unknown(notes, "the error of a failed run");
+    let content = &v["message"]["content"];
+    if is_failed_run(v) {
+        let failed = Marker::Failed(text(content));
+        return message(Kind::Marker(failed), content, notes);
     }
-    let Some(blocks) = v["message"]["content"].as_array() else {
+    let is_synthetic = v["message"]["model"] == "<synthetic>";
+    let Some(blocks) = content.as_array() else {
         return unknown(notes, "a reply whose content is no list");
     };
     let is_never = |b: &Value| {
@@ -761,7 +811,10 @@ fn user(v: &Value, notes: &mut Notes) -> Says {
         return message(Kind::Marker(Marker::Summary), content, notes);
     }
     if let Some(work) = work(&v["origin"], content) {
-        return message(work, content, notes);
+        return match is_for_the_record(v) {
+            true => Says::Nothing,
+            false => message(work, content, notes),
+        };
     }
     let origin = v["origin"]["kind"].as_str();
     let words = text(content);
@@ -806,6 +859,15 @@ fn user(v: &Value, notes: &mut Notes) -> Says {
     let is_result = |b: &Value| b["type"] == "tool_result" && b["tool_use_id"].is_string();
     parts.extend(others(content, |b| is_word(b) || is_result(b), notes));
     Says::Parts(parts)
+}
+
+/// The field of a user entry that asks no reply of the model.
+const FOR_THE_RECORD: &str = "queueTranscriptOnly";
+
+/// Whether the user entry `v` is a notice that asks no reply of the model. One of an agent is then
+/// Claude Code's own: that the agent failed, or has not reported yet.
+fn is_for_the_record(v: &Value) -> bool {
+    v[FOR_THE_RECORD] == true && v["origin"]["kind"] == "task-notification"
 }
 
 /// The origin of a user entry or a queued command `v`, as a note names it.
@@ -915,8 +977,9 @@ fn as_user(origin: &Value) -> bool {
     origin["kind"] == "plugin" && origin["asUser"] == true
 }
 
-/// What an attachment says.
-fn attachment(a: &Value, notes: &mut Notes) -> Says {
+/// What the attachment of the line `v` says.
+fn attachment(v: &Value, notes: &mut Notes) -> Says {
+    let a = &v["attachment"];
     match a["type"].as_str() {
         Some("queued_command") => {}
         Some(kind) if SILENT_ATTACHMENTS.contains(&kind) => return Says::Nothing,
@@ -932,6 +995,9 @@ fn attachment(a: &Value, notes: &mut Notes) -> Says {
         // A plugin's prompt that is not the user's own words: context.
         Some("prompt") if a["origin"]["kind"] == "plugin" => Says::Nothing,
         Some("task-notification") if is_notification(&text(&a["prompt"])) => Says::Nothing,
+        // What the session was told, such as a message of the user's, forwarded to a subagent as
+        // background. It is not addressed to the subagent. Elsewhere it may be the user's words.
+        None if is_of_subagent(v) && a["origin"]["kind"] == "unclassified" => Says::Nothing,
         _ => {
             let (mode, origin) = (named(&a["commandMode"]), origin_of(a));
             unknown(
@@ -1954,14 +2020,12 @@ mod tests {
         "at_mention_reference",
         "compact_file_reference",
         "directory",
-        "edited_text_file",
-        "file",
         "opened_file_in_ide",
         "selected_lines_in_ide",
     ];
 
     /// The `system` entries that are unknown on purpose, by their `subtype`.
-    const UNKNOWN_SYSTEM: &[&str] = &["informational", "permission_retry"];
+    const UNKNOWN_SYSTEM: &[&str] = &["permission_retry"];
 
     /// Which entries are read, silent and unknown, each kind by its name.
     #[test]
@@ -2002,7 +2066,8 @@ mod tests {
         assert_eq!(queued(json!("new"), Value::Null, "Go."), "unknown");
         assert_eq!(
             queued(Value::Null, json!({"kind": "unclassified"}), "Go."),
-            "unknown"
+            "unknown",
+            "in a session's own file"
         );
         assert_eq!(
             queued(Value::Null, json!({"kind": "human"}), "Go."),
@@ -2106,7 +2171,7 @@ mod tests {
             is(v)
         };
         assert_eq!(synthetic(false, json!([words("No response.")])), "silent");
-        assert_eq!(synthetic(true, json!([words("Overloaded.")])), "unknown");
+        assert_eq!(synthetic(true, json!([words("Overloaded.")])), "read");
         assert_eq!(
             synthetic(false, json!([words("Wait."), call("1"), call("2")])),
             "b1 unknown, b2 unknown"
@@ -2114,7 +2179,12 @@ mod tests {
 
         let system = |kind: &str| is(json!({"type": "system", "subtype": kind}));
         assert_eq!(system("compact_boundary"), "read");
-        for kind in ["away_summary", "local_command", "stop_hook_summary"] {
+        for kind in [
+            "away_summary",
+            "informational",
+            "local_command",
+            "stop_hook_summary",
+        ] {
             assert_eq!(system(kind), "silent", "{kind}");
         }
         for kind in UNKNOWN_SYSTEM.iter().chain(&["brand_new"]) {
@@ -2123,6 +2193,8 @@ mod tests {
         let attachment =
             |kind: &str| is(json!({"type": "attachment", "attachment": {"type": kind}}));
         for kind in [
+            "edited_text_file",
+            "file",
             "hook_blocking_error",
             "hook_success",
             "invoked_skills",
@@ -2180,8 +2252,7 @@ mod tests {
         }
     }
 
-    /// Claude Code's own record is the end, whatever the model marked as its last reply, and a
-    /// subagent's transcript has none.
+    /// Claude Code's own record is the end, whatever the model marked as its last reply.
     #[test]
     fn a_turn_ends_where_claude_code_writes_that_it_is_over() {
         let reply = |text: &str| {
@@ -2189,8 +2260,6 @@ mod tests {
             v["message"]["stop_reason"] = "end_turn".into();
             v
         };
-        let mut handed_back = user_of(json!([output("1")]));
-        handed_back["toolEndsTurn"] = true.into();
         let text = transcript(&[
             ("a1", "", reply("Done.")),
             (
@@ -2204,27 +2273,284 @@ mod tests {
                 "a2",
                 json!({"type": "system", "subtype": "turn_duration"}),
             ),
-            ("r1", "d1", handed_back),
         ]);
         let entries = found(&text);
         assert_eq!(
             entries.iter().map(told).collect::<Vec<_>>(),
-            ["read!", "silent", "read!", "silent", "read"]
+            ["read!", "silent", "read!", "silent"]
         );
         let ends: Vec<Option<TurnEnd>> = entries.iter().map(|e| e.turn_end).collect();
-        assert_eq!(ends, [None, None, None, Some(TurnEnd::Over), None]);
-        assert_eq!(
-            entries[4].unknown,
-            ["unknown field 'toolEndsTurn' of an entry"],
-            "no end, and named"
-        );
+        assert_eq!(ends, [None, None, None, Some(TurnEnd::Over)]);
         let items = items_in(SESSION, &text);
         let ends: Vec<bool> = items.iter().map(|i| i.ends_turn).collect();
+        assert_eq!(ends, [true, true], "a thread goes by the model's mark");
+    }
+
+    /// A subagent hands back its report with a tool, whose output is the last entry of its run.
+    #[test]
+    fn a_turn_ends_at_the_output_of_a_tool_that_ends_it() {
+        let output_of = |mark: Value, is_error: bool| {
+            let mut v = user_of(json!([output("1")]));
+            v["isSidechain"] = true.into();
+            v["message"]["content"][0]["is_error"] = is_error.into();
+            v["toolEndsTurn"] = mark;
+            v
+        };
+        let text = transcript(&[
+            ("a1", "", reply_of(json!([call("1")]))),
+            ("r1", "a1", output_of(true.into(), false)),
+            ("r2", "r1", output_of(true.into(), true)),
+            ("r3", "r2", output_of(false.into(), false)),
+            ("r4", "r3", user_of(json!([output("1")]))),
+            ("u1", "r4", {
+                let mut v = user_of("And the tests.".into());
+                v["origin"] = json!({"kind": "human"});
+                v["toolEndsTurn"] = true.into();
+                v
+            }),
+        ]);
+        let entries = found(&text);
+        let ends: Vec<Option<TurnEnd>> = entries.iter().map(|e| e.turn_end).collect();
         assert_eq!(
             ends,
-            [true, true, false],
+            [None, Some(TurnEnd::Over), None, None, None, None],
+            "Claude Code goes on after an error, and a message is no output"
+        );
+        for e in &entries {
+            assert_eq!((told(e).as_str(), &e.unknown[..]), ("read", &[][..]));
+        }
+        let items = items_in(SESSION, &text);
+        assert_eq!(items.len(), 6);
+        assert!(
+            items.iter().all(|i| !i.ends_turn),
             "a thread goes by the model's mark"
         );
+    }
+
+    /// The error `error` of a failed run, which Claude Code gives the stop reason `stop`.
+    fn failed(error: &str, stop: &str) -> Value {
+        let mut v = reply_of(json!([words(error)]));
+        v["message"]["model"] = "<synthetic>".into();
+        v["message"]["stop_reason"] = stop.into();
+        v["isApiErrorMessage"] = true.into();
+        v["error"] = "server_error".into();
+        v
+    }
+
+    #[test]
+    fn a_failed_run_ends_the_turn_and_its_error_is_no_reply() {
+        let text = transcript(&[
+            ("u1", "", user_of(json!([output("1")]))),
+            (
+                "e1",
+                "u1",
+                failed("API Error: Overloaded.", "stop_sequence"),
+            ),
+            ("a1", "e1", reply_of(json!([words("Once more.")]))),
+        ]);
+        let entries = found(&text);
+        assert_eq!(
+            entries[1].says,
+            Says::one(Kind::Marker(Marker::Failed(
+                "API Error: Overloaded.".into()
+            )))
+        );
+        assert!(entries[1].unknown.is_empty());
+        assert!(!entries[1].opens() && !entries[1].is_final_reply());
+        let ends: Vec<Option<TurnEnd>> = entries.iter().map(|e| e.turn_end).collect();
+        assert_eq!(ends, [None, Some(TurnEnd::Stopped), None]);
+        assert_eq!(
+            shape(&items_in(SESSION, &text)),
+            ["u1<- result", "a1<-u1 text"],
+            "a thread leaves the error out, and goes on past it"
+        );
+
+        let mut of_a_model = failed("Overloaded.", "stop_sequence");
+        of_a_model["message"]["model"] = "m".into();
+        let entry = &found(&transcript(&[("a1", "", of_a_model)]))[0];
+        assert_eq!(entry.says, Says::one(Kind::Text("Overloaded.".into())));
+        assert_eq!(entry.turn_end, None, "the words of a model are a reply");
+    }
+
+    /// The stream broke after the model had made a tool call: the tool runs, and the model goes on.
+    #[test]
+    fn a_turn_goes_on_after_an_error_behind_a_tool_call() {
+        let mut typed = user_of("Run the tests.".into());
+        typed["origin"] = json!({"kind": "human"});
+        let text = transcript(&[
+            ("u1", "", typed),
+            ("a1", "u1", reply_of(json!([call("1")]))),
+            (
+                "e1",
+                "a1",
+                failed("API Error: Connection lost.", "tool_use"),
+            ),
+            ("r1", "e1", user_of(json!([output("1")]))),
+            ("a2", "r1", reply_of(json!([words("They pass.")]))),
+            (
+                "d1",
+                "a2",
+                json!({"type": "system", "subtype": "turn_duration"}),
+            ),
+        ]);
+        let entries = found(&text);
+        assert!(matches!(
+            entries[2].read().next(),
+            Some((_, Kind::Marker(Marker::Failed(_)), false))
+        ));
+        let ends: Vec<Option<TurnEnd>> = entries.iter().map(|e| e.turn_end).collect();
+        assert_eq!(ends, [None, None, None, None, None, Some(TurnEnd::Over)]);
+        assert_eq!(
+            shape(&items_in(SESSION, &text)),
+            ["u1<- user", "a1<-u1 call", "r1<-a1 result", "a2<-r1 text"]
+        );
+    }
+
+    /// The same notice is read where it asks for a reply, and so is what an agent says itself.
+    #[test]
+    fn an_agents_notice_that_asks_no_reply_is_silent() {
+        let notice = |outcome: &str, result: &str| {
+            let mut v = user_of(
+                format!(
+                    "<summary>Agent \"Fix the parser\" {outcome}</summary><result>{result}</result>"
+                )
+                .into(),
+            );
+            v["origin"] = json!({"kind": "task-notification"});
+            v
+        };
+        let kept = |mut v: Value| {
+            v["queueTranscriptOnly"] = true.into();
+            v
+        };
+        const WAITS: &str = "It has not reported yet.";
+        let mut typed = kept(user_of("Go on.".into()));
+        typed["origin"] = json!({"kind": "human"});
+        let mut sent = kept(user_of("Use the other parser.".into()));
+        sent["origin"] = json!({"kind": "peer", "name": "project.review"});
+        let text = transcript(&[
+            ("a1", "", reply_of(json!([words("Started.")]))),
+            ("n1", "a1", kept(notice("finished", WAITS))),
+            ("n2", "n1", kept(notice("failed: rate limit", "Halfway."))),
+            ("n3", "n2", notice("finished", WAITS)),
+            ("a2", "n3", reply_of(json!([words("I wait for it.")]))),
+            ("u1", "a2", typed),
+            ("p1", "u1", sent),
+        ]);
+        let entries = found(&text);
+        assert_eq!(
+            entries.iter().map(told).collect::<Vec<_>>(),
+            ["read", "silent", "silent", "read", "read", "read", "read"],
+            "the user's own words and an agent's stay theirs"
+        );
+        assert!(entries.iter().all(|e| e.unknown.is_empty()));
+        let opens: Vec<bool> = entries.iter().map(Entry::opens).collect();
+        assert_eq!(opens, [false, false, false, true, false, true, true]);
+
+        let items = items_in(SESSION, &text);
+        assert_eq!(
+            shape(&items),
+            [
+                "a1<- text",
+                "n1<-a1 work",
+                "n2<-n1 work",
+                "n3<-n2 work",
+                "a2<-n3 text",
+                "u1<-a2 user",
+                "p1<-u1 work",
+            ],
+            "a thread has each"
+        );
+        let work = |text: &str| Kind::Work {
+            from: "Fix the parser".into(),
+            text: text.into(),
+        };
+        assert_eq!(items[1].kind, work(WAITS));
+        assert_eq!(items[2].kind, work("failed: rate limit\n\nHalfway."));
+    }
+
+    /// Words forwarded to a subagent are told elsewhere. Anywhere else they may be the user's own.
+    #[test]
+    fn words_of_no_known_origin_are_silent_only_where_they_were_forwarded_to_a_subagent() {
+        let line = |is_sidechain: bool, mode: Value| {
+            is(
+                json!({"type": "attachment", "uuid": "q1", "isSidechain": is_sidechain,
+                "timestamp": "2026-12-01T10:00:00Z", "attachment": {"type": "queued_command",
+                "prompt": "Go.", "commandMode": mode, "origin": {"kind": "unclassified"}}}),
+            )
+        };
+        assert_eq!(line(true, Value::Null), "silent");
+        assert_eq!(line(false, Value::Null), "unknown", "a session's own file");
+        assert_eq!(line(true, "prompt".into()), "unknown", "a mode");
+        let of_an_agent = json!({"type": "attachment", "uuid": "q1", "agentId": "a1",
+            "timestamp": "2026-12-01T10:00:00Z", "attachment": {"type": "queued_command",
+            "prompt": "Go.", "origin": {"kind": "unclassified"}}});
+        assert_eq!(is(of_an_agent), "silent", "by the agent's id alone");
+    }
+
+    /// Each is an entry with an id, and the next one hangs on it.
+    #[test]
+    fn what_claude_code_tells_beside_the_conversation_is_silent_and_links_the_chain() {
+        let attachment = |a: Value| json!({"type": "attachment", "attachment": a});
+        let forwarded = |source: &str| {
+            let mut v = attachment(
+                json!({"type": "queued_command", "prompt": "Keep the old name.",
+                "source_uuid": "q-1", "origin": {"kind": "unclassified"}, "isMeta": true,
+                "forwardedIntent": {"lineage": "q-0", "source": source}}),
+            );
+            v["isSidechain"] = true.into();
+            v["agentId"] = "a1".into();
+            v
+        };
+        let informational = |level: &str| {
+            json!({"type": "system", "subtype": "informational", "level": level,
+                "content": "Moved to the background.", "isMeta": false})
+        };
+        let lines = [
+            ("the user's words, forwarded", forwarded("typed")),
+            (
+                "a sentence of its own, forwarded",
+                forwarded("unattributed"),
+            ),
+            (
+                "a file that changed",
+                attachment(json!({"type": "edited_text_file", "filename": "/src/a.rs",
+                    "snippet": "1\tfn main() {}"})),
+            ),
+            (
+                "a file",
+                attachment(json!({"type": "file", "filename": "/src/a.rs",
+                    "content": {"type": "text", "file": {"content": "fn main() {}"}}})),
+            ),
+            ("a notice", informational("notice")),
+            ("a warning", informational("warning")),
+        ];
+        let says = lines.clone().map(|(what, mut line)| {
+            line["uuid"] = "x1".into();
+            line["timestamp"] = "2026-12-01T10:00:00Z".into();
+            (what, is(line))
+        });
+        assert_eq!(says, lines.clone().map(|(what, _)| (what, "silent".into())));
+        for (what, line) in lines {
+            let text = transcript(&[
+                ("a1", "", reply_of(json!([words("First.")]))),
+                ("x1", "a1", line),
+                ("a2", "", reply_of(json!([words("Elsewhere.")]))),
+                ("a3", "x1", reply_of(json!([words("Then.")]))),
+            ]);
+            let entries = found(&text);
+            let told: Vec<String> = entries.iter().map(told).collect();
+            assert_eq!(told, ["read", "silent", "read", "read"], "{what}");
+            let x1 = &entries[1];
+            assert!(x1.unknown.is_empty(), "{what}: {:?}", x1.unknown);
+            assert_eq!(x1.id.as_deref(), Some("x1"), "{what}");
+            assert_eq!(x1.parent, Parent::Entry("a1".into()), "{what}");
+            assert_eq!(
+                shape(&items_in(SESSION, &text)),
+                ["a1<- text", "a2<- text", "a3<-a1 text"],
+                "{what}"
+            );
+        }
     }
 
     /// Claude Code writes a notice as a text, and one in a list of blocks is not read as a report.
@@ -2422,12 +2748,8 @@ mod tests {
         /// What is unknown on purpose, beside the kinds of the lists above.
         const ON_PURPOSE: &[&str] = &[
             "a meta entry of origin none",
-            // A copy of a message of the user's, in a subagent's transcript.
-            "a queued command of mode none and origin 'unclassified'",
             "a tool call Claude Code made itself",
             "a user entry of origin none",
-            "the error of a failed run",
-            "unknown field 'toolEndsTurn' of an entry",
             // Nobody has looked at what these are for.
             "a meta entry of origin 'human'",
             "a queued command of mode 'task-notification' and origin none",

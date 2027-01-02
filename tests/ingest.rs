@@ -11,8 +11,8 @@ use std::{
 
 use ai_server::{
     api::{
-        BranchId, NameProject, OnThread, Operation, OperationId, ProjectId, Says, SegmentId,
-        ThreadId, ThreadOperation, ToldItem,
+        BranchId, Content, NameProject, OnThread, Operation, OperationId, ProjectId, Says,
+        SegmentId, ThreadId, ThreadOperation, ToldItem,
     },
     client::{Client, Error},
 };
@@ -324,6 +324,60 @@ fn what_is_left_out_of_a_tools_output_is_noted_and_a_failure_is_told_only_where_
     );
     let of_codex = told("aside", "$.item.id");
     assert_eq!(of_codex, (result("Done.", None), vec![]));
+}
+
+/// The words of an agent are told without the envelope that Codex writes them into, and the line of each is
+/// kept as Codex wrote it. What names another sender than the message's author is no such envelope.
+#[test]
+fn a_message_of_a_codex_agent_is_told_without_its_envelope_and_kept_with_it() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let _server = Server::start(ai(root));
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/envelopes.jsonl");
+    // The id of the session that the file names.
+    let session = "0199c0de-0001-7000-8000-00000000c0de";
+    common::ok(&ingest(ai(root), "codex", session, &file).output().unwrap());
+
+    let machine = root.join("moved/.ai");
+    let client = Client::new(&machine).unwrap();
+    let db = Connection::open(machine.join("store.db")).unwrap();
+    let select =
+        "SELECT body ->> '$.wrote.first_item.id' FROM record WHERE kind = 'turn' ORDER BY rowid";
+    let mut select = db.prepare(select).unwrap();
+    let ids = select.query_map((), |row| row.get::<_, String>(0)).unwrap();
+    let told: Vec<ToldItem> = ids
+        .map(|id| client.item(id.unwrap().parse().unwrap(), LIMIT).unwrap())
+        .collect();
+
+    let envelope = |kind: &str, sender: &str| {
+        format!("Message Type: {kind}\nTask name: /root\nSender: {sender}\nPayload:")
+    };
+    let says = |text: &str, notice: Option<String>| Says::Agent {
+        from: "/root/kiln".to_owned(),
+        text: text.to_owned(),
+        notice,
+    };
+    let of_kiln = |kind: &str| Some(envelope(kind, "/root/kiln"));
+    let of_another = envelope("FINAL_ANSWER", "/root/glaze") + "\nThe kiln is hot.";
+    let expected = [
+        says(
+            "The kiln is cold.\n\nPayload:\nNone.",
+            of_kiln("FINAL_ANSWER"),
+        ),
+        says("[encrypted]", of_kiln("MESSAGE")),
+        says("[encrypted]", of_kiln("NEW_TASK")),
+        says(&of_another, None),
+    ];
+    let told_says: Vec<Says> = told.iter().map(|its| its.says.clone()).collect();
+    assert_eq!(told_says, expected);
+
+    let written = fs::read_to_string(&file).unwrap();
+    let written = written.lines().filter(|line| line.contains("am_"));
+    let kept = told.iter().map(|its| match &its.content {
+        Content::Archived(said) => client.passage(&said.line, LIMIT).unwrap(),
+        other => panic!("{other:?}"),
+    });
+    assert!(kept.eq(written.map(str::as_bytes)));
 }
 
 /// An older ai cannot open a store that holds a record it does not know, and the user's memory is in it.

@@ -165,7 +165,7 @@ impl Adapter for Claude {
     }
 
     /// A subagent's report stands under a notice of Claude Code's, [`frame`].
-    fn open(&self, message: &str) -> Framed {
+    fn open(&self, _: &str, message: &str) -> Framed {
         frame::open(message)
     }
 }
