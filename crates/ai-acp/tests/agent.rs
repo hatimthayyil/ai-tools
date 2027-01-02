@@ -83,7 +83,7 @@ impl Fake {
     /// Starts it, opens a session and sends it a prompt.
     async fn prompted(&self) -> (Agent, Session, Events) {
         let agent = self.start().await.unwrap();
-        let (session, events) = agent.new_session(self.dir.path()).await.unwrap();
+        let (session, events) = agent.new_session(self.dir.path(), None).await.unwrap();
         session.prompt("hi").unwrap();
         (agent, session, events)
     }
@@ -157,7 +157,7 @@ take
     .await
     .unwrap();
     assert_eq!(agent.declared().agent_info.as_ref().unwrap().name, "fake");
-    let (session, mut events) = agent.new_session(fake.dir.path()).await.unwrap();
+    let (session, mut events) = agent.new_session(fake.dir.path(), None).await.unwrap();
     assert_eq!(session.id().to_string(), "s1");
     session.prompt("Say hello").unwrap();
 
@@ -329,7 +329,11 @@ async fn an_agent_that_exits_within_a_turn_ends_it() {
     assert!(next(&mut events).await.is_none());
     let e = session.prompt("Are you there?").unwrap_err();
     assert!(is_it(&e), "{e:?}");
-    let e = agent.new_session(fake.dir.path()).await.err().unwrap();
+    let e = agent
+        .new_session(fake.dir.path(), None)
+        .await
+        .err()
+        .unwrap();
     assert!(is_it(&e), "{e:?}");
     let e = agent.stop().await.unwrap_err();
     assert!(is_it(&e), "{e:?}");
@@ -383,12 +387,20 @@ take
 "#,
     );
     let agent = fake.start().await.unwrap();
-    let e = agent.new_session(fake.dir.path()).await.err().unwrap();
+    let e = agent
+        .new_session(fake.dir.path(), None)
+        .await
+        .err()
+        .unwrap();
     assert_eq!(
         e.to_string(),
         "The agent asks for a sign-in: Not signed in. It offers: On the web."
     );
-    let e = agent.new_session(fake.dir.path()).await.err().unwrap();
+    let e = agent
+        .new_session(fake.dir.path(), None)
+        .await
+        .err()
+        .unwrap();
     assert!(
         matches!(&e, Error::Refused { method: "session/new", cause } if cause.message == "Broken"),
         "{e:?}"
@@ -424,7 +436,7 @@ echo 'done' > cleaned
     let file = File::create(&record).unwrap();
     let agent = start(fake.command(), fake.dir.path(), Some(file)).await;
     let agent = agent.unwrap();
-    let (session, mut events) = agent.new_session(fake.dir.path()).await.unwrap();
+    let (session, mut events) = agent.new_session(fake.dir.path(), None).await.unwrap();
     session.prompt("hi").unwrap();
     assert_eq!(text(&mut events).await, "busy");
     assert!(agent.stop().await.unwrap().success());
@@ -504,7 +516,7 @@ take
 "#,
     );
     let agent = fake.start().await.unwrap();
-    let (_, mut events) = agent.new_session(fake.dir.path()).await.unwrap();
+    let (_, mut events) = agent.new_session(fake.dir.path(), None).await.unwrap();
     assert_eq!(text(&mut events).await, "early");
     assert_eq!(text(&mut events).await, "late");
     agent.stop().await.unwrap();
@@ -541,6 +553,36 @@ take
     agent.stop().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_is_told_something_where_the_agent_takes_it() {
+    let fake = Fake::whole(
+        r#"
+take
+answer '{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"systemPrompt":{}}}}'
+take
+case $line in
+    *'"systemPrompt":{"mode":"append","content":[{"type":"text","text":"It rains."}]}'*) ;;
+    *) exit 9 ;;
+esac
+answer '{"sessionId":"s1"}'
+take
+"#,
+    );
+    let agent = fake.start().await.unwrap();
+    let told = Some("It rains.".to_owned());
+    agent
+        .new_session(fake.dir.path(), told.clone())
+        .await
+        .unwrap();
+    agent.stop().await.unwrap();
+
+    let fake = Fake::whole("take\nanswer '{\"protocolVersion\":1}'\ntake\n");
+    let agent = fake.start().await.unwrap();
+    let e = agent.new_session(fake.dir.path(), told).await.err();
+    assert!(matches!(e, Some(Error::NoSystemPrompt)), "{e:?}");
+    agent.stop().await.unwrap();
+}
+
 /// While one thread sends a prompt, another cancels all the time. The prompt is long, so that it takes a
 /// while to send.
 #[tokio::test(flavor = "multi_thread")]
@@ -550,7 +592,7 @@ async fn a_cancel_does_not_overtake_its_prompt() {
     let file = File::create(&record).unwrap();
     let agent = start(fake.command(), fake.dir.path(), Some(file)).await;
     let agent = agent.unwrap();
-    let (session, mut events) = agent.new_session(fake.dir.path()).await.unwrap();
+    let (session, mut events) = agent.new_session(fake.dir.path(), None).await.unwrap();
     let (cancels, is_sent) = (AtomicBool::new(false), AtomicBool::new(false));
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -652,7 +694,7 @@ wait
             return;
         };
         let agent = start(agent_in(&dir), &dir, None).await.unwrap();
-        let (session, _events) = agent.new_session(&dir).await.unwrap();
+        let (session, _events) = agent.new_session(&dir, None).await.unwrap();
         session.prompt("hi").unwrap();
         tokio::time::sleep(LIMIT * 2).await;
     }

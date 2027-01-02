@@ -64,6 +64,18 @@ pub struct Start {
 /// that went by [`What::Kept`] and [`What::NotKept`]. A session that is continued is read to its end before
 /// its harness starts.
 ///
+/// A new session goes on where the branch stands. Where another is open there, of whichever harness, that one
+/// is read to its end, before the harness starts and again before the first turn lands. As that turn lands,
+/// the other's turn ends, its branch is folded and the segment of the new one opens, all at once or, where the
+/// thread refuses any of it, not at all. What the other session says later does not get into the thread. The
+/// start is refused while a conversation that has not ended has that other session. The new one takes the place
+/// of no session that came to be open there only after the start: its turns are told as not kept then.
+///
+/// A new session is told the turns before it on the branch and on the trunk below that, in the system prompt
+/// of the protocol: the newest that fit into 120,000 bytes, and of what tools gave only how long it was. That
+/// more came there after its start is told with its first turn that is kept. A session that is continued is told
+/// nothing. Where there are turns and the harness's adapter takes no system prompt, the start fails.
+///
 /// It has one segment. Once that is open no more, as after its branch was folded, later turns of the
 /// conversation do not land, and are told as not kept for that reason. To go on in the thread, end it and
 /// start another that continues the session, with a new segment.

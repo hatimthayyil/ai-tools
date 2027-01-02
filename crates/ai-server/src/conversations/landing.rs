@@ -2,22 +2,29 @@
 //! session to their end, and has the session open on the branch that the [`Landing`] names. Ingest then
 //! brings each turn into the thread. A turn is known to be kept once the store has the user's message and
 //! the reply to it.
+//!
+//! A new session takes the place of the one that is open on the branch as the conversation starts, and of no
+//! other. The files of that one are read to their end before it does, as what it says later reaches no thread.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use super::Error;
+use super::{Error, earlier};
 use crate::{
     api::{
-        self, ItemId, MessageId, Says,
+        self, ItemId, MessageId, NewSession, Says, SessionId,
         conversation::{Landing, Start, What},
     },
     archive::Archive,
-    ingest::{Here, OwnFile, SessionRead, Setup},
+    ingest::{self, Here, OwnFile, SessionRead, Setup},
     items::Teller,
     store::{Store, ingest::session_of},
 };
@@ -45,6 +52,12 @@ pub struct Progress {
     aside: u64,
     /// Whether the session has been open where the conversation lands.
     has_landed: bool,
+    /// The session that was open there as the conversation started, whose place a new one takes.
+    before: Option<SessionId>,
+    /// The items before a new session that there were as it was told of them.
+    known: Arc<HashSet<ItemId>>,
+    /// What is to be told of those before it with the next turn that is kept.
+    of_before: Vec<String>,
 }
 
 struct Turn {
@@ -86,6 +99,8 @@ pub struct Wanted {
     session: String,
     heard: Heard,
     has_landed: bool,
+    before: Option<SessionId>,
+    known: Arc<HashSet<ItemId>>,
     /// Set where the read is to be given up, which it is before its next piece.
     gives_up: Arc<AtomicBool>,
     /// How many turns had ended.
@@ -103,6 +118,31 @@ pub struct Brought {
     session: Result<(), String>,
     /// Why files that go with the session were not read.
     left_out: Vec<String>,
+    /// Why not all that the session before it may have said is in the thread, and what is there that the session
+    /// was not told, where this read took the place of that one.
+    of_before: Vec<String>,
+}
+
+/// What a conversation that can land starts with.
+#[derive(Default)]
+pub struct Ready {
+    /// How many items the turns of the session have that it continues.
+    pub items: usize,
+    /// The session whose place a new one is to take.
+    pub before: Option<SessionId>,
+    /// What a new session is told of the turns before it.
+    pub earlier: Option<String>,
+    /// The items of those turns.
+    pub known: Arc<HashSet<ItemId>>,
+}
+
+/// The session whose place a new one takes, read to its end.
+struct Before {
+    session: SessionId,
+    /// `fake session s1`.
+    name: String,
+    /// Why not all that it may have said is in the thread.
+    left_out: Vec<String>,
 }
 
 impl Progress {
@@ -114,13 +154,18 @@ impl Progress {
             items: 0,
             aside: 0,
             has_landed: false,
+            before: None,
+            known: Arc::default(),
+            of_before: Vec::new(),
         }
     }
 
-    /// The session that is continued has so many items. None of them is of this conversation.
-    pub fn goes_on_from(&mut self, items: usize) {
-        self.items = items;
-        self.heard.next = items;
+    /// Of a session that is continued, no item that it has is of this conversation.
+    pub fn goes_on_from(&mut self, ready: &Ready) {
+        self.items = ready.items;
+        self.heard.next = ready.items;
+        self.before = ready.before;
+        self.known = ready.known.clone();
     }
 
     /// A message was sent, which begins a turn.
@@ -163,6 +208,8 @@ impl Progress {
             session,
             heard: self.heard.clone(),
             has_landed: self.has_landed,
+            before: self.before,
+            known: self.known.clone(),
             gives_up,
             ended: self.ended(),
         }
@@ -186,6 +233,7 @@ impl Progress {
                 self.items = brought.items;
                 self.aside += brought.aside;
                 self.has_landed = brought.has_landed;
+                self.of_before.extend(brought.of_before);
                 (brought.session, brought.left_out)
             }
             // A harness may write nothing before the first message.
@@ -193,6 +241,7 @@ impl Progress {
             Ok(None) => (Err("No file of the session is found.".into()), Vec::new()),
             Err(why) => (Err(why), Vec::new()),
         };
+        let left_out = [left_out, self.of_before.clone()].concat();
         let mut told = Vec::new();
         for nth in 0..ended {
             if self.turns[nth].is_kept {
@@ -220,6 +269,9 @@ impl Progress {
                 Ok(()) => What::Kept { message, left_out },
                 Err(why) => What::NotKept { message, why },
             });
+        }
+        if told.iter().any(|what| matches!(what, What::Kept { .. })) {
+            self.of_before.clear();
         }
         told
     }
@@ -280,6 +332,13 @@ impl Wanted {
 }
 
 impl Ground {
+    /// The session that is open where a conversation is to land. Where that cannot be told there is none: what
+    /// keeps it from being told is an error of [`Self::make_ready`] too.
+    pub async fn open_on(self: &Arc<Self>, landing: Landing) -> Option<NewSession> {
+        let open = self.with(move |ground| ground.store.open_on(&landing));
+        open.await.ok().flatten()
+    }
+
     /// Does `work` on a thread that may wait for the disk.
     async fn with<T: Send + 'static>(
         self: &Arc<Self>,
@@ -291,14 +350,14 @@ impl Ground {
             .context("The server failed while it read a session")?
     }
 
-    /// Sees that the conversation `start` can land, and reads the session that it continues to its end. It
-    /// tells how many items the turns of that session have.
+    /// Sees that the conversation `start` can land, and reads the session that it continues to its end, or the
+    /// one whose place a new one is to take.
     pub async fn make_ready(
         self: &Arc<Self>,
         start: Start,
         landing: Landing,
         gives_up: Arc<AtomicBool>,
-    ) -> Result<usize, Error> {
+    ) -> Result<Ready, Error> {
         let work = move |ground: &Ground| ground.ready(&start, &landing, &gives_up);
         let ready = self.with(work).await;
         ready
@@ -311,7 +370,7 @@ impl Ground {
         start: &Start,
         landing: &Landing,
         gives_up: &AtomicBool,
-    ) -> Result<Result<usize, String>> {
+    ) -> Result<Result<Ready, String>> {
         if let Err(why) = self.setup.readers() {
             return Ok(Err(why.to_owned()));
         }
@@ -320,25 +379,158 @@ impl Ground {
         }
         let (harness, session) = (&start.harness, start.session.as_deref());
         if let Err(why) = self.store.could_land(landing, harness, session)? {
-            return Ok(Err(format!("The conversation cannot land there: {why}.")));
+            return Ok(Err(cannot_land(&why)));
         }
         let Some(session) = session else {
-            return Ok(Ok(0));
+            let open = self.store.open_on(landing)?;
+            if let Some(open) = &open
+                && let Err(why) = self.read_before(start, open, gives_up)?
+            {
+                return Ok(Err(cannot_land(&why)));
+            }
+            let turns = self.store.items_before(landing)?;
+            let turns = turns.context("The branch is gone")?;
+            return Ok(Ok(Ready {
+                before: open.map(|open| open.id),
+                earlier: self.earlier(&turns, gives_up)?,
+                known: Arc::new(turns.into_iter().flatten().collect()),
+                ..Ready::default()
+            }));
         };
-        Ok(match self.read(start, session, gives_up)? {
-            None => Err(format!(
-                "No file of the {harness} session {session} is found, so what was said in it cannot be \
+        Ok(
+            match self.read(harness, session, &start.directory, gives_up)? {
+                None => Err(format!(
+                    "No file of the {harness} session {session} is found, so what was said in it cannot be \
                  read before it goes on."
-            )),
+                )),
+                Some(SessionRead {
+                    own: None,
+                    problems,
+                }) => Err(problems.join("\n")),
+                Some(_) => {
+                    let turns = self.store.items_of(session_of(harness, session))?;
+                    Ok(Ready {
+                        items: turns.iter().map(Vec::len).sum(),
+                        ..Ready::default()
+                    })
+                }
+            },
+        )
+    }
+
+    /// `turns`, those before a new session where it lands, as a text for its model; `None` if there are none.
+    fn earlier(&self, turns: &[Vec<ItemId>], gives_up: &AtomicBool) -> Result<Option<String>> {
+        let mut teller = Teller::new(&self.setup, &self.store, &self.archive)?;
+        earlier::text(turns, |item| {
+            if gives_up.load(Ordering::Relaxed) {
+                bail!(GIVEN_UP);
+            }
+            teller.tell(item)?.context("An item of the thread is gone")
+        })
+    }
+
+    /// What a new session, whose turns are `own`, is not told of what stands where it lands, as that came after
+    /// it had started; `None` if nothing did.
+    fn came_since(
+        &self,
+        wanted: &Wanted,
+        own: &[Vec<ItemId>],
+        before: Option<&Before>,
+    ) -> Result<Option<String>> {
+        // Where the branch is gone, the thread says so as it refuses the session.
+        let now = self
+            .store
+            .items_before(&wanted.landing)?
+            .unwrap_or_default();
+        // They are there already where nobody heard of the read that had them land.
+        let own: HashSet<_> = own.iter().flatten().collect();
+        let is_new = |item: &ItemId| !wanted.known.contains(item) && !own.contains(item);
+        let count = now.iter().flatten().filter(|item| is_new(item)).count();
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut word = format!(
+            "After this session was told what was said before it, {} more came there, of which it does not \
+             know.",
+            so_many(count as u64, "item")
+        );
+        if let Some(before) = before {
+            let its = self.store.items_of(before.session)?;
+            // What it said last is in its last turn.
+            if its.last().is_some_and(|turn| turn.iter().any(&is_new)) {
+                word.push_str(&format!(
+                    " The {}, which was open there before, may have been at a turn still: what more it says \
+                     does not get into the thread.",
+                    before.name
+                ));
+            }
+        }
+        Ok(Some(word))
+    }
+
+    /// The session that is open where a conversation lands whose new session is `own`: read to its end, as `own`
+    /// takes its place. `None` if no other is open there. The inner error says why its place
+    /// is not taken.
+    fn before(&self, wanted: &Wanted, own: SessionId) -> Result<Result<Option<Before>, String>> {
+        let open = self.store.open_on(&wanted.landing)?;
+        let Some(open) = open.filter(|open| open.id != own) else {
+            return Ok(Ok(None));
+        };
+        if wanted.before != Some(open.id) {
+            return Ok(Err(format!(
+                "the {} session {} is open there, which was not when the conversation started",
+                open.harness, open.key
+            )));
+        }
+        let read = self.read_before(&wanted.start, &open, &wanted.gives_up)?;
+        Ok(read.map(Some))
+    }
+
+    /// Reads the session `open`, which is open where the conversation `start` lands, to its end. The inner
+    /// error says why it was not read.
+    fn read_before(
+        &self,
+        start: &Start,
+        open: &NewSession,
+        gives_up: &AtomicBool,
+    ) -> Result<Result<Before, String>> {
+        let (harness, key) = (&open.harness, &open.key);
+        let folder = ingest::began_in(&self.setup, &self.store, &self.archive, harness, open.id);
+        let folder = folder.as_ref().unwrap_or(&start.directory);
+        let left_out = match self.read(harness, key, folder, gives_up)? {
             Some(SessionRead {
                 own: None,
                 problems,
-            }) => Err(problems.join("\n")),
-            Some(_) => {
-                let turns = self.store.items_of(session_of(harness, session))?;
-                Ok(turns.iter().map(Vec::len).sum())
+            }) => {
+                return Ok(Err(format!(
+                    "the {harness} session {key}, which is open there, cannot be read to its end: {}",
+                    problems.join(" ").trim_end_matches('.')
+                )));
             }
-        })
+            // Its harness may have removed it, as Claude Code does with old ones.
+            None => vec![format!(
+                "No file of the {harness} session {key} is found, which was open there before. What it said \
+                 after it was last read, if anything, is not in the thread."
+            )],
+            Some(SessionRead {
+                own: Some(own),
+                mut problems,
+            }) => {
+                if own.unfinished > 0 {
+                    problems.push(format!(
+                        "The file of the {harness} session {key}, which was open there before, ends in an \
+                         unfinished line of {} bytes.",
+                        own.unfinished
+                    ));
+                }
+                problems
+            }
+        };
+        Ok(Ok(Before {
+            session: open.id,
+            name: format!("{harness} session {key}"),
+            left_out,
+        }))
     }
 
     /// Reads the session to its end, has it open where the conversation lands, and looks for the messages
@@ -362,7 +554,8 @@ impl Ground {
             gives_up,
             ..
         } = wanted;
-        let Some(SessionRead { own, problems }) = self.read(start, session, gives_up)? else {
+        let read = self.read(&start.harness, session, &start.directory, gives_up)?;
+        let Some(SessionRead { own, problems }) = read else {
             return Ok(None);
         };
         let Some(OwnFile {
@@ -381,9 +574,32 @@ impl Ground {
             has_landed: wanted.has_landed,
             session: Ok(()),
             left_out: problems,
+            of_before: Vec::new(),
         };
         if brought.items > 0 {
-            match self.store.land(landing, id)? {
+            let is_next = start.session.is_none() && !wanted.has_landed;
+            let before = match is_next {
+                true => self.before(wanted, id)?,
+                false => Ok(None),
+            };
+            let landed = match before {
+                Ok(before) => {
+                    let since = match is_next {
+                        true => self.came_since(wanted, &turns, before.as_ref())?,
+                        false => None,
+                    };
+                    let landed =
+                        self.store
+                            .land(landing, id, before.as_ref().map(|b| b.session))?;
+                    if landed.is_ok() {
+                        brought.of_before = before.map(|its| its.left_out).unwrap_or_default();
+                        brought.of_before.extend(since);
+                    }
+                    landed
+                }
+                Err(why) => Err(why),
+            };
+            match landed {
                 Ok(()) => brought.has_landed = true,
                 Err(_) if wanted.has_landed => {
                     brought.session = Err(format!(
@@ -444,10 +660,12 @@ impl Ground {
         Ok(())
     }
 
+    /// Reads what the files of the session gained, which worked in `directory`.
     fn read(
         &self,
-        start: &Start,
+        harness: &str,
         session: &str,
+        directory: &Path,
         gives_up: &AtomicBool,
     ) -> Result<Option<SessionRead>> {
         let Ground {
@@ -462,12 +680,16 @@ impl Ground {
             archive,
             gives_up,
         };
-        readers.read_session(&here, &start.harness, session, &start.directory)
+        readers.read_session(&here, harness, session, directory)
     }
 }
 
+fn cannot_land(why: &str) -> String {
+    format!("The conversation cannot land there: {why}.")
+}
+
 /// `2 items`, or `1 item`.
-fn so_many(count: u64, of: &str) -> String {
+pub fn so_many(count: u64, of: &str) -> String {
     match count {
         1 => format!("1 {of}"),
         _ => format!("{count} {of}s"),

@@ -256,7 +256,7 @@ async fn converse(
     cwd: &Path,
     out: &mut dyn Write,
 ) -> Result<StopReason> {
-    let (session, mut events) = agent.new_session(cwd).await?;
+    let (session, mut events) = agent.new_session(cwd, None).await?;
     let mut page = Page {
         out,
         is_open: false,

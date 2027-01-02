@@ -60,9 +60,9 @@ pub struct Continued {
 /// `told`, or the trunk.
 ///
 /// On the branch that is shown it goes on in the session that is open there, if that is one of `harness`,
-/// whoever began it. A new session takes its place on a branch where no session is open: one that is new, was
-/// folded or has landed. Elsewhere it gets a new branch: what is on the trunk is shared, a deleted branch takes
-/// nothing, and to close another session's segment would shut out what that one still says. A new branch stands on the trunk as it is now.
+/// whoever began it. Otherwise it goes on there in a new session, whose first turn the server has stand under
+/// those of any session before it. Elsewhere it gets a new branch: what is on the trunk is shared, and a deleted
+/// branch takes nothing. A new branch stands on the trunk as it is now.
 pub fn ground(
     client: &Client,
     told: &api::Thread,
@@ -82,14 +82,13 @@ pub fn ground(
             Some(open) => continued(client, told, open, harness, limit)?,
             None => None,
         };
-        if open.is_none() || continues.is_some() {
-            let segment = open.map_or_else(SegmentId::new, |open| open.id);
-            return Ok(Ground {
-                landing: landing(branch.id, segment),
-                is_new: false,
-                continues,
-            });
-        }
+        let goes_on = open.filter(|_| continues.is_some());
+        let segment = goes_on.map_or_else(SegmentId::new, |open| open.id);
+        return Ok(Ground {
+            landing: landing(branch.id, segment),
+            is_new: false,
+            continues,
+        });
     }
     let branch = BranchId::new();
     let name = String::new();

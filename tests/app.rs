@@ -78,11 +78,13 @@ impl Sandbox {
         ai
     }
 
-    /// Starts an `ai server`, which can converse with the stand-in for Claude Code, [`CLAUDE`].
+    /// Starts an `ai server`, which can converse with the stand-ins for Claude Code and Codex.
     fn serve(&self) -> AiServer {
         let bin = self.root().join("bin");
         fs::create_dir_all(&bin).unwrap();
-        common::program(&bin.join("claude-agent-acp"), CLAUDE);
+        common::program(&bin.join("claude-agent-acp"), &stand_in(CLAUDE));
+        common::program(&bin.join("codex-acp"), &stand_in(CODEX));
+        common::program(&bin.join("codex"), "#!/bin/sh\n");
         let path = format!("{}:{}", bin.display(), common::path());
         let mut child = self
             .ai()
@@ -481,8 +483,12 @@ impl Server {
 
     /// The answer to the message `text` from the field of the page `tab`, which shows `thread`.
     fn send(&self, tab: &str, thread: ThreadId, text: &str) -> Answer {
+        self.send_to("claude", tab, thread, text)
+    }
+
+    fn send_to(&self, harness: &str, tab: &str, thread: ThreadId, text: &str) -> Answer {
         let message = json!({
-            "tab": tab, "thread": format!("/threads/{thread}"), "harness": "claude", "text": text,
+            "tab": tab, "thread": format!("/threads/{thread}"), "harness": harness, "text": text,
             "failure": {"run": "", "number": 0},
         });
         self.posted("/send", &message.to_string())
@@ -554,25 +560,53 @@ impl Stream {
     }
 }
 
-/// Speaks the Agent Client Protocol as the adapter of Claude Code does, and answers each message with it. It
-/// writes the session where Claude Code does, but nothing of a message with `silence`, to one with `half` its
-/// answer only before the next, and one with `otherwise` in other words. The turn of one with `slowly` ends
-/// once the home has a file `go`.
-const CLAUDE: &str = r#"#!/bin/sh
-key=s-$$ later=
+/// Where a stand-in keeps its sessions, and how it writes them: as Claude Code does.
+const CLAUDE: &str = r#"
+key=s-$$
 mkdir -p "$HOME/.claude/projects/all"
-take() {
-    IFS= read -r line || exit 0
-    id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
-}
-answer() { printf '{"jsonrpc":"2.0","id":"%s","result":%s}\n' "$id" "$1"; }
 write() {
     file="$HOME/.claude/projects/all/$key.jsonl"
     touch "$file"
     printf '{"type":"%s","uuid":"%s-%s","sessionId":"%s","cwd":"%s","timestamp":"%s","origin":{"kind":"human"},"message":{"role":"%s","content":[{"type":"text","text":"%s"}]}}\n' \
-        "$1" "$key" "$(wc -l <"$file")" "$key" "$PWD" "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" "$1" "$2" >>"$file"
+        "$1" "$key" "$(wc -l <"$file")" "$key" "$PWD" "$(now)" "$1" "$2" >>"$file"
 }
-take; answer '{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}'
+"#;
+
+/// And as Codex does.
+const CODEX: &str = r#"
+key=$(printf '0199c0de-0002-7000-8000-%012x' $$)
+mkdir -p "$HOME/.codex/sessions/2026/12/12"
+write() {
+    file="$HOME/.codex/sessions/2026/12/12/rollout-2026-12-12T10-00-00-$key.jsonl"
+    [ -e "$file" ] || printf '{"timestamp":"%s","ordinal":0,"type":"session_meta","payload":{"session_id":"%s","id":"%s","timestamp":"%s","cwd":"%s","originator":"codex-acp","cli_version":"0.177.3","source":"vscode","thread_source":"user","model_provider":"openai","base_instructions":{"text":"You are Codex."},"history_mode":"paginated"}}\n' \
+        "$(now)" "$key" "$key" "$(now)" "$PWD" >"$file"
+    count=$(wc -l <"$file")
+    case $1 in user) kind=user.text type=input_text ;; *) kind=unknown type=output_text ;; esac
+    printf '{"timestamp":"%s","ordinal":%s,"type":"response_item","payload":{"type":"message","id":"msg_%s","role":"%s","content":[{"type":"%s","text":"%s"}],"internal_chat_message_metadata_passthrough":{"turn_id":"turn-%s","content_item_kinds":["%s"],"content_item_metadata":[{"provenance":{"type":"%s"}}]}},"metadata":{"history_sequence":%s}}\n' \
+        "$(now)" "$count" "$count" "$1" "$type" "$2" "$count" "$kind" "$1" "$count" >>"$file"
+}
+"#;
+
+/// Speaks the Agent Client Protocol as the adapter of a harness does, and answers each message with it. It
+/// writes the session as `writes` says, but nothing of a message with `silence`, one with `tardy` only as it
+/// ends, to one with `half` its answer only before the next, and one with `otherwise` in other words. The turn of one with `slowly` ends once the
+/// home has a file `go`.
+fn stand_in(writes: &str) -> String {
+    format!("{SPEAKS}{writes}{CONVERSES}")
+}
+
+const SPEAKS: &str = r#"#!/bin/sh
+now() { date -u +%Y-%m-%dT%H:%M:%S.%NZ; }
+take() {
+    IFS= read -r line || { [ -z "$last" ] || { write user "$last"; write assistant "You said: $last"; }; exit 0; }
+    id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+}
+answer() { printf '{"jsonrpc":"2.0","id":"%s","result":%s}\n' "$id" "$1"; }
+"#;
+
+const CONVERSES: &str = r#"
+later= last=
+take; answer '{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"systemPrompt":{}}}}'
 take
 case $line in
     *session/resume*) key=$(printf '%s' "$line" | sed 's/.*"sessionId":"\([^"]*\)".*/\1/'); answer '{}' ;;
@@ -585,6 +619,7 @@ while take; do
     later=
     case $text in
         *silence*) ;;
+        *tardy*) last=$text ;;
         *slowly*)
             while [ -e "$HOME" ] && [ ! -e "$HOME/go" ]; do sleep 0.02; done
             write user "$text"; write assistant "You said: $text" ;;
@@ -1076,8 +1111,7 @@ fn branch(address: &Value) -> BranchId {
     id.parse().unwrap()
 }
 
-/// On a branch of its own, where a session of another harness is open on the one that the page shows, and later
-/// on that one.
+/// On a branch of its own, where the page shows the trunk, and later on that one.
 /// The page goes there, and has each turn from the thread once it is there.
 #[test]
 fn what_is_written_in_the_field_is_kept_in_its_thread() {
@@ -1085,6 +1119,7 @@ fn what_is_written_in_the_field_is_kept_in_its_thread() {
     let store = s.serve();
     let thread = store.thread(&s.id("kiln"), "main");
     let first = store.open(thread, s.say_in_codex());
+    store.land(thread, first);
     let server = Server::start(&s);
     let mut stream = server.stream("", &format!("/threads/{thread}"), 0);
     let tab = stream.tab();
@@ -1095,15 +1130,15 @@ fn what_is_written_in_the_field_is_kept_in_its_thread() {
     let sent = server.send(&tab, thread, "Fire it.");
     assert_eq!(sent.status, 200, "{}", sent.body);
     let lands: Value = serde_json::from_str(&sent.body).unwrap();
-    assert_eq!(branch(&lands["shown"]), first);
+    assert_eq!(lands["shown"], *format!("/threads/{thread}?branch=trunk"));
     let own = branch(&lands["show"]);
+    assert_ne!(own, first);
     assert_eq!(server.pick(&tab, 1, lands["show"].as_str().unwrap()), 204);
     let page = stream.until_is(|page| stored(page, "assistant", "You said: Fire it."));
     assert!(stored(&page, "user", "Fire it."), "{page}");
     // In place of what was under the thread.
     let live = stream.until("id=\"live\"");
     assert!(!live.contains("Fire it."), "{live}");
-    assert_eq!(store.of_branch(thread, first).len(), 1);
     assert_eq!(store.of_branch(thread, own), [1]);
 
     let sent = server.send(&tab, thread, "And glaze it.");
@@ -1121,6 +1156,90 @@ fn what_is_written_in_the_field_is_kept_in_its_thread() {
             "{page}"
         );
     }
+}
+
+/// The harness can be chosen while no turn runs, whichever wrote last. The turns of each stand one below the
+/// other, and of the conversations only the latest goes on.
+#[test]
+fn a_message_to_another_harness_goes_on_where_the_page_is() {
+    let s = Sandbox::full();
+    let store = s.serve();
+    let thread = store.thread(&s.id("kiln"), "main");
+    let first = store.open(thread, s.say_in_codex());
+    let server = Server::start(&s);
+    let address = format!("/threads/{thread}");
+    let (mut stream, tab, page) = opened(&server, &address);
+    assert!(page.contains("It listens on port 8000."), "{page}");
+    let conversation = || {
+        let all = store.client.conversations(LIMIT).unwrap();
+        assert_eq!(all.len(), 1, "{all:?}");
+        (all[0].id, all[0].harness.clone())
+    };
+
+    // The thread has nothing of this one, and still the session of Codex in its place.
+    assert_eq!(server.send(&tab, thread, "silence").status, 204);
+    stream.until("This turn is not kept in the thread.");
+    assert_eq!(store.of_branch(thread, first), [1]);
+    let with_claude = conversation();
+    assert_eq!(with_claude.1, "claude");
+    assert_eq!(server.send(&tab, thread, "Fire it slowly.").status, 204);
+    stream.until("You said: Fire it slowly.");
+    let (.., page) = opened(&server, &address);
+    assert!(!page.contains("aria-label=\"Harness\""), "{page}");
+    fs::write(s.root().join("home/go"), "").unwrap();
+    stream.until_is(|page| stored(page, "assistant", "You said: Fire it slowly."));
+    assert_eq!(store.of_branch(thread, first), [1, 1]);
+    assert_eq!(conversation(), with_claude);
+
+    let (.., page) = opened(&server, &address);
+    assert!(
+        page.contains("<option value=\"claude\" selected>"),
+        "{page}"
+    );
+    let sent = server.send_to("codex", &tab, thread, "And glaze it.");
+    assert_eq!((sent.status, &*sent.body), (204, ""));
+    stream.until_is(|page| stored(page, "assistant", "You said: And glaze it."));
+    assert_eq!(store.of_branch(thread, first), [1, 1, 1]);
+    assert_eq!(conversation().1, "codex");
+    let told = store.client.thread(thread, LIMIT).unwrap();
+    assert_eq!(told.branches.len(), 1);
+    let is_open = told.branches[0].stack.iter().map(|segment| segment.is_open);
+    assert_eq!(is_open.collect::<Vec<_>>(), [false, false, true]);
+
+    let (.., page) = opened(&server, &address);
+    assert!(page.contains("<option value=\"codex\" selected>"), "{page}");
+    let all = [
+        "It listens on port 8000.",
+        "You said: Fire it slowly.",
+        "You said: And glaze it.",
+    ];
+    let at = all.map(|text| {
+        assert_eq!(page.matches(text).count(), 1, "{page}");
+        page.find(text)
+    });
+    assert!(at.is_sorted(), "{page}");
+    assert!(!page.contains("The conversation ended"), "{page}");
+}
+
+/// Which session is open on the branch is then known only once the conversation before has ended.
+#[test]
+fn a_message_to_another_harness_goes_on_after_what_the_one_before_wrote_last() {
+    let s = Sandbox::full();
+    let store = s.serve();
+    let thread = store.thread(&s.id("kiln"), "main");
+    let first = store.open(thread, s.say_in_codex());
+    let server = Server::start(&s);
+    let (mut stream, tab, _) = opened(&server, &format!("/threads/{thread}"));
+    assert_eq!(server.send(&tab, thread, "A tardy one.").status, 204);
+    stream.until("This turn is not kept in the thread.");
+    assert_eq!(store.of_branch(thread, first), [1]);
+    let sent = server.send_to("codex", &tab, thread, "And glaze it.");
+    assert_eq!((sent.status, &*sent.body), (204, ""));
+    let page = stream.until_is(|page| {
+        page.contains("was not sent") || stored(page, "assistant", "You said: And glaze it.")
+    });
+    assert!(!page.contains("was not sent"), "{page}");
+    assert_eq!(store.of_branch(thread, first), [1, 1, 1]);
 }
 
 /// It says why, and it is there once, though the thread has its message.
@@ -1341,6 +1460,7 @@ fn a_branch_that_no_conversation_took_is_removed() {
     let store = s.serve();
     let thread = store.thread(&s.id("kiln"), "main");
     let first = store.open(thread, s.say_in_codex());
+    store.land(thread, first);
     let server = Server::start(&s);
     let address = format!("/threads/{thread}");
     let (mut stream, tab, _) = opened(&server, &address);
@@ -1353,14 +1473,14 @@ fn a_branch_that_no_conversation_took_is_removed() {
         let way = format!("data-{way}=\"{}\"", to.as_str().unwrap());
         assert!(failed.contains(&way), "{failed}");
     }
-    assert_eq!(branch(&lands["shown"]), first);
+    assert_eq!(lands["shown"], *format!("{address}?branch=trunk"));
     let branches = || {
         let told = store.client.thread(thread, LIMIT).unwrap();
         told.branches.iter().map(|b| b.id).collect::<Vec<_>>()
     };
     assert_eq!(branches(), [first]);
 
-    common::program(&claude, CLAUDE);
+    common::program(&claude, &stand_in(CLAUDE));
     let run = Regex::new("data-run=\"([^\"]*)\" data-number=\"([0-9]*)\"").unwrap();
     let known = run.captures(&failed).unwrap();
     let message = json!({
