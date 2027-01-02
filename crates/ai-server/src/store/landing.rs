@@ -1,24 +1,30 @@
 //! How the session of a conversation comes to be open on a branch: in the segment that its [`Landing`]
 //! names.
+//!
+//! A new session takes the place of the one that is open there. That one's turn ends, as the next turn of the
+//! branch begins; its segment takes in all that it said, and is ended by a fold. What it says after that
+//! reaches no thread.
 
-use ai_core::thread::State;
+use ai_core::thread::{Segment, State};
 use anyhow::Result;
 
-use super::{Store, ingest::session_of, model::Model};
+use super::{Store, do_and_record, ingest::session_of, model::Model};
 use crate::api::{
-    ConversationId, ItemId, NewSession, OnThread, OperationId, SessionId, ThreadOperation,
-    conversation::Landing,
+    ConversationId, HarnessOperation, ItemId, NewSession, OnThread, Operation, OperationId,
+    SessionId, ThreadOperation, TurnEnd, conversation::Landing,
 };
 
 impl Store {
     /// Why the session that `harness` names `key`, or a new one without a key, could not be opened as
-    /// `landing` says, if it could not. It changes nothing.
+    /// `landing` says, if it could not. A new one takes the place of the one that is open there. It changes
+    /// nothing.
     pub fn could_land(
         &self,
         landing: &Landing,
         harness: &str,
         key: Option<&str>,
     ) -> Result<Result<(), String>> {
+        let is_new = key.is_none();
         // A harness has no session of such a name.
         let key = key.map_or_else(|| ConversationId::new().to_string(), str::to_owned);
         let session = NewSession {
@@ -26,21 +32,41 @@ impl Store {
             harness: harness.to_owned(),
             key,
         };
-        self.read(|model| Ok(model.could_land(landing, session)))
+        self.read(|model| {
+            let before = model.open_on(landing).filter(|_| is_new);
+            Ok(model.could_land(landing, session, before.map(|its| its.id)))
+        })
     }
 
-    /// Opens the session as `landing` says, unless an open segment of that branch names it. Refused, it
-    /// changes nothing and says why.
-    pub fn land(&self, landing: &Landing, session: SessionId) -> Result<Result<(), String>> {
+    /// Opens the session as `landing` says, unless an open segment of that branch names it. Where the open
+    /// one names the session `before`, this one takes its place. Refused, it changes nothing and says why.
+    pub fn land(
+        &self,
+        landing: &Landing,
+        session: SessionId,
+        before: Option<SessionId>,
+    ) -> Result<Result<(), String>> {
         self.change(|change| {
             if change.model.has_landed(landing, session) {
                 return Ok(Ok(()));
             }
-            match change.model.is_free(landing, session) {
-                Ok(()) => change.thread(&opens(landing, session)),
-                refused => Ok(refused),
+            if let Err(why) = change.model.is_free(landing, session) {
+                return Ok(Err(why));
             }
+            let steps = change.model.opens(landing, session, before);
+            // Refused on the way, it would leave what was done before that.
+            if steps.len() > 1
+                && let Err(why) = change.model.on_a_copy(None, &steps)
+            {
+                return Ok(Err(why));
+            }
+            Ok(do_and_record(change, &steps)?.map_err(|refusal| refusal.error))
         })
+    }
+
+    /// The session that is open on the branch of `landing`.
+    pub fn open_on(&self, landing: &Landing) -> Result<Option<NewSession>> {
+        self.read(|model| Ok(model.open_on(landing)))
     }
 
     /// The items of each turn of a session, in their order.
@@ -49,27 +75,20 @@ impl Store {
     }
 }
 
-/// The operation that opens the session.
-fn opens(landing: &Landing, session: SessionId) -> ThreadOperation {
-    ThreadOperation {
-        id: OperationId::new(),
-        thread: landing.thread,
-        operation: OnThread::OpenSegment {
-            branch: landing.branch,
-            session,
-            segment: landing.segment,
-        },
-    }
-}
-
 impl Model {
+    fn open_segment(&self, landing: &Landing) -> Option<&Segment> {
+        let last = self.branch(landing.thread, landing.branch)?.stack.last();
+        last.filter(|its| its.state == State::Open)
+    }
+
+    fn open_on(&self, landing: &Landing) -> Option<NewSession> {
+        self.session(self.open_segment(landing)?.session_id)
+    }
+
     /// Whether the open segment of the branch names the session.
     fn has_landed(&self, landing: &Landing, session: SessionId) -> bool {
-        let Some(branch) = self.branch(landing.thread, landing.branch) else {
-            return false;
-        };
-        let last = branch.stack.last();
-        last.is_some_and(|its| its.state == State::Open && self.is(its.session_id, session))
+        let open = self.open_segment(landing);
+        open.is_some_and(|its| self.is(its.session_id, session))
     }
 
     /// Refuses a segment that is there already, which `ai_core` would refuse by its id alone.
@@ -83,13 +102,54 @@ impl Model {
         }
     }
 
+    /// The operations that open the session, one after another, in place of `before` if that is open there.
+    fn opens(
+        &self,
+        landing: &Landing,
+        session: SessionId,
+        before: Option<SessionId>,
+    ) -> Vec<Operation> {
+        let on_thread = |operation| {
+            Operation::Thread(ThreadOperation {
+                id: OperationId::new(),
+                thread: landing.thread,
+                operation,
+            })
+        };
+        let mut steps = Vec::new();
+        if let Some(before) = before
+            && let Some(open) = self.open_segment(landing)
+            && self.is(open.session_id, before)
+        {
+            if let Some(turn) = self.open_turn(before) {
+                let session = before;
+                steps.push(HarnessOperation::EndTurn(TurnEnd { session, turn }).into());
+            }
+            let segment = self.segment_id(open);
+            steps.push(on_thread(OnThread::Sync { segment }));
+            let branch = landing.branch;
+            steps.push(on_thread(OnThread::FoldBranch { branch }));
+        }
+        steps.push(on_thread(OnThread::OpenSegment {
+            branch: landing.branch,
+            session,
+            segment: landing.segment,
+        }));
+        steps
+    }
+
     /// Opens the session on a copy.
-    fn could_land(&self, landing: &Landing, session: NewSession) -> Result<(), String> {
+    fn could_land(
+        &self,
+        landing: &Landing,
+        session: NewSession,
+        before: Option<SessionId>,
+    ) -> Result<(), String> {
         let id = session.id;
         if self.has_landed(landing, id) {
             return Ok(());
         }
         self.is_free(landing, id)?;
-        self.on_a_copy(session, &opens(landing, id))
+        self.on_a_copy(Some(session), &self.opens(landing, id, before))
     }
 }

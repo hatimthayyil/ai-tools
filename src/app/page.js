@@ -307,12 +307,13 @@ const settle = () => {
     if (!text) return
     const draft = draftOf(field.dataset.thread)
     write(draft.text)
-    const choice = field.querySelector('select')
-    if (draft.harness && choice) choice.value = draft.harness
     if (least) field.style.setProperty('--least', `${least}px`)
     size = ''
     if (isClosed) close()
   }
+  // No merge changes the menu, and while the page was away a whole turn can have gone to the other harness.
+  const choice = field?.querySelector('select')
+  if (choice) choice.value = draftOf(field.dataset.thread).harness || field.querySelector('.through').dataset.harness
   // The thread may have another name by now.
   const name = document.querySelector('#title-bar .of')?.textContent
   const to = `Message to ${name}`
@@ -361,7 +362,7 @@ const submit = async () => {
   const message = typed.replace(/^\s*\n|\s+$/g, '')
   if (!message || draft.isAsking) return
   // The one that the page shows.
-  const harness = field.querySelector('select')?.value ?? field.querySelector('.harness-name').dataset.harness
+  const harness = field.querySelector('select')?.value ?? field.querySelector('.through').dataset.harness
   draft.isAsking = true
   const { isDone, isLost, said } = await ask('/send', { tab: tab.id, thread, harness, text: message, failure: draft.failure })
   draft.isAsking = false
@@ -377,6 +378,8 @@ const submit = async () => {
       setTall(false)
       goToEnd()
     } else draft.text = rest
+    // The conversation has it now, and another page may choose another.
+    if (draft.harness === harness) draft.harness = ''
   }
   if (isShown) giveBack()
 }

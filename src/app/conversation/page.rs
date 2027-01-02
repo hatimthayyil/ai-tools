@@ -189,14 +189,14 @@ fn failures(thread: &ThreadKey, field: &Field) -> Html {
     }
 }
 
-/// What the message goes through: the harness, which can be chosen until a conversation has started, and the
-/// folder in which it works.
+/// What the message goes through: the harness, which can be chosen while no turn runs, and the folder in which
+/// it works.
 fn through(thread: &ThreadKey, field: &Field) -> Html {
     let choice = format!("harness:{}", address::to(thread));
     html! {
-        div.through #message-through {
+        div.through #message-through data-harness=(field.harness.name()) {
             @if field.is_free {
-                // A choice that was made outlives a merge.
+                // A choice that was made outlives a merge. Without one, the script goes by `data-harness`.
                 select id=(choice) aria-label="Harness" data-ignore-morph {
                     @for h in HARNESSES {
                         option value=(h.name()) selected[h == field.harness] { (called(h)) }
@@ -204,7 +204,7 @@ fn through(thread: &ThreadKey, field: &Field) -> Html {
                 }
                 svg.choose viewBox="0 0 16 16" stroke-width="1.5" aria-hidden="true" { path d="m4 6 4 4 4-4" {} }
             } @else {
-                span.harness-name data-harness=(field.harness.name()) { (called(field.harness)) }
+                span.harness-name { (called(field.harness)) }
             }
             @if let Ok(place) = &field.place {
                 span.folder title=(place.directory.display()) { bdi { (pretty(&place.directory)) } }

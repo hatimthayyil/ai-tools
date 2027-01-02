@@ -36,7 +36,7 @@ use tokio::{
 
 use crate::{
     api::{
-        ConversationId, MessageId,
+        ConversationId, MessageId, NewSession,
         conversation::{
             self as api, Answer, Choice, End, Message, Outcome, Piece, Question, Sent, Start, What,
         },
@@ -134,13 +134,18 @@ impl Conversations {
         self.all.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts one, and tells of it once its session is open. It goes on when the future is dropped.
+    /// Starts one, and tells of it once its session is open. Once it has started, it goes on when the future is
+    /// dropped.
     pub(crate) async fn start(&self, start: Start) -> Result<api::Conversation, Error> {
         if !start.directory.is_absolute() {
             let error = format!("{} is not an absolute path.", start.directory.display());
             return Err(Error::Wrong(error));
         }
-        let conversation = self.started(start)?;
+        let open = match start.landing {
+            Some(landing) if start.session.is_none() => self.ground.open_on(landing).await,
+            _ => None,
+        };
+        let conversation = self.started(start, open)?;
         let opened = conversation.until(|inner| match &inner.phase {
             Phase::Starts => None,
             _ => Some(inner.session().and_then(|_| conversation.told(inner))),
@@ -148,8 +153,9 @@ impl Conversations {
         opened.await
     }
 
-    /// The conversation that `start` asks for, which may be one that it asked for before.
-    fn started(&self, start: Start) -> Result<Arc<Conversation>, Error> {
+    /// The conversation that `start` asks for, which may be one that it asked for before. If it has a new
+    /// session, that is to take the place of the session `open`.
+    fn started(&self, start: Start, open: Option<NewSession>) -> Result<Arc<Conversation>, Error> {
         let mut all = self.all();
         if all.is_closed {
             return Err(Error::Refused("The server is stopping.".into()));
@@ -191,6 +197,16 @@ impl Conversations {
                 let id = other.start.id;
                 let error = format!("The conversation {id} {what}, and has not ended.");
                 return Err(Error::Refused(error));
+            }
+            // That one may have been started without a landing.
+            if let Some(NewSession { harness, key, .. }) = open
+                && let Some(other) = all.conversations.iter().find(|c| c.holds(&harness, &key))
+            {
+                return Err(Error::Refused(format!(
+                    "The conversation {} has the session {key} of {harness}, which is open on the branch {}, \
+                     and has not ended.",
+                    other.start.id, landing.branch
+                )));
             }
         }
         let conversation = Arc::new(Conversation {
@@ -479,7 +495,7 @@ impl Conversation {
 
     /// Starts the harness and opens its session, which is given up after [`START`], and when the
     /// conversation is to end. An error is told once the harness has ended. Before the start of one that
-    /// lands, it is seen that it can, and the session that it continues is read.
+    /// lands, it is seen that it can, and the session that it continues or comes after is read.
     async fn open(
         &self,
         Harnesses(make): &Harnesses,
@@ -498,9 +514,9 @@ impl Conversation {
             let gives_up = self.gives_up.clone();
             select! {
                 ready = ground.make_ready(self.start.clone(), landing, gives_up) => {
-                    let items = ready?;
+                    let ready = ready?;
                     if let Some(progress) = &mut self.inner().progress {
-                        progress.goes_on_from(items);
+                        progress.goes_on_from(&ready);
                     }
                 }
                 () = self.closed() => {

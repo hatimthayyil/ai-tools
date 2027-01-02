@@ -5,8 +5,8 @@
 //! - `POST /send` brings a message. It lands in the thread, on the branch that the page shows, or on a new one
 //!   where that takes none ([`place`]). Then the answer names the new one, for the page to go to. The first
 //!   message starts the conversation, in the session that is open there or in a new one. So does one to
-//!   another branch than where the conversation lands, or where that lands no more: that one is ended first.
-//!   While a turn of it runs, no message is taken on any branch.
+//!   another harness or another branch than those of the conversation, or where that lands no more: that one
+//!   is ended first. While a turn of it runs, no message is taken on any branch.
 //! - `POST /answer` answers a question for permission.
 //! - `POST /stop` stops the turn that runs.
 //!
@@ -174,7 +174,7 @@ pub struct Field {
     /// Without it there is no field, and the error stands in its place.
     pub place: Result<Place, String>,
     harness: Harness,
-    /// Whether the harness can still be chosen.
+    /// Whether the harness can be chosen.
     is_free: bool,
     /// Whether a turn runs, or is to begin.
     is_in_turn: bool,
@@ -237,14 +237,9 @@ impl Held {
         offered.unwrap_or(HARNESSES[0])
     }
 
-    /// Why a message to `harness` from a page that shows the branch `shown` cannot be taken now, if it cannot.
-    /// `known` is the last failure that the page has.
-    fn takes(
-        &self,
-        harness: Harness,
-        known: &Known,
-        shown: Option<BranchId>,
-    ) -> Result<(), String> {
+    /// Why a message from a page that shows the branch `shown` cannot be taken now, if it cannot. `known` is
+    /// the last failure that the page has.
+    fn takes(&self, known: &Known, shown: Option<BranchId>) -> Result<(), String> {
         self.place.as_ref()?;
         if self.is_in_turn() {
             return Err(match self.goes_on(shown) {
@@ -260,12 +255,6 @@ impl Held {
             // The page would not get back what failed.
             return Err("The message before it was not sent, and neither was this one.".into());
         }
-        if self.goes_on(shown) && self.harness != harness {
-            return Err(format!(
-                "The conversation goes on with {}. The message was not sent.",
-                page::called(self.harness)
-            ));
-        }
         Ok(())
     }
 
@@ -280,12 +269,12 @@ impl Held {
 
     /// The message field on a page that shows the branch `shown`. A conversation on another says nothing of it.
     fn field(&self, shown: Option<BranchId>) -> Field {
-        let goes_on = self.goes_on(shown);
+        let is_in_turn = self.goes_on(shown) && self.is_in_turn();
         Field {
             place: self.place.clone(),
             harness: self.harness,
-            is_free: !goes_on,
-            is_in_turn: goes_on && self.is_in_turn(),
+            is_free: !is_in_turn,
+            is_in_turn,
             failures: self.failures.clone(),
         }
     }
@@ -317,19 +306,18 @@ impl Held {
     }
 
     /// Whether what is said in the conversation that goes on still gets into the thread, which is as `told`:
-    /// its segment is open, or can be opened still.
+    /// its segment is open, or can be opened still, also where that of another session is.
     fn lands(&self, told: &api::Thread) -> bool {
         let Some(landing) = self.landing else {
             return false;
         };
         let branch = told.branches.iter().find(|b| b.id == landing.branch);
-        let open = branch.map(|b| b.stack.last().filter(|last| last.is_open));
-        match open {
-            // It was deleted.
-            None => false,
-            Some(Some(open)) => open.id == landing.segment,
-            Some(None) => segments(told).all(|s| s.id != landing.segment),
-        }
+        // It may have been deleted.
+        branch.is_some_and(|branch| {
+            let last = branch.stack.last();
+            last.is_some_and(|last| last.is_open && last.id == landing.segment)
+                || segments(told).all(|s| s.id != landing.segment)
+        })
     }
 
     /// The conversation has ended, and no event comes any more. What it is not known of then goes back to
@@ -487,8 +475,8 @@ impl Conversations {
     }
 
     /// Where the conversation is to land that a message to `harness` begins, for which this can make a branch;
-    /// `None` where one goes on that lands on the branch `shown`. Any other is ended first. An error says why
-    /// no message is taken.
+    /// `None` where one with that harness goes on that lands on the branch `shown`. Any other is ended first. An
+    /// error says why no message is taken.
     fn ground(
         &self,
         thread: &ThreadKey,
@@ -500,25 +488,32 @@ impl Conversations {
         let phase = {
             let inner = self.inner();
             let held = inner.threads.get(thread).ok_or(NOT_OPEN)?;
-            held.takes(harness, known, shown)?;
+            held.takes(known, shown)?;
             held.phase
         };
         let found = || {
             let client = client()?;
-            let told = client.thread(thread.0.parse()?, ANSWER)?;
+            let mut told = client.thread(thread.0.parse()?, ANSWER)?;
             if let Phase::Lives(id) | Phase::Starts(id) = phase {
                 let inner = self.inner();
-                let held = inner.threads.get(thread);
-                if held.is_some_and(|held| held.goes_on(shown) && held.lands(&told)) {
-                    return Ok(None);
+                if let Some(held) = inner.threads.get(thread) {
+                    // Another page may have sent a message meanwhile, whose turn is not to be ended.
+                    if let Err(why) = held.takes(known, shown) {
+                        return Ok(Err(why));
+                    }
+                    if held.goes_on(shown) && held.harness == harness && held.lands(&told) {
+                        return Ok(Ok(None));
+                    }
                 }
                 drop(inner);
                 self.end_and_wait(thread, &client, id)?;
+                // What its harness wrote last can have landed only now, in the place of another session.
+                told = client.thread(told.id, ANSWER)?;
             }
             let ground = place::ground(&client, &told, shown, harness, ANSWER)?;
-            anyhow::Ok(Some(ground))
+            anyhow::Ok(Ok(Some(ground)))
         };
-        found().map_err(|e| format!("The message was not sent. {}", error::line(&e)))
+        found().map_err(|e| format!("The message was not sent. {}", error::line(&e)))?
     }
 
     /// Ends the conversation `id` of `thread`, and waits until that was told.
@@ -561,13 +556,19 @@ impl Conversations {
                 return Err("ai app is stopping. The message was not sent.".into());
             }
             let held = inner.threads.get_mut(thread).ok_or(NOT_OPEN)?;
-            held.takes(harness, known, shown)?;
+            held.takes(known, shown)?;
             let directory = held.place.as_ref()?.directory.clone();
             let phase = held.phase;
             if phase != Phase::None && !held.goes_on(shown) {
                 let why = "Another page has just written to another branch of this thread. The message was \
                            not sent.";
                 return Err(why.into());
+            }
+            if phase != Phase::None && held.harness != harness {
+                return Err(format!(
+                    "Another page has just written to {} in this thread. The message was not sent.",
+                    page::called(held.harness)
+                ));
             }
             let mut begins = None;
             let mut started = None;
@@ -1056,17 +1057,78 @@ fn refuse(why: String) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use ai_server::{
+        Snapshots,
+        api::{OnThread, Operation, OperationId, ProjectId, SegmentId, ThreadId, ThreadOperation},
+        summaries::Setup,
+    };
     use axum::{
         body::Body,
         http::header::{CONTENT_TYPE, COOKIE, HOST, LOCATION, ORIGIN, SET_COOKIE},
     };
     use serde_json::json;
     use tempfile::TempDir;
+    use tokio::sync::mpsc::unbounded_channel;
     use tower::ServiceExt;
 
     use crate::app::{guard::Guard, router};
 
     use super::*;
+
+    /// Two pages show a branch where no turn runs. The one sends a message to another harness, and while the
+    /// thread is fetched for it, the turn of the other's begins.
+    #[test]
+    fn a_turn_that_begins_meanwhile_is_not_ended() {
+        let dir = TempDir::new().unwrap();
+        let homes = Homes::at(dir.path());
+        let snapshots = Snapshots {
+            folder: dir.path().join("export"),
+            every: Duration::from_secs(24 * 60 * 60),
+        };
+        let started = ai_server::server::start(&homes.machine, "1.0.0", snapshots, Setup::none());
+        let _server = started.unwrap();
+        let client = Client::new(&homes.machine).unwrap();
+        let (id, branch) = (ThreadId::new(), BranchId::new());
+        let new = OnThread::NewThread {
+            name: "kiln".into(),
+            project: ProjectId::new(),
+        };
+        let name = String::new();
+        let operations = [new, OnThread::StartBranch { branch, name }].map(|operation| {
+            Operation::Thread(ThreadOperation {
+                id: OperationId::new(),
+                thread: id,
+                operation,
+            })
+        });
+        client.operate(operations.into(), ANSWER).unwrap();
+
+        let (news, said) = (watch::channel(()).0, unbounded_channel().0);
+        let all = Conversations::new(homes, news, said, None);
+        let thread = ThreadKey(id.to_string());
+        let mut held = Held::new(Ok(Place {
+            harness: Harness::Claude,
+            directory: dir.path().into(),
+        }));
+        held.phase = Phase::Lives(ConversationId::new());
+        held.landing = Some(Landing {
+            thread: id,
+            branch,
+            segment: SegmentId::new(),
+        });
+        all.inner().threads.insert(thread.clone(), held);
+        let known = Known {
+            run: String::new(),
+            number: 0,
+        };
+        let other_sends = || {
+            all.change(&thread, |held| held.runs = true);
+            Ok(client)
+        };
+        let ground = all.ground(&thread, Harness::Codex, &known, Some(branch), other_sends);
+        let why = ground.err().expect("the message is refused");
+        assert_eq!(why, "A turn is running. The message was not sent.");
+    }
 
     /// A request that the page did not make, or that does not bring the cookie, drives no harness. Inside a
     /// session of a harness none does.

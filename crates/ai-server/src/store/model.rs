@@ -391,17 +391,19 @@ impl Model {
         turns.map(of).collect()
     }
 
-    /// Whether an operation would be done once `session` has begun, or why not. It is tried on a copy of
-    /// what the operations look at, which takes a while where the store is large.
+    /// Whether `operations` would be done, one after another, or why not; `begins` is a session that begins
+    /// before them, unless it is there. They are tried on a copy of what they look at, which takes a while
+    /// where the store is large.
     pub fn on_a_copy(
         &self,
-        session: api::NewSession,
-        operation: &ThreadOperation,
+        begins: Option<api::NewSession>,
+        operations: &[api::Operation],
     ) -> Result<(), String> {
         let mut copy = Model {
             ids: self.ids.clone(),
             sessions: self.sessions.clone(),
             threads: self.threads.clone(),
+            project_names: self.project_names.clone(),
             ..Model::default()
         };
         // No record is made, so it is never looked up.
@@ -409,11 +411,15 @@ impl Model {
             device: 0,
             sequence_number: 0,
         };
-        if copy.ids.known(session.id).is_none() {
+        if let Some(session) = begins.filter(|its| copy.ids.known(its.id).is_none()) {
             let begin = HarnessOperation::<api::Content>::BeginSession(session);
             copy.harness(&begin, at)?;
         }
-        copy.thread(operation, at).map(|_| ())
+        operations.iter().try_for_each(|operation| match operation {
+            api::Operation::Harness(operation) => copy.harness(operation, at),
+            api::Operation::Thread(operation) => copy.thread(operation, at).map(|_| ()),
+            api::Operation::NameProject(operation) => copy.name_project(operation, at).map(|_| ()),
+        })
     }
 
     /// Does what a harness did, which the record at `at` says. Refused, it changes nothing and says why.
@@ -708,6 +714,20 @@ impl Model {
                 words.collect::<Vec<_>>().join(" ")
             }
         }
+    }
+
+    /// The session with this number, as it began.
+    pub fn session(&self, id: Id) -> Option<api::NewSession> {
+        let session = self.sessions.get(id)?;
+        Some(api::NewSession {
+            id: self.ids.of(id),
+            harness: session.harness.clone(),
+            key: session.key.clone(),
+        })
+    }
+
+    pub fn segment_id(&self, segment: &Segment) -> api::SegmentId {
+        self.ids.of(segment.id)
     }
 
     /// The harness of a session, and the harness's own id of it.
