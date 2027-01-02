@@ -87,7 +87,7 @@ impl Text {
                 api::Marker::Compaction => Marker::Compaction,
                 api::Marker::Summary => Marker::Summary,
                 api::Marker::Interrupt => Marker::Interrupt,
-                api::Marker::Failed { error } => Marker::Failed(error.clone()),
+                api::Marker::Failed { error, .. } => Marker::Failed(error.clone()),
             }),
             Says::ToolCall { .. } | Says::ToolResult { .. } | Says::Unknown => return None,
         })
@@ -162,14 +162,16 @@ pub fn of<'a>(
 }
 
 /// Whether the thread that ends with `items`, newest first, ends in the middle of work: it goes on after a
-/// message and after a tool call, and is done after the assistant's words. What cannot be told and a compaction
-/// say nothing of it, so what stands before them does.
+/// message and after a tool call, and is done after the assistant's words and after a failed run, unless the
+/// turn goes on after that. What cannot be told and a compaction say nothing of it, so what stands before them
+/// does.
 pub fn is_working<'a>(items: impl IntoIterator<Item = &'a ToldItem>) -> bool {
     let says = items.into_iter().find_map(|item| match &item.says {
         Says::User { .. } | Says::Agent { .. } => Some(true),
         Says::ToolCall { .. } | Says::ToolResult { .. } => Some(true),
         Says::Assistant { .. } => Some(false),
-        Says::Marker(api::Marker::Interrupt | api::Marker::Failed { .. }) => Some(false),
+        Says::Marker(api::Marker::Interrupt) => Some(false),
+        Says::Marker(api::Marker::Failed { goes_on, .. }) => Some(*goes_on),
         Says::Marker(api::Marker::Compaction | api::Marker::Summary) | Says::Unknown => None,
     });
     says.unwrap_or(false)
@@ -265,6 +267,9 @@ mod tests {
             "call" => json!({"kind": "tool-call", "call": "c", "name": "Bash", "input": {}}),
             "interrupt" | "compaction" => json!({"kind": "marker", "marker": kind}),
             "unknown" => json!({"kind": "unknown"}),
+            "failed" | "failed in passing" => json!({
+                "kind": "marker", "marker": "failed", "error": "", "goes_on": kind != "failed",
+            }),
             _ => json!({"kind": kind, "text": ""}),
         };
         for (kinds, expected) in [
@@ -272,6 +277,9 @@ mod tests {
             (&["user", "assistant"], false),
             (&["user", "assistant", "call"], true),
             (&["user", "call", "interrupt"], false),
+            (&["user", "call", "failed"], false),
+            (&["user", "call", "failed in passing"], true),
+            (&["user", "call", "failed in passing", "assistant"], false),
             (&["user", "assistant", "unknown", "compaction"], false),
             (&["user", "call", "unknown"], true),
             (&["unknown"], false),

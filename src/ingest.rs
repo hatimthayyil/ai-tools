@@ -130,6 +130,8 @@ impl Ingests for Asked<'_> {
 
 /// What the server asks of an entry of the file of `harness`'s session `key`.
 fn entry(harness: Harness, key: &str, entry: model::Entry) -> Entry {
+    // Of a failed run. Pi's file tells the end of no turn, so there it is not known to go on.
+    let goes_on = matches!(harness, Harness::Claude) && !entry.ends_turn();
     Entry {
         offset: entry.offset,
         id: entry.id.map(|id| match harness {
@@ -161,7 +163,7 @@ fn entry(harness: Harness, key: &str, entry: model::Entry) -> Entry {
                     mark: part.mark,
                     opens: matches!(&part.what, What::Read { kind, .. } if kind.opens()),
                     says: match part.what {
-                        What::Read { kind, .. } => told(harness, kind),
+                        What::Read { kind, .. } => told(harness, kind, goes_on),
                         What::Unknown => api::Says::Unknown,
                     },
                 })
@@ -171,8 +173,9 @@ fn entry(harness: Harness, key: &str, entry: model::Entry) -> Entry {
     }
 }
 
-/// What a part of an entry says, as the server tells it.
-fn told(harness: Harness, kind: Kind) -> api::Says {
+/// What a part of an entry says, as the server tells it. If that is that the run failed, `goes_on` is whether
+/// the turn does.
+fn told(harness: Harness, kind: Kind, goes_on: bool) -> api::Says {
     match kind {
         Kind::User(text) => api::Says::User { text },
         Kind::Work { from, text } => {
@@ -206,7 +209,7 @@ fn told(harness: Harness, kind: Kind) -> api::Says {
             Marker::Compaction => api::Marker::Compaction,
             Marker::Summary => api::Marker::Summary,
             Marker::Interrupt => api::Marker::Interrupt,
-            Marker::Failed(error) => api::Marker::Failed { error },
+            Marker::Failed(error) => api::Marker::Failed { error, goes_on },
         }),
     }
 }
@@ -501,6 +504,8 @@ fn read_files(
 mod tests {
     use std::cell::RefCell;
 
+    use serde_json::json;
+
     use super::*;
 
     /// Notes each file that it is given, and reads it up to its last whole line.
@@ -521,6 +526,34 @@ mod tests {
                 to: text.rfind('\n').map_or(0, |at| at as u64 + 1),
                 ..Ingested::default()
             })
+        }
+    }
+
+    /// Claude Code lets the tool run that the model called before the error. Pi tells the end of no turn.
+    #[test]
+    fn a_turn_goes_on_after_a_failed_run_only_where_the_reader_finds_no_end_of_it() {
+        let claude = |stop: &str| {
+            json!({"type": "assistant", "uuid": "e1", "timestamp": "2026-12-01T10:00:00Z",
+                "isApiErrorMessage": true, "message": {"model": "<synthetic>", "stop_reason": stop,
+                "content": [{"type": "text", "text": "Overloaded."}]}})
+        };
+        let pi = json!({"type": "message", "id": "0a1b2c3d", "parentId": null,
+            "timestamp": "2026-12-01T10:00:00Z", "message": {"role": "assistant", "content": [],
+            "stopReason": "error", "errorMessage": "Overloaded."}});
+        for (harness, line, expected) in [
+            ("claude", claude("tool_use"), true),
+            ("claude", claude("stop_sequence"), false),
+            ("pi", pi, false),
+        ] {
+            let line = format!("{line}\n");
+            let entries = Adapters.read(harness, "s-1", b"", line.as_bytes(), 0);
+            let says: Vec<_> = (entries.unwrap().into_iter())
+                .flat_map(|entry| entry.parts)
+                .map(|part| serde_json::to_value(part.says).unwrap())
+                .collect();
+            let failed = json!({"kind": "marker", "marker": "failed", "error": "Overloaded.",
+                "goes_on": expected});
+            assert_eq!(says, [failed], "{line}");
         }
     }
 

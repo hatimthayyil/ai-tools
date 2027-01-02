@@ -136,6 +136,9 @@ pub enum Marker {
     Failed {
         /// What the harness wrote of it, which may be nothing.
         error: String,
+        /// The harness tells that the turn goes on all the same, as where a tool still runs.
+        #[serde(default)]
+        goes_on: bool,
     },
 }
 
