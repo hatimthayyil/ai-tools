@@ -179,7 +179,7 @@ fn told(harness: Harness, kind: Kind, goes_on: bool) -> api::Says {
     match kind {
         Kind::User(text) => api::Says::User { text },
         Kind::Work { from, text } => {
-            let opened = harness.adapter().open(&text);
+            let opened = harness.adapter().open(&from, &text);
             api::Says::Agent {
                 from,
                 text: opened.body,

@@ -35,7 +35,7 @@ use crate::{
 };
 
 /// What stands for content only the model's provider can read.
-const ENCRYPTED: &str = "[encrypted]";
+pub(super) const ENCRYPTED: &str = "[encrypted]";
 
 /// What stands for a message the assistant sent the user, of which Codex kept no text.
 const UNAVAILABLE: &str = "[unavailable]";

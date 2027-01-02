@@ -102,6 +102,7 @@ pub struct Reports {
 
 /// What a report can say that it is from.
 struct Sender {
+    harness: String,
     kind: String,
     description: String,
     sidethread: Id,
@@ -129,6 +130,7 @@ impl Reports {
             Of::Subagent {
                 kind, description, ..
             } => Some(Sender {
+                harness: stream.harness.clone(),
                 kind: kind.clone(),
                 description: description.clone(),
                 sidethread: stream.sidethread_id(),
@@ -176,7 +178,7 @@ impl Reports {
     }
 
     /// The item that sent `report`, which is in `stream`. None for a message that is not a subagent's. It
-    /// is, of the items that were said before the report, the first that is found:
+    /// is, of the items that subagents of the report's harness said before it, the first that is found:
     ///
     /// - the last one that says the same words, if one sidethread alone says them;
     /// - the last one of the sidethread that the report names by its description, if it is the only one;
@@ -187,10 +189,15 @@ impl Reports {
             return Ok(None);
         };
         let words = match report.id.harness.parse::<Harness>() {
-            Ok(harness) => plain(&harness.adapter().open(text).body),
+            Ok(harness) => plain(&harness.adapter().open(from, text).body),
             Err(_) => plain(text),
         };
-        let can_send = |sent: &Sent| sent.stream != stream && sent.ts <= report.ts;
+        // A harness brings the reports of its own subagents alone, though another's can say the same words.
+        let is_of_harness = |sender: &Sender| sender.harness == report.id.harness;
+        let can_send = |sent: &Sent| {
+            let sender = self.subagents[sent.stream].as_ref();
+            sent.stream != stream && sent.ts <= report.ts && sender.is_some_and(is_of_harness)
+        };
         let same = self.words.get(&sum(&words)).into_iter().flatten().copied();
         if let Some(sent) = only(same.filter(can_send)) {
             return Ok(Some(sent));
@@ -215,7 +222,9 @@ impl Reports {
         let ending = ending.map(|&(sent, ..)| sent);
         match only(ending.filter(can_send)) {
             Some(sent) => Ok(Some(sent)),
-            None if self.subagents.iter().flatten().any(is_named) => Err(Unclear),
+            None if (self.subagents.iter().flatten()).any(|s| is_of_harness(s) && is_named(s)) => {
+                Err(Unclear)
+            }
             None => Ok(None),
         }
     }
@@ -227,4 +236,74 @@ fn only(items: impl Iterator<Item = Sent>) -> Option<Sent> {
     let last = items.last().copied()?;
     let is_one = items.iter().all(|sent| sent.stream == last.stream);
     is_one.then_some(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::thread::model::SourceId;
+
+    fn item(harness: &str, entry: &str, kind: Kind) -> Item {
+        Item {
+            id: SourceId {
+                harness: harness.into(),
+                session: "s".into(),
+                entry: entry.into(),
+            },
+            parent: None,
+            ts: Timestamp::UNIX_EPOCH,
+            kind,
+            ends_turn: false,
+        }
+    }
+
+    /// The reports of a session, the stream 0, and of a subagent of each of `harnesses`, all described as
+    /// `description`.
+    fn reports(harnesses: &[&str], description: &str) -> Reports {
+        let subagent = |harness: &&str| {
+            Some(Sender {
+                harness: (*harness).into(),
+                kind: String::new(),
+                description: description.into(),
+                sidethread: id("sidethread", &[harness]),
+            })
+        };
+        Reports {
+            subagents: [None]
+                .into_iter()
+                .chain(harnesses.iter().map(subagent))
+                .collect(),
+            said: BTreeMap::new(),
+            words: HashMap::new(),
+            hand_backs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_report_is_unclear_only_where_it_names_a_subagent_of_its_own_harness() {
+        let reports = reports(&["claude"], "kiln");
+        let report = |harness: &str| {
+            let (from, text) = ("kiln".into(), "The kiln is cold.".into());
+            reports.sender(0, &item(harness, "c", Kind::Work { from, text }))
+        };
+        assert!(matches!(report("claude"), Err(Unclear)));
+        assert!(matches!(report("codex"), Ok(None)), "not a subagent's");
+    }
+
+    /// The store has no subagent of Codex's yet. The words of one are to be found once it has.
+    #[test]
+    fn a_report_in_an_envelope_is_of_the_subagent_that_said_its_words() {
+        let mut reports = reports(&["claude", "codex"], "");
+        let words = || Kind::Text("The kiln is cold.".into());
+        reports.said(1, &item("claude", "a", words()));
+        reports.said(2, &item("codex", "b", words()));
+        let text = "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/kiln\nPayload:\n\
+                    The kiln is cold.";
+        let report = Kind::Work {
+            from: "/root/kiln".into(),
+            text: text.into(),
+        };
+        let sent = reports.sender(0, &item("codex", "c", report));
+        assert!(matches!(sent, Ok(Some(Sent { stream: 2, .. }))));
+    }
 }

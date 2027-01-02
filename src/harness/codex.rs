@@ -5,6 +5,7 @@
 //! outside its sandbox ([`rules`]).
 
 mod entries;
+mod frame;
 mod read;
 pub(crate) mod rules;
 
@@ -173,9 +174,9 @@ impl Adapter for Codex {
         })
     }
 
-    /// Whole: ai knows of nothing that Codex puts around one.
-    fn open(&self, message: &str) -> Framed {
-        Framed::bare(message)
+    /// The words stand in an envelope of Codex's, [`frame`].
+    fn open(&self, from: &str, message: &str) -> Framed {
+        frame::open(from, message)
     }
 }
 

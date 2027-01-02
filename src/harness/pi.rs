@@ -152,7 +152,7 @@ impl Adapter for Pi {
     }
 
     /// Whole: ai knows of nothing that Pi puts around one.
-    fn open(&self, message: &str) -> Framed {
+    fn open(&self, _: &str, message: &str) -> Framed {
         Framed::bare(message)
     }
 }

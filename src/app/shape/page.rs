@@ -429,7 +429,8 @@ impl<'r> Shown<'r> {
                 said::message(&html! { "You" }, None, &markdown::typed(t)),
             ),
             Some((Says::Words(Kind::Work { from, text }), harness)) => {
-                let framed = harness.map_or_else(|| Framed::bare(text), |h| h.adapter().open(text));
+                let framed =
+                    harness.map_or_else(|| Framed::bare(text), |h| h.adapter().open(from, text));
                 let who = html! { "Agent: " span dir="auto" { (from) } };
                 let text = markdown::html(&framed.body);
                 (

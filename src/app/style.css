@@ -1167,6 +1167,7 @@
       margin-block: 0.2rem 0.4rem;
       overflow-wrap: anywhere;
       padding-block: 0.3rem;
+      white-space: pre-line;
     }
   }
 

@@ -193,8 +193,8 @@ pub trait Adapter {
     fn began_in(&self, lines: &[u8]) -> Option<PathBuf>;
 
     /// Tells the words of another agent from what the harness put around them in `message`, a message
-    /// from an agent as the store keeps it. A reader wants the words; the rest is for the model.
-    fn open(&self, message: &str) -> Framed;
+    /// from the agent `from` as the store keeps it. A reader wants the words; the rest is for the model.
+    fn open(&self, from: &str, message: &str) -> Framed;
 }
 
 /// A message from another agent, opened by the harness that brought it ([`Adapter::open`]).
