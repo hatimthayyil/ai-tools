@@ -11,7 +11,7 @@ use std::{
 
 use ai_core::thread::{
     Address, Branch, Id, Item, Place, RULES_VERSION, Refused, Segment, Sessions, Sidethread, State,
-    Thread, Turn, TurnAddress, address_of_branch, address_of_sidethread, own_turns_of,
+    Thread, Turn, TurnAddress, address_of_branch, address_of_sidethread, own_turns_of, turns_of,
     turns_on_trunk,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -386,7 +386,28 @@ impl Model {
     /// The items of each turn of a session, in their order.
     pub fn items_of(&self, session: api::SessionId) -> Vec<Vec<api::ItemId>> {
         let session = self.ids.known(session).and_then(|id| self.sessions.get(id));
-        let turns = session.into_iter().flat_map(|session| &session.turns);
+        self.items_of_each(session.into_iter().flat_map(|session| &session.turns))
+    }
+
+    /// The items of each turn of the trunk up to the base of a branch, or up to its tip for a branch that is to
+    /// be folded, and then of the branch, in their order. `None` if the thread has no such branch.
+    pub fn items_on(
+        &self,
+        thread: ThreadId,
+        branch: api::BranchId,
+        is_to_fold: bool,
+    ) -> Option<Vec<Vec<api::ItemId>>> {
+        let branch = self.branch(thread, branch)?;
+        let trunk = &self.threads.get(&self.ids.known(thread)?)?.thread.trunk;
+        let base = match is_to_fold {
+            true => trunk.len(),
+            false => branch.base,
+        };
+        let below = trunk.iter().take(base).map(|landed| &landed.segment);
+        Some(self.items_of_each(turns_of(below.chain(&branch.stack))))
+    }
+
+    fn items_of_each<'a>(&self, turns: impl Iterator<Item = &'a Turn>) -> Vec<Vec<api::ItemId>> {
         let of = |turn: &Turn| turn.items.iter().map(|item| self.ids.of(item.id)).collect();
         turns.map(of).collect()
     }

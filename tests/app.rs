@@ -606,7 +606,7 @@ answer() { printf '{"jsonrpc":"2.0","id":"%s","result":%s}\n' "$id" "$1"; }
 
 const CONVERSES: &str = r#"
 later= last=
-take; answer '{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}'
+take; answer '{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"systemPrompt":{}}}}'
 take
 case $line in
     *session/resume*) key=$(printf '%s' "$line" | sed 's/.*"sessionId":"\([^"]*\)".*/\1/'); answer '{}' ;;

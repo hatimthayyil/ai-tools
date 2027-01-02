@@ -16,7 +16,7 @@ use agent_client_protocol::{
         ConnectionTo,
         schema::{
             Implementation, InitializeRequest, InitializeResponse, NewSessionRequest,
-            ResumeSessionRequest, SessionId,
+            ResumeSessionRequest, SessionId, SystemPrompt,
         },
     },
 };
@@ -135,10 +135,22 @@ impl Agent {
         &self.declared
     }
 
-    /// Opens a new session that works in `dir`, an absolute path, and gives it no MCP servers. It has no time
+    /// Opens a new session that works in `dir`, an absolute path, and gives it no MCP servers. `told` is what
+    /// the agent adds to its own instructions for the session: its system prompt, which is no message of the
+    /// user's. It is an error if it is given and the agent does not declare that it takes one. It has no time
     /// limit, and an agent may never answer: the caller sets one, and may drop the future at any time.
-    pub async fn new_session(&self, dir: impl Into<PathBuf>) -> Result<(Session, Events), Error> {
-        let request = NewSessionRequest::new(dir);
+    pub async fn new_session(
+        &self,
+        dir: impl Into<PathBuf>,
+        told: Option<String>,
+    ) -> Result<(Session, Events), Error> {
+        let can = &self.declared.agent_capabilities.session_capabilities;
+        if told.is_some() && can.system_prompt.is_none() {
+            return Err(Error::NoSystemPrompt);
+        }
+        // It is appended, which every agent that takes one can.
+        let told = told.map(|text| SystemPrompt::new(vec![text.into()]));
+        let request = NewSessionRequest::new(dir).system_prompt(told);
         self.open("session/new", request, |answer| answer.session_id)
             .await
     }

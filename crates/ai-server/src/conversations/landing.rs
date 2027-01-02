@@ -7,6 +7,7 @@
 //! other. The files of that one are read to their end before it does, as what it says later reaches no thread.
 
 use std::{
+    collections::HashSet,
     path::Path,
     sync::{
         Arc,
@@ -16,7 +17,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use super::Error;
+use super::{Error, earlier};
 use crate::{
     api::{
         self, ItemId, MessageId, NewSession, Says, SessionId,
@@ -53,7 +54,9 @@ pub struct Progress {
     has_landed: bool,
     /// The session that was open there as the conversation started, whose place a new one takes.
     before: Option<SessionId>,
-    /// What is to be told of that one with the next turn that is kept.
+    /// The items before a new session that there were as it was told of them.
+    known: Arc<HashSet<ItemId>>,
+    /// What is to be told of those before it with the next turn that is kept.
     of_before: Vec<String>,
 }
 
@@ -97,6 +100,7 @@ pub struct Wanted {
     heard: Heard,
     has_landed: bool,
     before: Option<SessionId>,
+    known: Arc<HashSet<ItemId>>,
     /// Set where the read is to be given up, which it is before its next piece.
     gives_up: Arc<AtomicBool>,
     /// How many turns had ended.
@@ -114,7 +118,8 @@ pub struct Brought {
     session: Result<(), String>,
     /// Why files that go with the session were not read.
     left_out: Vec<String>,
-    /// Why not all that the session before it may have said is in the thread, where this read took its place.
+    /// Why not all that the session before it may have said is in the thread, and what is there that the session
+    /// was not told, where this read took the place of that one.
     of_before: Vec<String>,
 }
 
@@ -125,11 +130,17 @@ pub struct Ready {
     pub items: usize,
     /// The session whose place a new one is to take.
     pub before: Option<SessionId>,
+    /// What a new session is told of the turns before it.
+    pub earlier: Option<String>,
+    /// The items of those turns.
+    pub known: Arc<HashSet<ItemId>>,
 }
 
 /// The session whose place a new one takes, read to its end.
 struct Before {
     session: SessionId,
+    /// `fake session s1`.
+    name: String,
     /// Why not all that it may have said is in the thread.
     left_out: Vec<String>,
 }
@@ -144,6 +155,7 @@ impl Progress {
             aside: 0,
             has_landed: false,
             before: None,
+            known: Arc::default(),
             of_before: Vec::new(),
         }
     }
@@ -153,6 +165,7 @@ impl Progress {
         self.items = ready.items;
         self.heard.next = ready.items;
         self.before = ready.before;
+        self.known = ready.known.clone();
     }
 
     /// A message was sent, which begins a turn.
@@ -196,6 +209,7 @@ impl Progress {
             heard: self.heard.clone(),
             has_landed: self.has_landed,
             before: self.before,
+            known: self.known.clone(),
             gives_up,
             ended: self.ended(),
         }
@@ -374,8 +388,12 @@ impl Ground {
             {
                 return Ok(Err(cannot_land(&why)));
             }
+            let turns = self.store.items_before(landing)?;
+            let turns = turns.context("The branch is gone")?;
             return Ok(Ok(Ready {
                 before: open.map(|open| open.id),
+                earlier: self.earlier(&turns, gives_up)?,
+                known: Arc::new(turns.into_iter().flatten().collect()),
                 ..Ready::default()
             }));
         };
@@ -398,6 +416,56 @@ impl Ground {
                 }
             },
         )
+    }
+
+    /// `turns`, those before a new session where it lands, as a text for its model; `None` if there are none.
+    fn earlier(&self, turns: &[Vec<ItemId>], gives_up: &AtomicBool) -> Result<Option<String>> {
+        let mut teller = Teller::new(&self.setup, &self.store, &self.archive)?;
+        earlier::text(turns, |item| {
+            if gives_up.load(Ordering::Relaxed) {
+                bail!(GIVEN_UP);
+            }
+            teller.tell(item)?.context("An item of the thread is gone")
+        })
+    }
+
+    /// What a new session, whose turns are `own`, is not told of what stands where it lands, as that came after
+    /// it had started; `None` if nothing did.
+    fn came_since(
+        &self,
+        wanted: &Wanted,
+        own: &[Vec<ItemId>],
+        before: Option<&Before>,
+    ) -> Result<Option<String>> {
+        // Where the branch is gone, the thread says so as it refuses the session.
+        let now = self
+            .store
+            .items_before(&wanted.landing)?
+            .unwrap_or_default();
+        // They are there already where nobody heard of the read that had them land.
+        let own: HashSet<_> = own.iter().flatten().collect();
+        let is_new = |item: &ItemId| !wanted.known.contains(item) && !own.contains(item);
+        let count = now.iter().flatten().filter(|item| is_new(item)).count();
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut word = format!(
+            "After this session was told what was said before it, {} more came there, of which it does not \
+             know.",
+            so_many(count as u64, "item")
+        );
+        if let Some(before) = before {
+            let its = self.store.items_of(before.session)?;
+            // What it said last is in its last turn.
+            if its.last().is_some_and(|turn| turn.iter().any(&is_new)) {
+                word.push_str(&format!(
+                    " The {}, which was open there before, may have been at a turn still: what more it says \
+                     does not get into the thread.",
+                    before.name
+                ));
+            }
+        }
+        Ok(Some(word))
     }
 
     /// The session that is open where a conversation lands whose new session is `own`: read to its end, as `own`
@@ -460,6 +528,7 @@ impl Ground {
         };
         Ok(Ok(Before {
             session: open.id,
+            name: format!("{harness} session {key}"),
             left_out,
         }))
     }
@@ -515,11 +584,16 @@ impl Ground {
             };
             let landed = match before {
                 Ok(before) => {
+                    let since = match is_next {
+                        true => self.came_since(wanted, &turns, before.as_ref())?,
+                        false => None,
+                    };
                     let landed =
                         self.store
                             .land(landing, id, before.as_ref().map(|b| b.session))?;
                     if landed.is_ok() {
                         brought.of_before = before.map(|its| its.left_out).unwrap_or_default();
+                        brought.of_before.extend(since);
                     }
                     landed
                 }
@@ -615,7 +689,7 @@ fn cannot_land(why: &str) -> String {
 }
 
 /// `2 items`, or `1 item`.
-fn so_many(count: u64, of: &str) -> String {
+pub fn so_many(count: u64, of: &str) -> String {
     match count {
         1 => format!("1 {of}"),
         _ => format!("{count} {of}s"),

@@ -38,6 +38,11 @@ pub enum Error {
     },
     #[error("The agent cannot continue a session: it does not declare session/resume.")]
     NoResume,
+    #[error(
+        "The agent cannot be told anything before the first message: it does not declare \
+         sessionCapabilities.systemPrompt."
+    )]
+    NoSystemPrompt,
     #[error("The connection to the agent failed.{}", last(.said))]
     Connection {
         said: String,

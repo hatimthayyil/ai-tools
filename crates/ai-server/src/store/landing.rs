@@ -69,6 +69,16 @@ impl Store {
         self.read(|model| Ok(model.open_on(landing)))
     }
 
+    /// The items of each turn that will stand before a new session on the branch of `landing`: first those of the
+    /// trunk below the branch. Where a session is open there, the fold that ends it brings the branch to the
+    /// trunk's tip. `None` if there is no such branch.
+    pub fn items_before(&self, landing: &Landing) -> Result<Option<Vec<Vec<ItemId>>>> {
+        self.read(|model| {
+            let is_to_fold = model.open_segment(landing).is_some();
+            Ok(model.items_on(landing.thread, landing.branch, is_to_fold))
+        })
+    }
+
     /// The items of each turn of a session, in their order.
     pub fn items_of(&self, session: SessionId) -> Result<Vec<Vec<ItemId>>> {
         self.read(|model| Ok(model.items_of(session)))

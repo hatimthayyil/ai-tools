@@ -14,8 +14,8 @@ use std::{
 use ai_server::{
     Snapshots,
     api::{
-        ConversationId, HarnessFile, HarnessOperation, MessageId, OnThread, Operation, Portion,
-        Says, Segment, SegmentId, ThreadId, TurnEnd,
+        BranchId, ConversationId, HarnessFile, HarnessOperation, MessageId, OnThread, Operation,
+        Portion, Says, Segment, SegmentId, ThreadId, TurnEnd,
         conversation::{
             Answer, Conversation, Event, Landing, Message, Outcome, Question, Start, State, What,
         },
@@ -26,6 +26,7 @@ use ai_server::{
     summaries::Setup,
 };
 use common::Place;
+use serde_json::Value;
 use tempfile::TempDir;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -721,12 +722,21 @@ fn a_start_that_cannot_land_is_refused_before_its_harness_starts_and_reads_nothi
     );
 }
 
-/// Has the harness begin the session `s2` from now on, whose entries have ids of their own, and gives a start
-/// that lands after `start`, in a new session on the same branch.
+/// Has the harness begin the session `s2` from now on, whose entries have ids of their own, and write the
+/// request for it into the file `asked`. Gives a start that lands after `start`, in a new session on the same
+/// branch.
 fn next_on(here: &Place, start: &Start) -> Start {
     let program = here.path("harness");
     let script = fs::read_to_string(&program).unwrap();
-    let script = script.replace("s1", "s2").replace("a t", "c t");
+    let can = r#"{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"systemPrompt":{}}}}"#;
+    let script = script
+        .replace("s1", "s2")
+        .replace("a t", "c t")
+        .replace(r#"{"protocolVersion":1}"#, can)
+        .replace(
+            r#"answer '{"sessionId""#,
+            r#"printf '%s' "$line" > asked; answer '{"sessionId""#,
+        );
     fs::write(program, script).unwrap();
     Start {
         id: ConversationId::new(),
@@ -778,6 +788,23 @@ fn folds(here: &Place, at: Landing) -> Vec<Operation> {
     [end.into()].into_iter().chain(rest).collect()
 }
 
+/// Lands the branch of `at`, on which a session is open.
+fn lands_all(here: &Place, at: Landing) {
+    let mut all = folds(here, at);
+    let land = OnThread::LandBranch { branch: at.branch };
+    all.push(common::on(at.thread, land));
+    here.client.operate(all, LIMIT).unwrap();
+}
+
+/// What is told where the session `s1` said `so_many` after the one that takes its place was told of it.
+fn says_since(so_many: &str) -> String {
+    format!(
+        "After this session was told what was said before it, {so_many} more came there, of which it does not \
+         know. The fake session s1, which was open there before, may have been at a turn still: what more it \
+         says does not get into the thread."
+    )
+}
+
 /// Has the server read the session `key`.
 fn read(here: &Place, key: &str) {
     let file = HarnessFile {
@@ -811,6 +838,177 @@ fn said(here: &Place, start: &Start) -> Vec<Says> {
     items.into_iter().map(|item| item.says).collect()
 }
 
+/// The system prompt that the harness's last session was asked for with.
+fn told(here: &Place) -> Value {
+    let asked = fs::read_to_string(here.path("asked")).unwrap();
+    let asked: Value = serde_json::from_str(&asked).unwrap();
+    asked["params"]["systemPrompt"].clone()
+}
+
+/// What was said before is told to a new session, and to no other: what is on the trunk below the branch, and
+/// on the branch.
+#[test]
+fn a_new_session_is_told_the_turns_before_it() {
+    let (here, first) = landing(&format!("{OPENS}{WRITES}"), None);
+    let at = first.landing.unwrap();
+    here.client.start_conversation(&first, LIMIT).unwrap();
+    let mut events = here.client.events(first.id, 0, LIMIT).unwrap();
+    for id in ["u1", "u2"] {
+        let message = says(id, "");
+        converse(&here, &first, &mut events, &message);
+        assert_kept(&next(&mut events), Some(&message));
+    }
+    here.client.end_conversation(first.id, LIMIT).unwrap();
+    here.write("s1", "b1 t\n");
+
+    let second = next_on(&here, &first);
+    here.client.start_conversation(&second, LIMIT).unwrap();
+    let asked = told(&here);
+    assert_eq!(asked["mode"], "append");
+    let content = asked["content"].as_array().unwrap();
+    assert_eq!((content.len(), &content[0]["type"]), (1, &"text".into()));
+    let text = content[0]["text"].as_str().unwrap();
+    let turns = "
+=== Turn 1 of 2 ===
+
+User:
+    0 u1 U
+
+The assistant said:
+    0 a t
+
+=== Turn 2 of 2 ===
+
+User:
+    0 u2 U
+
+The assistant said:
+    0 a t
+
+The assistant said:
+    0 last t
+
+The assistant said:
+    0 b1 t
+";
+    assert!(text.ends_with(turns), "{text}");
+    let mut events = here.client.events(second.id, 0, LIMIT).unwrap();
+    let message = says("v1", "");
+    converse(&here, &second, &mut events, &message);
+    assert_kept(&next(&mut events), Some(&message));
+    here.client.end_conversation(second.id, LIMIT).unwrap();
+
+    let continued = Start {
+        id: ConversationId::new(),
+        session: Some("s2".into()),
+        ..second.clone()
+    };
+    here.client.start_conversation(&continued, LIMIT).unwrap();
+    assert_eq!(told(&here), Value::Null);
+    here.client.end_conversation(continued.id, LIMIT).unwrap();
+
+    // What has landed is below the new branch.
+    lands_all(&here, at);
+    let other = BranchId::new();
+    let start = OnThread::StartBranch {
+        branch: other,
+        name: String::new(),
+    };
+    let start = vec![common::on(at.thread, start)];
+    here.client.operate(start, LIMIT).unwrap();
+    let third = Start {
+        id: ConversationId::new(),
+        landing: Some(Landing {
+            branch: other,
+            segment: SegmentId::new(),
+            ..at
+        }),
+        ..first.clone()
+    };
+    here.client.start_conversation(&third, LIMIT).unwrap();
+    let asked = told(&here);
+    let text = asked["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(&turns.replace(" of 2 ", " of 3 ")), "{text}");
+    assert!(
+        text.contains("=== Turn 3 of 3 ===\n\nUser:\n    0 v1 U\n"),
+        "{text}"
+    );
+}
+
+/// What has landed since the branch began is below it once the new session stands there. What lands there only
+/// after the start is told of with the first turn.
+#[test]
+fn a_new_session_is_told_the_trunk_as_it_will_be_below_it() {
+    let (here, first) = with_one_open();
+    let at = first.landing.unwrap();
+    let land = |key: &str, text: &str| {
+        here.write(key, text);
+        read(&here, key);
+        let branch = BranchId::new();
+        let name = String::new();
+        let start = common::on(at.thread, OnThread::StartBranch { branch, name });
+        let other = Landing { branch, ..at };
+        let all = vec![start, opens(&here, other, key)];
+        here.client.operate(all, LIMIT).unwrap();
+        lands_all(&here, other);
+    };
+    land("s3", "w1 U\nw2 t\n");
+
+    let second = next_on(&here, &first);
+    here.client.start_conversation(&second, LIMIT).unwrap();
+    let asked = told(&here);
+    let text = asked["content"][0]["text"].as_str().unwrap();
+    for turn in [
+        "=== Turn 1 of 2 ===\n\nUser:\n    0 w1 U\n",
+        "=== Turn 2 of 2 ===\n\nUser:\n    0 u1 U\n",
+    ] {
+        assert!(text.contains(turn), "{text}");
+    }
+    land("s4", "x1 U\nx2 t\nx3 t\n");
+    let mut events = here.client.events(second.id, 0, LIMIT).unwrap();
+    let hello = says("v1", "");
+    converse(&here, &second, &mut events, &hello);
+    let since = "After this session was told what was said before it, 3 items more came there, of which it does \
+                 not know.";
+    assert_kept_without(&next(&mut events), Some(&hello), &[since]);
+    let of = here.client.thread(at.thread, LIMIT).unwrap();
+    assert_eq!((of.trunk.len(), of.branches[0].base), (2, 2));
+}
+
+/// It would answer as if nothing had been said. What it can take is known only once its harness has started, and
+/// that is ended then.
+#[test]
+fn no_session_is_made_in_a_harness_that_cannot_be_told_what_was_said() {
+    let (here, first) = landing(&format!("{OPENS}{WRITES}"), None);
+    here.client.start_conversation(&first, LIMIT).unwrap();
+    let mut events = here.client.events(first.id, 0, LIMIT).unwrap();
+    let message = says("u1", "");
+    converse(&here, &first, &mut events, &message);
+    assert_kept(&next(&mut events), Some(&message));
+    here.client.end_conversation(first.id, LIMIT).unwrap();
+    let before = stack(&here, &first);
+    let asked = OPENS.replace(
+        r#"answer '{"sessionId""#,
+        r#"echo > asked; answer '{"sessionId""#,
+    );
+    let script = format!("{WORDS}trap 'echo > ended' EXIT\n{asked}");
+    fs::write(here.path("harness"), script).unwrap();
+    let second = Start {
+        id: ConversationId::new(),
+        landing: Some(Landing {
+            segment: SegmentId::new(),
+            ..first.landing.unwrap()
+        }),
+        ..first.clone()
+    };
+    let refused = here.client.start_conversation(&second, LIMIT).unwrap_err();
+    let why = "The agent cannot be told anything before the first message";
+    assert!(refused.to_string().contains(why), "{refused}");
+    assert!(!here.path("asked").exists(), "a session was asked for");
+    assert!(here.path("ended").exists(), "the harness goes on");
+    assert_eq!(stack(&here, &first), before);
+}
+
 #[test]
 fn a_new_session_goes_on_where_another_is_open() {
     let (here, first) = landing(&format!("{OPENS}{WRITES}"), None);
@@ -828,11 +1026,16 @@ fn a_new_session_goes_on_where_another_is_open() {
     here.client.start_conversation(&second, LIMIT).unwrap();
     assert_eq!(stack(&here, &first), [(true, vec![(4, true)])]);
     here.write("s1", "b2 t\n");
+    let since = says_since("1 item");
     let mut events = here.client.events(second.id, 0, LIMIT).unwrap();
     for (id, turns) in [("v1", vec![(2, true)]), ("v2", vec![(2, false), (2, true)])] {
         let hello = says(id, "");
         converse(&here, &second, &mut events, &hello);
-        assert_kept(&next(&mut events), Some(&hello));
+        let left_out = match id {
+            "v1" => &[&*since][..],
+            _ => &[],
+        };
+        assert_kept_without(&next(&mut events), Some(&hello), left_out);
         assert_eq!(
             stack(&here, &first),
             [(false, vec![(5, false)]), (true, turns)]
@@ -909,7 +1112,7 @@ fn a_new_session_takes_no_place_from_one_that_cannot_be_read_to_its_end() {
     let more = says("v2", "");
     converse(&here, &second, &mut events, &more);
     for turn in [&hello, &more] {
-        assert_kept(&next(&mut events), Some(turn));
+        assert_kept_without(&next(&mut events), Some(turn), &[&says_since("2 items")]);
     }
     let both = [
         (false, vec![(6, false)]),

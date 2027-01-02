@@ -5,6 +5,7 @@
 //! after the conversation has ended. Of one that lands in a thread, the store has what was said too
 //! ([`landing`]).
 
+mod earlier;
 mod landing;
 
 use std::{
@@ -495,7 +496,8 @@ impl Conversation {
 
     /// Starts the harness and opens its session, which is given up after [`START`], and when the
     /// conversation is to end. An error is told once the harness has ended. Before the start of one that
-    /// lands, it is seen that it can, and the session that it continues or comes after is read.
+    /// lands, it is seen that it can, and the session that it continues or comes after is read. A new one is
+    /// told the turns before it.
     async fn open(
         &self,
         Harnesses(make): &Harnesses,
@@ -505,6 +507,7 @@ impl Conversation {
         let directory = &self.start.directory;
         let mut command = make(&self.start.harness).map_err(|e| Error::Failed(format!("{e:#}")))?;
         command.current_dir(directory);
+        let mut told = None;
         if let Some(landing) = self.start.landing {
             // Seen here too, so that a start that is refused for it has nothing read.
             if !directory.is_dir() {
@@ -518,6 +521,7 @@ impl Conversation {
                     if let Some(progress) = &mut self.inner().progress {
                         progress.goes_on_from(&ready);
                     }
+                    told = ready.earlier;
                 }
                 () = self.closed() => {
                     self.gives_up.store(true, Ordering::Relaxed);
@@ -536,7 +540,7 @@ impl Conversation {
             let agent = Agent::start_unless(command, client, None, given_up.as_mut()).await?;
             let session = async {
                 match &self.start.session {
-                    None => agent.new_session(directory).await,
+                    None => agent.new_session(directory, told).await,
                     Some(id) => agent.resume_session(id.clone(), directory).await,
                 }
             };
