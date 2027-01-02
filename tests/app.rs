@@ -16,14 +16,14 @@ use std::{
 
 use ai_server::{
     api::{
-        BranchId, HarnessOperation, OnThread, Operation, OperationId, SegmentId, ThreadId,
-        ThreadOperation, TurnEnd,
+        self, BranchId, HarnessOperation, NameProject, OnThread, Operation, OperationId, SegmentId,
+        ThreadId, ThreadOperation, TurnEnd,
     },
     client::Client,
 };
 use ai_tools::{project::Project, settings_file::Homes, thread::Store};
 use regex::Regex;
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use common::{attach, create};
@@ -78,10 +78,15 @@ impl Sandbox {
         ai
     }
 
-    /// Starts an `ai server`.
+    /// Starts an `ai server`, which can converse with the stand-in for Claude Code, [`CLAUDE`].
     fn serve(&self) -> AiServer {
+        let bin = self.root().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        common::program(&bin.join("claude-agent-acp"), CLAUDE);
+        let path = format!("{}:{}", bin.display(), common::path());
         let mut child = self
             .ai()
+            .env("PATH", path)
             .args(["server", "run"])
             .stdout(Stdio::piped())
             .spawn()
@@ -101,15 +106,39 @@ impl Sandbox {
             let line = json!({
                 "uuid": format!("{key}-{nth}"), "type": by, "sessionId": key,
                 "timestamp": format!("2026-12-01T00:00:{nth:02}Z"), "origin": {"kind": "human"},
+                "cwd": self.root(),
                 "message": {"role": by, "content": [{"type": "text", "text": text}]},
             });
             format!("{line}\n")
         };
-        let file = self.root().join(format!("{key}.jsonl"));
+        // Where Claude Code keeps it.
+        let folder = self.root().join("home/.claude/projects/all");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(format!("{key}.jsonl"));
         let text: String = said.iter().enumerate().map(line).collect();
         fs::write(&file, text).unwrap();
+        self.ingest("claude", key, &file);
+    }
+
+    /// Has the server read a session of Codex in the sandbox's folder, and gives its key.
+    fn say_in_codex(&self) -> &'static str {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/plain.jsonl");
+        let text = fs::read_to_string(fixture).unwrap();
+        let file = self.root().join("codex.jsonl");
+        fs::write(
+            &file,
+            text.replace("/work/app", self.root().to_str().unwrap()),
+        )
+        .unwrap();
+        let key = "0199c0de-0001-7000-8000-00000000c0de";
+        self.ingest("codex", key, &file);
+        key
+    }
+
+    fn ingest(&self, harness: &str, key: &str, file: &Path) {
         let mut ingest = self.ai();
-        ingest.args(["thread", "ingest", "--harness", "claude", "--session", key]);
+        ingest.args(["thread", "ingest", "--harness", harness, "--session", key]);
         common::ok(&ingest.arg("--transcript").arg(file).output().unwrap());
     }
 
@@ -194,6 +223,23 @@ impl AiServer {
         };
         let operations = operations.into_iter().map(of).collect();
         self.client.operate(operations, LIMIT).unwrap();
+    }
+
+    /// Names the project with the id `project`.
+    fn name(&self, project: &str, name: &str) {
+        let name = NameProject {
+            id: OperationId::new(),
+            project: project.parse().unwrap(),
+            name: name.into(),
+        };
+        self.client.operate(vec![name.into()], LIMIT).unwrap();
+    }
+
+    /// What the session of each segment of `branch` says, by its turns.
+    fn of_branch(&self, thread: ThreadId, branch: BranchId) -> Vec<usize> {
+        let told = self.client.thread(thread, LIMIT).unwrap();
+        let branch = told.branches.into_iter().find(|b| b.id == branch).unwrap();
+        branch.stack.iter().map(|s| s.turns.len()).collect()
     }
 
     /// Makes the thread `name` of the project with the id `project`.
@@ -372,24 +418,17 @@ impl Server {
 
     /// The answer to `lines`, a request's first line and headers, and `body`.
     fn answer(&self, lines: &[&str], body: &str) -> Answer {
+        Answer::of(self.ask(lines, body))
+    }
+
+    /// Asks, and waits for no answer.
+    fn ask(&self, lines: &[&str], body: &str) -> TcpStream {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         stream.set_write_timeout(Some(LIMIT)).unwrap();
         let request = format!("{}\r\nConnection: close\r\n\r\n{body}", lines.join("\r\n"));
         stream.write_all(request.as_bytes()).unwrap();
-        let mut text = String::new();
-        stream.read_to_string(&mut text).unwrap();
-        let (head, body) = text.split_once("\r\n\r\n").expect("a whole answer");
-        let mut head = head.lines();
-        let status = head.next().unwrap().split(' ').nth(1).unwrap();
-        Answer {
-            status: status.parse().unwrap(),
-            headers: head
-                .map(|l| l.split_once(": ").unwrap())
-                .map(|(n, v)| (n.to_ascii_lowercase(), v.to_owned()))
-                .collect(),
-            body: body.into(),
-        }
+        stream
     }
 
     /// The answer to a `GET` of `path` with this server's host and `headers`.
@@ -422,7 +461,10 @@ impl Server {
             self.cookie()
         );
         stream.write_all(request.as_bytes()).unwrap();
-        Stream(BufReader::new(stream))
+        Stream {
+            from: BufReader::new(stream),
+            came: String::new(),
+        }
     }
 
     /// The status of the answer to event `number` of the page `tab`: the reader picked the thread at
@@ -434,6 +476,23 @@ impl Server {
 
     /// The status of the answer to a page that sends `event` to `path`.
     fn post(&self, path: &str, event: &str) -> u16 {
+        self.posted(path, event).status
+    }
+
+    /// The answer to the message `text` from the field of the page `tab`, which shows `thread`.
+    fn send(&self, tab: &str, thread: ThreadId, text: &str) -> Answer {
+        let message = json!({
+            "tab": tab, "thread": format!("/threads/{thread}"), "harness": "claude", "text": text,
+            "failure": {"run": "", "number": 0},
+        });
+        self.posted("/send", &message.to_string())
+    }
+
+    fn posted(&self, path: &str, event: &str) -> Answer {
+        Answer::of(self.posting(path, event))
+    }
+
+    fn posting(&self, path: &str, event: &str) -> TcpStream {
         let lines: [&str; 5] = [
             &format!("POST {path} HTTP/1.1"),
             &format!("Host: {}", self.host()),
@@ -441,29 +500,46 @@ impl Server {
             "Content-Type: application/json",
             &format!("Content-Length: {}", event.len()),
         ];
-        self.answer(&lines, event).status
+        self.ask(&lines, event)
     }
 }
 
 /// What a page is sent for as long as it is open.
-struct Stream(BufReader<TcpStream>);
+struct Stream {
+    from: BufReader<TcpStream>,
+    /// What came of it and is still to be looked at.
+    came: String,
+}
 
 impl Stream {
     /// What it says up to the end of the line that holds `text`.
     fn until(&mut self, text: &str) -> String {
+        self.until_is(|said| said.contains(text))
+    }
+
+    /// What it says up to the end of the line with which that `is` so.
+    fn until_is(&mut self, is: impl Fn(&str) -> bool) -> String {
         let mut said = String::new();
-        while !said.contains(text) {
-            let read = self.0.read_line(&mut said).expect(text);
-            assert_ne!(read, 0, "it ended without {text}: {said}");
+        while !is(&said) {
+            if let Some(end) = self.came.find('\n') {
+                said.extend(self.came.drain(..=end));
+                continue;
+            }
+            let read = self.from.read_line(&mut said);
+            let read = read.unwrap_or_else(|e| panic!("it says no more, {e}: {said}"));
+            assert_ne!(read, 0, "it ended: {said}");
         }
         said
     }
 
-    /// The id that the tab of a new page is given.
+    /// The id that the tab of a new page is given. It comes at the end of the first drawing, which has the
+    /// thread and its field already where that was read by then. So what came with it is still to be looked at.
     fn tab(&mut self) -> String {
         let said = self.until("\"tab\":\"");
         let (_, tab) = said.rsplit_once("\"tab\":\"").unwrap();
-        tab.split_once('"').unwrap().0.to_owned()
+        let tab = tab.split_once('"').unwrap().0.to_owned();
+        self.came.insert_str(0, &said);
+        tab
     }
 
     /// The address in the line that tells of the branch at `address`, which nobody named, and what came up to
@@ -478,6 +554,48 @@ impl Stream {
     }
 }
 
+/// Speaks the Agent Client Protocol as the adapter of Claude Code does, and answers each message with it. It
+/// writes the session where Claude Code does, but nothing of a message with `silence`, to one with `half` its
+/// answer only before the next, and one with `otherwise` in other words. The turn of one with `slowly` ends
+/// once the home has a file `go`.
+const CLAUDE: &str = r#"#!/bin/sh
+key=s-$$ later=
+mkdir -p "$HOME/.claude/projects/all"
+take() {
+    IFS= read -r line || exit 0
+    id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+}
+answer() { printf '{"jsonrpc":"2.0","id":"%s","result":%s}\n' "$id" "$1"; }
+write() {
+    file="$HOME/.claude/projects/all/$key.jsonl"
+    touch "$file"
+    printf '{"type":"%s","uuid":"%s-%s","sessionId":"%s","cwd":"%s","timestamp":"%s","origin":{"kind":"human"},"message":{"role":"%s","content":[{"type":"text","text":"%s"}]}}\n' \
+        "$1" "$key" "$(wc -l <"$file")" "$key" "$PWD" "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" "$1" "$2" >>"$file"
+}
+take; answer '{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}'
+take
+case $line in
+    *session/resume*) key=$(printf '%s' "$line" | sed 's/.*"sessionId":"\([^"]*\)".*/\1/'); answer '{}' ;;
+    *) answer '{"sessionId":"'$key'"}' ;;
+esac
+while take; do
+    text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/')
+    printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"You said: %s"}}}}\n' "$key" "$text"
+    if [ -n "$later" ]; then write assistant "You said: $later"; fi
+    later=
+    case $text in
+        *silence*) ;;
+        *slowly*)
+            while [ -e "$HOME" ] && [ ! -e "$HOME/go" ]; do sleep 0.02; done
+            write user "$text"; write assistant "You said: $text" ;;
+        *half*) write user "$text"; later=$text ;;
+        *otherwise*) write user "/$text (MCP)"; write assistant "You said: $text" ;;
+        *) write user "$text"; write assistant "You said: $text" ;;
+    esac
+    answer '{"stopReason":"end_turn"}'
+done
+"#;
+
 /// What a page is sent where no branch beside the one it shows has new turns.
 const NO_OTHERS: &str = "id=\"others\" role=\"status\" hidden";
 
@@ -488,6 +606,22 @@ struct Answer {
 }
 
 impl Answer {
+    fn of(mut stream: TcpStream) -> Answer {
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").expect("a whole answer");
+        let mut head = head.lines();
+        let status = head.next().unwrap().split(' ').nth(1).unwrap();
+        Answer {
+            status: status.parse().unwrap(),
+            headers: head
+                .map(|l| l.split_once(": ").unwrap())
+                .map(|(n, v)| (n.to_ascii_lowercase(), v.to_owned()))
+                .collect(),
+            body: body.into(),
+        }
+    }
+
     /// The value of header `name`, when it comes once.
     fn header(&self, name: &str) -> Option<&str> {
         let mut all = self.headers.iter().filter(|(n, _)| n == name);
@@ -695,23 +829,29 @@ fn ctrl_c_ends_it() {
 fn names_and_errors_come_out_escaped_and_whole() {
     let s = Sandbox::full();
     let store = s.serve();
-    let main = store.thread(&s.id(MARKUP), "main");
-    store.thread(&s.id(ARABIC), "main");
+    let (named, unnamed) = (s.id("kiln"), s.id(ARABIC));
+    let main = store.thread(&named, "main");
+    store.thread(&unnamed, "main");
+    store.name(&named, "pottery");
+    s.say("markup", &[("user", MARKUP), ("assistant", ARABIC)]);
+    store.open(main, "markup");
     let server = Server::start(&s);
     let mut stream = server.stream("", "/threads/%3Cscript%3E%26", 0);
     let page = stream.until("</main>");
-    let markup = "<h2 class=\"name\" dir=\"auto\">&lt;b title=&quot;x&quot;&gt;&amp;amp;'</h2>";
-    assert!(page.contains(markup), "{page}");
     let link = format!("<a class=\"name\" href=\"/threads/{main}\"");
     assert!(page.contains(&link), "{page}");
-    assert!(
-        page.contains(&format!("<h2 class=\"name\" dir=\"auto\">{ARABIC}</h2>")),
-        "{page}"
-    );
-    assert_eq!(page.matches("<b title").count(), 0, "{page}");
+    // The name that the project was given, and where it was given none its id. No folder is asked.
+    for name in ["pottery", &unnamed] {
+        let heading = format!("<h2 class=\"name\" dir=\"auto\">{name}</h2>");
+        assert!(page.contains(&heading), "{page}");
+    }
     // What the address names, where no thread has it.
     assert!(page.contains("&lt;script&gt;&amp;"), "{page}");
     assert!(!page.contains("<script"), "{page}");
+    let mut stream = server.stream("", &format!("/threads/{main}"), 0);
+    let page = stream.until(ARABIC);
+    assert!(page.contains("&lt;b title="), "{page}");
+    assert!(!page.contains("<b title"), "{page}");
 }
 
 /// A page is sent each thread that the reader picks, whatever its project is named, and one that cannot
@@ -742,6 +882,9 @@ fn a_page_follows_the_reader_and_comes_back_to_where_it_was() {
     assert_eq!(server.pick(tab, 2, &format!("/threads/{main}")), 204);
     let failed = stream.until("Try again");
     assert!(failed.contains("No server runs for "), "{failed}");
+    // It alone says so.
+    let beside = "id=\"server-lost\" role=\"status\" dir=\"auto\" hidden";
+    assert!(failed.contains(beside), "{failed}");
     // It comes by itself once it can be read.
     let _store = s.serve();
     stream.until("This is main.");
@@ -766,7 +909,7 @@ fn a_page_follows_the_reader_and_comes_back_to_where_it_was() {
     let goodbye = format!("{{\"tab\":\"{tab}\"}}");
     assert_eq!(server.post("/leave", &goodbye), 204);
     let mut rest = String::new();
-    stream.0.read_to_string(&mut rest).unwrap();
+    stream.from.read_to_string(&mut rest).unwrap();
     assert_eq!(server.pick(tab, 8, &format!("/threads/{main}")), 404);
     assert_eq!(server.post("/leave", "{\"tab\":\"none\"}"), 404);
 }
@@ -782,6 +925,7 @@ fn a_page_shows_what_comes_to_the_list_and_to_its_thread() {
     let (_, tab) = first.rsplit_once("\"tab\":\"").unwrap();
     let (tab, _) = tab.split_once('"').unwrap();
     let store = s.serve();
+    store.name(&s.id("kiln"), "kiln");
     let thread = store.thread(&s.id("kiln"), "bowls");
     stream.until(">bowls</a>");
     assert_eq!(server.pick(tab, 1, &format!("/threads/{thread}")), 204);
@@ -917,6 +1061,362 @@ fn a_branch_is_told_of_only_while_it_has_turns_that_the_page_does_not_show() {
     assert!(!told.contains(NO_OTHERS), "{told}");
     store.fold(thread, first);
     stream.until(NO_OTHERS);
+}
+
+/// The stored turn that says `text`, as an element of the page.
+fn stored(page: &str, by: &str, text: &str) -> bool {
+    let block = format!("(?s)<article class=\"block {by}[^>]*id=\"bitem_[^>]*>(.*?)</article>");
+    let block = Regex::new(&block).unwrap();
+    block.captures_iter(page).any(|c| c[1].contains(text))
+}
+
+/// The branch in an address.
+fn branch(address: &Value) -> BranchId {
+    let (_, id) = address.as_str().unwrap().split_once("?branch=").unwrap();
+    id.parse().unwrap()
+}
+
+/// On a branch of its own, where a session of another harness is open on the one that the page shows, and later
+/// on that one.
+/// The page goes there, and has each turn from the thread once it is there.
+#[test]
+fn what_is_written_in_the_field_is_kept_in_its_thread() {
+    let s = Sandbox::full();
+    let store = s.serve();
+    let thread = store.thread(&s.id("kiln"), "main");
+    let first = store.open(thread, s.say_in_codex());
+    let server = Server::start(&s);
+    let mut stream = server.stream("", &format!("/threads/{thread}"), 0);
+    let tab = stream.tab();
+    let page = stream.until("id=\"send\"");
+    assert!(page.contains("<option value=\"codex\" selected>"), "{page}");
+    assert!(page.contains(s.root().to_str().unwrap()), "{page}");
+
+    let sent = server.send(&tab, thread, "Fire it.");
+    assert_eq!(sent.status, 200, "{}", sent.body);
+    let lands: Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(branch(&lands["shown"]), first);
+    let own = branch(&lands["show"]);
+    assert_eq!(server.pick(&tab, 1, lands["show"].as_str().unwrap()), 204);
+    let page = stream.until_is(|page| stored(page, "assistant", "You said: Fire it."));
+    assert!(stored(&page, "user", "Fire it."), "{page}");
+    // In place of what was under the thread.
+    let live = stream.until("id=\"live\"");
+    assert!(!live.contains("Fire it."), "{live}");
+    assert_eq!(store.of_branch(thread, first).len(), 1);
+    assert_eq!(store.of_branch(thread, own), [1]);
+
+    let sent = server.send(&tab, thread, "And glaze it.");
+    assert_eq!((sent.status, &*sent.body), (204, ""));
+    let page = stream.until_is(|page| stored(page, "assistant", "You said: And glaze it."));
+    assert!(!stored(&page, "user", "Fire it."), "{page}");
+    assert_eq!(store.of_branch(thread, own), [2]);
+    // A page that is opened now has each turn once.
+    let mut other = server.stream("", &format!("/threads/{thread}"), 0);
+    let page = other.until("id=\"send\"");
+    for text in ["Fire it.", "And glaze it."] {
+        assert_eq!(
+            page.matches(&format!("You said: {text}")).count(),
+            1,
+            "{page}"
+        );
+    }
+}
+
+/// It says why, and it is there once, though the thread has its message.
+#[test]
+fn a_turn_that_is_not_kept_stays_under_the_thread() {
+    let s = Sandbox::full();
+    let store = s.serve();
+    let thread = store.thread(&s.id("kiln"), "main");
+    s.say("first", &[("user", "Is it dry?"), ("assistant", "Yes.")]);
+    let first = store.open(thread, "first");
+    store.fold(thread, first);
+    let server = Server::start(&s);
+    let mut stream = server.stream("", &format!("/threads/{thread}"), 0);
+    let tab = stream.tab();
+    stream.until("id=\"send\"");
+    // The branch has no session open, so it takes this one.
+    assert_eq!(server.send(&tab, thread, "half of it").status, 204);
+    let page = stream.until("This turn is not kept in the thread.");
+    assert!(page.contains("and no reply to it."), "{page}");
+    assert!(!stored(&page, "user", "half of it"), "{page}");
+    assert_eq!(store.of_branch(thread, first), [1, 1]);
+    let mut other = server.stream("", &format!("/threads/{thread}"), 0);
+    let page = other.until("id=\"send\"");
+    assert_eq!(page.matches("You said: half of it").count(), 1, "{page}");
+    assert!(!stored(&page, "user", "half of it"), "{page}");
+
+    assert_eq!(server.send(&tab, thread, "silence").status, 204);
+    let page = stream
+        .until_is(|page| page.contains("The message is not in what the session's file gained"));
+    // The file has the reply to the one before it by now.
+    if !stored(&page, "assistant", "You said: half of it") {
+        stream.until_is(|page| stored(page, "assistant", "You said: half of it"));
+    }
+    let mut other = server.stream("", &format!("/threads/{thread}"), 0);
+    let page = other.until("id=\"send\"");
+    for text in ["half of it", "silence"] {
+        assert_eq!(
+            page.matches(&format!("You said: {text}")).count(),
+            1,
+            "{page}"
+        );
+    }
+    assert_eq!(page.matches("This turn is not kept").count(), 1, "{page}");
+}
+
+/// The trunk is shared, and a deleted branch takes nothing: each message gets a new branch, also where a
+/// conversation goes on that another began.
+#[test]
+fn a_message_from_the_trunk_or_a_deleted_branch_lands_on_a_new_branch() {
+    let s = Sandbox::full();
+    let store = s.serve();
+    for (name, is_deleted) in [("trunk", false), ("deleted", true)] {
+        let thread = store.thread(&s.id("kiln"), name);
+        s.say(name, &[("user", "Is it dry?"), ("assistant", "Yes.")]);
+        let first = store.open(thread, name);
+        let server = Server::start(&s);
+        if !is_deleted {
+            store.land(thread, first);
+        }
+        let mut stream = server.stream("", &format!("/threads/{thread}"), 0);
+        let tab = stream.tab();
+        stream.until("id=\"send\"");
+        if is_deleted {
+            store.fold(thread, first);
+            store.operate(thread, [OnThread::DeleteBranch { branch: first }]);
+        }
+        let sent = server.send(&tab, thread, "Fire it.");
+        let lands: Value = serde_json::from_str(&sent.body).unwrap();
+        let shown = match is_deleted {
+            true => first.to_string(),
+            false => "trunk".to_owned(),
+        };
+        let back = format!("/threads/{thread}?branch={shown}");
+        assert_eq!(lands["shown"], *back);
+        let own = branch(&lands["show"]);
+        assert_ne!(own, first);
+        // The page has not gone there, and is told of it.
+        let (link, told) = stream.until_told_of("b1");
+        assert!(!told.contains("Fire it."), "{told}");
+        assert_eq!(lands["show"], *link);
+        let again = loop {
+            let sent = server.send(&tab, thread, "And now?");
+            if sent.status != 409 {
+                break sent;
+            }
+            assert!(sent.body.contains("A turn is running"), "{}", sent.body);
+            thread::sleep(Duration::from_millis(5));
+        };
+        let lands: Value = serde_json::from_str(&again.body).unwrap();
+        assert_eq!(lands["shown"], *back);
+        assert_ne!(branch(&lands["show"]), own);
+        stream.until_told_of("b2");
+        assert_eq!(store.of_branch(thread, own), [1]);
+        let of_own = |told: api::Thread| told.branches.into_iter().find(|b| b.id == own).unwrap();
+        let told = of_own(store.client.thread(thread, LIMIT).unwrap());
+        assert_eq!(told.base, usize::from(!is_deleted));
+    }
+}
+
+/// Opens a page at `address` and waits for its field. Its tab, and what it was sent.
+fn opened(server: &Server, address: &str) -> (Stream, String, String) {
+    let mut stream = server.stream("", address, 0);
+    let tab = stream.tab();
+    let page = stream.until("id=\"send\"");
+    (stream, tab, page)
+}
+
+impl Server {
+    /// Ends it as Ctrl-C does, with its conversations.
+    fn interrupt(self) {
+        // SAFETY: kill takes a pid and a signal; the pid is our own unreaped child's.
+        let sent = unsafe { libc::kill(self.ai.child.id() as i32, libc::SIGINT) };
+        assert_eq!(sent, 0);
+        self.ai.end();
+    }
+}
+
+/// Whoever began it, and again once `ai app` was started anew. What it said before is there once, also where
+/// the same is said again.
+#[test]
+fn a_page_goes_on_in_the_session_that_is_open() {
+    let s = Sandbox::full();
+    let store = s.serve();
+    let thread = store.thread(&s.id("kiln"), "main");
+    s.say("first", &[("user", "Fire it."), ("assistant", "I did.")]);
+    let first = store.open(thread, "first");
+    let address = format!("/threads/{thread}");
+    for turns in [2, 3] {
+        let server = Server::start(&s);
+        let (mut stream, tab, page) = opened(&server, &address);
+        assert!(stored(&page, "assistant", "I did."), "{page}");
+        let sent = server.send(&tab, thread, "Fire it.");
+        assert_eq!((sent.status, &*sent.body), (204, ""));
+        let page = stream.until_is(|page| stored(page, "assistant", "You said: Fire it."));
+        // No turn of before was taken for this one.
+        assert!(!page.contains("mode remove"), "{page}");
+        assert_eq!(store.of_branch(thread, first), [turns]);
+        let (.., page) = opened(&server, &address);
+        let times = page.matches("You said: Fire it.").count();
+        assert_eq!(times, turns - 1, "{page}");
+        server.interrupt();
+    }
+}
+
+/// Not where the conversation goes on that an earlier message began: that one is ended. While a turn of it runs,
+/// no message is taken.
+#[test]
+fn a_message_lands_on_the_branch_that_its_page_shows() {
+    let s = Sandbox::full();
+    let store = s.serve();
+    let thread = store.thread(&s.id("kiln"), "main");
+    let of = |key: &str| {
+        let text = format!("This is {key}.");
+        s.say(key, &[("user", &text), ("assistant", "Yes.")]);
+        store.open(thread, key)
+    };
+    let (first, second) = (of("first"), of("second"));
+    let server = Server::start(&s);
+    let at = |branch: BranchId| opened(&server, &format!("/threads/{thread}?branch={branch}"));
+    let ((mut on_first, tab, _), (mut on_second, other, page)) = (at(first), at(second));
+    assert!(page.contains("This is second."), "{page}");
+
+    assert_eq!(server.send(&tab, thread, "Fire it slowly.").status, 204);
+    on_first.until("You said: Fire it slowly.");
+    let refused = server.send(&other, thread, "And glaze it.");
+    assert_eq!(refused.status, 409);
+    let why = "A turn is running on another branch of this thread.";
+    assert!(refused.body.contains(why), "{}", refused.body);
+    // Its button would stop that turn.
+    let (.., page) = at(second);
+    assert!(page.contains("data-does=\"send\""), "{page}");
+
+    fs::write(s.root().join("home/go"), "").unwrap();
+    on_first.until_is(|page| stored(page, "assistant", "You said: Fire it slowly."));
+    let sent = server.send(&other, thread, "And glaze it.");
+    assert_eq!((sent.status, &*sent.body), (204, ""));
+    on_second.until_is(|page| stored(page, "assistant", "You said: And glaze it."));
+    for branch in [first, second] {
+        assert_eq!(store.of_branch(thread, branch), [2]);
+    }
+}
+
+/// A conversation that is in the way of that is ended.
+#[test]
+fn a_message_goes_to_no_conversation_that_lands_no_more() {
+    let s = Sandbox::full();
+    let store = s.serve();
+    let thread = store.thread(&s.id("kiln"), "main");
+    s.say("first", &[("user", "Is it dry?"), ("assistant", "Yes.")]);
+    let first = store.open(thread, "first");
+    store.fold(thread, first);
+    let server = Server::start(&s);
+    let (mut stream, tab, _) = opened(&server, &format!("/threads/{thread}"));
+    for (text, turns) in [("Fire it.", &[1, 1][..]), ("Glaze it.", &[1, 1, 1])] {
+        let sent = server.send(&tab, thread, text);
+        assert_eq!((sent.status, &*sent.body), (204, ""));
+        let said = format!("You said: {text}");
+        let page = stream.until_is(|page| stored(page, "assistant", &said));
+        assert!(!page.contains("not kept"), "{page}");
+        assert_eq!(store.of_branch(thread, first), turns);
+        store.fold(thread, first);
+    }
+    store.operate(thread, [OnThread::DeleteBranch { branch: first }]);
+    let sent = server.send(&tab, thread, "And now?");
+    let lands: Value = serde_json::from_str(&sent.body).unwrap();
+    assert_ne!(branch(&lands["show"]), first);
+    let (mut stream, ..) = opened(&server, lands["show"].as_str().unwrap());
+    stream.until_is(|page| stored(page, "assistant", "You said: And now?"));
+    // Nothing of the two that ended is left under what is shown.
+    let (.., page) = opened(&server, lands["show"].as_str().unwrap());
+    assert!(!page.contains("The conversation ended"), "{page}");
+}
+
+/// Where the harness does not start, and where two pages send at once.
+#[test]
+fn a_branch_that_no_conversation_took_is_removed() {
+    let s = Sandbox::full();
+    let store = s.serve();
+    let thread = store.thread(&s.id("kiln"), "main");
+    let first = store.open(thread, s.say_in_codex());
+    let server = Server::start(&s);
+    let address = format!("/threads/{thread}");
+    let (mut stream, tab, _) = opened(&server, &address);
+    let claude = s.root().join("bin/claude-agent-acp");
+    common::program(&claude, "#!/bin/sh\nexit 1\n");
+    let sent = server.send(&tab, thread, "Fire it.");
+    let lands: Value = serde_json::from_str(&sent.body).unwrap();
+    let failed = stream.until("The message was not sent.");
+    for (way, to) in [("to", &lands["show"]), ("from", &lands["shown"])] {
+        let way = format!("data-{way}=\"{}\"", to.as_str().unwrap());
+        assert!(failed.contains(&way), "{failed}");
+    }
+    assert_eq!(branch(&lands["shown"]), first);
+    let branches = || {
+        let told = store.client.thread(thread, LIMIT).unwrap();
+        told.branches.iter().map(|b| b.id).collect::<Vec<_>>()
+    };
+    assert_eq!(branches(), [first]);
+
+    common::program(&claude, CLAUDE);
+    let run = Regex::new("data-run=\"([^\"]*)\" data-number=\"([0-9]*)\"").unwrap();
+    let known = run.captures(&failed).unwrap();
+    let message = json!({
+        // So that the turn of the one runs still as the others are judged.
+        "tab": tab, "thread": address, "harness": "claude", "text": "Fire it slowly.",
+        "failure": {"run": known[1], "number": known[2].parse::<u64>().unwrap()},
+    });
+    let answers = [(); 3].map(|()| server.posting("/send", &message.to_string()));
+    let answers = answers.map(Answer::of);
+    let taken: Vec<_> = answers.iter().filter(|a| a.status == 200).collect();
+    assert_eq!(taken.len(), 1);
+    let lands: Value = serde_json::from_str(&taken[0].body).unwrap();
+    assert_eq!(branches(), [first, branch(&lands["show"])]);
+}
+
+/// The server never takes such a message for the one that was sent.
+#[test]
+fn a_turn_that_the_harness_wrote_in_other_words_is_there_once() {
+    let s = Sandbox::full();
+    let store = s.serve();
+    let thread = store.thread(&s.id("kiln"), "main");
+    s.say("first", &[("user", "Is it dry?"), ("assistant", "Yes.")]);
+    let first = store.open(thread, "first");
+    store.fold(thread, first);
+    let server = Server::start(&s);
+    let address = format!("/threads/{thread}");
+    let (mut stream, tab, _) = opened(&server, &address);
+    assert_eq!(server.send(&tab, thread, "say it otherwise").status, 204);
+    stream.until("This turn is not kept in the thread.");
+    assert_eq!(store.of_branch(thread, first), [1, 1]);
+    let (.., page) = opened(&server, &address);
+    assert_eq!(
+        page.matches("You said: say it otherwise").count(),
+        1,
+        "{page}"
+    );
+    assert!(!stored(&page, "user", "say it otherwise"), "{page}");
+}
+
+/// Those pages read the folder of the project's name. Another project can have had that name.
+#[test]
+fn the_way_to_the_trunk_and_branches_is_there_where_the_folder_is_the_projects() {
+    let s = Sandbox::full();
+    let store = s.serve();
+    let server = Server::start(&s);
+    let other = api::ProjectId::new().to_string();
+    for (project, name, is_there) in [(&s.id("kiln"), "kiln", true), (&other, "arabic", false)] {
+        store.name(project, name);
+        if !is_there {
+            fs::rename(s.folder(ARABIC), s.folder(name)).unwrap();
+        }
+        let thread = store.thread(project, "main");
+        let mut stream = server.stream("", &format!("/threads/{thread}"), 0);
+        let page = stream.until("This thread has no turns yet.");
+        assert_eq!(page.contains("Trunk and branches"), is_there, "{page}");
+    }
 }
 
 /// What the page loads is the server's own, and no script stands in it.

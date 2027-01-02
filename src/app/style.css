@@ -160,7 +160,7 @@
   .app {
     block-size: 100dvh;
     display: grid;
-    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr);
 
     main {
       display: flex;
@@ -186,7 +186,7 @@
     overflow: hidden;
     position: fixed;
 
-    ~ main {
+    ~ :is(main, .told) {
       margin-inline-start: var(--sidebar);
     }
   }
@@ -253,9 +253,11 @@
         display: none;
       }
 
-      ~ main {
+      ~ :is(main, .told) {
         margin-inline-start: 0;
+      }
 
+      ~ main {
         > .title-bar {
           padding-inline-start: calc(0.5 * var(--head) + 21px);
         }
@@ -414,8 +416,7 @@
     }
   }
 
-  /* Over the page, whatever is on it: why it does not go on. */
-  #lost,
+  /* Why the page does not go on: over it, whatever is on it. */
   .told {
     background: var(--surface);
     border: 1px solid var(--bad);
@@ -428,9 +429,16 @@
     z-index: 2;
   }
 
-  /* Under the title bar, away from the message field. */
-  #server-lost {
-    inset-block: calc(var(--head) + 0.5rem) auto;
+  /* On the page of a thread it has a row of its own, and covers nothing. */
+  .app:not(.alone) > .told {
+    border-inline: 0;
+    border-block-end: 0;
+    border-radius: 0;
+    max-inline-size: none;
+    overflow-wrap: anywhere;
+    padding-inline: 1rem;
+    position: static;
+    text-align: center;
   }
 
   /* The feed: a bar opens each turn and stays in sight while the turn is read. The script keeps the reader's
@@ -480,6 +488,11 @@
     &[hidden] {
       display: none;
     }
+  }
+
+  /* A thread that has no stored turn can have what was just said from the page. */
+  #empty:has(~ .live > :not([hidden])) {
+    display: none;
   }
 
   /* What was said from the page, under the stored turns. It is not there while the last of those are not. */
@@ -1281,7 +1294,7 @@
     .sidebar {
       inline-size: min(20rem, 85vi);
 
-      ~ main {
+      ~ :is(main, .told) {
         margin-inline-start: 0;
       }
 

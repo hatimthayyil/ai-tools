@@ -19,8 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ai_server::api::BranchId;
 use app_core::{
-    BlockId, BlockView, Edge, Event, Limits, ListView, Load, Part, Project, ReadList, ThreadId,
+    BlockId, BlockView, Edge, Event, Limits, ListView, Load, Project, ReadList, ThreadId,
     ThreadKey, View, WindowView, find,
     tabs::{Answer, Drawing, Input, ReadId, StreamId, TabId, TabLimits, Tabs as Machine},
 };
@@ -42,14 +43,17 @@ use maud::{Html, html};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{
+        mpsc::{self, UnboundedReceiver, UnboundedSender},
+        watch,
+    },
     task::{AbortHandle, spawn_blocking},
 };
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
     address,
-    conversation::{self, Conversations, Field},
+    conversation::{self, Conversations, Field, Under},
     list::Brought,
     page::{self, Foot},
     reading::{Read, Readings},
@@ -70,8 +74,8 @@ const KEEP: Duration = Duration::from_secs(8 * 60 * 60);
 const TICK: Duration = Duration::from_secs(60);
 
 /// The most events one drawing sends: whether `ai`'s server answers, the sidebar, the title, at most 4 for the
-/// thread, 3 for its conversation, and the signals.
-const EVENTS: usize = 11;
+/// thread, 2 for its conversation, and the signals.
+const EVENTS: usize = 10;
 
 /// How long a stream waits after it has sent something of a conversation, before it sends more of it. A
 /// reply comes in many small pieces, and each time the page takes in the whole of it.
@@ -86,6 +90,11 @@ pub struct Tabs {
     began: Instant,
     state: Mutex<Inner>,
     conversations: Arc<Conversations>,
+    /// The threads to read on as something was said from a page, for [`Tabs::read_on`].
+    said: (
+        UnboundedSender<ThreadKey>,
+        Mutex<Option<UnboundedReceiver<ThreadKey>>>,
+    ),
     readings: Readings,
     /// Why `ai`'s server does not answer, while it does not.
     lost: Mutex<Option<String>>,
@@ -103,13 +112,13 @@ struct Has {
     talk: Option<Talk>,
 }
 
-#[derive(Default)]
 struct Talk {
-    /// Its message field; `None` before it is known where the conversation works.
-    field: Option<Field>,
+    field: Field,
     /// How many parts of the exchange it has, and up to which revision.
     len: usize,
     revision: u64,
+    /// What of it stands on the page.
+    under: Under,
 }
 
 struct Inner {
@@ -128,8 +137,11 @@ impl Tabs {
             keep: KEEP,
         };
         let news = watch::Sender::new(());
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let all = Conversations::new(homes.clone(), news.clone(), sender.clone(), None);
         Tabs {
-            conversations: Arc::new(Conversations::new(homes.clone(), news.clone(), None)),
+            conversations: Arc::new(all),
+            said: (sender, Mutex::new(Some(receiver))),
             readings: Readings::new(homes.clone()),
             lost: Mutex::default(),
             homes,
@@ -146,7 +158,8 @@ impl Tabs {
     /// The same of an `ai app` that runs inside a session of `harness`, if it does: then it only reads.
     pub fn within(mut self, harness: Option<Harness>) -> Tabs {
         let (homes, news) = (self.homes.clone(), self.news.clone());
-        self.conversations = Arc::new(Conversations::new(homes, news, harness));
+        let all = Conversations::new(homes, news, self.said.0.clone(), harness);
+        self.conversations = Arc::new(all);
         self
     }
 
@@ -202,6 +215,37 @@ impl Tabs {
         }
     }
 
+    /// Reads each thread on where something was said from a page, for as long as the server runs.
+    pub async fn read_on(self: Arc<Self>) {
+        let said = &self.said.1;
+        let said = said.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let Some(mut said) = said else {
+            return;
+        };
+        while let Some(thread) = said.recv().await {
+            self.has_changed(&thread);
+            // In one step: another list may come at any time.
+            let mut state = self.state();
+            let projects = state.machine.index().clone();
+            let changed = vec![thread];
+            self.take_in(&mut state, Input::Listed { projects, changed });
+        }
+    }
+
+    /// Whoever reads `thread` from now on reads it as it is.
+    pub fn has_changed(&self, thread: &ThreadKey) {
+        let is_open = self.state().machine.is_open(thread);
+        self.readings.changed(thread, is_open);
+    }
+
+    /// The branch of `thread` that the page with the tab `tab` shows, `None` inside where that is the trunk or
+    /// nothing; `None` where the page does not show the thread.
+    pub fn shown(&self, tab: &str, thread: &ThreadKey) -> Option<Option<BranchId>> {
+        let state = self.state();
+        let read = state.machine.read_of(self.tab(tab)?, thread)?;
+        Some(read.under().branch)
+    }
+
     /// Tells the pages which threads there are now, and what `brought` says of them.
     pub fn listed(self: &Arc<Self>, projects: Vec<Project>, brought: Brought) {
         let Brought { changed, is_whole } = brought;
@@ -209,12 +253,8 @@ impl Tabs {
         if is_whole {
             self.readings.forget();
         }
-        // Whoever reads one from now on reads it as it is.
-        {
-            let state = self.state();
-            for thread in &changed {
-                self.readings.changed(thread, state.machine.is_open(thread));
-            }
+        for thread in &changed {
+            self.has_changed(thread);
         }
         self.take(Input::Listed {
             projects: Ok(projects),
@@ -246,32 +286,29 @@ impl Tabs {
         page::whole(thread.and_then(|thread| find(projects, thread)))
     }
 
-    /// The thread of this name in the project of this folder.
+    /// The thread of this name in the project of this name.
     pub fn named(&self, of: &ThreadId) -> Option<ThreadKey> {
         let state = self.state();
         let projects = state.machine.index().as_ref().ok()?;
         let mut threads = projects
             .iter()
-            .filter(|p| p.folder.as_ref() == Some(&of.project))
+            .filter(|p| p.name.as_ref() == Some(&of.project))
             .flat_map(|p| &p.threads);
         threads.find(|t| t.name == of.name).map(|t| t.key.clone())
     }
 
-    /// Reads what is `asked` for and tells the machine, also when that fails or panics. Where a conversation
-    /// of the thread works is looked up beside that, since that can take longer. `before` is what the tab has
-    /// of it.
+    /// Reads what is `asked` for and tells the machine, also when that fails or panics. `before` is what the
+    /// tab has of it.
     fn read(self: &Arc<Self>, read: ReadId, asked: ReadList, before: Option<Arc<Read>>) {
-        if asked.part == Part::End {
-            let (tabs, thread) = (self.clone(), asked.thread.clone());
-            spawn_blocking(move || {
-                let of = tabs.in_folder(&thread);
-                tabs.conversations.look_up(&thread, of.as_ref());
-            });
-        }
         let tabs = self.clone();
         tokio::spawn(async move {
             let own = tabs.clone();
-            let reads = move || own.readings.read(&asked, before.as_deref());
+            let reads = move || {
+                let landed = own.conversations.landed(&asked.thread);
+                let read = own.readings.read(&asked, before.as_deref(), &landed)?;
+                own.conversations.place(&asked.thread, read.1.latest());
+                anyhow::Ok(read)
+            };
             let result = match spawn_blocking(reads).await {
                 Ok(Ok(read)) => Ok(read),
                 Ok(Err(e)) => Err(error::line(&e)),
@@ -282,13 +319,6 @@ impl Tabs {
             };
             tabs.take(Input::ReadDone { read, result });
         });
-    }
-
-    /// The thread of the folders under `~/ai/projects` that has the name of `thread`.
-    fn in_folder(&self, thread: &ThreadKey) -> Option<ThreadId> {
-        let state = self.state();
-        let (project, thread) = find(state.machine.index().as_ref().ok()?, thread)?;
-        page::in_folder(project, thread)
     }
 
     /// Sends what `stream` is to say, until its page has closed it or the machine ends it.
@@ -302,9 +332,13 @@ impl Tabs {
         // behind is sent the latest view, and not each on the way to it.
         while let Ok(room) = out.reserve_many(EVENTS).await {
             news.mark_unchanged();
-            let drawing = self.state().machine.draw(stream);
-            let open = before.as_ref().and_then(|view| view.open.as_ref());
-            if drawing.is_none() && !self.has_more(open, &has) {
+            let (drawing, read) = {
+                let mut state = self.state();
+                let drawing = state.machine.draw(stream);
+                (drawing, state.machine.read_by(stream).cloned())
+            };
+            let under = read.as_ref().map(|read| read.under());
+            if drawing.is_none() && !self.has_more(before.as_ref(), under, &has) {
                 drop(room);
                 tokio::select! {
                     _ = news.changed() => continue,
@@ -326,9 +360,9 @@ impl Tabs {
                     (events, Some(drawing.view), had)
                 }
                 None => {
-                    let mut events = tabs.server_lost(&mut had);
+                    let mut events = tabs.server_lost(last.as_ref(), &mut had);
                     if let Some(thread) = last.as_ref().and_then(|view| view.open.as_ref()) {
-                        events.extend(tabs.more(thread, &mut had));
+                        events.extend(tabs.more(thread, read.as_deref(), &mut had));
                     }
                     (events, last, had)
                 }
@@ -354,7 +388,8 @@ impl Tabs {
         has: &mut Has,
     ) -> Vec<Sent> {
         let view = &drawing.view;
-        let mut events = self.server_lost(has);
+        let read = drawing.text.as_deref();
+        let mut events = self.server_lost(Some(view), has);
         let is_listed_anew = before.is_none_or(|b| b.index != view.index);
         if is_listed_anew || before.is_none_or(|b| b.open != view.open) {
             let sidebar = page::sidebar(view);
@@ -366,7 +401,7 @@ impl Tabs {
         if let Some(brought) = before.and_then(|b| brought(b, view, html)) {
             events.extend(brought);
             if let Some(thread) = &view.open {
-                events.extend(self.more(thread, has));
+                events.extend(self.more(thread, read, has));
             }
         } else if let Some(before) = before.filter(|b| stands(b) == stands(view)) {
             let heading = one_line(page::heading(view));
@@ -374,7 +409,7 @@ impl Tabs {
                 events.push(PatchElements::new(heading).into());
             }
         } else {
-            let foot = self.foot(view, has);
+            let foot = self.foot(view, read, has);
             let main = page::main(view, foot.as_ref(), html);
             // A page that comes back has most of this on it, and merging leaves alone what is the same,
             // with the reader's place in it. Later another list takes the place of the last one, and to
@@ -397,9 +432,17 @@ impl Tabs {
         events
     }
 
+    /// Why `ai`'s server does not answer, while it does not. Where `view` has the error of a thread that could
+    /// not be read, that one says it.
+    fn lost_beside(&self, view: Option<&View>) -> Option<String> {
+        let list = view.and_then(|view| view.list.as_ref());
+        let has_failed = list.is_some_and(|list| matches!(list.window, Load::Failed(_)));
+        self.lost().clone().filter(|_| !has_failed)
+    }
+
     /// That `ai`'s server does not answer, or does again, where the page does not say so.
-    fn server_lost(&self, has: &mut Has) -> Vec<Sent> {
-        let now = self.lost().clone();
+    fn server_lost(&self, view: Option<&View>, has: &mut Has) -> Vec<Sent> {
+        let now = self.lost_beside(view);
         if has.lost.as_ref() == Some(&now) {
             return Vec::new();
         }
@@ -410,23 +453,25 @@ impl Tabs {
 
     /// The whole of the conversation of the thread that `view` shows, once its blocks are there, and its
     /// message field. `has` is then what the page has.
-    fn foot(&self, view: &View, has: &mut Has) -> Option<Foot> {
+    fn foot(&self, view: &View, read: Option<&Read>, has: &mut Has) -> Option<Foot> {
         has.talk = None;
         let list = view.list.as_ref()?;
         let Load::Loaded(_) = &list.window else {
             return None;
         };
-        let talk = has.talk.insert(Talk::default());
-        let now = self.conversations.drawing(&list.thread, 0)?;
+        let under = read.map(|read| read.under().clone()).unwrap_or_default();
+        let all = &self.conversations;
+        let now = all.drawing(&list.thread, 0, under.branch)?;
         let foot = Foot {
-            exchange: conversation::parts(&now.parts),
-            field: Some(self.field(&list.thread, &now.field)),
+            exchange: conversation::exchange(&now.parts_of(&under)),
+            field: self.field(&list.thread, &now.field),
         };
-        *talk = Talk {
-            field: Some(now.field),
+        has.talk = Some(Talk {
+            field: now.field,
             len: now.len,
             revision: now.revision,
-        };
+            under,
+        });
         Some(foot)
     }
 
@@ -437,51 +482,65 @@ impl Tabs {
         conversation::field(thread, name, field)
     }
 
-    /// Whether there is more than the page has, beside the view: of the conversation of its `open` thread,
-    /// or of whether `ai`'s server answers.
-    fn has_more(&self, open: Option<&ThreadKey>, has: &Has) -> bool {
+    /// Whether there is more than the page has, beside the `view` that it has: of the conversation of its open
+    /// thread, of which what is `under` stands on it, or of whether `ai`'s server answers.
+    fn has_more(&self, view: Option<&View>, under: Option<&Under>, has: &Has) -> bool {
+        let open = view.and_then(|view| view.open.as_ref());
         let has_more_said = open.zip(has.talk.as_ref()).is_some_and(|(thread, talk)| {
-            self.conversations
-                .has_more(thread, talk.revision, talk.field.as_ref())
+            under.is_some_and(|under| talk.under != *under)
+                || self.conversations.has_more(
+                    thread,
+                    talk.revision,
+                    &talk.field,
+                    talk.under.branch,
+                )
         });
-        has_more_said || has.lost.as_ref() != Some(&self.lost())
+        has_more_said || has.lost.as_ref() != Some(&self.lost_beside(view))
     }
 
     /// What of the conversation of `thread` the page does not have yet: what has changed of it, and the
-    /// parts that are new, which go at its end.
-    fn more(&self, thread: &ThreadKey, has: &mut Has) -> Vec<Sent> {
+    /// parts that are new, which go at its end. Or all of it, where the page shows another branch now, or has
+    /// more of its turns from the thread, as `read`.
+    fn more(&self, thread: &ThreadKey, read: Option<&Read>, has: &mut Has) -> Vec<Sent> {
         let Some(talk) = &mut has.talk else {
             return Vec::new();
         };
-        let Some(now) = self.conversations.drawing(thread, talk.revision) else {
+        let other = read.map(Read::under).filter(|now| **now != talk.under);
+        let after = match other {
+            Some(_) => 0,
+            None => talk.revision,
+        };
+        let shown = other.unwrap_or(&talk.under).branch;
+        let Some(now) = self.conversations.drawing(thread, after, shown) else {
             return Vec::new();
         };
-        let (new, changed): (Vec<_>, Vec<_>) =
-            now.parts.into_iter().partition(|(at, _)| *at >= talk.len);
+        let is_other = talk.field != now.field;
+        // The field comes or goes as a whole.
+        let is_whole = talk.field.place.is_ok() != now.field.place.is_ok();
+        let field = html! {
+            @if is_whole { (self.field(thread, &now.field)) }
+            @else if is_other { (conversation::pieces(thread, &now.field)) }
+        };
         let mut events = Vec::new();
-        let is_other = talk.field.as_ref().is_some_and(|had| *had != now.field);
-        if !changed.is_empty() || is_other {
-            let html = html! {
-                (conversation::parts(&changed))
-                @if is_other { (conversation::pieces(thread, &now.field)) }
-            };
+        if let Some(under) = other {
+            talk.under.clone_from(under);
+            let html = html! { (conversation::exchange(&now.parts_of(under))) (field) };
             events.push(elements(html, ElementPatchMode::Outer));
+        } else {
+            let (new, changed): (Vec<_>, Vec<_>) = now
+                .parts_of(&talk.under)
+                .into_iter()
+                .partition(|(at, _)| *at >= talk.len);
+            if !changed.is_empty() || is_other {
+                let html = html! { (conversation::parts(&changed)) (field) };
+                events.push(elements(html, ElementPatchMode::Outer));
+            }
+            if !new.is_empty() {
+                let new = PatchElements::new(one_line(conversation::parts(&new)));
+                events.push(new.selector("#live").mode(ElementPatchMode::Append).into());
+            }
         }
-        let mut append = |html, to: &str| {
-            let new = PatchElements::new(one_line(html)).selector(to);
-            events.push(new.mode(ElementPatchMode::Append).into());
-        };
-        if !new.is_empty() {
-            append(conversation::parts(&new), "#live");
-        }
-        if talk.field.is_none() {
-            append(self.field(thread, &now.field), "#thread");
-        }
-        *talk = Talk {
-            field: Some(now.field),
-            len: now.len,
-            revision: now.revision,
-        };
+        (talk.field, talk.len, talk.revision) = (now.field, now.len, now.revision);
         events
     }
 }

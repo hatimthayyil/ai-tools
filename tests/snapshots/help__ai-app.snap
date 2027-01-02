@@ -17,9 +17,16 @@ its end, and scrolling up brings what was earlier. What changes in the list and 
 shows as it comes. It writes nothing to ~/ai. When it starts, it can install or start the service of
 ai's server, or stop an older server.
 
-The field under a thread writes to Claude Code or Codex, in a new session of it, in the folder where
-the thread's latest session worked. ai's server runs it. What is said is shown under the thread
-until ai app ends, which ends those sessions too; it is not added to the thread.
+The field under a thread writes to Claude Code or Codex. ai's server runs it, and adds each turn to
+the thread once the turn has ended. A turn that could not be added stays under the thread until ai
+app ends, and says why. What runs ends with ai app.
+
+A message goes on in the session that is open on the branch that is shown, if that is one of the
+same harness, also where it began in a terminal. Otherwise the message begins a new session, in the
+folder where the thread's latest one began: on the branch that is shown if no session is open there,
+and else on a new branch, which the page then shows. The browser's way back leads to what it showed
+before. A thread has one conversation at a time: a message on another branch ends the one before it,
+and is refused while a turn of that one runs.
 
 The address holds a secret, new at each start, which lets in the browser that opens it. Copy it into
 the address bar: a link to it on a web page is refused. The browser stays let in until it is closed

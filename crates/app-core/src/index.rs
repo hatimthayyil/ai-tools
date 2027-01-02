@@ -8,7 +8,10 @@ use jiff::Timestamp;
 pub struct Project {
     /// What tells it from others.
     pub id: String,
-    /// The name of its folder of `~/ai/projects`; `None` when that is not known.
+    /// The name that it was given, if it was.
+    pub name: Option<String>,
+    /// Its folder of `~/ai/projects`, where it has one. The core does not use it. What still reads those
+    /// folders names a project by it.
     pub folder: Option<String>,
     pub threads: Vec<Thread>,
 }
@@ -16,7 +19,7 @@ pub struct Project {
 impl Project {
     /// What the user reads.
     pub fn name(&self) -> &str {
-        self.folder.as_deref().unwrap_or(&self.id)
+        self.name.as_deref().unwrap_or(&self.id)
     }
 }
 

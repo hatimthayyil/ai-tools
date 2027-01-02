@@ -117,13 +117,16 @@ const sizeNow = () => `${feed.clientWidth} ${feed.clientHeight} ${feed.scrollHei
 const isScrolledToEnd = () =>
   !!feed && byId('later').hidden && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 4
 const toEnd = () => { feed.scrollTop = feed.scrollHeight }
+const measure = () => {
+  size = sizeNow()
+  // The field keeps to the edges of the messages, which a scrollbar moves.
+  field?.style.setProperty('--scrollbar', `${feed.offsetWidth - feed.clientWidth}px`)
+}
 const follower = new ResizeObserver(() => {
   if (!feed.isConnected || isTall()) return
   if (isAtEnd) toEnd()
   if (size !== sizeNow()) {
-    size = sizeNow()
-    // The field keeps to the edges of the messages, which a scrollbar moves.
-    field?.style.setProperty('--scrollbar', `${feed.offsetWidth - feed.clientWidth}px`)
+    measure()
     reach()
   }
 })
@@ -188,7 +191,7 @@ const release = () => {
   if (isAtEnd) isTall() || toEnd()
   else if (still) feed.scrollTop += still.block.getBoundingClientRect().top - still.start
   if (isTall()) return
-  size = sizeNow()
+  measure()
   reach()
 }
 
@@ -258,6 +261,12 @@ const giveBack = () => {
   const last = draft.failure
   const back = failures.filter(({ run, number }) => run !== last.run || number > last.number)
   if (!back.length) return
+  // It went to a branch that was made for the message, and is not there any more.
+  const way = back.find(({ to }) => to === here())
+  if (way) {
+    history.replaceState(null, '', way.from)
+    pick(way.from)
+  }
   const { run, number } = back.at(-1)
   draft.failure = { run, number: Number(number) }
   const texts = back.map(({ unsent }) => unsent).filter((unsent) => unsent && unsent !== draft.kept)
@@ -277,7 +286,7 @@ const settle = () => {
   if (shown !== feed) {
     follower.disconnect()
     feed = shown
-    live = byId('live')
+    live = feed && byId('live')
     reached = size = ''
     isToEnd = false
     isAtEnd = isScrolledToEnd()
@@ -312,15 +321,20 @@ const settle = () => {
 }
 
 // Asks `ai app` for something that it may refuse, and shows why by the field. Whether it was done, and
-// whether that is known.
+// whether that is known, and what it answered, if that is more.
 const ask = async (path, body) => {
   let isLost = false
+  let said
   const why = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }).then(
-    async (answer) => answer.ok ? '' : await answer.text() || `ai app answered ${answer.status}.`,
+    async (answer) => {
+      if (!answer.ok) return await answer.text() || `ai app answered ${answer.status}.`
+      if (answer.status !== 204) said = await answer.json()
+      return ''
+    },
   ).catch(() => {
     isLost = true
     return 'ai app does not answer.'
@@ -329,7 +343,15 @@ const ask = async (path, body) => {
     field.querySelector('.refused').textContent = why
     if (why && isClosed) open()
   }
-  return { isDone: !why, isLost }
+  return { isDone: !why, isLost, said }
+}
+
+// A message landed on another branch of the open thread than the page shows: it goes there. The way back
+// leads to what it showed.
+const goTo = ({ show, shown }) => {
+  history.replaceState(null, '', shown)
+  history.pushState(null, '', show)
+  pick(show)
 }
 
 const submit = async () => {
@@ -341,11 +363,12 @@ const submit = async () => {
   // The one that the page shows.
   const harness = field.querySelector('select')?.value ?? field.querySelector('.harness-name').dataset.harness
   draft.isAsking = true
-  const { isDone, isLost } = await ask('/send', { thread, harness, text: message, failure: draft.failure })
+  const { isDone, isLost, said } = await ask('/send', { tab: tab.id, thread, harness, text: message, failure: draft.failure })
   draft.isAsking = false
   // It stays in the field. It may have been taken all the same, and then fail.
   draft.kept = isLost ? message : ''
   const isShown = text && field.dataset.thread === thread
+  if (said && location.pathname === thread) goTo(said)
   if (isDone) {
     // What was typed meanwhile stays.
     const rest = draft.text.startsWith(typed) ? draft.text.slice(typed.length) : draft.text

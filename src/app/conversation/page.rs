@@ -6,7 +6,7 @@ use app_core::ThreadKey;
 use maud::{Html, html};
 
 use super::{
-    Field, HARNESSES,
+    Field, HARNESSES, address_of,
     exchange::{Part, Question, Says, State, Step},
 };
 use crate::{
@@ -22,6 +22,11 @@ use crate::{
 
 pub fn parts(parts: &[(usize, Part)]) -> Html {
     html! { @for (at, part) in parts { (one(*at, &part.says)) } }
+}
+
+/// What was said that the thread does not have, or is not known to have, under its stored turns.
+pub fn exchange(parts: &[(usize, Part)]) -> Html {
+    html! { div.live #live { (self::parts(parts)) } }
 }
 
 fn one(at: usize, says: &Says) -> Html {
@@ -65,7 +70,10 @@ fn one(at: usize, says: &Says) -> Html {
             Says::Marker(m) => {
                 article.block.marker id=(id) { p { (marker(m)) (said::reason(m)) } }
             }
-            Says::Ended(why) => article.block.marker id=(id) { p.error dir="auto" { (why) } },
+            Says::Ended(why) | Says::Note(Some(why)) => {
+                article.block.marker id=(id) { p.error dir="auto" { (why) } }
+            }
+            Says::Note(None) => div id=(id) hidden {},
             // Both elements of a message that was taken back.
             Says::Nothing => {
                 div id={ (id) "-turn" } hidden {}
@@ -144,7 +152,7 @@ pub fn field(thread: &ThreadKey, name: &str, field: &Field) -> Html {
                             }
                         }
                         div.compose-notes role="alert" {
-                            (failures(field))
+                            (failures(thread, field))
                             p.error.refused id=(own("message-refused")) dir="auto" data-ignore-morph {}
                         }
                     }
@@ -161,18 +169,21 @@ pub fn field(thread: &ThreadKey, name: &str, field: &Field) -> Html {
 /// The pieces of the field that change with the conversation.
 pub fn pieces(thread: &ThreadKey, field: &Field) -> Html {
     html! {
-        @if field.place.is_ok() { (failures(field)) (through(thread, field)) (send(field)) }
+        @if field.place.is_ok() { (failures(thread, field)) (through(thread, field)) (send(field)) }
     }
 }
 
 /// Why each message since the last that was taken was not sent, with the message, which the script puts back
-/// into the field. Its name must not be one that Datastar knows, such as `data-text`, whose value it would
+/// into the field. Where a page went to another branch for it, which was removed, it goes back. The name of
+/// neither must be one that Datastar knows, such as `data-text`, whose value it would
 /// run.
-fn failures(field: &Field) -> Html {
+fn failures(thread: &ThreadKey, field: &Field) -> Html {
     html! {
         div #message-failures {
             @for f in &field.failures {
-                p.error dir="auto" data-run=(f.run) data-number=(f.number) data-unsent=(f.text) { (f.why) }
+                p.error dir="auto" data-run=(f.run) data-number=(f.number) data-unsent=(f.text)
+                    data-to=[f.went.map(|went| address_of(thread, Some(went.to)))]
+                    data-from=[f.went.map(|went| address_of(thread, went.from))] { (f.why) }
             }
         }
     }

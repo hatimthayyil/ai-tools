@@ -2,8 +2,11 @@
 //! `ai`'s server holds them ([`ai_server::api::conversation`]). Here is what ties each to its thread, for
 //! as long as `ai app` runs: whether it has started, what was said in it, and whether a turn runs.
 //!
-//! - `POST /send` brings a message. The first starts the conversation, in a new session of the harness, and
-//!   so does the next one once a conversation has ended.
+//! - `POST /send` brings a message. It lands in the thread, on the branch that the page shows, or on a new one
+//!   where that takes none ([`place`]). Then the answer names the new one, for the page to go to. The first
+//!   message starts the conversation, in the session that is open there or in a new one. So does one to
+//!   another branch than where the conversation lands, or where that lands no more: that one is ended first.
+//!   While a turn of it runs, no message is taken on any branch.
 //! - `POST /answer` answers a question for permission.
 //! - `POST /stop` stops the turn that runs.
 //!
@@ -12,14 +15,15 @@
 //!
 //! The client of the server waits for its answers, so it is called on threads of their own. One follows the
 //! events of each conversation from its start to its end. Each page's stream is told of every change, and
-//! then asks what there is to draw ([`Conversations::drawing`]).
+//! then asks what there is to draw ([`Conversations::drawing`]). Once a turn is told as kept, the thread is
+//! read on, and a page that has the turn from there shows it no more as a part of the conversation.
 
 mod exchange;
 mod page;
 mod place;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
@@ -28,15 +32,15 @@ use std::{
 
 use ai_server::{
     api::{
-        ConversationId, MessageId,
-        conversation::{Answer, Message, Start, What},
+        self, BranchId, ConversationId, LatestSession, MessageId,
+        conversation::{Answer, Landing, Message, Start, What},
     },
     client::{Client, Error},
 };
 use anyhow::{Context, Result, anyhow, bail};
-use app_core::{ThreadId, ThreadKey};
+use app_core::{BranchKey, ThreadKey};
 use axum::{
-    Router,
+    Json, Router,
     extract::{Request, State},
     http::StatusCode,
     middleware::{Next, from_fn_with_state},
@@ -45,16 +49,22 @@ use axum::{
 };
 use datastar::axum::ReadSignals;
 use jiff::Timestamp;
-use serde::Deserialize;
-use tokio::{sync::watch, task::spawn_blocking};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    sync::{mpsc::UnboundedSender, watch},
+    task::spawn_blocking,
+};
 use uuid::Uuid;
 
-use self::exchange::{Exchange, Part};
-pub use self::{
-    page::{field, parts, pieces},
-    place::Place,
+use self::{
+    exchange::{Exchange, Part},
+    place::{Ground, Place},
 };
-use super::{address, list::running, tab::Tabs};
+pub use self::{
+    exchange::{Landed, Said},
+    page::{exchange, field, parts, pieces},
+};
+use super::{address, list::running, reading::segments, tab::Tabs};
 use crate::{error, harness::Harness, server, settings_file::Homes};
 
 /// How long the server may take to answer, but where a harness has to start or to end.
@@ -76,6 +86,8 @@ pub struct Conversations {
     inner: Mutex<Inner>,
     /// Told of every change.
     news: watch::Sender<()>,
+    /// Told of each thread that is to be read on: a message was sent to it, or taken back, or its turn is kept.
+    said: UnboundedSender<ThreadKey>,
 }
 
 #[derive(Default)]
@@ -111,6 +123,8 @@ struct Held {
     /// That of the conversation or, where none goes on, the one that the next is to have.
     harness: Harness,
     phase: Phase,
+    /// Where the conversation lands, or the last one did.
+    landing: Option<Landing>,
     /// Whether a turn runs, as the events tell.
     runs: bool,
     /// The message that is on its way to begin one.
@@ -142,12 +156,23 @@ pub struct Failure {
     why: String,
     /// The message, for the field to have it back.
     text: String,
+    /// Where a page went for it.
+    went: Option<Went>,
+}
+
+/// The way of a page to a branch that was made for a conversation, and was removed as that did not start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Went {
+    to: BranchId,
+    /// The branch that it had shown, or the trunk.
+    from: Option<BranchId>,
 }
 
 /// What the message field shows of a thread's conversation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
-    place: Result<Place, String>,
+    /// Without it there is no field, and the error stands in its place.
+    pub place: Result<Place, String>,
     harness: Harness,
     /// Whether the harness can still be chosen.
     is_free: bool,
@@ -160,22 +185,42 @@ pub struct Field {
 pub struct Drawing {
     pub field: Field,
     /// The parts to draw, each with its place among all.
-    pub parts: Vec<(usize, Part)>,
+    parts: Vec<(usize, Part)>,
     /// How many there are in all.
     pub len: usize,
     /// The latest revision of a part.
     pub revision: u64,
 }
 
+/// What of a thread's conversations stands under its stored turns on a page: what was said to the branch that
+/// it shows, and not what the thread has of that.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Under {
+    /// `None` for the trunk, where no conversation lands.
+    pub branch: Option<BranchId>,
+    /// The messages whose turns are among the stored ones.
+    pub kept: HashSet<MessageId>,
+}
+
+impl Drawing {
+    /// The parts to draw that stand `under` the stored turns.
+    pub fn parts_of(&self, under: &Under) -> Vec<(usize, Part)> {
+        let is_drawn = |part: &Part| {
+            let is_kept = part.of.is_some_and(|of| under.kept.contains(&of));
+            part.on.is_some() && part.on == under.branch && !is_kept
+        };
+        let parts = self.parts.iter().filter(|(_, part)| is_drawn(part));
+        parts.cloned().collect()
+    }
+}
+
 impl Held {
     fn new(place: Result<Place, String>) -> Held {
-        let latest = place.as_ref().ok().map(|p| p.harness);
         Held {
-            harness: latest
-                .filter(|h| HARNESSES.contains(h))
-                .unwrap_or(HARNESSES[0]),
+            harness: Held::harness_at(&place),
             place,
             phase: Phase::None,
+            landing: None,
             runs: false,
             sends: None,
             unsure: Vec::new(),
@@ -185,17 +230,64 @@ impl Held {
         }
     }
 
+    /// The harness to offer first.
+    fn harness_at(place: &Result<Place, String>) -> Harness {
+        let latest = place.as_ref().ok().map(|p| p.harness);
+        let offered = latest.filter(|h| HARNESSES.contains(h));
+        offered.unwrap_or(HARNESSES[0])
+    }
+
+    /// Why a message to `harness` from a page that shows the branch `shown` cannot be taken now, if it cannot.
+    /// `known` is the last failure that the page has.
+    fn takes(
+        &self,
+        harness: Harness,
+        known: &Known,
+        shown: Option<BranchId>,
+    ) -> Result<(), String> {
+        self.place.as_ref()?;
+        if self.is_in_turn() {
+            return Err(match self.goes_on(shown) {
+                true => "A turn is running. The message was not sent.",
+                false => {
+                    "A turn is running on another branch of this thread. The message was not sent. Wait until \
+                     that turn has ended, or stop it there."
+                }
+            }
+            .into());
+        }
+        if self.failures.last().is_some_and(|f| !known.has(f)) {
+            // The page would not get back what failed.
+            return Err("The message before it was not sent, and neither was this one.".into());
+        }
+        if self.goes_on(shown) && self.harness != harness {
+            return Err(format!(
+                "The conversation goes on with {}. The message was not sent.",
+                page::called(self.harness)
+            ));
+        }
+        Ok(())
+    }
+
     fn is_in_turn(&self) -> bool {
         self.runs || self.sends.is_some()
     }
 
-    /// Whether `field` shows it as it is.
-    fn is_shown_by(&self, field: &Field) -> bool {
-        self.place == field.place
-            && self.harness == field.harness
-            && (self.phase == Phase::None) == field.is_free
-            && self.is_in_turn() == field.is_in_turn
-            && self.failures == field.failures
+    /// Whether a conversation goes on that lands on the branch `shown`.
+    fn goes_on(&self, shown: Option<BranchId>) -> bool {
+        self.phase != Phase::None && self.landing.map(|landing| landing.branch) == shown
+    }
+
+    /// The message field on a page that shows the branch `shown`. A conversation on another says nothing of it.
+    fn field(&self, shown: Option<BranchId>) -> Field {
+        let goes_on = self.goes_on(shown);
+        Field {
+            place: self.place.clone(),
+            harness: self.harness,
+            is_free: !goes_on,
+            is_in_turn: goes_on && self.is_in_turn(),
+            failures: self.failures.clone(),
+        }
     }
 
     /// Takes in the message `id` of an event: the server has it.
@@ -209,18 +301,35 @@ impl Held {
     fn fail(&mut self, count: &mut Count, why: String, messages: Vec<Message>) {
         if !messages.is_empty() {
             let texts: Vec<String> = messages.into_iter().map(|m| m.text).collect();
-            self.tell(count, why, texts.join("\n\n"));
+            self.tell(count, why, texts.join("\n\n"), None);
         }
     }
 
-    fn tell(&mut self, count: &mut Count, why: String, text: String) {
+    fn tell(&mut self, count: &mut Count, why: String, text: String, went: Option<Went>) {
         count.last += 1;
         self.failures.push(Failure {
             run: count.run,
             number: count.last,
             why,
             text,
+            went,
         });
+    }
+
+    /// Whether what is said in the conversation that goes on still gets into the thread, which is as `told`:
+    /// its segment is open, or can be opened still.
+    fn lands(&self, told: &api::Thread) -> bool {
+        let Some(landing) = self.landing else {
+            return false;
+        };
+        let branch = told.branches.iter().find(|b| b.id == landing.branch);
+        let open = branch.map(|b| b.stack.last().filter(|last| last.is_open));
+        match open {
+            // It was deleted.
+            None => false,
+            Some(Some(open)) => open.id == landing.segment,
+            Some(None) => segments(told).all(|s| s.id != landing.segment),
+        }
     }
 
     /// The conversation has ended, and no event comes any more. What it is not known of then goes back to
@@ -237,7 +346,12 @@ impl Held {
 
 impl Conversations {
     /// `within` is the harness inside a session of which `ai app` runs, if it does.
-    pub fn new(homes: Homes, news: watch::Sender<()>, within: Option<Harness>) -> Conversations {
+    pub fn new(
+        homes: Homes,
+        news: watch::Sender<()>,
+        said: UnboundedSender<ThreadKey>,
+        within: Option<Harness>,
+    ) -> Conversations {
         Conversations {
             homes,
             refusal: within.map(|harness| {
@@ -248,53 +362,61 @@ impl Conversations {
             }),
             inner: Mutex::default(),
             news,
+            said,
         }
+    }
+
+    /// Has `thread` read on.
+    fn read_on(&self, thread: &ThreadKey) {
+        // It fails where nobody reads threads any more.
+        let _ = self.said.send(thread.clone());
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Looks up where the latest session of `thread` worked, and tells the streams. It is for the next
-    /// conversation: one that goes on stays where it is. `ai`'s server does not tell it, so it is read from
-    /// `of`, the thread of the same name in the project's folder.
-    pub fn look_up(&self, thread: &ThreadKey, of: Option<&ThreadId>) {
-        let place = match (&self.refusal, of) {
-            (Some(why), _) => Err(why.clone()),
-            (None, Some(of)) => Place::read(&self.homes, of),
-            (None, None) => Err(Place::unknown()),
+    /// Takes in the latest session of `thread`, which says where the next conversation works: one that goes on
+    /// stays where it is. Each reading of the thread tells it, before any page shows what was read.
+    pub fn place(&self, thread: &ThreadKey, latest: Option<&LatestSession>) {
+        let place = match &self.refusal {
+            Some(why) => Err(why.clone()),
+            None => Place::of(latest),
         };
-        self.place(thread, place);
+        {
+            let mut inner = self.inner();
+            let held = inner.threads.entry(thread.clone());
+            let held = held.or_insert_with(|| Held::new(place.clone()));
+            if held.phase != Phase::None || held.place == place {
+                return;
+            }
+            if held.exchange.len() == 0 {
+                held.harness = Held::harness_at(&place);
+            }
+            held.place = place;
+        }
         self.news.send_replace(());
     }
 
-    fn place(&self, thread: &ThreadKey, place: Result<Place, String>) {
-        let mut inner = self.inner();
-        match inner.threads.get_mut(thread) {
-            Some(held) if held.exchange.len() > 0 => {
-                if held.phase == Phase::None {
-                    held.place = place;
-                }
-            }
-            _ => {
-                inner.threads.insert(thread.clone(), Held::new(place));
-            }
-        }
+    /// What was said of `thread` from the page.
+    pub fn landed(&self, thread: &ThreadKey) -> Vec<Landed> {
+        let inner = self.inner();
+        let held = inner.threads.get(thread);
+        held.map_or_else(Vec::new, |held| held.exchange.landed().to_vec())
     }
 
     /// What there is to draw of `thread` for a page that has the parts up to the revision `after`, 0 for
-    /// none of them. `None` for a thread whose place was not looked up yet.
-    pub fn drawing(&self, thread: &ThreadKey, after: u64) -> Option<Drawing> {
+    /// none of them, and shows the branch `shown`. `None` for a thread that was not read yet.
+    pub fn drawing(
+        &self,
+        thread: &ThreadKey,
+        after: u64,
+        shown: Option<BranchId>,
+    ) -> Option<Drawing> {
         let inner = self.inner();
         let held = inner.threads.get(thread)?;
         Some(Drawing {
-            field: Field {
-                place: held.place.clone(),
-                harness: held.harness,
-                is_free: held.phase == Phase::None,
-                is_in_turn: held.is_in_turn(),
-                failures: held.failures.clone(),
-            },
+            field: held.field(shown),
             parts: held.exchange.since(after),
             len: held.exchange.len(),
             revision: held.exchange.revision(),
@@ -302,13 +424,17 @@ impl Conversations {
     }
 
     /// Whether there is something to draw of `thread` for a page that has the parts up to `revision`, and
-    /// the message field as `field` shows it, if it has one.
-    pub fn has_more(&self, thread: &ThreadKey, revision: u64, field: Option<&Field>) -> bool {
+    /// the message field as `field` shows it, and shows the branch `shown`.
+    pub fn has_more(
+        &self,
+        thread: &ThreadKey,
+        revision: u64,
+        field: &Field,
+        shown: Option<BranchId>,
+    ) -> bool {
         let inner = self.inner();
         let held = inner.threads.get(thread);
-        held.is_some_and(|h| {
-            h.exchange.revision() > revision || !field.is_some_and(|field| h.is_shown_by(field))
-        })
+        held.is_some_and(|h| h.exchange.revision() > revision || h.field(shown) != *field)
     }
 
     /// Changes what is held of `thread`, and tells the streams.
@@ -335,75 +461,166 @@ impl Conversations {
         done
     }
 
-    /// Sends `text` to `harness`, which is the one that the page shows. `known` is the last failure
-    /// that the page has. An error says why it was not taken. That it was taken and
-    /// could not be sent is told later, in [`Field::failures`].
+    /// Sends `text` to `harness`, which is the one that the page shows, with the branch `shown`. `known` is the
+    /// last failure that the page has. It tells the branch where the message lands. An error says why the
+    /// message was not taken. That it was taken and could not be sent is told later, in [`Field::failures`].
     fn send(
         self: &Arc<Self>,
-        thread: ThreadKey,
+        thread: &ThreadKey,
         harness: Harness,
         text: String,
         known: &Known,
-    ) -> Result<(), String> {
+        shown: Option<BranchId>,
+    ) -> Result<BranchId, String> {
+        let client = || server::client(&self.homes, ANSWER);
+        let ground = self.ground(thread, harness, known, shown, client)?;
+        let made = ground.as_ref().filter(|g| g.is_new).map(|g| g.landing);
+        let sent = self.take(thread, harness, text, known, shown, ground);
+        // Another page began a conversation meanwhile.
+        if let Some(made) = made
+            && sent != Ok(made.branch)
+            && let Ok(client) = client()
+        {
+            let _ = place::remove(&client, made.thread, made.branch, ANSWER);
+        }
+        sent
+    }
+
+    /// Where the conversation is to land that a message to `harness` begins, for which this can make a branch;
+    /// `None` where one goes on that lands on the branch `shown`. Any other is ended first. An error says why
+    /// no message is taken.
+    fn ground(
+        &self,
+        thread: &ThreadKey,
+        harness: Harness,
+        known: &Known,
+        shown: Option<BranchId>,
+        client: impl FnOnce() -> Result<Client>,
+    ) -> Result<Option<Ground>, String> {
+        let phase = {
+            let inner = self.inner();
+            let held = inner.threads.get(thread).ok_or(NOT_OPEN)?;
+            held.takes(harness, known, shown)?;
+            held.phase
+        };
+        let found = || {
+            let client = client()?;
+            let told = client.thread(thread.0.parse()?, ANSWER)?;
+            if let Phase::Lives(id) | Phase::Starts(id) = phase {
+                let inner = self.inner();
+                let held = inner.threads.get(thread);
+                if held.is_some_and(|held| held.goes_on(shown) && held.lands(&told)) {
+                    return Ok(None);
+                }
+                drop(inner);
+                self.end_and_wait(thread, &client, id)?;
+            }
+            let ground = place::ground(&client, &told, shown, harness, ANSWER)?;
+            anyhow::Ok(Some(ground))
+        };
+        found().map_err(|e| format!("The message was not sent. {}", error::line(&e)))
+    }
+
+    /// Ends the conversation `id` of `thread`, and waits until that was told.
+    fn end_and_wait(&self, thread: &ThreadKey, client: &Client, id: ConversationId) -> Result<()> {
+        match client.end_conversation(id, END) {
+            Err(e) if !is_gone(&e) => return Err(e.into()),
+            _ => {}
+        }
+        let limit = Instant::now() + ANSWER;
+        loop {
+            let phase = self.inner().threads.get(thread).map(|held| held.phase);
+            if phase != Some(Phase::Lives(id)) {
+                return Ok(());
+            }
+            if Instant::now() > limit {
+                bail!("The conversation before it was told to end, and has not ended.");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Takes in the message, and has it sent: to the conversation that goes on, or to one that begins on
+    /// `ground`.
+    fn take(
+        self: &Arc<Self>,
+        thread: &ThreadKey,
+        harness: Harness,
+        text: String,
+        known: &Known,
+        shown: Option<BranchId>,
+        ground: Option<Ground>,
+    ) -> Result<BranchId, String> {
         let message = Message {
             id: MessageId::new(),
             text,
         };
-        let (phase, start) = {
+        let (phase, branch, begins) = {
             let mut inner = self.inner();
             if inner.is_closed {
                 return Err("ai app is stopping. The message was not sent.".into());
             }
-            let held = inner.threads.get_mut(&thread).ok_or(NOT_OPEN)?;
+            let held = inner.threads.get_mut(thread).ok_or(NOT_OPEN)?;
+            held.takes(harness, known, shown)?;
             let directory = held.place.as_ref()?.directory.clone();
-            if held.is_in_turn() {
-                return Err("A turn is running. The message was not sent.".into());
-            }
-            if held.failures.last().is_some_and(|f| !known.has(f)) {
-                // The page would not get back what failed.
-                return Err("The message before it was not sent, and neither was this one.".into());
-            }
             let phase = held.phase;
-            if phase != Phase::None && held.harness != harness {
-                return Err(format!(
-                    "The conversation goes on with {}. The message was not sent.",
-                    page::called(held.harness)
-                ));
+            if phase != Phase::None && !held.goes_on(shown) {
+                let why = "Another page has just written to another branch of this thread. The message was \
+                           not sent.";
+                return Err(why.into());
             }
-            let id = ConversationId::new();
+            let mut begins = None;
+            let mut started = None;
             if phase == Phase::None {
+                let Ground {
+                    landing,
+                    is_new,
+                    continues,
+                } = ground.ok_or("The conversation has just ended. The message was not sent.")?;
+                let id = ConversationId::new();
                 held.harness = harness;
                 held.phase = Phase::Starts(id);
+                held.landing = Some(landing);
+                let before = continues.as_ref().map(|its| its.turns.clone());
+                held.exchange.begin(landing, before.unwrap_or_default());
+                let (session, folder) = continues.map(|its| (its.key, its.directory)).unzip();
+                let start = Start {
+                    id,
+                    harness: harness.name().into(),
+                    directory: folder.flatten().unwrap_or(directory),
+                    session,
+                    landing: Some(landing),
+                };
+                let went = is_new.then_some(Went {
+                    to: landing.branch,
+                    from: shown,
+                });
+                begins = Some((start, went));
+                started = Some(id);
             }
+            let branch = held.landing.ok_or(NOT_OPEN)?.branch;
             held.sends = Some(message.clone());
             held.is_stopped = false;
             held.failures.clear();
             held.exchange.say(&message, harness, Timestamp::now());
-            let start = Start {
-                id,
-                harness: harness.name().into(),
-                directory,
-                session: None,
-                landing: None,
-            };
-            if phase == Phase::None {
-                inner.started.push(id);
-            }
-            (phase, start)
+            inner.started.extend(started);
+            (phase, branch, begins)
         };
         self.news.send_replace(());
-        let own = self.clone();
-        thread::spawn(move || match phase {
-            Phase::Lives(id) => {
+        self.read_on(thread);
+        let (own, thread) = (self.clone(), thread.clone());
+        thread::spawn(move || match (phase, begins) {
+            (_, Some((start, went))) => own.converse(&thread, &start, went, message),
+            (Phase::Lives(id) | Phase::Starts(id), None) => {
                 let client = own.client();
                 let sent = client.and_then(|c| own.pass_on(&thread, &c, id, &message));
                 if let Err(e) = sent {
-                    own.not_sent(&thread, message, &e);
+                    own.not_sent(&thread, message, &e, None);
                 }
             }
-            _ => own.converse(&thread, &start, message),
+            (Phase::None, None) => unreachable!("it begins on a ground"),
         });
-        Ok(())
+        Ok(branch)
     }
 
     /// Sends a message to the conversation `id`, which goes on. An error says that the server does not have
@@ -446,8 +663,9 @@ impl Conversations {
         running(&self.homes)
     }
 
-    /// Starts a conversation with `message`, and follows it to its end.
-    fn converse(&self, thread: &ThreadKey, start: &Start, message: Message) {
+    /// Starts a conversation with `message`, and follows it to its end. Where it does not start, the branch to
+    /// which the page `went` for it is removed.
+    fn converse(&self, thread: &ThreadKey, start: &Start, went: Option<Went>, message: Message) {
         let id = start.id;
         let client = match self.begin(thread, start, &message) {
             Ok(client) => client,
@@ -460,7 +678,13 @@ impl Conversations {
                     true => anyhow!("You stopped it before the harness had started."),
                     false => e,
                 };
-                return self.not_sent(thread, message, &e);
+                if let (Some(went), Some(landing)) = (went, start.landing)
+                    && let Ok(client) = self.client()
+                {
+                    // Where the server does not answer either, an empty branch is left.
+                    let _ = place::remove(&client, landing.thread, went.to, ANSWER);
+                }
+                return self.not_sent(thread, message, &e, went);
             }
         };
         match self.follow(thread, &client, id) {
@@ -502,6 +726,14 @@ impl Conversations {
                 ),
                 e => e.into(),
             })?;
+            if let (Some(_), Some(landing)) = (&start.session, start.landing) {
+                // The server has read by now what the session said since.
+                let told = client.thread(landing.thread, ANSWER)?;
+                let segment = segments(&told).find(|s| s.id == landing.segment);
+                let turns = segment.into_iter().flat_map(|s| &s.turns);
+                let before = turns.map(|turn| turn.id).collect();
+                self.change(thread, |held| held.exchange.goes_on_after(before));
+            }
             go_on(Phase::Lives(start.id))?;
             self.pass_on(thread, &client, start.id, message)
         };
@@ -524,6 +756,7 @@ impl Conversations {
         let mut events = client.events(id, 0, ANSWER)?;
         while let Some(event) = events.next()? {
             let has_ended = matches!(event.what, What::Ended(_));
+            let is_kept = matches!(&event.what, What::Kept { message, .. } if message.is_some());
             let stops = self.change_all(thread, |held, failures| {
                 let mut stops = false;
                 match &event.what {
@@ -546,13 +779,16 @@ impl Conversations {
                 }
                 stops
             });
+            if is_kept {
+                self.read_on(thread);
+            }
             if has_ended {
                 return Ok(());
             }
             if stops && let Err(e) = self.stop_turn(id) {
                 let why = format!("The turn was not stopped. {}", error::line(&e));
                 self.change_all(thread, |held, failures| {
-                    held.tell(failures, why, String::new())
+                    held.tell(failures, why, String::new(), None)
                 });
             }
         }
@@ -564,15 +800,22 @@ impl Conversations {
         Ok(())
     }
 
-    fn not_sent(&self, thread: &ThreadKey, message: Message, e: &anyhow::Error) {
+    fn not_sent(
+        &self,
+        thread: &ThreadKey,
+        message: Message,
+        e: &anyhow::Error,
+        went: Option<Went>,
+    ) {
         let why = format!("The message was not sent. {}", error::line(e));
         self.change_all(thread, |held, failures| {
             // Otherwise the end of the conversation has given it back.
             if held.sends.take_if(|m| m.id == message.id).is_some() {
                 held.exchange.take_back(message.id);
-                held.fail(failures, why, vec![message]);
+                held.tell(failures, why, message.text, went);
             }
         });
+        self.read_on(thread);
     }
 
     /// Answers the question at `place` of the exchange with the option of the id `option`.
@@ -677,6 +920,8 @@ fn is_gone(e: &Error) -> bool {
 
 const NOT_OPEN: &str = "This thread is not open. Load the page again.";
 
+const FAILED: &str = "ai app failed. The terminal it runs in says where.";
+
 pub fn routes(tabs: Arc<Tabs>) -> Router<Arc<Tabs>> {
     Router::new()
         .route("/send", post(send))
@@ -695,6 +940,8 @@ async fn outside_session(State(tabs): State<Arc<Tabs>>, request: Request, next: 
 
 #[derive(Deserialize)]
 struct Sent {
+    /// The page's tab.
+    tab: String,
     /// The address of the thread, as in the two others.
     thread: String,
     harness: String,
@@ -715,6 +962,21 @@ impl Known {
     }
 }
 
+/// The answer to a message that lands on another branch than the page shows, which is to show it now.
+#[derive(Serialize)]
+struct Lands {
+    /// The address of that branch.
+    show: String,
+    /// That of what the page shows, for the way back.
+    shown: String,
+}
+
+/// The address of a branch of `thread`, or of its trunk.
+fn address_of(thread: &ThreadKey, branch: Option<BranchId>) -> String {
+    let branch = branch.map_or_else(|| address::TRUNK.to_owned(), |id| id.to_string());
+    address::of_branch(thread, &BranchKey(branch))
+}
+
 async fn send(State(tabs): State<Arc<Tabs>>, ReadSignals(sent): ReadSignals<Sent>) -> Response {
     let harness = sent.harness.parse();
     let Some(harness) = harness.ok().filter(|h| HARNESSES.contains(h)) else {
@@ -723,12 +985,25 @@ async fn send(State(tabs): State<Arc<Tabs>>, ReadSignals(sent): ReadSignals<Sent
     let Some(thread) = address::thread(&sent.thread) else {
         return refuse(NOT_OPEN.into());
     };
-    match tabs
-        .conversations()
-        .send(thread, harness, sent.text, &sent.failure)
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(why) => refuse(why),
+    let work = move || {
+        let shown = tabs.shown(&sent.tab, &thread).ok_or(NOT_OPEN)?;
+        let all = tabs.conversations();
+        let branch = all.send(&thread, harness, sent.text, &sent.failure, shown)?;
+        if shown == Some(branch) {
+            return Ok(None);
+        }
+        // The page asks for it next, and it may be new.
+        tabs.has_changed(&thread);
+        Ok(Some(Lands {
+            show: address_of(&thread, Some(branch)),
+            shown: address_of(&thread, shown),
+        }))
+    };
+    match spawn_blocking(work).await {
+        Ok(Ok(None)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(Some(lands))) => Json(lands).into_response(),
+        Ok(Err(why)) => refuse(why),
+        Err(_) => refuse(FAILED.into()),
     }
 }
 
@@ -771,7 +1046,7 @@ async fn ask(
     match spawn_blocking(move || does(tabs.conversations(), &thread)).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(e)) => refuse(error::line(&e)),
-        Err(_) => refuse("ai app failed. The terminal it runs in says where.".into()),
+        Err(_) => refuse(FAILED.into()),
     }
 }
 
@@ -822,7 +1097,7 @@ mod tests {
         let cookie = cookie.split(';').next().unwrap();
 
         let body = json!({
-            "thread": "/threads/thread_1", "harness": "claude", "text": "hi",
+            "tab": "", "thread": "/threads/thread_1", "harness": "claude", "text": "hi",
             "failure": {"run": "", "number": 0},
             "question": 0, "option": "yes",
         });
