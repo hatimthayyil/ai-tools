@@ -1,11 +1,9 @@
 //! A process of this machine, told from a later one that the system gave the same id.
 
-use std::{fs, io};
-
-use serde::{Deserialize, Serialize};
+use std::fs;
 
 /// A process, by its id and its start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Process {
     pub id: u32,
     /// When it started, in the kernel's ticks since the machine did; 0 where only Linux would tell. It
@@ -17,12 +15,6 @@ impl Process {
     /// The process that has `id` now; `None` when none has, or one that has ended.
     pub fn of(id: u32) -> Option<Process> {
         started(id).map(|started| Process { id, started })
-    }
-
-    /// This process.
-    pub fn this() -> io::Result<Process> {
-        Process::of(std::process::id())
-            .ok_or_else(|| io::Error::other("This process has no start."))
     }
 
     /// Whether it still runs.

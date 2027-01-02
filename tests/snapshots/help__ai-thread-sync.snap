@@ -11,6 +11,6 @@ Options:
                            whose session the environment names]
   -h, --help               Print help
 
-The ai plugin for Claude Code also syncs a session at the end of each turn; ai syncs a Codex or Pi
-session by itself at no turn's end yet. Run it before a view that needs what the session wrote since
-its last sync: a view holds a session's entries once the session is synced.
+The ai plugin for Claude Code also syncs a session at the end of each turn. A Codex or Pi session is
+synced when you run this. Run it before a view that needs what the session wrote since its last
+sync: a view holds a session's entries once the session is synced.

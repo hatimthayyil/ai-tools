@@ -1024,7 +1024,7 @@ fn unescape(s: &str) -> String {
 }
 
 /// The text of a string or of content blocks; an image is `[image]`.
-pub(super) fn text(content: &Value) -> String {
+fn text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(blocks) => blocks
@@ -2080,6 +2080,8 @@ mod tests {
         ] {
             assert_eq!(user(true, Value::Null, begins), "silent", "{begins}");
         }
+        let fold = crate::harness::claude::hook::INSTRUCTIONS;
+        assert_eq!(user(true, Value::Null, fold), "silent", "ai's own request");
         for is_meta in [false, true] {
             let go_on = json!({"kind": "auto-continuation"});
             assert_eq!(user(is_meta, go_on, "Go."), "silent");

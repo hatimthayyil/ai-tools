@@ -11,7 +11,7 @@ use toml_edit::DocumentMut;
 use crate::{
     error::Located,
     file::{self, AtPath, pretty},
-    harness::Harness,
+    harness::{Harness, only_claude},
     settings::{Layered, Settings},
     settings_file::{self, Homes, Layer, positive},
     thread::record::check_name,
@@ -94,7 +94,7 @@ impl Table {
         let Some(name) = &loaded.config.thread.harness else {
             return Ok(None);
         };
-        name.parse().map(Some).map_err(|unknown: anyhow::Error| {
+        only_claude(name).map(Some).map_err(|unknown| {
             let sets = |own: &<File as schematic::Config>::Partial| {
                 own.thread.as_ref().is_some_and(|t| t.harness.is_some())
             };

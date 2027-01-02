@@ -186,7 +186,7 @@ fn what_is_missing_is_told() {
     };
     fails(
         "pi",
-        "ai does not drive pi through the Agent Client Protocol yet.",
+        "ai does not drive pi through the Agent Client Protocol.",
     );
     for (harness, adapter) in [("claude", "claude-agent-acp"), ("codex", "codex-acp")] {
         fails(

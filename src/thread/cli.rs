@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::{self, ExitCode},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use ai_server::{api::Ingested, client::Compared};
@@ -24,18 +24,19 @@ use jiff::Timestamp;
 use regex::RegexBuilder;
 
 use crate::{
-    backup,
-    converse::{IDLE, TURN, guard},
-    error,
+    backup, error,
     file::{self, AtPath, pretty},
     grep::{self as pattern, Pattern, Shown, Trouble, passages},
     harness::{
-        self, Harness, Launch, Launcher,
-        hook::{Answer, Began, Event, Hook, Kind},
+        self, Harness,
+        claude::{
+            self, Launch,
+            hook::{self, Answer, Began, Event, Kind},
+        },
+        only_claude,
     },
     index::{self, Asked, Index, Names, Note, Turns, pieces, told},
     ingest, page,
-    pid::Process,
     progress::{About, Mode, Past, Progress},
     project::Project,
     prompt, repo, server,
@@ -80,9 +81,9 @@ impl fmt::Display for NoPair {
 impl std::error::Error for NoPair {}
 
 /// What the help of `ai thread hook` says of its input, output and exit code.
-const HOOK_HELP: &str = "The harness's hook gives the event as one JSON object on stdin; ai answers in that harness's hook output format, warnings included, and prints nothing when it has nothing to say. It exits 0 whenever it could read the event, a failure inside it told in the answer, and 1 when it could not, the reason on stderr.
+const HOOK_HELP: &str = "The ai plugin for Claude Code gives the event as one JSON object on stdin; ai answers in Claude Code's hook output format, warnings included, and prints nothing when it has nothing to say. It exits 0 whenever it could read the event, a failure inside it told in the answer, and 1 when it could not, the reason on stderr.
 
-claude: the ai plugin's events, in Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view and the instructions for its handoff), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact, fork), and previous_session_id for a session that goes on from another, as after a /clear, a fold's or the user's own, which the plugin tells. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.instructions, the instructions for the handoff: for Fold, and for Stop a request to fold now, which ai makes at no turn's end yet; hookSpecificOutput.thread, the thread the session is attached to after the event; hookSpecificOutput.told, lines for the user beside what failed, such as a warning that an earlier commit of ~/ai failed, which other commands print on stderr.";
+The events have Claude Code's names. Input: hook_event_name (SessionStart, Stop, SessionEnd, or Fold, the plugin's own, which /fold sends for the thread's view and the instructions for its handoff), session_id, transcript_path when known, source for SessionStart (startup, clear, resume, compact, fork), and previous_session_id for a session that goes on from another, as after a /clear, a fold's or the user's own, which the plugin tells. Answer: systemMessage, what failed; hookSpecificOutput.additionalContext, the thread's view; hookSpecificOutput.instructions, the instructions for the handoff, for Fold; hookSpecificOutput.thread, the thread the session is attached to after the event; hookSpecificOutput.told, lines for the user beside what failed, such as a warning that an earlier commit of ~/ai failed, which other commands print on stderr.";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -180,7 +181,7 @@ enum Command {
     },
     #[command(
         about = "copy this session's new entries into its thread.",
-        after_help = "The ai plugin for Claude Code also syncs a session at the end of each turn; ai syncs a Codex or Pi session by itself at no turn's end yet. Run it before a view that needs what the session wrote since its last sync: a view holds a session's entries once the session is synced."
+        after_help = "The ai plugin for Claude Code also syncs a session at the end of each turn. A Codex or Pi session is synced when you run this. Run it before a view that needs what the session wrote since its last sync: a view holds a session's entries once the session is synced."
     )]
     Sync {
         #[command(flatten)]
@@ -238,26 +239,12 @@ enum Command {
     Reply(Reply),
     #[command(
         hide = true,
-        about = "plumbing: act on an event of a harness's session, read from its hook's JSON on stdin, and answer in its hook format.",
+        about = "plumbing: act on an event of a Claude Code session, read from its hook's JSON on stdin, and answer in its hook format.",
         after_help = HOOK_HELP
     )]
     Hook {
-        #[arg(help = "the harness whose hook runs it", add = ArgValueCandidates::new(complete::harnesses))]
+        #[arg(help = "the harness whose hook runs it, claude only", value_parser = only_claude, add = ArgValueCandidates::new(complete::claude))]
         harness: Harness,
-    },
-    #[command(
-        hide = true,
-        about = "plumbing: end a harness's process that ai app converses with, some time after stdin has closed, which is when ai app is gone."
-    )]
-    Guard {
-        #[arg(help = "the process's id")]
-        id: u32,
-        #[arg(help = "its start, in the kernel's ticks")]
-        started: u64,
-        #[arg(help = "how many milliseconds it may go on")]
-        turn: u64,
-        #[arg(help = "how many more until it is killed")]
-        stay: u64,
     },
     #[command(
         hide = true,
@@ -350,13 +337,13 @@ struct Build {
 /// `--harness` names another harness than the newest session's.
 #[derive(Args, Debug)]
 #[command(
-    about = "continue the thread's newest session, in its harness; start one if it has none.",
-    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, the harness does not start. Either way it gets the thread's instructions, and in Claude Code the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins. Claude Code keeps its temporary files in .ai/tmp of the project's main checkout, which git ignores and ai never empties, unless your own Claude Code settings set CLAUDE_CODE_TMPDIR.\n\nThe harness is the one --harness names, else that of the thread's newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the project's over your own, and is refused while none names one: ai init sets it in yours. With --harness, a thread whose newest session is another harness's gets a new session in the harness named, which starts from the thread's view, and ai says so: an older session of that harness is not continued, as it holds none of the thread's turns since. --new starts a session in the harness the same order gives. ai cannot start or continue a Codex or Pi session yet, and says so when one is chosen."
+    about = "continue the thread's newest session; start one if it has none.",
+    after_help = "A session resumes where it ran; one that ran outside this project, as a session of a thread moved from another project did, resumes where a new one would start. When it can't be resumed, as when its transcript is gone or holds less than the thread read, it refuses and says why: --restore puts the files back from the backup, and --new starts a new session instead. A new one runs in the thread's worktree when ai.toml's [threads.<name>] names one, after writing the summary lines its view needs; if one fails, Claude Code does not start. Either way it gets the thread's instructions, and the thread's address as its name: <project>.<thread>, the name of the project's folder in ~/ai, a dot, then the thread's. Other sessions send it messages by that name. A --name of your own after -- wins. Claude Code keeps its temporary files in .ai/tmp of the project's main checkout, which git ignores and ai never empties, unless your own Claude Code settings set CLAUDE_CODE_TMPDIR.\n\nIt runs Claude Code sessions only. The harness is the one --harness names, else that of the thread's newest session; a thread with no session starts in the one [thread] harness names in ai.toml, the project's over your own, and is refused while none names one: ai init sets it in yours. When it is Codex or Pi, ai refuses, and prints the command that starts a Claude Code session. With --harness claude, a thread whose newest session is another harness's gets a new Claude Code session, which starts from the thread's view, and ai says so: an older Claude Code session is not continued, as it holds none of the thread's turns since. --new starts a session in the harness the same order gives."
 )]
 pub struct Resume {
     #[arg(help = format!("the thread [default: thread.default in ai.toml, else {DEFAULT_THREAD}]"), add = ArgValueCandidates::new(complete::threads))]
     name: Option<String>,
-    #[arg(long, help = resume_harness_help(), add = ArgValueCandidates::new(complete::harnesses))]
+    #[arg(long, help = resume_harness_help(), value_parser = only_claude, add = ArgValueCandidates::new(complete::claude))]
     harness: Option<Harness>,
     #[arg(
         long,
@@ -366,13 +353,6 @@ pub struct Resume {
     restore: bool,
     #[arg(long, help = "start a new session instead of continuing the newest")]
     new: bool,
-    #[arg(
-        long,
-        hide = true,
-        conflicts_with_all = ["new", "restore"],
-        help = "continue the newest session or none: never start a new one, and refuse when ai cannot tell whether that session runs"
-    )]
-    continue_only: bool,
     #[arg(last = true, help = "arguments for the harness, after --")]
     args: Vec<String>,
 }
@@ -380,8 +360,8 @@ pub struct Resume {
 /// What the help of `ai thread resume` says of `--harness`: the order [`resume`] chooses in.
 fn resume_harness_help() -> String {
     format!(
-        "the harness to continue or start in, {} [default: the thread's newest session's, else thread.harness in ai.toml, which ai init sets]",
-        Harness::names()
+        "the harness to continue or start in, {} only [default: the thread's newest session's, else thread.harness in ai.toml, which ai init sets]",
+        Harness::Claude
     )
 }
 
@@ -406,10 +386,9 @@ impl Resume {
             when: When::Now,
         };
         committing(homes, cwd, commit, || {
-            let how = match (self.restore, self.new, self.continue_only) {
-                (true, _, _) => How::Restored,
-                (_, true, _) => How::New,
-                (_, _, true) => How::ContinueOnly,
+            let how = match (self.restore, self.new) {
+                (true, _) => How::Restored,
+                (_, true) => How::New,
                 _ => How::Newest,
             };
             resume(homes, cwd, &name, self.harness, &self.args, how)
@@ -426,10 +405,6 @@ enum How {
     Restored,
     /// A new one: `--new`.
     New,
-    /// The newest and no other, and only when its harness tells that it does not run:
-    /// `--continue-only`, for a program that runs `ai` with nobody there to read a warning. The
-    /// session is held by the process then ([`Store::hold`]).
-    ContinueOnly,
 }
 
 /// `ai commit`.
@@ -718,7 +693,6 @@ impl Cli {
             | Command::Backup
             | Command::Move { .. }
             | Command::Hook { .. }
-            | Command::Guard { .. }
             | Command::Reply(_) => {
                 return command.dispatch(homes, cwd, out, terminal);
             }
@@ -798,16 +772,6 @@ impl Command {
             Command::Sync { session } => sync(homes, cwd, out, session),
             Command::Ingest { session, whole } => ingest(homes, cwd, out, session, whole),
             Command::Hook { harness } => hook(homes, cwd, out, harness, &mut io::stdin().lock()),
-            Command::Guard {
-                id,
-                started,
-                turn,
-                stay,
-            } => {
-                let [turn, stay] = [turn, stay].map(Duration::from_millis);
-                guard(Process { id, started }, turn, stay, &mut io::stdin().lock());
-                Ok(ExitCode::SUCCESS)
-            }
             Command::Reply(r) => reply(&Ok(homes.clone()), cwd, out, &r.refs, r.session),
             Command::SessionName { name } => session_name(homes, cwd, out, &name),
             Command::Shape { thread, session } => shape_cmd(homes, cwd, out, thread, session),
@@ -1104,7 +1068,7 @@ fn exec(store: &Store, name: &str, mut command: process::Command) -> Result<Exit
 }
 
 /// Creates thread `name`, and says the command that starts it: with `--harness` unless an
-/// `ai.toml` names a harness ai can start for its first session ([`Table::first_harness`]).
+/// `ai.toml` names Claude Code for its first session ([`Table::first_harness`]).
 fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     nameable(&store, name)?;
@@ -1114,24 +1078,22 @@ fn new(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<Exi
     .apply(&store)?;
     let resume = format!("ai thread resume {name}");
     let start = match Table::first_harness(&store.settings()) {
-        Ok(Some(h)) if h.adapter().launcher().is_some() => format!("Start it: {resume}"),
+        Ok(Some(Harness::Claude)) => format!("Start it: {resume}"),
         Ok(None) => format!(
             "No ai.toml sets [thread] harness, the harness its first session starts in: choose \
-             one with `ai init`, or start it now: {}",
-            flags(Some(&resume), &Harness::runnable())
+             one with `ai init`, or start it now: {resume} --harness claude"
         ),
-        _ => format!("Start it: {}", flags(Some(&resume), &Harness::runnable())),
+        _ => format!("Start it: {resume} --harness claude"),
     };
     writeln!(out, "Created thread {name}. {start}")?;
     Ok(ExitCode::SUCCESS)
 }
 
 /// Renames thread `old` to `new`, then tells on stderr what still goes by the old name, changing
-/// none of it: each session of the thread that runs, with what the user types there to name it
-/// again ([`crate::harness::Naming::renaming`]), and each place a settings file names `old`. A
-/// session of a harness whose sessions ai gives no name goes by none, and its harness is not
-/// asked. A check that fails stops only itself: a harness that cannot tell which of its sessions
-/// run is told of beside what the others told.
+/// none of it: each Claude Code session of the thread that runs, with what the user types there to
+/// name it again ([`claude::renaming`]), and each place a settings file names `old`. A session of
+/// another harness goes by no name that ai gave it, and its harness is not asked. A check that
+/// fails stops only itself.
 fn rename(
     homes: &Homes,
     cwd: &Path,
@@ -1151,11 +1113,8 @@ fn rename(
     writeln!(out, "Renamed thread {old} to {new}.")?;
     match store.address(new) {
         Ok(address) => {
-            let named = |h: Harness| {
-                let typed = h.adapter().naming()?.renaming(&address);
-                Some(format!("Name it again there: {typed}"))
-            };
-            let cannot = |e: &anyhow::Error, named: &str| {
+            let named = format!("Name it again there: {}", claude::renaming(&address));
+            let cannot = |e: &anyhow::Error| {
                 eprintln!(
                     "Cannot tell whether thread {new}'s sessions are running: {}. One that \
                      runs keeps its old name. {named}",
@@ -1163,11 +1122,10 @@ fn rename(
                 )
             };
             let asked = attached(&thread)
-                .and_then(|sessions| running(&thread, &sessions, |h| named(h).is_some()));
+                .and_then(|sessions| running(&thread, &sessions, |h| h == Harness::Claude));
             match asked {
                 Ok(asked) => {
                     for (harness, live) in asked {
-                        let named = named(harness).unwrap_or_default();
                         match live {
                             Ok(live) => {
                                 for Live { session, name } in live {
@@ -1184,14 +1142,11 @@ fn rename(
                                     }
                                 }
                             }
-                            Err(e) => cannot(&e, &named),
+                            Err(e) => cannot(&e),
                         }
                     }
                 }
-                Err(e) => {
-                    let named: Vec<String> = Harness::ALL.into_iter().filter_map(named).collect();
-                    cannot(&e, &named.join(" "));
-                }
+                Err(e) => cannot(&e),
             }
         }
         Err(e) => eprintln!("{}", error::line(&e)),
@@ -1566,44 +1521,29 @@ fn tmp(store: &Store, dir: &Path) -> Option<PathBuf> {
     }
 }
 
-/// The name of thread `name`'s sessions of `h`, its address: see [`Store::address`]. `None` for
-/// a harness whose sessions ai gives no name ([`crate::harness::Adapter::naming`]).
-fn title(store: &Store, h: Harness, name: &str) -> Result<Option<String>> {
-    let Some(naming) = h.adapter().naming() else {
-        return Ok(None);
-    };
-    Ok(Some(naming.name(&store.address(name)?)?.to_string()))
+/// The name of thread `name`'s Claude Code sessions, its address: see [`Store::address`].
+fn title(store: &Store, name: &str) -> Result<String> {
+    Ok(claude::name(&store.address(name)?)?.to_string())
 }
 
-/// Refuses `name` for a thread of `store` when a harness that names its sessions would cut its
-/// address, the name they go by ([`crate::harness::Naming::name`]), so `ai thread new`, `rename`
-/// and `move` refuse it before they write anything. A name or a project's folder an address can't
-/// hold is left to the error of what follows.
+/// Refuses `name` for a thread of `store` when Claude Code would cut its address, the name its
+/// sessions go by ([`claude::name`]), so `ai thread new`, `rename` and `move` refuse it before they
+/// write anything. A name or a project's folder an address can't hold is left to the error of what
+/// follows.
 fn nameable(store: &Store, name: &str) -> Result<()> {
     let Ok(address) = store.address(name) else {
         return Ok(());
     };
-    for h in Harness::ALL {
-        if let Some(naming) = h.adapter().naming() {
-            naming.name(&address)?;
-        }
-    }
+    claude::name(&address)?;
     Ok(())
 }
 
-/// The name of thread `name`'s sessions of `h`, as [`title`] gives it, for a command that prints
-/// it; an error for a harness whose sessions ai gives no name.
-fn titled(store: &Store, h: Harness, name: &str) -> Result<String> {
-    title(store, h, name)?.with_context(|| format!("ai gives {h} sessions no name."))
-}
-
-/// Prints the name of thread `name`'s Claude Code sessions. The harness is the caller's, not
-/// one read from the thread: a thread holds sessions of any harness and has none of its own,
-/// and the one caller is Claude Code's plugin, which names the session it runs in.
+/// Prints the name of thread `name`'s Claude Code sessions. The one caller is Claude Code's plugin,
+/// which names the session it runs in.
 fn session_name(homes: &Homes, cwd: &Path, out: &mut dyn Write, name: &str) -> Result<ExitCode> {
     let store = Store::open_in(homes, cwd)?;
     store.existing(name)?;
-    writeln!(out, "{}", titled(&store, Harness::Claude, name)?)?;
+    writeln!(out, "{}", title(&store, name)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1648,7 +1588,7 @@ fn pair_name(
             "Thread {name} has no pair: it is a child thread, and not a pair itself."
         ))),
     };
-    let address = titled(&store, Harness::Claude, &other)?;
+    let address = title(&store, &other)?;
     if !running {
         writeln!(out, "{address}")?;
         return Ok(ExitCode::SUCCESS);
@@ -1660,16 +1600,12 @@ fn pair_name(
     Ok(ExitCode::SUCCESS)
 }
 
-/// A new session of `h`, which `launcher` starts, attached to thread `name` and named by its
-/// address in a harness whose sessions ai names, in its worktree with its instructions, bound
-/// with its transcript when the harness names it before the session writes it, once the lines
-/// its view needs are written. `notice`, if given, is said once the harness has made the session
-/// known.
+/// A new Claude Code session, attached to thread `name` and named by its address, in its worktree
+/// with its instructions, bound with the transcript it will write, once the lines its view needs are
+/// written. `notice`, if given, is said once the session's id is made.
 fn launch(
     homes: &Homes,
     cwd: &Path,
-    h: Harness,
-    launcher: &dyn Launcher,
     name: &str,
     args: &[String],
     notice: Option<&str>,
@@ -1678,19 +1614,19 @@ fn launch(
     let t = store.existing(name)?;
     let dir = worktree(&store, cwd, name)?;
     let instructions = instructions(&store, name)?;
-    let title = title(&store, h, name)?;
+    let title = title(&store, name)?;
     let counts = counts(&store)?;
     let tmp = tmp(&store, &dir);
     let launch = Launch {
         dir: &dir,
-        name: title.as_deref(),
+        name: &title,
         instructions: instructions.as_deref(),
         args,
         tmp: tmp.as_deref(),
     };
-    // Asked before the view is built, which writes to the store: the harness only makes the
-    // session known, so a build that then fails leaves nothing of it behind.
-    let start = launcher.start(&var, &launch)?;
+    // Made before the view is built, which writes to the store: nothing runs yet, so a build that
+    // then fails leaves nothing of the session behind.
+    let start = claude::start(&var, &launch)?;
     if let Some(notice) = notice {
         eprintln!("{notice}");
     }
@@ -1701,9 +1637,9 @@ fn launch(
     })?;
     write::Attach {
         thread: name.into(),
-        harness: h.name().into(),
-        session: start.session.session,
-        transcript: start.session.transcript,
+        harness: Harness::Claude.name().into(),
+        session: start.session,
+        transcript: Some(start.transcript),
     }
     .apply(&store)?;
     exec(&store, name, start.command)
@@ -1715,21 +1651,18 @@ fn launch(
 /// id. A new one when the thread has none, when [`How::New`] asks for one, or when `harness` names
 /// another harness than the newest session's, which it says: an older session of `harness` is
 /// not continued, as it lacks every turn since. A session that runs on this machine, by its
-/// harness's list or as one that `ai app` holds ([`Store::hold`]), is refused before anything is
-/// restored or attached, naming it and the folder its transcript records, or the process, and
-/// saying `--new` starts another; one whose harness fails to tell whether it runs is resumed,
-/// saying so. With [`How::ContinueOnly`] that one is refused too, and so is a thread
-/// that would get a new session. A session that can't be resumed is refused, saying why and what
-/// can be done: with [`How::Restored`], its files that no longer hold what the thread read are
-/// first put back from the backup. Either way the session is named by the thread's address, in a
-/// harness whose sessions ai names.
+/// harness's list, is refused before anything is restored or attached, naming it and the folder
+/// its transcript records, and saying `--new` starts another; one whose harness fails to tell
+/// whether it runs is resumed, saying so. A session that can't be resumed is refused, saying why
+/// and what can be done: with [`How::Restored`], its files that no longer hold what the thread
+/// read are first put back from the backup. Either way the session is named by the thread's
+/// address.
 ///
 /// The harness is `harness`, else the newest session's, else, for a thread with none,
 /// [`Table::first_harness`]'s; with none of them it is refused, naming `ai init`. A newest
-/// session of a harness ai does not know is an error unless `harness` is given. So is a harness
-/// whose sessions ai can neither start nor resume, before anything is restored, built or
-/// attached: the error says where the harness came from, and the command that starts a session
-/// in one ai can run.
+/// session of a harness ai does not know is an error unless `harness` is given. So is any harness
+/// but Claude Code, before anything is restored, built or attached: the error says where the
+/// harness came from, and the command that starts a Claude Code session.
 ///
 /// The newest session is the one furthest along the thread, of any harness, by its newest
 /// item, else by the item it goes on from, and of two as far, the one attached last: a session
@@ -1770,12 +1703,11 @@ fn resume(
     let h = match (harness, &newest) {
         (Some(h), _) => h,
         (None, Some(b)) => b.harness.parse().map_err(|_| {
-            let command = format!("ai thread resume {name}");
             anyhow!(
                 "Thread {name}'s newest session is a {} one, a harness this ai does not know. \
-                 Start a new session in one it can run: {}",
-                b.harness,
-                flags(Some(&command), &Harness::runnable())
+                 Start a Claude Code session from the thread's view: ai thread resume {name} \
+                 --harness claude",
+                b.harness
             )
         })?,
         (None, None) => match Table::first_harness(&store.settings())? {
@@ -1788,15 +1720,14 @@ fn resume(
                 bail!(
                     "Thread {name} has no session to continue, and no ai.toml sets [thread] \
                      harness, the harness a thread's first session starts in. Choose one with \
-                     `ai init`, or name one: {}",
-                    flags(Some(&command), &Harness::runnable())
+                     `ai init`, or name one: {command} --harness claude"
                 )
             }
         },
     };
     let continued = newest.as_ref().filter(|b| !new && b.harness == h.name());
     // Refused before anything is restored, built or attached, saying where `h` came from.
-    let Some(launcher) = h.adapter().launcher() else {
+    if h != Harness::Claude {
         let from = match (continued, harness, &newest) {
             (None, Some(_), _) => format!("--harness names {h}"),
             (_, _, Some(_)) => format!("Thread {name}'s newest session is a {h} one"),
@@ -1805,55 +1736,33 @@ fn resume(
                  names {h}"
             ),
         };
-        let (verb, instead) = match continued {
-            Some(_) => ("resume", "Start a new session from the thread's view"),
-            None => ("start", "Start a session in another harness"),
+        let instead = match continued {
+            Some(_) => "Start a new one from the thread's view",
+            None => "Name claude instead",
         };
         let command = match new {
             true => format!("ai thread resume {name} --new"),
             false => format!("ai thread resume {name}"),
         };
         bail!(
-            "{from}. ai thread cannot {verb} {h} sessions yet. {instead}: {}",
-            flags(Some(&command), &Harness::runnable())
+            "{from}. ai thread resume runs Claude Code sessions only. {instead}: {command} --harness \
+             claude"
         )
-    };
+    }
     let b = match (continued, &newest) {
         (Some(b), _) => b,
-        _ if how == How::ContinueOnly => bail!(
-            "Thread {name} has no {h} session to continue. Start one: ai thread resume {name}"
-        ),
         (None, Some(b)) if !new => {
             let notice = format!(
                 "Thread {name}'s newest session is a {} one; starting a new {h} session from the \
                  thread's view.",
                 b.harness
             );
-            return launch(homes, cwd, h, launcher, name, args, Some(&notice));
+            return launch(homes, cwd, name, args, Some(&notice));
         }
-        _ => return launch(homes, cwd, h, launcher, name, args, None),
+        _ => return launch(homes, cwd, name, args, None),
     };
-    // Refused before anything is restored or attached: a second process on one session. One that
-    // is to hold the session does so from here on, with the id that the harness then has.
-    let holder = match how {
-        How::ContinueOnly => store.hold(&b.harness, &b.session, Process::this()?)?,
-        _ => store.holder(&b.harness, &b.session)?,
-    };
-    if let Some(holder) = holder {
-        eprintln!(
-            "Cannot resume {name}: ai app has session {} {} open, through process {id}. That ends by \
-             itself once the session has been idle for {} minutes, or within about {} minutes after \
-             ai app was stopped. To end it now: kill {id}",
-            b.harness,
-            b.session,
-            IDLE.as_secs() / 60,
-            TURN.as_secs() / 60,
-            id = holder.id
-        );
-        eprintln!("Or start a new session beside it: ai thread resume {name} --new");
-        return Ok(ExitCode::FAILURE);
-    }
-    // A harness that cannot tell lets it go on, as it did before ai asked.
+    // Refused before anything is restored or attached: a second process on one session. A harness
+    // that cannot tell lets it go on, as it did before ai asked.
     match running_in(&store, name, &[(b.harness.clone(), b.session.clone())]) {
         Ok(live) => {
             if let Some((_, live)) = live.first() {
@@ -1871,10 +1780,9 @@ fn resume(
                 return Ok(ExitCode::FAILURE);
             }
         }
-        Err(e) if how == How::ContinueOnly => return Err(e),
         Err(e) => eprintln!("{} Resuming session {} anyway.", error::line(&e), b.session),
     }
-    let title = title(&store, h, name)?;
+    let title = title(&store, name)?;
     let host = backup::host()?;
     let versions = t.snapshot()?.versions()?;
     let mine: Vec<&Version> = versions
@@ -1925,12 +1833,12 @@ fn resume(
                 let tmp = tmp(&store, &dir);
                 let launch = Launch {
                     dir: &dir,
-                    name: title.as_deref(),
+                    name: &title,
                     instructions: instructions.as_deref(),
                     args,
                     tmp: tmp.as_deref(),
                 };
-                let command = launcher.resume(&b.session, &launch)?;
+                let command = claude::resume(&b.session, &launch);
                 write::Attach {
                     thread: name.into(),
                     harness: h.name().into(),
@@ -2276,10 +2184,9 @@ fn sync_into(homes: &Homes, cwd: &Path, c: Current) -> Result<Option<(String, u6
     }
 }
 
-/// `ai thread hook <h>`: reads an event from `input` as harness `h`'s hook gives it, acts on it
-/// ([`answer`]), and prints the answer in `h`'s hook format. An error, and so exit 1, only when
-/// ai answers no hook of `h` or `input` is not an event it reads; a failure inside is told in the
-/// answer.
+/// `ai thread hook claude`: reads an event from `input` as the ai plugin's hook gives it, acts on it
+/// ([`answer`]), and prints the answer in the hook's format. An error, and so exit 1, only when `h`
+/// is another harness or `input` is not an event it reads; a failure inside is told in the answer.
 fn hook(
     homes: &Homes,
     cwd: &Path,
@@ -2287,21 +2194,21 @@ fn hook(
     h: Harness,
     input: &mut dyn Read,
 ) -> Result<ExitCode> {
-    let Some(format) = h.adapter().hook() else {
-        bail!("ai answers no hook of {h} yet.");
-    };
+    if h != Harness::Claude {
+        bail!("ai thread hook answers Claude Code's hooks only, and none of {h}.");
+    }
     let mut bytes = Vec::new();
     input
         .read_to_end(&mut bytes)
         .context("Cannot read the hook's input from stdin.")?;
-    let event = format.event(&bytes)?;
-    let answer = answer(homes, cwd, h, format, &event);
-    write!(out, "{}", format.answer(&event, &answer)?)?;
+    let event = hook::event(&bytes)?;
+    let answer = answer(homes, cwd, &event);
+    write!(out, "{}", hook::output(&event, &answer)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// What ai does for `event` of a session of harness `h` in `homes`, whose hook `format` reads and
-/// writes, and its answer, a failure told there in words for the event:
+/// What ai does for `event` of a Claude Code session in `homes`, and its answer, a failure told
+/// there in words for the event:
 ///
 /// - a fork's start: attached where the session that went on in it is, if one did ([`way_to`]),
 ///   as one moved to the background does; else nothing, as a copy beside its original is attached
@@ -2312,18 +2219,17 @@ fn hook(
 /// - any other start, and a turn's end: synced ([`sync_into`]);
 /// - the end: synced, then a backup run if the settings ask for one ([`ended`]);
 /// - a fold: as a new start, and the instructions for its handoff
-///   ([`harness::hook::instructions`]) whatever else the answer holds, attached or not, failed
-///   or not.
+///   ([`hook::INSTRUCTIONS`]) whatever else the answer holds, attached or not, failed or not.
 ///
-/// Each but a sync asks for the store's commit ([`When::Later`]), as `ai thread hook <h> <what>`;
+/// Each but a sync asks for the store's commit ([`When::Later`]), as `ai thread hook claude <what>`;
 /// a sync tells of a failed one. A commit ai could not ask for is told in the answer beside what
 /// the event did.
 ///
 /// What ai tells the user meanwhile ([`tell`]), which another command prints on stderr, is the
-/// answer's `told`: a harness shows what a hook answers, and not always its stderr.
-fn answer(homes: &Homes, cwd: &Path, h: Harness, format: &dyn Hook, event: &Event) -> Answer {
-    let (acted, told) = gather(|| act(homes, cwd, h, event));
-    let instructions = (event.kind == Kind::Fold).then(|| harness::hook::instructions(format));
+/// answer's `told`: Claude Code shows what a hook answers, and not always its stderr.
+fn answer(homes: &Homes, cwd: &Path, event: &Event) -> Answer {
+    let (acted, told) = gather(|| act(homes, cwd, event));
+    let instructions = (event.kind == Kind::Fold).then(|| hook::INSTRUCTIONS.into());
     Answer {
         told,
         instructions,
@@ -2335,15 +2241,15 @@ fn answer(homes: &Homes, cwd: &Path, h: Harness, format: &dyn Hook, event: &Even
 const FORKED: &str = "This session is a fork, which ai attaches to no thread.";
 
 /// What [`answer`] does for `event`, and its answer but for what was told.
-fn act(homes: &Homes, cwd: &Path, h: Harness, event: &Event) -> Answer {
+fn act(homes: &Homes, cwd: &Path, event: &Event) -> Answer {
     let c = Current {
-        harness: h,
+        harness: Harness::Claude,
         session: event.session.clone(),
         transcript: event.transcript.clone(),
     };
     let later = |what: &str, op: &dyn Fn(Current) -> Result<Answer>| -> Result<Answer> {
         let commit = write::Commit {
-            msg: format!("ai thread hook {h} {what}"),
+            msg: format!("ai thread hook claude {what}"),
             when: When::Later,
         };
         let mut acted = None;
@@ -3317,7 +3223,6 @@ mod index_replay;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::hook::Usage;
 
     /// The answer to `kind` of session s-1 of Claude Code, outside any project.
     fn answered(kind: Kind) -> Answer {
@@ -3332,14 +3237,9 @@ mod tests {
         let event = Event {
             session: "s-1".into(),
             transcript: None,
-            usage: Some(Usage {
-                tokens: 1,
-                point: 2,
-            }),
             kind,
         };
-        let hook = Harness::Claude.adapter().hook().unwrap();
-        answer(&homes, dir, Harness::Claude, hook, &event)
+        answer(&homes, dir, &event)
     }
 
     #[test]
@@ -3366,11 +3266,10 @@ mod tests {
 
     #[test]
     fn a_fold_is_answered_with_the_instructions_for_its_handoff_on_no_thread_too() {
-        let hook = Harness::Claude.adapter().hook().unwrap();
         assert_eq!(
             answered(Kind::Fold),
             Answer {
-                instructions: Some(harness::hook::instructions(hook)),
+                instructions: Some(hook::INSTRUCTIONS.into()),
                 ..Answer::none()
             }
         );

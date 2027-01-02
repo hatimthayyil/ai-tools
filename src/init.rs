@@ -16,8 +16,9 @@ use anyhow::{Context, Result, bail};
 use clap_complete::ArgValueCandidates;
 
 use crate::{
+    error,
     file::{AtPath, pretty},
-    harness::Harness,
+    harness::{Harness, only_claude},
     memory,
     project::Project,
     prompt, repo,
@@ -31,20 +32,11 @@ use crate::{
 pub struct Cli {
     #[arg(
         long,
-        help = "the harness a thread's first session starts in, written to ~/.ai/ai.toml without asking",
-        add = ArgValueCandidates::new(complete::harnesses)
+        help = "the harness a thread's first session starts in, claude only, written to ~/.ai/ai.toml in place of one it names",
+        value_parser = only_claude,
+        add = ArgValueCandidates::new(complete::claude)
     )]
     harness: Option<Harness>,
-}
-
-/// Asks which of the harnesses it is given a thread's first session starts in; `None` when the
-/// user chooses none.
-type Ask<'a> = &'a dyn Fn(&[Harness]) -> Result<Option<Harness>>;
-
-/// How the steps ask, where there is a terminal.
-struct Asks<'a> {
-    harness: Ask<'a>,
-    agree: codex::Agree<'a>,
 }
 
 impl Cli {
@@ -53,39 +45,24 @@ impl Cli {
     pub fn exec(self) -> Result<ExitCode> {
         let cwd = env::current_dir().context("Cannot read the current directory.")?;
         let homes = Homes::user()?;
-        let file = pretty(&homes.settings());
-        let harness = move |found: &[Harness]| -> Result<Option<Harness>> {
-            let names: Vec<&str> = found.iter().map(|h| h.name()).collect();
-            let picked = prompt::select(
-                &format!(
-                    "Which harness does a thread's first session start in? It is written to {file}"
-                ),
-                &names,
-            )?;
-            Ok(picked.map(|i| found[i]))
-        };
         let terminal = io::stdin().is_terminal() && io::stderr().is_terminal();
         // On stderr like the question, so that a redirected stdout hides nothing that is agreed to.
         let agree = |text: &str, question: &str| {
             eprintln!("\n{text}");
             prompt::agree(question)
         };
-        let asks = Asks {
-            harness: &harness,
-            agree: &agree,
-        };
-        let asks = terminal.then_some(&asks);
+        let agree: Option<codex::Agree> = terminal.then_some(&agree);
         let mut out = io::stdout().lock();
-        run(&homes, &cwd, self.harness, asks, &on_path, &mut out)?;
+        run(&homes, &cwd, self.harness, agree, &on_path, &mut out)?;
         Ok(ExitCode::SUCCESS)
     }
 }
 
-/// The steps, in `cwd` on `homes`; `flag` is `--harness`, `asks` is there where there is
-/// a terminal, and `on_path` tells whether a harness's program is on `PATH`.
+/// The steps, in `cwd` on `homes`; `flag` is `--harness`, `agree` shows Codex's rules and asks for a yes
+/// where there is a terminal, and `on_path` tells whether a harness's program is on `PATH`.
 ///
-/// What can be refused without a write is refused before the first step: a `flag` ai cannot
-/// start, settings that do not read, and what the project step would refuse. Each step's line
+/// What can be refused without a write is refused before the first step: a `flag` that is not Claude
+/// Code, settings that do not read, and what the project step would refuse. Each step's line
 /// is written to `out` as the step ends, and the memory's instructions straight after the
 /// memory's line, so a later step that fails, or a Ctrl-C at the question, loses neither. A
 /// write to `out` that fails stops no step: once all have run, its error is returned.
@@ -93,17 +70,16 @@ fn run(
     homes: &Homes,
     cwd: &Path,
     flag: Option<Harness>,
-    asks: Option<&Asks>,
+    agree: Option<codex::Agree>,
     on_path: &dyn Fn(Harness) -> bool,
     out: &mut dyn Write,
 ) -> Result<()> {
     if let Some(h) = flag
-        && h.adapter().launcher().is_none()
+        && h != Harness::Claude
     {
         bail!(
-            "ai cannot start {h} sessions yet, so a thread's first session cannot start in it. \
-             Choose one it can start: {}",
-            choices()
+            "ai thread resume runs Claude Code sessions only, so a thread's first session cannot \
+             start in {h}. Choose Claude Code: {CHOOSE}"
         );
     }
     let cfg = memory::Config::read(&Settings::find(homes, cwd))?;
@@ -117,15 +93,16 @@ fn run(
             memory::instructions(&cfg)
         ));
     }
-    let ask = asks.map(|asks| asks.harness);
-    out.put(&format!("{}\n", harness_step(homes, flag, ask, on_path)?));
+    let (is_terminal, has_claude) = (agree.is_some(), on_path(Harness::Claude));
+    let line = harness_step(homes, flag, is_terminal, has_claude)?;
+    out.put(&format!("{line}\n"));
     let line = match skipped {
         Some(line) => line,
         None => project_step(homes, cwd)?,
     };
     out.put(&format!("{line}\n"));
     if on_path(Harness::Codex) {
-        let line = codex::step(homes, cwd, asks.map(|asks| asks.agree))?;
+        let line = codex::step(homes, cwd, agree)?;
         out.put(&format!("{line}\n"));
     }
     match out.failed {
@@ -168,81 +145,63 @@ fn memory_step(homes: &Homes) -> Result<(String, bool)> {
     })
 }
 
-/// `ai init --harness <name>` for each harness ai can start, as a line offers them.
-fn choices() -> String {
-    Harness::runnable()
-        .iter()
-        .map(|h| format!("ai init --harness {h}"))
-        .collect::<Vec<_>>()
-        .join(" or ")
-}
+/// The command that writes the harness threads can start in, as a line offers it.
+const CHOOSE: &str = "ai init --harness claude";
 
-/// Writes `[thread] harness` into the user's `ai.toml`: `flag`, else, while the file sets none,
-/// the one `ask` gets of those on `PATH`. Without `flag` a harness the file sets is kept, even
-/// one this ai does not know; without a terminal to ask on, the step is skipped. Its line.
+/// Writes `[thread] harness` into the user's `ai.toml`: `flag`, else, on a terminal and while the file
+/// sets none, Claude Code if the machine `has_claude`. Without `flag` a harness the file sets is kept,
+/// even one this ai does not know. Its line, which also tells of a write that failed: that is an error
+/// only if `flag` asked for it.
 fn harness_step(
     homes: &Homes,
     flag: Option<Harness>,
-    ask: Option<Ask>,
-    on_path: &dyn Fn(Harness) -> bool,
+    is_terminal: bool,
+    has_claude: bool,
 ) -> Result<String> {
     let file = pretty(&homes.settings());
     let set = user_harness(homes)?;
     let known = set.as_deref().and_then(|n| n.parse::<Harness>().ok());
-    let chosen = match (flag, known, set.as_deref(), ask) {
-        (Some(h), Some(k), _, _) if h == k => return Ok(format!("Harness: {h}, as {file} sets.")),
+    let chosen = match (flag, known, set.as_deref()) {
+        (Some(h), Some(k), _) if h == k => return Ok(format!("Harness: {h}, as {file} sets.")),
         (Some(h), ..) => h,
-        (None, Some(k), ..) if k.adapter().launcher().is_none() => {
+        (None, Some(k), ..) if k != Harness::Claude => {
             return Ok(format!(
-                "Harness: {k}, as {file} sets, but ai cannot start {k} sessions yet, so a \
-                 thread's first session needs --harness. Choose one it can start with {}.",
-                choices()
+                "Harness: {k}, as {file} sets, but ai thread resume runs Claude Code sessions only, \
+                 so a thread's first session needs --harness claude. Choose Claude Code with \
+                 {CHOOSE}."
             ));
         }
         (None, Some(k), ..) => return Ok(format!("Harness: {k}, as {file} sets.")),
-        (None, None, Some(name), _) => {
+        (None, None, Some(name)) => {
             return Ok(format!(
                 "Harness: {name}, as {file} sets, a harness this ai does not know; kept. Choose \
-                 another with {}.",
-                choices()
+                 another with {CHOOSE}."
             ));
         }
-        (None, None, None, None) => {
+        (None, None, None) if !is_terminal => {
             return Ok(format!(
-                "Harness: not chosen, as there is no terminal to ask on; until one is \
-                 chosen, a thread's first session needs --harness. Choose one with {}.",
-                choices()
+                "Harness: not chosen, as there is no terminal to ask on; until one is chosen, a \
+                 thread's first session needs --harness. Choose one with {CHOOSE}."
             ));
         }
-        (None, None, None, Some(ask)) => {
-            let found: Vec<Harness> = Harness::runnable()
-                .into_iter()
-                .filter(|h| on_path(*h))
-                .collect();
-            if found.is_empty() {
-                return Ok(format!(
-                    "Harness: not chosen, as no harness ai can start is on PATH ({}). Install \
-                     one and run ai init again, or choose one with {}.",
-                    Harness::runnable()
-                        .iter()
-                        .map(|h| h.name())
-                        .collect::<Vec<_>>()
-                        .join(" or "),
-                    choices()
-                ));
-            }
-            match ask(&found)? {
-                Some(h) => h,
-                None => {
-                    return Ok(format!(
-                        "Harness: not chosen. Choose one with {}.",
-                        choices()
-                    ));
-                }
-            }
+        (None, None, None) if !has_claude => {
+            return Ok(format!(
+                "Harness: not chosen, as claude is not on PATH. Install Claude Code and run ai \
+                 init again, or choose it with {CHOOSE}."
+            ));
         }
+        (None, None, None) => Harness::Claude,
     };
-    write_user_harness(homes, chosen)?;
+    match write_user_harness(homes, chosen) {
+        Err(why) if flag.is_none() => {
+            return Ok(format!(
+                "Harness: {chosen} could not be written to {file}. {} Until the file names it, a \
+                 thread's first session needs --harness {chosen}.",
+                error::line(&why)
+            ));
+        }
+        written => written?,
+    }
     Ok(match set {
         Some(old) if old != chosen.name() => {
             format!("Harness: {chosen}, written to {file} in place of {old}.")
@@ -369,65 +328,97 @@ mod tests {
         );
     }
 
-    /// On a terminal it offers the harnesses ai can start that are on `PATH`, and writes the
-    /// one chosen into `[thread]`, keeping what the file holds.
+    /// Claude Code, once on `PATH`, is written into `[thread]`, keeping what the file holds.
     #[test]
-    fn the_harness_asked_for_is_written_into_the_users_file() {
+    fn claude_code_is_written_into_the_users_file_while_it_names_no_harness() {
         let (_tmp, homes) = home(Some("# mine\n[thread]\ndefault = \"dev\"\n"));
-        let offered = std::cell::RefCell::new(Vec::new());
-        let ask = |found: &[Harness]| {
-            offered.replace(found.to_vec());
-            Ok(Some(found[0]))
-        };
-        let line = harness_step(&homes, None, Some(&ask), &|_| true).unwrap();
+        let line = harness_step(&homes, None, true, true).unwrap();
         assert_eq!(
             line,
             format!("Harness: claude, written to {}.", pretty(&homes.settings()))
         );
         assert_eq!(
-            *offered.borrow(),
-            [Harness::Claude],
-            "Codex: ai cannot start it"
-        );
-        assert_eq!(
             settings(&homes),
             "# mine\n[thread]\ndefault = \"dev\"\nharness = \"claude\"\n"
         );
-
-        let asked = |_: &[Harness]| -> Result<Option<Harness>> { panic!("asked again") };
-        let line = harness_step(&homes, None, Some(&asked), &|_| true).unwrap();
+        let line = harness_step(&homes, None, true, true).unwrap();
         assert_eq!(
             line,
             format!("Harness: claude, as {} sets.", pretty(&homes.settings()))
         );
     }
 
-    /// With none on `PATH`, or none chosen, nothing is written, and the line says how to choose.
+    /// With Claude Code not on `PATH`, nothing is written, and the line says how to choose it.
     #[test]
-    fn no_harness_found_or_chosen_writes_nothing() {
+    fn without_claude_code_no_harness_is_written() {
         let (_tmp, homes) = home(None);
-        let never = |_: &[Harness]| -> Result<Option<Harness>> { panic!("asked") };
-        let line = harness_step(&homes, None, Some(&never), &|_| false).unwrap();
-        assert!(
-            line.contains("no harness ai can start is on PATH (claude)"),
-            "{line}"
-        );
-        let none = |_: &[Harness]| Ok(None);
-        let line = harness_step(&homes, None, Some(&none), &|_| true).unwrap();
         assert_eq!(
-            line,
-            "Harness: not chosen. Choose one with ai init --harness claude."
+            harness_step(&homes, None, true, false).unwrap(),
+            "Harness: not chosen, as claude is not on PATH. Install Claude Code and run ai init \
+             again, or choose it with ai init --harness claude."
         );
         assert!(!homes.settings().exists());
     }
 
-    /// `--harness` writes without asking, over a name the file already sets.
+    /// Off a terminal none is written, even with Claude Code on `PATH`, unless `--harness` names it.
+    #[test]
+    fn off_a_terminal_only_the_flag_writes_a_harness() {
+        let (_tmp, homes) = home(None);
+        assert_eq!(
+            harness_step(&homes, None, false, true).unwrap(),
+            "Harness: not chosen, as there is no terminal to ask on; until one is chosen, a \
+             thread's first session needs --harness. Choose one with ai init --harness claude."
+        );
+        assert!(!homes.settings().exists());
+        harness_step(&homes, Some(Harness::Claude), false, true).unwrap();
+        assert_eq!(settings(&homes), "[thread]\nharness = \"claude\"\n");
+    }
+
+    /// The user's `ai.toml` is a link to a file in a folder they cannot write: the harness's line says
+    /// so, and the steps after it run. It is an error only where `--harness` asked for the write.
+    #[test]
+    fn a_harness_that_cannot_be_written_stops_no_step() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid only returns a number.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // Root writes in any folder.
+        }
+        let (tmp, homes) = home(None);
+        let (kept, work) = (tmp.path().join("kept"), tmp.path().join("work"));
+        for dir in [&kept, &homes.machine, &work.join(".git")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(kept.join("ai.toml"), "# mine\n").unwrap();
+        std::os::unix::fs::symlink(kept.join("ai.toml"), homes.settings()).unwrap();
+        let may = |mode| fs::set_permissions(&kept, fs::Permissions::from_mode(mode)).unwrap();
+
+        may(0o555);
+        let mut out = Vec::new();
+        let agree: codex::Agree = &|_, _| panic!("asked");
+        let has_claude = |h| h == Harness::Claude;
+        let ran = run(&homes, &work, None, Some(agree), &has_claude, &mut out);
+        let asked = harness_step(&homes, Some(Harness::Claude), true, true);
+        may(0o755);
+
+        ran.unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let (file, kept) = (pretty(&homes.settings()), pretty(&kept));
+        let line = format!(
+            "\nHarness: claude could not be written to {file}. {kept}: Permission denied. Until the \
+             file names it, a thread's first session needs --harness claude.\nProject: made "
+        );
+        assert!(out.contains(&line), "{out}");
+        assert!(asked.is_err());
+        assert_eq!(settings(&homes), "# mine\n");
+    }
+
+    /// `--harness` writes over a name the file already sets, whether or not it is on `PATH`.
     #[test]
     fn the_flag_replaces_the_harness_the_file_sets() {
         let (_tmp, homes) = home(Some("[thread]\nharness = \"pi\"\n"));
-        let line = harness_step(&homes, None, None, &|_| true).unwrap();
+        let line = harness_step(&homes, None, true, true).unwrap();
         assert!(line.starts_with("Harness: pi, as "), "{line}");
-        let line = harness_step(&homes, Some(Harness::Claude), None, &|_| false).unwrap();
+        let line = harness_step(&homes, Some(Harness::Claude), false, false).unwrap();
         assert!(line.ends_with(" in place of pi."), "{line}");
         assert_eq!(settings(&homes), "[thread]\nharness = \"claude\"\n");
     }
@@ -441,7 +432,7 @@ mod tests {
         let (_tmp, homes) = home(Some(text));
         let mode = || fs::metadata(homes.settings()).unwrap().permissions().mode() & 0o7777;
         fs::set_permissions(homes.settings(), fs::Permissions::from_mode(0o644)).unwrap();
-        harness_step(&homes, Some(Harness::Claude), None, &|_| true).unwrap();
+        harness_step(&homes, Some(Harness::Claude), false, true).unwrap();
         assert_eq!(
             settings(&homes),
             "# mine\n[thread]\nharness = \"claude\"   # my pick\ndefault = \"dev\"\n"
@@ -449,18 +440,17 @@ mod tests {
         assert_eq!(mode(), 0o644);
     }
 
-    /// A harness the file sets that ai cannot start is kept, and the line says a thread's first
-    /// session needs `--harness` until one it can start is chosen.
+    /// A harness the file sets that is not Claude Code is kept, and the line says what a thread's
+    /// first session needs while it is.
     #[test]
-    fn a_harness_the_file_sets_that_ai_cannot_start_is_kept_and_told_of() {
+    fn another_harness_than_claude_code_that_the_file_sets_is_kept_and_told_of() {
         let (_tmp, homes) = home(Some("[thread]\nharness = \"codex\"\n"));
-        let asked = |_: &[Harness]| -> Result<Option<Harness>> { panic!("asked") };
-        let line = harness_step(&homes, None, Some(&asked), &|_| true).unwrap();
+        let line = harness_step(&homes, None, true, true).unwrap();
         assert_eq!(
             line,
             format!(
-                "Harness: codex, as {} sets, but ai cannot start codex sessions yet, so a \
-                 thread's first session needs --harness. Choose one it can start with ai init \
+                "Harness: codex, as {} sets, but ai thread resume runs Claude Code sessions only, \
+                 so a thread's first session needs --harness claude. Choose Claude Code with ai init \
                  --harness claude.",
                 pretty(&homes.settings())
             )

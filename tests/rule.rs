@@ -410,7 +410,7 @@ fn a_book_that_cannot_be_read_is_told() {
     );
     assert_eq!(
         json_line(&s.hook("codex", COMMITS)),
-        json!({"systemMessage": "ai answers no rule hook of codex yet."})
+        json!({"systemMessage": "ai rule hook answers Claude Code's hook only, and none of codex."})
     );
 }
 

@@ -349,6 +349,42 @@ fn an_output_that_cannot_be_written_stops_no_step() {
     );
 }
 
+/// A thread's sessions start in Claude Code alone, so `--harness` with another harness is refused,
+/// and with an unknown one too, before anything is written.
+#[test]
+fn init_refuses_another_harness_than_claude_code() {
+    let s = Sandbox::new();
+    let init = |harness: &str| {
+        let r = s
+            .bin(s.path())
+            .args(["init", "--harness", harness])
+            .output()
+            .unwrap();
+        assert_eq!(stdout(&r), "");
+        assert!(!s.home().join("ai").exists(), "{harness}");
+        assert!(!s.home().join(".ai/ai.toml").exists(), "{harness}");
+        (r.status.code(), stderr(&r))
+    };
+    for harness in ["codex", "pi"] {
+        assert_eq!(
+            init(harness),
+            (
+                Some(1),
+                format!(
+                    "ai thread resume runs Claude Code sessions only, so a thread's first session \
+                     cannot start in {harness}. Choose Claude Code: ai init --harness claude\n"
+                )
+            )
+        );
+    }
+    let (code, said) = init("gemini");
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.contains("'gemini' is not a harness ai knows. Only claude works here."),
+        "{said}"
+    );
+}
+
 /// What can be refused before anything is written is: settings that do not read, and a project
 /// step that would refuse the directory's name, leave no memory made.
 #[test]
